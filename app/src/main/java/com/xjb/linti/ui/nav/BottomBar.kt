@@ -8,11 +8,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.LibraryBooks
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.outlined.Home
-import androidx.compose.material.icons.outlined.LibraryBooks
+import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material3.Icon
@@ -36,7 +36,7 @@ private data class BottomDestination(
 
 private val destinations = listOf(
     BottomDestination(Routes.Home, "首页", Icons.Filled.Home, Icons.Outlined.Home),
-    BottomDestination(Routes.Banks, "题库", Icons.Filled.LibraryBooks, Icons.Outlined.LibraryBooks),
+    BottomDestination(Routes.Banks, "题库", Icons.AutoMirrored.Filled.LibraryBooks, Icons.AutoMirrored.Outlined.LibraryBooks),
     BottomDestination(Routes.Practice, "练习", Icons.Filled.TaskAlt, Icons.Outlined.TaskAlt),
     BottomDestination(Routes.Settings, "我的", Icons.Filled.Person, Icons.Outlined.Person),
 )

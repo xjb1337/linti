@@ -251,7 +251,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                             popUpTo(Routes.ImageOcr) { inclusive = true }
                         }
                     },
-                    onOpenSettings = { navController.navigate(Routes.SettingsOcr) },
+                    onOpenSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
                 )
             }
             page(Routes.PdfOcr) {
@@ -263,7 +263,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                             popUpTo(Routes.PdfOcr) { inclusive = true }
                         }
                     },
-                    onOpenSettings = { navController.navigate(Routes.SettingsOcr) },
+                    onOpenSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
                 )
             }
             page(

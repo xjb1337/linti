@@ -563,7 +563,7 @@ private fun TargetBankSection(
 }
 
 private fun ImportUiState.hasOcrOriginal(index: Int): Boolean = when (ocrSource) {
-    OcrImportSource.IMAGE -> originalPreviewPath != null
+    OcrImportSource.IMAGE -> originalImagePreviewPathFor(index) != null
     OcrImportSource.PDF -> pdfPreviewPath != null && sourcePages[index] != null
     null -> false
 }
@@ -581,7 +581,7 @@ private fun OcrSourceRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = when (source) {
-                        OcrImportSource.IMAGE -> "来源：原图"
+                        OcrImportSource.IMAGE -> if (page != null && page > 1) "来源：第 $page 张图" else "来源：原图"
                         OcrImportSource.PDF -> "来源：第 ${page ?: "?"} 页"
                     },
                     style = MaterialTheme.typography.labelMedium,
@@ -628,7 +628,11 @@ private fun OcrSourceViewer(
             Text(
                 if (!state.hasOcrOriginal(index)) "识别文字 · 第 ${index + 1} 条" else when (ocrSource) {
                     null -> "原文对照"
-                    OcrImportSource.IMAGE -> "原图对照 · 第 ${index + 1} 条"
+                    OcrImportSource.IMAGE -> if (state.originalPreviewPaths.size > 1 && page != null) {
+                        "原图对照 · 第 ${index + 1} 条（第 $page 张）"
+                    } else {
+                        "原图对照 · 第 ${index + 1} 条"
+                    }
                     OcrImportSource.PDF -> "原页对照 · 第 ${index + 1} 条（第 ${page ?: "?"} 页）"
                 },
             )
@@ -642,7 +646,7 @@ private fun OcrSourceViewer(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 when (ocrSource) {
-                    OcrImportSource.IMAGE -> state.originalPreviewPath?.let { path ->
+                    OcrImportSource.IMAGE -> state.originalImagePreviewPathFor(index)?.let { path ->
                         val decodeContext = LocalImageDecodeContext.current
                         val cached = remember(path) { ImageBitmaps.peek(path, ImageBitmaps.DIALOG_MAX_EDGE) }
                         var loading by remember(path) { mutableStateOf(cached == null) }

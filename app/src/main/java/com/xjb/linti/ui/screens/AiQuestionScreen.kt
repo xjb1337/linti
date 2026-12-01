@@ -91,7 +91,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     var topic by rememberSaveable { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var type by rememberSaveable { mutableStateOf(QuestionType.SINGLE) }
-    var count by rememberSaveable { mutableStateOf(5) }
+    var count by rememberSaveable { mutableIntStateOf(5) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<AiExplanationError?>(null) }
     var errorDetail by remember { mutableStateOf<String?>(null) }
@@ -127,10 +127,13 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
             )
         }
         when {
-            editing != null -> AiDraftEditContent(editing!!, onSave = { fields ->
-                scope.launch { runCatching { repository.update(editing!!.id, fields) }
-                    .onSuccess { editing = null }.onFailure { viewModel.showMessage("保存失败") } }
-            })
+            editing != null -> {
+                val targetEditing = editing!!
+                AiDraftEditContent(targetEditing, onSave = { fields ->
+                    scope.launch { runCatching { repository.update(targetEditing.id, fields) }
+                        .onSuccess { editing = null }.onFailure { viewModel.showMessage("保存失败") } }
+                })
+            }
             review -> AiDraftListContent(drafts, onEdit = { editing = it }, onApprove = { draft ->
                 scope.launch { runCatching { repository.approve(draft.id) }.onFailure { viewModel.showMessage("请先修正草稿问题") } }
             }, onDiscard = { draft -> scope.launch { repository.discard(draft.id) } }, onApproveAll = {

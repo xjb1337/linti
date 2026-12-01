@@ -1,13 +1,14 @@
 package com.xjb.linti.data.update
 
 import com.xjb.linti.data.net.SharedHttp
+import com.xjb.linti.data.net.awaitResponse
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.URI
@@ -42,6 +43,11 @@ class UpdateClient(
         }
         val target = File(directory, "linti-${release.version}.apk")
         val partial = File(directory, "linti-${release.version}.apk.part")
+        directory.listFiles()?.forEach { existing ->
+            if (existing != target && existing != partial && (existing.name.endsWith(".apk") || existing.name.endsWith(".apk.part"))) {
+                existing.delete()
+            }
+        }
         if (target.exists() && !target.delete()) {
             throw UpdateException(UpdateFailure.STORAGE, "无法删除旧安装包")
         }
@@ -50,11 +56,9 @@ class UpdateClient(
         }
         val expected = UpdateProtocol.parseChecksum(readText(release.checksumUrl, 8_192))
             ?: throw UpdateException(UpdateFailure.INVALID_RELEASE, "SHA-256 校验文件格式无效")
-        val call = httpClient.newCall(request(release.apkUrl))
-        val cancellation = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
         try {
             val response = try {
-                call.execute()
+                httpClient.awaitResponse(request(release.apkUrl))
             } catch (error: IOException) {
                 throw UpdateException(UpdateProtocol.classify(error), "无法连接下载服务器", error)
             }
@@ -79,30 +83,40 @@ class UpdateClient(
                 val digest = MessageDigest.getInstance("SHA-256")
                 var downloaded = 0L
                 var lastProgressAt = 0L
-                try {
-                    partial.outputStream().buffered().use { output ->
-                        body.byteStream().use { input ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
+                val outputStream = try {
+                    partial.outputStream().buffered()
+                } catch (error: IOException) {
+                    throw UpdateException(UpdateFailure.STORAGE, "无法写入安装包", error)
+                }
+                outputStream.use { output ->
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = try {
+                                input.read(buffer)
+                            } catch (error: IOException) {
                                 currentCoroutineContext().ensureActive()
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                downloaded += count
-                                if (downloaded > MAX_APK_BYTES) {
-                                    throw UpdateException(UpdateFailure.STORAGE, "安装包超过大小限制")
-                                }
+                                throw UpdateException(UpdateProtocol.classify(error), "下载安装包中断，请稍后重试", error)
+                            }
+                            if (count < 0) break
+                            downloaded += count
+                            if (downloaded > MAX_APK_BYTES) {
+                                throw UpdateException(UpdateFailure.STORAGE, "安装包超过大小限制")
+                            }
+                            try {
                                 output.write(buffer, 0, count)
-                                digest.update(buffer, 0, count)
-                                val now = System.nanoTime()
-                                if (now - lastProgressAt >= PROGRESS_INTERVAL_NANOS) {
-                                    onProgress(downloaded, total)
-                                    lastProgressAt = now
-                                }
+                            } catch (error: IOException) {
+                                throw UpdateException(UpdateFailure.STORAGE, "无法写入安装包", error)
+                            }
+                            digest.update(buffer, 0, count)
+                            val now = System.nanoTime()
+                            if (now - lastProgressAt >= PROGRESS_INTERVAL_NANOS) {
+                                onProgress(downloaded, total)
+                                lastProgressAt = now
                             }
                         }
                     }
-                } catch (error: IOException) {
-                    throw UpdateException(UpdateFailure.STORAGE, "无法写入安装包", error)
                 }
                 onProgress(downloaded, total)
                 if (downloaded <= 0L) {
@@ -121,7 +135,6 @@ class UpdateClient(
                 target
             }
         } finally {
-            cancellation?.dispose()
             partial.delete()
         }
     }
@@ -135,14 +148,12 @@ class UpdateClient(
         if (!uri.scheme.equals("https", ignoreCase = true)) {
             throw UpdateException(UpdateFailure.INVALID_RELEASE, "更新只允许 HTTPS 地址")
         }
-        val call = httpClient.newCall(request(url))
-        val cancellation = currentCoroutineContext()[Job]?.invokeOnCompletion { call.cancel() }
+        val response = try {
+            httpClient.awaitResponse(request(url))
+        } catch (error: IOException) {
+            throw UpdateException(UpdateProtocol.classify(error), "无法连接 GitHub", error)
+        }
         try {
-            val response = try {
-                call.execute()
-            } catch (error: IOException) {
-                throw UpdateException(UpdateProtocol.classify(error), "无法连接 GitHub", error)
-            }
             response.use { result ->
                 if (!result.isSuccessful) {
                     throw UpdateException(
@@ -160,18 +171,29 @@ class UpdateClient(
                 if (body.contentLength() > maxBytes) {
                     throw UpdateException(UpdateFailure.INVALID_RELEASE, "更新响应过大")
                 }
-                val bytes = try {
-                    body.bytes()
+                val out = ByteArrayOutputStream()
+                try {
+                    body.byteStream().use { input ->
+                        val buffer = ByteArray(8192)
+                        var totalRead = 0
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            totalRead += count
+                            if (totalRead > maxBytes) {
+                                throw UpdateException(UpdateFailure.INVALID_RELEASE, "更新响应过大")
+                            }
+                            out.write(buffer, 0, count)
+                        }
+                    }
                 } catch (error: IOException) {
+                    currentCoroutineContext().ensureActive()
                     throw UpdateException(UpdateProtocol.classify(error), "读取更新信息失败", error)
                 }
-                if (bytes.size > maxBytes) {
-                    throw UpdateException(UpdateFailure.INVALID_RELEASE, "更新响应过大")
-                }
-                return bytes.toString(Charsets.UTF_8)
+                return out.toString(Charsets.UTF_8.name())
             }
         } finally {
-            cancellation?.dispose()
         }
     }
 

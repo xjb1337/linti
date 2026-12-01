@@ -14,10 +14,10 @@ object Grader {
             )
         }
         val byId = grades.associateBy { it.questionId }
+        val typeById = questions.associate { it.questionId to it.type }
+        val gradesByType = grades.groupBy { typeById[it.questionId] }
         val typeStats = QuestionType.entries.mapNotNull { type ->
-            val typed = grades.filter { grade ->
-                questions.firstOrNull { it.questionId == grade.questionId }?.type == type
-            }
+            val typed = gradesByType[type].orEmpty()
             if (typed.isEmpty()) return@mapNotNull null
             TypeStats(
                 type = type,
@@ -69,19 +69,18 @@ object Grader {
             QuestionType.JUDGE -> AnswerNormalizer.judgeMatches(userAnswer, question.correctAnswer)
             QuestionType.FILL -> AnswerNormalizer.fillMatches(userAnswer, question.correctAnswer, question.acceptedAnswers)
             QuestionType.ESSAY -> EssayAnswer.isCorrect(userAnswer)
-            QuestionType.MULTI -> false
+            QuestionType.MULTI -> {
+                val expected = AnswerNormalizer.lettersIn(question.correctAnswer)
+                val actual = AnswerNormalizer.lettersIn(userAnswer)
+                expected.isNotEmpty() && actual == expected
+            }
         }
 
         val score = when (question.type) {
             QuestionType.MULTI -> multiScore(question, userAnswer, multiSelectRule)
             else -> if (isCorrect) question.points else 0.0
         }
-        val outcome = when {
-            question.type == QuestionType.MULTI && score >= question.points -> QuestionOutcome.CORRECT
-            question.type == QuestionType.MULTI && score > 0.0 -> QuestionOutcome.WRONG
-            isCorrect -> QuestionOutcome.CORRECT
-            else -> QuestionOutcome.WRONG
-        }
+        val outcome = if (isCorrect) QuestionOutcome.CORRECT else QuestionOutcome.WRONG
         return QuestionGrade(
             questionId = question.questionId,
             outcome = outcome,

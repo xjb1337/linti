@@ -48,6 +48,15 @@ class OcrException(
     message: String,
 ) : Exception(message)
 
+/** DeepSeek OCR 识别模式：标准文字提取 vs 复杂版面（双栏、表格、公式）。 */
+enum class OcrRecognitionMode(
+    val purpose: String,
+    val label: String,
+) {
+    TEXT(DeepSeekOcrClient.PURPOSE_TEXT_RECOGNITION, "标准文字"),
+    RICH_LAYOUT(DeepSeekOcrClient.PURPOSE_RICH_LAYOUT, "复杂版面"),
+}
+
 data class OcrPageData(
     val index: Int,
     val text: String,

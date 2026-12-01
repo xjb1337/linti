@@ -104,6 +104,56 @@ class ImportPipelineTest {
         assertTrue(progresses.any { it.contains("调用 AI") })
     }
 
+    @Test
+    fun `local only falls back to AI when enabled and local parsing finds nothing`() = runTest {
+        val unnumberedText = "无题号纯段落：下面哪项描述正确？选项甲与选项乙，正确答案是甲。"
+        var aiCalls = 0
+        val registry = DocumentExtractorRegistry(
+            extractors = mapOf(DocumentKind.TXT to TxtDocumentExtractor()),
+        )
+        val fallbackOn = ImportPipeline(
+            extractorRegistry = registry,
+            parser = LocalQuestionParser(),
+            aiClientProvider = {
+                FakeAiClient {
+                    aiCalls++
+                    listOf(aiQuestion(needsReview = false))
+                }
+            },
+            callAiWhenLocalFailsProvider = { true },
+        )
+        val runOn = fallbackOn.run(
+            input = ByteArrayInputStream(unnumberedText.toByteArray()),
+            fileName = "unnumbered.txt",
+            method = ImportMethod.LOCAL_ONLY,
+        )
+        assertEquals(1, aiCalls)
+        assertEquals(1, runOn.questions.size)
+        assertEquals(ImportMethod.AI_ONLY, runOn.method)
+        assertTrue(runOn.warnings.any { "自动转用 AI" in it })
+
+        aiCalls = 0
+        val fallbackOff = ImportPipeline(
+            extractorRegistry = registry,
+            parser = LocalQuestionParser(),
+            aiClientProvider = {
+                FakeAiClient {
+                    aiCalls++
+                    listOf(aiQuestion(needsReview = false))
+                }
+            },
+            callAiWhenLocalFailsProvider = { false },
+        )
+        val runOff = fallbackOff.run(
+            input = ByteArrayInputStream(unnumberedText.toByteArray()),
+            fileName = "unnumbered.txt",
+            method = ImportMethod.LOCAL_ONLY,
+        )
+        assertEquals(0, aiCalls)
+        assertTrue(runOff.questions.isEmpty())
+        assertEquals(ImportMethod.LOCAL_ONLY, runOff.method)
+    }
+
     private fun pipeline(aiClient: AiClient?): ImportPipeline {
         val registry = DocumentExtractorRegistry(
             extractors = mapOf(DocumentKind.TXT to TxtDocumentExtractor()),

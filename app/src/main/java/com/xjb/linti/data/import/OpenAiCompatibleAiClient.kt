@@ -2,14 +2,17 @@ package com.xjb.linti.data.import
 
 import com.xjb.linti.data.explanation.putDeepSeekThinking
 import com.xjb.linti.data.net.SharedHttp
+import com.xjb.linti.data.net.executeCancellable
 import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -29,6 +32,8 @@ class OpenAiCompatibleAiClient(
     private val apiKey: String,
     private val model: String = "gpt-4o-mini",
     httpClient: OkHttpClient = defaultHttpClient(),
+    private val maxRetriesPerChunk: Int = DEFAULT_CHUNK_RETRIES,
+    private val retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS,
 ) : AiClient {
     private val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
     private val endpoint: String
@@ -56,18 +61,41 @@ class OpenAiCompatibleAiClient(
         endpoint = "${url.toString().trimEnd('/')}/chat/completions"
     }
 
+    private class ChunkRequestException(
+        message: String,
+        val retryable: Boolean,
+    ) : IllegalStateException(message)
+
     override suspend fun parseQuestions(text: String): List<DraftQuestion> =
-        parseQuestions(text) {}
+        parseQuestionsDetailed(text) {}.questions
 
     override suspend fun parseQuestions(
         text: String,
         onProgress: (String) -> Unit,
-    ): List<DraftQuestion> = withContext(Dispatchers.IO) {
-        if (text.isBlank()) return@withContext emptyList()
+    ): List<DraftQuestion> = parseQuestionsDetailed(text, onProgress).questions
+
+    override suspend fun parseQuestionsDetailed(
+        text: String,
+        onProgress: (String) -> Unit,
+    ): AiParseResult = withContext(Dispatchers.IO) {
+        if (text.isBlank()) return@withContext AiParseResult(emptyList())
         val bounded = text.take(MAX_INPUT_CHARS)
-        val chunks = splitTextIntoChunks(bounded, MAX_CHUNK_CHARS)
-        if (chunks.isEmpty()) return@withContext emptyList()
+        val extractedAnswers = LocalQuestionParser().extractEndAnswerBlock(bounded)
+        val rawChunks = splitTextIntoChunks(bounded, MAX_CHUNK_CHARS)
+        val useStrippedBody = rawChunks.size > 1 &&
+            extractedAnswers.answersByNumber.size >= 2 &&
+            extractedAnswers.bodyText.isNotBlank()
+        val chunks = if (useStrippedBody) {
+            splitTextIntoChunks(extractedAnswers.bodyText, MAX_CHUNK_CHARS)
+        } else {
+            rawChunks
+        }
+        if (chunks.isEmpty()) return@withContext AiParseResult(emptyList())
+
         val accumulated = mutableListOf<DraftQuestion>()
+        val warnings = mutableListOf<String>()
+        var firstError: Throwable? = null
+
         chunks.forEachIndexed { index, chunk ->
             currentCoroutineContext().ensureActive()
             val status = if (chunks.size == 1) {
@@ -76,18 +104,91 @@ class OpenAiCompatibleAiClient(
                 "正在调用 AI 识别题目（第 ${index + 1} / ${chunks.size} 批，已识别 ${accumulated.size} 题）…"
             }
             onProgress(status)
-            accumulated += requestChunk(chunk)
+            try {
+                accumulated += requestChunkWithRetry(chunk, index + 1, chunks.size, onProgress)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                if (firstError == null) firstError = error
+                if (chunks.size == 1) {
+                    throw error
+                }
+                warnings += "第 ${index + 1}/${chunks.size} 批整理失败（${error.message ?: "未知错误"}），已跳过该批并保留其余结果"
+            }
         }
-        accumulated
+
+        if (accumulated.isEmpty()) {
+            firstError?.let { throw it }
+            return@withContext AiParseResult(emptyList(), warnings)
+        }
+
+        val (resolved, backfillWarnings) = backfillEndAnswers(accumulated, extractedAnswers)
+        warnings += backfillWarnings
+        AiParseResult(questions = resolved, warnings = warnings.distinct())
     }
 
-    private fun requestChunk(chunk: String): List<DraftQuestion> {
+    private suspend fun requestChunkWithRetry(
+        chunk: String,
+        batchNumber: Int,
+        totalBatches: Int,
+        onProgress: (String) -> Unit,
+    ): List<DraftQuestion> {
+        var attempt = 0
+        while (true) {
+            try {
+                return requestChunk(chunk)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: ChunkRequestException) {
+                if (!error.retryable || attempt >= maxRetriesPerChunk) {
+                    throw error
+                }
+                attempt++
+                if (totalBatches == 1) {
+                    onProgress("AI 响应异常，正在自动重试（第 $attempt 次）…")
+                } else {
+                    onProgress("第 $batchNumber / $totalBatches 批响应异常，正在自动重试…")
+                }
+                if (retryDelayMs > 0L) delay(retryDelayMs)
+            }
+        }
+    }
+
+    private fun backfillEndAnswers(
+        drafts: List<DraftQuestion>,
+        extracted: ExtractedEndAnswers,
+    ): Pair<List<DraftQuestion>, List<String>> {
+        if (extracted.answersByNumber.isEmpty()) return drafts to emptyList()
+        val numberKeys = drafts.map { normalizeQuestionNumber(it.sourceNumber) }
+        val counts = numberKeys.filterNotNull().groupingBy { it }.eachCount()
+        var filled = 0
+        val updated = drafts.mapIndexed { index, draft ->
+            if (draft.answer.isNotBlank()) return@mapIndexed draft
+            val num = numberKeys[index] ?: return@mapIndexed draft
+            if (counts[num] != 1) return@mapIndexed draft
+            val rawEndAnswer = extracted.answersByNumber[num] ?: return@mapIndexed draft
+            val normalized = AnswerNormalizer.normalizeForStorage(draft.type, rawEndAnswer)
+            if (normalized.isBlank()) return@mapIndexed draft
+            filled++
+            draft.copy(answer = normalized)
+        }
+        val warnings = if (filled > 0) {
+            listOf("已从文末答案列表自动回填 $filled 道题")
+        } else {
+            emptyList()
+        }
+        return updated to warnings
+    }
+
+    private suspend fun requestChunk(chunk: String): List<DraftQuestion> {
+        val isOfficialDeepSeek = OcrKeyResolver.isOfficialDeepSeekBaseUrl(normalizedBaseUrl)
         val requestJson = JSONObject()
             .put("model", model)
             .apply {
-                if (OcrKeyResolver.isOfficialDeepSeekBaseUrl(normalizedBaseUrl)) {
+                if (isOfficialDeepSeek) {
                     putDeepSeekThinking(this, AiExplanationReasoningEffort.NONE)
                     put("max_tokens", MAX_OUTPUT_TOKENS)
+                    put("response_format", JSONObject().put("type", "json_object"))
                 } else {
                     put("temperature", 0.1)
                 }
@@ -114,19 +215,22 @@ class OpenAiCompatibleAiClient(
             .build()
 
         try {
-            client.newCall(request).execute().use { response ->
+            return client.executeCancellable(request) { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
-                    throw IllegalStateException(formatHttpError(response.code, body))
+                    val retryable = response.code == 429 || response.code in 500..599
+                    throw ChunkRequestException(formatHttpError(response.code, body), retryable = retryable)
                 }
-                return parseResponse(body)
+                parseResponse(body)
             }
+        } catch (e: ChunkRequestException) {
+            throw e
         } catch (e: SocketTimeoutException) {
-            throw IllegalStateException("AI 请求超时（超过 90 秒），请检查网络或缩小文件后重试")
+            throw ChunkRequestException("AI 请求超时（超过 90 秒），请检查网络或缩小文件后重试", retryable = true)
         } catch (e: InterruptedIOException) {
-            throw IllegalStateException("AI 请求超时（超过 90 秒），请检查网络或缩小文件后重试")
+            throw ChunkRequestException("AI 请求超时（超过 90 秒），请检查网络或缩小文件后重试", retryable = true)
         } catch (e: IOException) {
-            throw IllegalStateException("AI 网络连接失败，请检查网络后重试")
+            throw ChunkRequestException("AI 网络连接失败，请检查网络后重试", retryable = true)
         }
     }
 
@@ -275,23 +379,27 @@ class OpenAiCompatibleAiClient(
         }
     }
 
-    private companion object {
+    internal companion object {
         const val MAX_INPUT_CHARS = 120_000
         const val MAX_CHUNK_CHARS = 3_500
         const val MAX_OUTPUT_TOKENS = 8_192
+        const val DEFAULT_CHUNK_RETRIES = 1
+        const val DEFAULT_RETRY_DELAY_MS = 800L
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         val QUESTION_START_REGEX = Regex(
             "(?m)^[ \t]*(?:第\\s*\\d+\\s*题|(?:\\d+|[一二三四五六七八九十]+)\\s*[.、．)）]|[(（]\\s*\\d+\\s*[)）])",
         )
         val PARAGRAPH_BREAK_REGEX = Regex("\\r?\\n[ \t]*\\r?\\n+")
         const val SYSTEM_PROMPT = """
-你是题库结构化助手。请把用户提供的教材题目整理为 JSON 数组，不得编造答案。
-每个元素字段：sourceNumber, type(SINGLE/MULTI/JUDGE/FILL/ESSAY), stem,
+你是题库结构化助手。请把用户提供的教材或试卷题目整理为 JSON 对象，格式固定为：
+{"questions": [ ... ]}
+不得编造答案。每个元素字段：sourceNumber, type(SINGLE/MULTI/JUDGE/FILL/ESSAY), stem,
 options(label/text 数组，最多 A-H), answer, explanation, tags, confidence(0-1),
 needsReview, reviewReasons。
-多选答案使用排序后的字母串，判断题答案用 true/false，填空题与问答题保留答案原文或要点。
+多选答案使用排序后的字母串，判断题答案用 true/false，填空题与问答题保留答案原文或要点；
+如果原文中没有给出答案，请将 answer 留空字符串并在 reviewReasons 中说明「缺少答案」。
 无法确定的题目仍需输出，并在 reviewReasons 中说明。
-只返回 JSON 数组，不要 Markdown 代码围栏或额外解释。
+只返回合法 JSON 对象，不要 Markdown 代码围栏或额外解释。
 """
 
         fun splitTextIntoChunks(text: String, maxChars: Int = MAX_CHUNK_CHARS): List<String> {

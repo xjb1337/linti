@@ -149,13 +149,13 @@ interface QuestionDao {
         SELECT * FROM questions
         WHERE bank_id = :bankId
           AND (
-            stem LIKE '%' || :query || '%'
-            OR answer LIKE '%' || :query || '%'
-            OR explanation LIKE '%' || :query || '%'
-            OR options_json LIKE '%' || :query || '%'
-            OR COALESCE(tags, '') LIKE '%' || :query || '%'
-            OR COALESCE(knowledge_point, '') LIKE '%' || :query || '%'
-            OR source_number LIKE '%' || :query || '%'
+            stem LIKE '%' || :query || '%' ESCAPE '\'
+            OR answer LIKE '%' || :query || '%' ESCAPE '\'
+            OR explanation LIKE '%' || :query || '%' ESCAPE '\'
+            OR options_json LIKE '%' || :query || '%' ESCAPE '\'
+            OR COALESCE(tags, '') LIKE '%' || :query || '%' ESCAPE '\'
+            OR COALESCE(knowledge_point, '') LIKE '%' || :query || '%' ESCAPE '\'
+            OR source_number LIKE '%' || :query || '%' ESCAPE '\'
           )
         ORDER BY id ASC
         """,
@@ -165,13 +165,13 @@ interface QuestionDao {
     @Query(
         """
         SELECT * FROM questions
-        WHERE stem LIKE '%' || :query || '%'
-           OR answer LIKE '%' || :query || '%'
-           OR explanation LIKE '%' || :query || '%'
-           OR options_json LIKE '%' || :query || '%'
-           OR COALESCE(tags, '') LIKE '%' || :query || '%'
-           OR COALESCE(knowledge_point, '') LIKE '%' || :query || '%'
-           OR source_number LIKE '%' || :query || '%'
+        WHERE stem LIKE '%' || :query || '%' ESCAPE '\'
+           OR answer LIKE '%' || :query || '%' ESCAPE '\'
+           OR explanation LIKE '%' || :query || '%' ESCAPE '\'
+           OR options_json LIKE '%' || :query || '%' ESCAPE '\'
+           OR COALESCE(tags, '') LIKE '%' || :query || '%' ESCAPE '\'
+           OR COALESCE(knowledge_point, '') LIKE '%' || :query || '%' ESCAPE '\'
+           OR source_number LIKE '%' || :query || '%' ESCAPE '\'
         ORDER BY bank_id ASC, id ASC
         """,
     )
@@ -617,6 +617,10 @@ interface QuestionImageDao {
     suspend fun getAll(): List<QuestionImageEntity>
     @Query("SELECT * FROM question_images WHERE question_id = :questionId ORDER BY position")
     suspend fun getByQuestion(questionId: Long): List<QuestionImageEntity>
+    @Query("SELECT * FROM question_images WHERE question_id IN (:questionIds) ORDER BY question_id, position")
+    suspend fun getByQuestionIds(questionIds: List<Long>): List<QuestionImageEntity>
+    @Query("SELECT * FROM question_images WHERE question_id = :questionId ORDER BY position")
+    fun observeByQuestion(questionId: Long): Flow<List<QuestionImageEntity>>
     @Query("SELECT * FROM question_images ORDER BY question_id, position")
     fun observeAll(): Flow<List<QuestionImageEntity>>
     @Insert suspend fun insertAll(images: List<QuestionImageEntity>)

@@ -4,6 +4,7 @@ import android.content.Context
 import com.xjb.linti.data.images.QuestionImageStore
 import java.io.File
 import com.xjb.linti.data.import.AiClient
+import com.xjb.linti.data.import.AiConnectionTester
 import com.xjb.linti.data.import.AnswerFileReader
 import com.xjb.linti.data.import.ConfirmImportUseCase
 import com.xjb.linti.data.import.CsvDocumentExtractor
@@ -63,11 +64,13 @@ class AppContainer(
             DocumentKind.PDF to PdfDocumentExtractor(),
         ),
     )
+    val aiConnectionTester = AiConnectionTester()
     val importPipeline = ImportPipeline(
         extractorRegistry = extractorRegistry,
         parser = parser,
         aiClientProvider = ::createAiClient,
         imageStore = imageStore,
+        callAiWhenLocalFailsProvider = { settingsStore.snapshot().callAiOnlyWhenLocalFails },
     )
     val splitFileImporter = SplitFileImporter(
         extractorRegistry = extractorRegistry,

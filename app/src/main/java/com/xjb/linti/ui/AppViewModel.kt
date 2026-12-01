@@ -10,12 +10,14 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.xjb.linti.data.AppContainer
 import com.xjb.linti.data.explanation.AiExplanationException
+import com.xjb.linti.data.import.AiConnectionTestResult
 import com.xjb.linti.data.import.ConfirmImportResult
 import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.import.PdfOcrMergeMode
 import com.xjb.linti.data.ocr.CropRect
 import com.xjb.linti.data.ocr.DeepSeekOcrClient
 import com.xjb.linti.data.ocr.OcrKeySource
+import com.xjb.linti.data.ocr.OcrRecognitionMode
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.PracticeSessionStore
@@ -89,6 +91,14 @@ class LintiViewModel(
 
     private val _questionCollection = MutableStateFlow<QuestionCollectionState?>(null)
     val questionCollection: StateFlow<QuestionCollectionState?> = _questionCollection.asStateFlow()
+
+    private val _backupBusy = MutableStateFlow(false)
+    val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
+
+    private val _aiConnectionTest = MutableStateFlow(AiConnectionTestUiState())
+    val aiConnectionTest: StateFlow<AiConnectionTestUiState> = _aiConnectionTest.asStateFlow()
+    private var aiConnectionTestJob: kotlinx.coroutines.Job? = null
+
 
     private val updateCoordinator = UpdateCoordinator(
         scope = viewModelScope,
@@ -234,6 +244,21 @@ class LintiViewModel(
     fun clearOcrApiKey() = importOcr.clearOcrApiKey()
     suspend fun prepareImageOcr(uri: Uri, kind: DocumentKind, method: ImportMethod = ImportMethod.LOCAL_ONLY): Boolean =
         importOcr.prepareImageOcr(uri, kind, method)
+    suspend fun prepareImageOcrBatch(uris: List<Uri>, kind: DocumentKind, method: ImportMethod = ImportMethod.LOCAL_ONLY): Boolean =
+        importOcr.prepareImageOcrBatch(uris, kind, method)
+    suspend fun appendImageOcrPages(uris: List<Uri>, kind: DocumentKind): Boolean =
+        importOcr.appendImageOcrPages(uris, kind)
+    suspend fun replaceCurrentImageOcr(uri: Uri, kind: DocumentKind): Boolean =
+        importOcr.replaceCurrentImageOcr(uri, kind)
+    fun selectImageOcrPage(index: Int) = importOcr.selectImageOcrPage(index)
+    fun removeImageOcrPage(index: Int): Boolean = importOcr.removeImageOcrPage(index)
+    fun rotateCurrentImageOcr() = importOcr.rotateCurrentImageOcr()
+    fun updateCurrentImageOcrCrop(crop: CropFractions) = importOcr.updateCurrentImageOcrCrop(crop)
+    fun resetCurrentImageOcrCrop() = importOcr.resetCurrentImageOcrCrop()
+    fun setImageOcrImportMethod(method: ImportMethod) = importOcr.setImageOcrImportMethod(method)
+    fun setImageOcrRecognitionMode(mode: OcrRecognitionMode) = importOcr.setImageOcrRecognitionMode(mode)
+    fun backgroundImageOcr() = importOcr.backgroundImageOcr()
+    fun startImageOcr(billingConfirmed: Boolean = false) = importOcr.startImageOcr(billingConfirmed)
     fun onImageOcrScreenLeft() = importOcr.onImageOcrScreenLeft()
     suspend fun submitImageOcr(
         rotationDegrees: Int,
@@ -242,10 +267,16 @@ class LintiViewModel(
         previewHeight: Float,
         billingConfirmed: Boolean = false,
     ): Boolean = importOcr.submitImageOcr(rotationDegrees, previewCropRect, previewWidth, previewHeight, billingConfirmed)
+    suspend fun submitImageOcrBatch(billingConfirmed: Boolean = false): Boolean =
+        importOcr.submitImageOcrBatch(billingConfirmed, navigateOnSuccess = false)
     fun clearMaterialFile() = importOcr.clearMaterialFile()
     suspend fun readMaterial(uri: Uri): MaterialFileResult = importOcr.readMaterial(uri)
     suspend fun recognizeMaterialPdf(): MaterialFileResult = importOcr.recognizeMaterialPdf()
     suspend fun importPdfFromUri(uri: Uri, method: ImportMethod): PdfImportDecision = importOcr.importPdfFromUri(uri, method)
+    fun setPdfOcrImportMethod(method: ImportMethod) = importOcr.setPdfOcrImportMethod(method)
+    fun setPdfOcrRecognitionMode(mode: OcrRecognitionMode) = importOcr.setPdfOcrRecognitionMode(mode)
+    fun backgroundPdfOcr() = importOcr.backgroundPdfOcr()
+    fun startPdfOcr(mode: PdfOcrMergeMode, billingConfirmed: Boolean = false) = importOcr.startPdfOcr(mode, billingConfirmed)
     fun onPdfOcrScreenLeft() = importOcr.onPdfOcrScreenLeft()
     suspend fun submitPdfOcr(mode: PdfOcrMergeMode, billingConfirmed: Boolean = false): Boolean =
         importOcr.submitPdfOcr(mode, billingConfirmed)
@@ -522,6 +553,38 @@ class LintiViewModel(
         _settings.value = container.settingsStore.snapshot()
     }
 
+    fun clearAiConnectionTest() {
+        aiConnectionTestJob?.cancel()
+        aiConnectionTestJob = null
+        _aiConnectionTest.value = AiConnectionTestUiState()
+    }
+
+    fun testAiConnection(pendingApiKey: String? = null) {
+        aiConnectionTestJob?.cancel()
+        val snapshot = container.settingsStore.snapshot()
+        val effectiveKey = pendingApiKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: container.settingsStore.apiKeyForRequest()
+        _aiConnectionTest.value = AiConnectionTestUiState(isTesting = true, message = "正在检测连接…")
+        aiConnectionTestJob = viewModelScope.launch {
+            val result = container.aiConnectionTester.test(
+                apiKey = effectiveKey,
+                baseUrl = snapshot.baseUrl,
+            )
+            _aiConnectionTest.value = when (result) {
+                is AiConnectionTestResult.Success -> AiConnectionTestUiState(
+                    isTesting = false,
+                    isSuccess = true,
+                    message = result.message,
+                )
+                is AiConnectionTestResult.Failure -> AiConnectionTestUiState(
+                    isTesting = false,
+                    isSuccess = false,
+                    message = result.message,
+                )
+            }
+        }
+    }
+
     suspend fun importQuestionImage(uri: Uri): QuestionImage = withContext(Dispatchers.IO) {
         val input = requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)) { "无法打开图片" }
         container.imageStore.import(input)
@@ -537,6 +600,25 @@ class LintiViewModel(
         output.use { repository.exportBackup(it) }
     }
 
+    fun startExportBackup(uri: Uri) {
+        if (!_backupBusy.compareAndSet(false, true)) {
+            _message.value = "正在处理备份，请稍候"
+            return
+        }
+        viewModelScope.launch {
+            try {
+                exportBackup(uri)
+                _message.value = "备份已导出"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _message.value = "导出失败：${error.message ?: "无法写入文件"}"
+            } finally {
+                _backupBusy.value = false
+            }
+        }
+    }
+
     suspend fun restoreBackup(uri: Uri): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val input = requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)) { "无法读取备份" }
@@ -544,8 +626,23 @@ class LintiViewModel(
             _message.value = "备份已恢复"
             true
         }.getOrElse { error ->
+            if (error is CancellationException) throw error
             _message.value = "备份恢复失败：${error.message ?: "文件格式不正确"}"
             false
+        }
+    }
+
+    fun startRestoreBackup(uri: Uri) {
+        if (!_backupBusy.compareAndSet(false, true)) {
+            _message.value = "正在处理备份，请稍候"
+            return
+        }
+        viewModelScope.launch {
+            try {
+                restoreBackup(uri)
+            } finally {
+                _backupBusy.value = false
+            }
         }
     }
 

@@ -1,8 +1,63 @@
 package com.xjb.linti.data.net
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /** AI/OCR/更新 client 共享连接池与调度器；各自 newBuilder() 定制超时与重定向策略。 */
 object SharedHttp {
     val base: OkHttpClient by lazy { OkHttpClient() }
+}
+
+/**
+ * 异步发起 OkHttp 请求并在协程取消时立即调用 [Call.cancel] 中断底层连接，
+ * 避免用户取消或退出页面后 IO 线程继续阻塞至超时。
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+suspend fun OkHttpClient.awaitResponse(request: Request): Response {
+    val call = newCall(request)
+    return suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation {
+            call.cancel()
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) {
+                    continuation.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (continuation.isActive) {
+                    continuation.resume(response) {
+                        response.close()
+                    }
+                } else {
+                    response.close()
+                }
+            }
+        })
+    }
+}
+
+suspend fun <T> OkHttpClient.executeCancellable(
+    request: Request,
+    block: (Response) -> T,
+): T {
+    val response = awaitResponse(request)
+    return response.use { res ->
+        try {
+            block(res)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        }
+    }
 }

@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,6 +24,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -41,8 +41,8 @@ import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.LintiCard
-import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.SettingSwitchRow
@@ -55,7 +55,12 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 @Composable
 fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val connectionTest by viewModel.aiConnectionTest.collectAsStateWithLifecycle()
     var apiKey by remember { mutableStateOf("") }
+
+    DisposableEffect(Unit) {
+        onDispose { viewModel.clearAiConnectionTest() }
+    }
 
     fun saveAiSettings() {
         viewModel.saveAiSettings(
@@ -84,7 +89,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                LintiPageHeader(title = "AI 服务", subtitle = "出题 · 解析 · 导入识别", onBack = handleBack)
+                LintiPageHeader(title = "AI 服务", subtitle = "出题 · 解析 · 导题 · OCR 识图", onBack = handleBack)
             }
             item {
                 LintiCard(shapeRadius = 20.dp) {
@@ -95,19 +100,22 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "接口凭证",
+                                text = "DeepSeek API Key",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = LocalLintiPalette.current.textPrimary,
                             )
                             StatusPill(
-                                text = if (settings.hasApiKey) "已配置 Key" else "未配置 Key",
+                                text = if (settings.hasApiKey) "已配置" else "未配置",
                                 color = if (settings.hasApiKey) LocalLintiPalette.current.success else LocalLintiPalette.current.warning,
                                 background = if (settings.hasApiKey) LocalLintiPalette.current.successSoft else LocalLintiPalette.current.warningSoft,
                             )
                         }
                         OutlinedTextField(
                             value = apiKey,
-                            onValueChange = { apiKey = it },
+                            onValueChange = {
+                                apiKey = it
+                                if (connectionTest.message != null) viewModel.clearAiConnectionTest()
+                            },
                             modifier = Modifier.fillMaxWidth(),
                             label = { Text("API Key") },
                             placeholder = {
@@ -134,7 +142,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                             shape = RoundedCornerShape(12.dp),
                         )
                         Text(
-                            text = "只需填写 Key：默认接口 https://api.deepseek.com，模型 deepseek-flash",
+                            text = "通用密钥：支持 deepseek-flash 导题/出题/解析与官方 OCR 识图",
                             style = MaterialTheme.typography.labelSmall,
                             color = LocalLintiPalette.current.textSecondary,
                         )
@@ -150,31 +158,69 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                 onClick = viewModel::resetAiEndpointToDefault,
                             )
                         }
-                        AiExplanationReasoningSettings(
-                            selected = settings.aiExplanationReasoningEffort,
-                            onSelect = viewModel::setAiExplanationReasoningEffort,
-                        )
+                        if (settings.hasOcrApiKey) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "旧版独立 OCR Key：${settings.ocrApiKeyHint}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LocalLintiPalette.current.textSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                OutlinedActionButton(
+                                    text = "清除",
+                                    onClick = viewModel::clearOcrApiKey,
+                                )
+                            }
+                        }
+                        connectionTest.message?.let { resultMsg ->
+                            if (connectionTest.isSuccess == false) {
+                                WarningNote(message = resultMsg)
+                            } else {
+                                Text(
+                                    text = resultMsg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (connectionTest.isSuccess == true) {
+                                        LocalLintiPalette.current.success
+                                    } else {
+                                        LocalLintiPalette.current.primary
+                                    },
+                                )
+                            }
+                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedActionButton(
-                                text = "保存 AI 设置",
+                                text = "保存 Key",
                                 modifier = Modifier.weight(1f),
                                 onClick = ::saveAiSettings,
                             )
+                            OutlinedActionButton(
+                                text = if (connectionTest.isTesting) "检测中…" else "测试连接",
+                                modifier = Modifier.weight(1f).testTag("test-ai-connection"),
+                                enabled = !connectionTest.isTesting && (apiKey.isNotBlank() || settings.hasApiKey),
+                                onClick = { viewModel.testAiConnection(apiKey.takeIf { it.isNotBlank() }) },
+                            )
                             if (settings.hasApiKey) {
                                 OutlinedActionButton(
-                                    text = "清除 Key",
-                                    onClick = viewModel::clearApiKey,
+                                    text = "清除",
+                                    onClick = {
+                                        viewModel.clearApiKey()
+                                        viewModel.clearAiConnectionTest()
+                                    },
                                 )
                             }
                         }
                         ThinDivider()
-                        SettingSwitchRow(
-                            title = "本地识别优先",
-                            checked = settings.localFirst,
-                            onCheckedChange = viewModel::setLocalFirst,
+                        AiExplanationReasoningSettings(
+                            selected = settings.aiExplanationReasoningEffort,
+                            onSelect = viewModel::setAiExplanationReasoningEffort,
                         )
+                        ThinDivider()
                         SettingSwitchRow(
-                            title = "本地失败时才用 AI",
+                            title = "本地失败时自动用 AI 兜底",
                             checked = settings.callAiOnlyWhenLocalFails,
                             onCheckedChange = viewModel::setCallAiOnlyWhenLocalFails,
                         )
