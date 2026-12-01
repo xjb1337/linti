@@ -23,6 +23,12 @@ data class SplitParseOptions(
     val allowNumberGaps: Boolean = false,
 )
 
+internal data class ExtractedEndAnswers(
+    val bodyText: String,
+    val answersByNumber: Map<Int, String>,
+    val ambiguousNumbers: Set<Int>,
+)
+
 class LocalQuestionParser : QuestionParser {
     private data class IndexedLine(
         val originalIndex: Int,
@@ -77,6 +83,27 @@ class LocalQuestionParser : QuestionParser {
     }
 
     override fun parse(text: String): ParseResult = parse(text, SplitParseOptions())
+
+    /** 提取文末集中答案列表与剩余正文，供长文档 AI 分片导题做跨片答案回填。 */
+    internal fun extractEndAnswerBlock(text: String): ExtractedEndAnswers {
+        val normalizedText = text
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .replace("\uFEFF", "")
+        val rawLines = normalizedText.split('\n')
+        val endAnswers = extractEndAnswers(rawLines, SplitParseOptions())
+        if (endAnswers.byNumber.isEmpty()) {
+            return ExtractedEndAnswers(normalizedText, emptyMap(), endAnswers.ambiguousNumbers)
+        }
+        val body = rawLines
+            .filterIndexed { index, _ -> index !in endAnswers.removedLineIndices }
+            .joinToString("\n")
+        return ExtractedEndAnswers(
+            bodyText = body,
+            answersByNumber = endAnswers.byNumber,
+            ambiguousNumbers = endAnswers.ambiguousNumbers,
+        )
+    }
 
     fun parse(text: String, options: SplitParseOptions): ParseResult {
         val normalizedText = text

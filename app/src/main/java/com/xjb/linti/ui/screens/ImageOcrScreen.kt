@@ -3,45 +3,55 @@ package com.xjb.linti.ui.screens
 import android.graphics.Bitmap
 import android.graphics.Matrix
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AddAPhoto
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.automirrored.outlined.RotateRight
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -59,16 +69,21 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.import.DocumentKind
-import com.xjb.linti.data.ocr.CropRect
 import com.xjb.linti.data.ocr.OcrKeySource
+import com.xjb.linti.data.ocr.OcrRecognitionMode
+import com.xjb.linti.domain.ImportMethod
+import com.xjb.linti.ui.CropFractions
+import com.xjb.linti.ui.ImportNavigationTarget
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.OcrPhase
 import com.xjb.linti.ui.components.EmptyState
-import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiConfirmationSheet
+import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
+import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.theme.LocalLintiPalette
@@ -79,23 +94,16 @@ private enum class DragMode { NONE, MOVE, CORNER }
 
 private enum class DragCorner { TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT }
 
-/** 裁切区域（0..1 归一，位于旋转后预览图坐标），默认整图。 */
-private data class CropFractions(
-    val left: Float = 0f,
-    val top: Float = 0f,
-    val right: Float = 1f,
-    val bottom: Float = 1f,
-) {
-    val isValid: Boolean
-        get() = right - left >= MIN_CROP_FRACTION && bottom - top >= MIN_CROP_FRACTION
-}
-
 private const val MIN_CROP_FRACTION = 0.08f
 
+private fun CropFractions.isValidCrop(): Boolean =
+    right - left >= MIN_CROP_FRACTION && bottom - top >= MIN_CROP_FRACTION
+
 /**
- * DeepSeek 在线图片识别页：EXIF 已由 VM 扶正的预览 + 拖动矩形裁切（默认整图）+ 旋转 + 重拍/更换。
- * 选档、拍照、裁切、旋转均不触发网络；只有「上传并识别」按钮会上传并识别。
+ * DeepSeek 在线图片识别页：支持单图/多图预览、逐页旋转与裁切、版面模式与解析方式切换。
+ * 离开去设置或旋转屏幕不丢失已选图片；识别运行中返回自动转入后台，明确点「取消识别」才中止。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ImageOcrScreen(
     viewModel: LintiViewModel,
@@ -107,23 +115,37 @@ fun ImageOcrScreen(
     val scope = rememberCoroutineScope()
     val state by viewModel.imageOcrState.collectAsStateWithLifecycle()
     val preview by viewModel.imageOcrPreview.collectAsStateWithLifecycle()
-    val keyState = viewModel.ocrKeyState()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val keyState = remember(settings) { viewModel.ocrKeyState() }
 
-    // 离开页面即作废进行中的请求并清理临时文件：迟到响应不会导航或覆盖状态
-    DisposableEffect(Unit) {
-        onDispose { viewModel.onImageOcrScreenLeft() }
+    val handleBack: () -> Unit = {
+        if (state.isRunning) {
+            viewModel.backgroundImageOcr()
+        } else {
+            viewModel.onImageOcrScreenLeft()
+        }
+        onBack()
+    }
+    BackHandler(onBack = handleBack)
+
+    LaunchedEffect(viewModel) {
+        viewModel.importNavigation.collect { target ->
+            if (target == ImportNavigationTarget.REVIEW) onRecognized()
+        }
     }
 
-    var rotation by remember { mutableIntStateOf(0) }
-    var crop by remember { mutableStateOf(CropFractions()) }
     var showBillingConfirm by remember { mutableStateOf(false) }
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
-    // 拍照临时原件：复制进 OCR 预处理后立即删除（成功/失败/取消都清），选入的用户原文件不动
     var cameraFile by remember { mutableStateOf<File?>(null) }
+    var cameraAppendMode by remember { mutableStateOf(false) }
 
-    // 预览随用户旋转重画位图；旋转后裁切重置为整图
+    val currentPage = state.currentPage
+    val rotation = currentPage?.rotationDegrees ?: 0
+    val crop = currentPage?.crop ?: CropFractions()
+
     val rotatedPreview = remember(preview, rotation) {
         val source = preview ?: return@remember null
+        if (source.isRecycled) return@remember null
         if (rotation == 0) {
             source
         } else {
@@ -132,20 +154,18 @@ fun ImageOcrScreen(
         }
     }
 
-    fun resetCropToFull() {
-        crop = CropFractions()
-    }
-
-    val imageLauncher = rememberLauncherForActivityResult(
+    val replaceImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            scope.launch {
-                if (viewModel.prepareImageOcr(uri, DocumentKind.IMAGE)) {
-                    rotation = 0
-                    resetCropToFull()
-                }
-            }
+            scope.launch { viewModel.replaceCurrentImageOcr(uri, DocumentKind.IMAGE) }
+        }
+    }
+    val appendImagesLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            scope.launch { viewModel.appendImageOcrPages(uris, DocumentKind.IMAGE) }
         }
     }
     val cameraLauncher = rememberLauncherForActivityResult(
@@ -153,49 +173,37 @@ fun ImageOcrScreen(
     ) { success ->
         val uri = cameraUri
         val photo = cameraFile
+        val append = cameraAppendMode
         cameraFile = null
         scope.launch {
             if (success && uri != null) {
-                val prepared = viewModel.prepareImageOcr(uri, DocumentKind.CAMERA)
-                if (prepared) {
-                    rotation = 0
-                    resetCropToFull()
+                if (append) {
+                    viewModel.appendImageOcrPages(listOf(uri), DocumentKind.CAMERA)
+                } else {
+                    viewModel.replaceCurrentImageOcr(uri, DocumentKind.CAMERA)
                 }
             }
-            // 无论成功/失败/取消，拍照临时原件在复制（或放弃）后即清理
             photo?.delete()
         }
     }
 
-    fun retakePhoto() {
-        val cameraDirectory = File(context.cacheDir, "camera").apply { mkdirs() }
-        val photo = File.createTempFile("linti_camera_", ".jpg", cameraDirectory)
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            photo,
-        )
-        cameraUri = uri
-        cameraFile = photo
-        cameraLauncher.launch(uri)
-    }
-
-    fun submit(billingConfirmed: Boolean = false) {
-        val bitmap = rotatedPreview ?: return
-        scope.launch {
-            val recognized = viewModel.submitImageOcr(
-                rotationDegrees = rotation,
-                previewCropRect = CropRect(
-                    left = crop.left * bitmap.width,
-                    top = crop.top * bitmap.height,
-                    right = crop.right * bitmap.width,
-                    bottom = crop.bottom * bitmap.height,
-                ),
-                previewWidth = bitmap.width.toFloat(),
-                previewHeight = bitmap.height.toFloat(),
-                billingConfirmed = billingConfirmed,
+    fun launchCamera(append: Boolean) {
+        try {
+            val cameraDirectory = File(context.cacheDir, "camera").apply { mkdirs() }
+            val photo = File.createTempFile("linti_camera_", ".jpg", cameraDirectory)
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                photo,
             )
-            if (recognized) onRecognized()
+            cameraUri = uri
+            cameraFile = photo
+            cameraAppendMode = append
+            cameraLauncher.launch(uri)
+        } catch (_: android.content.ActivityNotFoundException) {
+            viewModel.showMessage("没有可用的相机应用，可从文件中选择图片")
+        } catch (_: java.io.IOException) {
+            viewModel.showMessage("无法创建拍照文件，请检查剩余空间")
         }
     }
 
@@ -208,87 +216,218 @@ fun ImageOcrScreen(
             modifier = Modifier.padding(horizontal = 16.dp),
             title = "图片在线识别",
             subtitle = state.fileName.ifBlank { null },
-            onBack = onBack,
+            onBack = handleBack,
         )
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            // 多图切换与追加条
+            if (state.pages.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    state.pages.forEachIndexed { index, item ->
+                        FilterChip(
+                            selected = index == state.selectedIndex,
+                            onClick = { viewModel.selectImageOcrPage(index) },
+                            enabled = !state.isRunning,
+                            label = { Text("第 ${index + 1} 张") },
+                            leadingIcon = if (item.hasCachedOcr) {
+                                {
+                                    Icon(
+                                        Icons.Outlined.Check,
+                                        contentDescription = "已识别",
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            trailingIcon = if (state.pages.size > 1 && !state.isRunning) {
+                                {
+                                    IconButton(
+                                        onClick = { viewModel.removeImageOcrPage(index) },
+                                        modifier = Modifier.size(18.dp),
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Close,
+                                            contentDescription = "移除第 ${index + 1} 张",
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            },
+                        )
+                    }
+                    FilterChip(
+                        selected = false,
+                        enabled = !state.isRunning && state.pages.size < 20,
+                        onClick = { appendImagesLauncher.launch(arrayOf("image/*")) },
+                        label = { Text("加图") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                    )
+                    FilterChip(
+                        selected = false,
+                        enabled = !state.isRunning && state.pages.size < 20,
+                        onClick = { launchCamera(append = true) },
+                        label = { Text("连拍") },
+                        leadingIcon = {
+                            Icon(Icons.Outlined.AddAPhoto, contentDescription = null, modifier = Modifier.size(15.dp))
+                        },
+                    )
+                }
+            }
+
             val bitmap = rotatedPreview
             if (bitmap == null) {
-                LintiCard(modifier = Modifier.padding(20.dp)) {
-                    EmptyState(title = "正在载入图片")
+                LintiCard(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    EmptyState(
+                        title = if (state.hasSource) "正在载入图片" else "请选择或拍摄题目图片",
+                        action = if (!state.hasSource) {
+                            {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedActionButton(
+                                        text = "选图",
+                                        icon = Icons.Outlined.Image,
+                                        onClick = { appendImagesLauncher.launch(arrayOf("image/*")) },
+                                    )
+                                    OutlinedActionButton(
+                                        text = "拍照",
+                                        icon = Icons.Outlined.AddAPhoto,
+                                        onClick = { launchCamera(append = true) },
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                    )
                 }
             } else {
                 CropPreview(
                     bitmap = bitmap,
                     crop = crop,
-                    onCropChange = { crop = it },
+                    onCropChange = viewModel::updateCurrentImageOcrCrop,
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )
             }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 OutlinedActionButton(
                     text = "旋转",
                     icon = Icons.AutoMirrored.Outlined.RotateRight,
                     modifier = Modifier.weight(1f),
                     enabled = rotatedPreview != null && !state.isRunning,
-                    onClick = { rotation = (rotation + 90) % 360 },
+                    onClick = viewModel::rotateCurrentImageOcr,
                 )
                 OutlinedActionButton(
-                    text = "重置整图",
+                    text = "整图",
                     icon = Icons.Outlined.CropFree,
                     modifier = Modifier.weight(1f),
                     enabled = rotatedPreview != null && !state.isRunning,
-                    onClick = ::resetCropToFull,
+                    onClick = viewModel::resetCurrentImageOcrCrop,
                 )
                 OutlinedActionButton(
                     text = "更换",
                     icon = Icons.Outlined.Image,
                     modifier = Modifier.weight(1f),
                     enabled = !state.isRunning,
-                    onClick = { imageLauncher.launch(arrayOf("image/*")) },
+                    onClick = { replaceImageLauncher.launch(arrayOf("image/*")) },
                 )
                 OutlinedActionButton(
                     text = "重拍",
                     icon = Icons.Outlined.AddAPhoto,
                     modifier = Modifier.weight(1f),
                     enabled = !state.isRunning,
-                    onClick = ::retakePhoto,
+                    onClick = { launchCamera(append = false) },
                 )
             }
+
             LintiCard(modifier = Modifier.padding(horizontal = 20.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "文件将上传至 DeepSeek（官方在线识别，仅转写文字，不做生成式解析）",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalLintiPalette.current.textSecondary,
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "识别与整理",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = LocalLintiPalette.current.textPrimary,
+                        )
+                        if (state.cachedPageCount > 0) {
+                            StatusPill(
+                                text = "已缓存 ${state.cachedPageCount}/${state.pages.size} 张",
+                                color = LocalLintiPalette.current.success,
+                                background = LocalLintiPalette.current.successSoft,
+                            )
+                        }
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        LintiFilterChip(
+                            selected = state.importMethod == ImportMethod.LOCAL_ONLY,
+                            onClick = { if (!state.isRunning) viewModel.setImageOcrImportMethod(ImportMethod.LOCAL_ONLY) },
+                            label = "本地规则整理",
+                        )
+                        LintiFilterChip(
+                            selected = state.importMethod == ImportMethod.AI_ONLY,
+                            onClick = { if (!state.isRunning) viewModel.setImageOcrImportMethod(ImportMethod.AI_ONLY) },
+                            label = "AI 智能整理",
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OcrRecognitionMode.entries.forEach { mode ->
+                            LintiFilterChip(
+                                selected = state.recognitionMode == mode,
+                                onClick = { if (!state.isRunning) viewModel.setImageOcrRecognitionMode(mode) },
+                                label = mode.label,
+                            )
+                        }
+                    }
+                    ThinDivider()
                     when (keyState) {
-                        OcrKeySource.Dedicated -> Text(
-                            text = "使用独立配置的 DeepSeek OCR Key",
+                        OcrKeySource.Dedicated, OcrKeySource.ReuseAi -> Text(
+                            text = "已就绪 · 上传至 DeepSeek 官方 OCR",
                             style = MaterialTheme.typography.bodySmall,
                             color = LocalLintiPalette.current.success,
                         )
-                        OcrKeySource.ReuseAi -> Text(
-                            text = "复用已配置的 DeepSeek 官方 Key",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LocalLintiPalette.current.success,
-                        )
-                        OcrKeySource.None -> Column(
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        OcrKeySource.None -> Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "尚未配置 DeepSeek OCR Key，上传前需要先配置",
+                                text = "尚未配置 DeepSeek Key",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = LocalLintiPalette.current.warning,
+                                modifier = Modifier.weight(1f),
                             )
+                            Spacer(Modifier.width(8.dp))
                             OutlinedActionButton(
                                 text = "去设置",
                                 enabled = !state.isRunning,
@@ -308,6 +447,7 @@ fun ImageOcrScreen(
                     }
                 }
             }
+            Spacer(Modifier.height(6.dp))
         }
         Surface(color = LocalLintiPalette.current.surface) {
             Column {
@@ -328,26 +468,28 @@ fun ImageOcrScreen(
                         OutlinedActionButton(
                             text = "返回",
                             modifier = Modifier.weight(1f),
-                            onClick = onBack,
+                            onClick = handleBack,
                         )
                     }
                     PrimaryActionButton(
                         text = when {
                             state.phase == OcrPhase.PREPARING -> "正在准备…"
-                            state.phase == OcrPhase.RUNNING -> "上传识别中…"
+                            state.phase == OcrPhase.RUNNING -> "识别中…"
+                            state.canRetryAiOnly -> "重试整理（不重复计费）"
                             state.phase == OcrPhase.FAILED && state.pendingBillingConfirm ->
                                 "重试（可能重复计费）"
+                            state.pages.size > 1 -> "上传并识别（${state.pages.size} 张）"
                             else -> "上传并识别"
                         },
                         modifier = Modifier.weight(1.6f),
-                        enabled = rotatedPreview != null &&
+                        enabled = state.hasSource &&
                             !state.isRunning &&
-                            keyState != OcrKeySource.None,
+                            (state.canRetryAiOnly || keyState != OcrKeySource.None),
                         onClick = {
-                            if (state.pendingBillingConfirm) {
+                            if (!state.canRetryAiOnly && state.pendingBillingConfirm) {
                                 showBillingConfirm = true
                             } else {
-                                submit()
+                                viewModel.startImageOcr()
                             }
                         },
                     )
@@ -357,11 +499,16 @@ fun ImageOcrScreen(
     }
 
     if (showBillingConfirm) {
-        LintiConfirmationSheet("确认重试？", "上次请求可能仍在处理。重试可能对同一文件重复计费。", "仍要重试",
-            onDismiss = { showBillingConfirm = false }, onConfirm = {
+        LintiConfirmationSheet(
+            "确认重试？",
+            "上次请求可能仍在处理。重试可能对未完成页重复计费。",
+            "仍要重试",
+            onDismiss = { showBillingConfirm = false },
+            onConfirm = {
                 showBillingConfirm = false
-                submit(billingConfirmed = true)
-            })
+                viewModel.startImageOcr(billingConfirmed = true)
+            },
+        )
     }
 }
 
@@ -400,7 +547,6 @@ private fun CropPreview(
     val density = LocalDensity.current
     val handleRadiusPx = with(density) { 48.dp.toPx() }
 
-    // pointerInput 只捕获稳定引用；最新值经 rememberUpdatedState 读取
     val currentCrop by rememberUpdatedState(crop)
     val currentOnChange by rememberUpdatedState(onCropChange)
     val dragMode = remember { mutableStateOf(DragMode.NONE) }
@@ -451,13 +597,13 @@ private fun CropPreview(
                                 val height = size.height.toFloat()
                                 when (dragMode.value) {
                                     DragMode.MOVE -> {
-                                        val origin = dragOrigin.value
-                                        val moveWidth = origin.right - origin.left
-                                        val moveHeight = origin.bottom - origin.top
+                                        val base = currentCrop
+                                        val moveWidth = base.right - base.left
+                                        val moveHeight = base.bottom - base.top
                                         val dx = dragAmount.x / width
                                         val dy = dragAmount.y / height
-                                        val newLeft = (origin.left + dx).coerceIn(0f, 1f - moveWidth)
-                                        val newTop = (origin.top + dy).coerceIn(0f, 1f - moveHeight)
+                                        val newLeft = (base.left + dx).coerceIn(0f, 1f - moveWidth)
+                                        val newTop = (base.top + dy).coerceIn(0f, 1f - moveHeight)
                                         currentOnChange(
                                             CropFractions(
                                                 newLeft, newTop, newLeft + moveWidth, newTop + moveHeight,
@@ -484,7 +630,7 @@ private fun CropPreview(
                                                     origin.left, origin.top, x, y,
                                                 )
                                             }
-                                            if (updated.isValid) currentOnChange(updated)
+                                            if (updated.isValidCrop()) currentOnChange(updated)
                                         }
                                     }
                                     DragMode.NONE -> Unit

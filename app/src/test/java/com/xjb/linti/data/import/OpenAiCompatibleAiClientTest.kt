@@ -74,6 +74,7 @@ class OpenAiCompatibleAiClientTest {
         assertEquals("deepseek-flash", body.getString("model"))
         assertEquals("disabled", body.getJSONObject("thinking").getString("type"))
         assertEquals(0.1, body.getDouble("temperature"), 0.001)
+        assertEquals("json_object", body.getJSONObject("response_format").getString("type"))
     }
 
     @Test fun longInputSplitsIntoBatchesAndReportsProgress() = runBlocking {
@@ -119,7 +120,12 @@ class OpenAiCompatibleAiClientTest {
 
     @Test fun mapsHttpStatusAndTimeoutToClearMessagesWithoutLeakingKey() = runBlocking {
         val key = "sk-secret-key-999"
-        val client = OpenAiCompatibleAiClient("https://example.com/v1", key, httpClient = testHttpClient())
+        val client = OpenAiCompatibleAiClient(
+            "https://example.com/v1",
+            key,
+            httpClient = testHttpClient(),
+            maxRetriesPerChunk = 0,
+        )
         server.enqueue(MockResponse().setResponseCode(401).setBody("""{"error":{"message":"invalid $key"}}"""))
         val unauthorized = runCatching { client.parseQuestions("1. 题") }.exceptionOrNull()!!
         assertTrue(unauthorized.message!!.contains("认证失败"))
@@ -132,5 +138,84 @@ class OpenAiCompatibleAiClientTest {
         server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
         val timedOut = runCatching { client.parseQuestions("1. 题") }.exceptionOrNull()!!
         assertTrue(timedOut.message!!.contains("超时"))
+    }
+
+    @Test fun retriesOnceOnTransient429AndSucceeds() = runBlocking {
+        val content = """{"questions":[{"sourceNumber":"1","type":"SINGLE","stem":"重试成功题","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A"}]}"""
+        val okPayload = JSONObject().put(
+            "choices",
+            org.json.JSONArray().put(JSONObject().put("message", JSONObject().put("content", content))),
+        ).toString()
+        server.enqueue(MockResponse().setResponseCode(429))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(okPayload))
+
+        val client = OpenAiCompatibleAiClient(
+            "https://api.deepseek.com",
+            "sk-test-key",
+            "deepseek-flash",
+            testHttpClient(),
+            maxRetriesPerChunk = 1,
+            retryDelayMs = 0L,
+        )
+        val drafts = client.parseQuestions("1. 重试成功题")
+        assertEquals(2, server.requestCount)
+        assertEquals(1, drafts.size)
+        assertEquals("重试成功题", drafts.single().stem)
+    }
+
+    @Test fun partialBatchFailurePreservesSucceededBatchesWithWarning() = runBlocking {
+        val q1 = """{"questions":[{"sourceNumber":"1","type":"SINGLE","stem":"第一批成功题","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A"}]}"""
+        val okPayload = JSONObject().put(
+            "choices",
+            org.json.JSONArray().put(JSONObject().put("message", JSONObject().put("content", q1))),
+        ).toString()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(okPayload))
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setResponseCode(503))
+
+        val block = "1. 虚构第一题" + "甲".repeat(2000) + "\n\n2. 虚构第二题" + "乙".repeat(2000)
+        val client = OpenAiCompatibleAiClient(
+            "https://api.deepseek.com",
+            "sk-test-key",
+            "deepseek-flash",
+            testHttpClient(),
+            maxRetriesPerChunk = 1,
+            retryDelayMs = 0L,
+        )
+        val result = client.parseQuestionsDetailed(block)
+        assertEquals(3, server.requestCount)
+        assertEquals(1, result.questions.size)
+        assertEquals("第一批成功题", result.questions.single().stem)
+        assertTrue(result.warnings.any { "第 2/2 批整理失败" in it })
+    }
+
+    @Test fun backfillsTrailingEndAnswersAcrossMultipleBatches() = runBlocking {
+        val q1 = """{"questions":[{"sourceNumber":"1","type":"SINGLE","stem":"长文第一题","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":""}]}"""
+        val q2 = """{"questions":[{"sourceNumber":"2","type":"SINGLE","stem":"长文第二题","options":[{"label":"A","text":"丙"},{"label":"B","text":"丁"}],"answer":""}]}"""
+        server.enqueue(MockResponse().setBody(JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("message", JSONObject().put("content", q1)))).toString()))
+        server.enqueue(MockResponse().setBody(JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("message", JSONObject().put("content", q2)))).toString()))
+
+        val longText = buildString {
+            appendLine("1. 长文第一题" + "甲".repeat(2200))
+            appendLine("A. 甲 B. 乙")
+            appendLine()
+            appendLine("2. 长文第二题" + "乙".repeat(2200))
+            appendLine("A. 丙 B. 丁")
+            appendLine()
+            appendLine("参考答案：")
+            appendLine("1. A  2. B")
+        }
+        val client = OpenAiCompatibleAiClient(
+            "https://api.deepseek.com",
+            "sk-test-key",
+            "deepseek-flash",
+            testHttpClient(),
+            maxRetriesPerChunk = 0,
+        )
+        val result = client.parseQuestionsDetailed(longText)
+        assertEquals(2, result.questions.size)
+        assertEquals("A", result.questions[0].answer)
+        assertEquals("B", result.questions[1].answer)
+        assertTrue(result.warnings.any { "文末答案列表自动回填 2 道题" in it })
     }
 }

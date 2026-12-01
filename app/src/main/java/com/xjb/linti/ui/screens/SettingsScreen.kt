@@ -155,16 +155,18 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                             LintiMenuRow(
                                 icon = Icons.Outlined.AutoAwesome,
                                 title = "AI 服务",
-                                subtitle = if (settings.hasApiKey) "已保存 Key · deepseek-flash" else "未配置",
+                                subtitle = if (settings.hasApiKey) "已配置 Key · deepseek-flash + OCR" else "未配置",
                                 onClick = { onNavigate(Routes.SettingsAi) },
                             )
-                            ThinDivider()
-                            LintiMenuRow(
-                                icon = Icons.Outlined.PhotoCamera,
-                                title = "OCR 识别",
-                                subtitle = if (settings.hasOcrApiKey) "已保存独立 Key" else "未配置或复用 AI Key",
-                                onClick = { onNavigate(Routes.SettingsOcr) },
-                            )
+                            if (settings.hasOcrApiKey) {
+                                ThinDivider()
+                                LintiMenuRow(
+                                    icon = Icons.Outlined.PhotoCamera,
+                                    title = "OCR 独立密钥（旧版）",
+                                    subtitle = settings.ocrApiKeyHint,
+                                    onClick = { onNavigate(Routes.SettingsOcr) },
+                                )
+                            }
                         }
                     }
                 }

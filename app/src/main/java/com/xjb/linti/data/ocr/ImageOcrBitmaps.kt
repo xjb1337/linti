@@ -55,57 +55,71 @@ object ImageOcrBitmaps {
             throw OcrException(OcrFailureKind.BAD_REQUEST, "图片无法解码，请重拍或更换图片")
         }
         val orientation = readExifOrientation(sourcePath)
-        val totalDegrees = exifRotationDegrees(orientation) + rotationDegrees
-        // 显示空间（EXIF 扶正 + 用户旋转后）的整图尺寸
-        val swapDimensions = ((totalDegrees % 180) + 180) % 180 != 0
-        val displayWidth = if (swapDimensions) bounds.outHeight.toFloat() else bounds.outWidth.toFloat()
-        val displayHeight = if (swapDimensions) bounds.outWidth.toFloat() else bounds.outHeight.toFloat()
-        val fullRect = ImageCropMath.normalize(
-            ImageCropMath.scaleRect(
-                rect = previewCropRect,
-                previewWidth = previewWidth,
-                previewHeight = previewHeight,
-                fullWidth = displayWidth,
-                fullWidthHeight = displayHeight,
-            ),
-            displayWidth,
-            displayHeight,
-        )
-
-        val matrix = Matrix()
-        matrix.postRotate(rotationDegrees.toFloat())
-        applyExifTransform(matrix, orientation)
+        val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
 
         val sample = uploadSampleSize(bounds.outWidth, bounds.outHeight)
         val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sample }
         val decoded = BitmapFactory.decodeFile(sourcePath, decodeOptions)
             ?: throw OcrException(OcrFailureKind.BAD_REQUEST, "图片无法解码，请重拍或更换图片")
         try {
-            // 采样后坐标与原图差 1/sample：先按比例放大回原图坐标再套用原变换
-            val sampledMatrix = Matrix(matrix)
-            sampledMatrix.postScale(sample.toFloat(), sample.toFloat())
+            // 与预览完全一致的顺序：先 EXIF 扶正（含翻转），再顺时针应用用户旋转。
+            val orientMatrix = Matrix().apply {
+                applyExifTransform(this, orientation)
+                if (normalizedRotation != 0) postRotate(normalizedRotation.toFloat())
+            }
+            val srcBounds = RectF(0f, 0f, decoded.width.toFloat(), decoded.height.toFloat())
+            val mappedBounds = RectF()
+            orientMatrix.mapRect(mappedBounds, srcBounds)
+            val displayWidth = mappedBounds.width()
+            val displayHeight = mappedBounds.height()
+            if (displayWidth <= 0f || displayHeight <= 0f) {
+                throw OcrException(OcrFailureKind.BAD_REQUEST, "图片变换失败，请重试")
+            }
+
+            // 平移到与 Bitmap.createBitmap 一致的 (0, 0) 原点坐标系，确保逆映射不出现负坐标截断。
+            val forwardToDisplay = Matrix(orientMatrix).apply {
+                postTranslate(-mappedBounds.left, -mappedBounds.top)
+            }
+            val displayCrop = ImageCropMath.normalize(
+                ImageCropMath.scaleRect(
+                    rect = previewCropRect,
+                    previewWidth = previewWidth,
+                    previewHeight = previewHeight,
+                    fullWidth = displayWidth,
+                    fullWidthHeight = displayHeight,
+                ),
+                displayWidth,
+                displayHeight,
+            )
+            if (displayCrop.width < 1f || displayCrop.height < 1f) {
+                throw OcrException(OcrFailureKind.BAD_REQUEST, "裁切区域无效，请重新调整后上传")
+            }
+
             val inverse = Matrix()
-            if (!sampledMatrix.invert(inverse)) {
+            if (!forwardToDisplay.invert(inverse)) {
                 throw OcrException(OcrFailureKind.BAD_REQUEST, "图片变换失败，请重试")
             }
             val sourceRect = RectF(
-                fullRect.left, fullRect.top, fullRect.right, fullRect.bottom,
+                displayCrop.left, displayCrop.top, displayCrop.right, displayCrop.bottom,
             )
             inverse.mapRect(sourceRect)
-            val cropLeft = sourceRect.left.toInt().coerceAtLeast(0)
-            val cropTop = sourceRect.top.toInt().coerceAtLeast(0)
-            val cropWidth = sourceRect.width().toInt().coerceAtMost(decoded.width - cropLeft)
-            val cropHeight = sourceRect.height().toInt().coerceAtMost(decoded.height - cropTop)
+            val cropLeft = kotlin.math.floor(sourceRect.left.toDouble()).toInt().coerceIn(0, decoded.width - 1)
+            val cropTop = kotlin.math.floor(sourceRect.top.toDouble()).toInt().coerceIn(0, decoded.height - 1)
+            val cropRight = kotlin.math.ceil(sourceRect.right.toDouble()).toInt().coerceIn(cropLeft + 1, decoded.width)
+            val cropBottom = kotlin.math.ceil(sourceRect.bottom.toDouble()).toInt().coerceIn(cropTop + 1, decoded.height)
+            val cropWidth = cropRight - cropLeft
+            val cropHeight = cropBottom - cropTop
             if (cropWidth <= 0 || cropHeight <= 0) {
                 throw OcrException(OcrFailureKind.BAD_REQUEST, "裁切区域无效，请重新调整后上传")
             }
-            val cropped = if (matrix.isIdentity &&
-                ImageCropMath.isFullImage(fullRect, displayWidth, displayHeight)
+            val cropped = if (orientMatrix.isIdentity &&
+                ImageCropMath.isFullImage(displayCrop, displayWidth, displayHeight)
             ) {
                 decoded
             } else {
+                // 使用纯正交旋转/翻转矩阵（不乘 sample），避免大图 OOM。
                 Bitmap.createBitmap(
-                    decoded, cropLeft, cropTop, cropWidth, cropHeight, sampledMatrix, true,
+                    decoded, cropLeft, cropTop, cropWidth, cropHeight, orientMatrix, true,
                 )
             }
             try {

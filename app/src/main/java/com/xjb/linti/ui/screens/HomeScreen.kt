@@ -157,6 +157,7 @@ fun HomeScreen(
             when (target) {
                 ImportNavigationTarget.REVIEW -> onReview()
                 ImportNavigationTarget.PDF_OCR -> onPdfOcr()
+                ImportNavigationTarget.IMAGE_OCR -> onImageOcr()
             }
         }
     }
@@ -191,9 +192,13 @@ fun HomeScreen(
         }
     }
     val imageLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri ->
-        if (uri != null) handleUri(uri, DocumentKind.IMAGE)
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty() && canStartImport()) {
+            scope.launch {
+                if (viewModel.prepareImageOcrBatch(uris, DocumentKind.IMAGE, method)) onImageOcr()
+            }
+        }
     }
     val anyDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -745,11 +750,24 @@ fun HomeScreen(
                             }
                         }
                         if (importProgress.isImporting) {
+                            val activeOcrSource = importProgress.activeOcrSource
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(palette.primaryPale)
+                                    .let { mod ->
+                                        if (activeOcrSource != null) {
+                                            mod.clickable {
+                                                when (activeOcrSource) {
+                                                    com.xjb.linti.ui.OcrImportSource.IMAGE -> onImageOcr()
+                                                    com.xjb.linti.ui.OcrImportSource.PDF -> onPdfOcr()
+                                                }
+                                            }
+                                        } else {
+                                            mod
+                                        }
+                                    }
                                     .padding(horizontal = 12.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),

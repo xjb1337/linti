@@ -25,6 +25,7 @@ data class ImportReviewSnapshot(
     val requiresValidAnswers: Boolean = false,
     val sourcePages: Map<Int, Int> = emptyMap(),
     val originalPreviewPath: String? = null,
+    val originalPreviewPaths: List<String> = emptyList(),
     val pdfPreviewPath: String? = null,
 )
 
@@ -43,6 +44,7 @@ object ImportReviewCodec {
             .put("ocrSourceName", snapshot.ocrSourceName ?: JSONObject.NULL)
             .put("requiresValidAnswers", snapshot.requiresValidAnswers)
             .put("originalPreviewPath", snapshot.originalPreviewPath ?: JSONObject.NULL)
+            .put("originalPreviewPaths", JSONArray(snapshot.originalPreviewPaths))
             .put("pdfPreviewPath", snapshot.pdfPreviewPath ?: JSONObject.NULL)
             .put("warnings", JSONArray(snapshot.warnings))
             .put("drafts", JSONArray().apply { snapshot.drafts.forEach { put(encodeDraft(it)) } })
@@ -70,6 +72,15 @@ object ImportReviewCodec {
         }
         val kindStorage = root.optString("kind", "").takeIf { it.isNotBlank() && !root.isNull("kind") }
         val targetBankId = if (root.isNull("targetBankId")) null else root.optLong("targetBankId").takeIf { it > 0 }
+        val previewPathsArray = root.optJSONArray("originalPreviewPaths")
+        val previewPaths = buildList {
+            if (previewPathsArray != null) {
+                for (i in 0 until previewPathsArray.length()) {
+                    previewPathsArray.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }
+        val singlePreview = root.optString("originalPreviewPath", "").takeIf { it.isNotBlank() && !root.isNull("originalPreviewPath") }
         ImportReviewSnapshot(
             fileName = root.optString("fileName", ""),
             method = ImportMethod.fromStorage(root.optString("method")),
@@ -85,7 +96,8 @@ object ImportReviewCodec {
             ocrSourceName = root.optString("ocrSourceName", "").takeIf { it.isNotBlank() && !root.isNull("ocrSourceName") },
             requiresValidAnswers = root.optBoolean("requiresValidAnswers", false),
             sourcePages = decodeIntMap(root.optJSONObject("sourcePages")),
-            originalPreviewPath = root.optString("originalPreviewPath", "").takeIf { it.isNotBlank() && !root.isNull("originalPreviewPath") },
+            originalPreviewPath = singlePreview ?: previewPaths.firstOrNull(),
+            originalPreviewPaths = previewPaths.ifEmpty { listOfNotNull(singlePreview) },
             pdfPreviewPath = root.optString("pdfPreviewPath", "").takeIf { it.isNotBlank() && !root.isNull("pdfPreviewPath") },
         )
     }.getOrNull()
