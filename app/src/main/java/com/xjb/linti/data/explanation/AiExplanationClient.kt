@@ -1,6 +1,7 @@
 package com.xjb.linti.data.explanation
 
 import com.xjb.linti.data.net.SharedHttp
+import com.xjb.linti.data.net.executeCancellable
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.data.prefs.SettingsStore
@@ -125,7 +126,7 @@ class OpenAiExplanationClient(
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         try {
-            client.newCall(request).execute().use { response ->
+            client.executeCancellable(request) { response ->
                 if (response.code == 401 || response.code == 403) throw AiExplanationException(AiExplanationError.UNAUTHORIZED)
                 if (!response.isSuccessful) throw AiExplanationException(AiExplanationError.SERVER)
                 val responseBody = response.body?.string().orEmpty()

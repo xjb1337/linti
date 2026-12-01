@@ -26,7 +26,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,7 +145,8 @@ internal fun MaterialQuestionScreen(
                 if (e.reason == AiExplanationError.NOT_CONFIGURED) onSettings()
             }
         }, canReference = canReference, loadingText = loadingText, onOpenReview = onOpenReview)
-    if (fileError?.needsSettings == true) LintiConfirmationSheet("尚未配置 OCR", fileError!!.message, "前往设置",
+    val failedFile = fileError
+    if (failedFile?.needsSettings == true) LintiConfirmationSheet("尚未配置 OCR", failedFile.message, "前往设置",
         onConfirm = onSettings, onDismiss = { fileError = null })
     if (ocrConfirm != null) LintiConfirmationSheet("在线识别扫描 PDF？",
         "整份 PDF 将上传至 DeepSeek 官方服务。识别按页计费，取消不一定停止计费；文字页保留本地提取结果。", "同意并识别",

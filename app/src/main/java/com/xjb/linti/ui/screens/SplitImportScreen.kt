@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CallSplit
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.UploadFile
@@ -185,7 +185,7 @@ private fun SplitFileSlotCard(
             }
             OutlinedActionButton(
                 text = if (slot.isSelected) "更换文件" else "选择文件",
-                icon = if (slot.isSelected) Icons.Outlined.UploadFile else Icons.Outlined.CallSplit,
+                icon = if (slot.isSelected) Icons.Outlined.UploadFile else Icons.AutoMirrored.Outlined.CallSplit,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onSelect,
             )

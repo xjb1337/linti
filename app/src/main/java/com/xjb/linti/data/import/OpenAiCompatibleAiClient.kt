@@ -2,6 +2,7 @@ package com.xjb.linti.data.import
 
 import com.xjb.linti.data.explanation.putDeepSeekThinking
 import com.xjb.linti.data.net.SharedHttp
+import com.xjb.linti.data.net.executeCancellable
 import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.domain.AnswerNormalizer
@@ -81,7 +82,7 @@ class OpenAiCompatibleAiClient(
         accumulated
     }
 
-    private fun requestChunk(chunk: String): List<DraftQuestion> {
+    private suspend fun requestChunk(chunk: String): List<DraftQuestion> {
         val requestJson = JSONObject()
             .put("model", model)
             .apply {
@@ -114,12 +115,12 @@ class OpenAiCompatibleAiClient(
             .build()
 
         try {
-            client.newCall(request).execute().use { response ->
+            return client.executeCancellable(request) { response ->
                 val body = response.body?.string().orEmpty()
                 if (!response.isSuccessful) {
                     throw IllegalStateException(formatHttpError(response.code, body))
                 }
-                return parseResponse(body)
+                parseResponse(body)
             }
         } catch (e: SocketTimeoutException) {
             throw IllegalStateException("AI 请求超时（超过 90 秒），请检查网络或缩小文件后重试")
@@ -275,7 +276,7 @@ class OpenAiCompatibleAiClient(
         }
     }
 
-    private companion object {
+    internal companion object {
         const val MAX_INPUT_CHARS = 120_000
         const val MAX_CHUNK_CHARS = 3_500
         const val MAX_OUTPUT_TOKENS = 8_192

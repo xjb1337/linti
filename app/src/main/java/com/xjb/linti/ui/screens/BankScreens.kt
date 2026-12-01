@@ -31,8 +31,8 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.FactCheck
-import androidx.compose.material.icons.outlined.LibraryBooks
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.Search
@@ -260,7 +260,7 @@ private fun BankCard(
                             .background(accent),
                     )
                     Icon(
-                        Icons.Outlined.LibraryBooks,
+                        Icons.AutoMirrored.Outlined.LibraryBooks,
                         contentDescription = null,
                         tint = accent,
                         modifier = Modifier.size(20.dp).align(Alignment.Center),
@@ -567,7 +567,7 @@ fun BankHomeScreen(
                                 iconBackground = LocalLintiPalette.current.primaryPale,
                             )
                             FeatureTile(
-                                icon = Icons.Outlined.FactCheck,
+                                icon = Icons.AutoMirrored.Outlined.FactCheck,
                                 label = "错题重练",
                                 onClick = onWrongBook,
                                 modifier = Modifier.weight(1f),
@@ -607,7 +607,7 @@ fun BankHomeScreen(
                                 iconBackground = LocalLintiPalette.current.primaryPale,
                             )
                             FeatureTile(
-                                icon = Icons.Outlined.LibraryBooks,
+                                icon = Icons.AutoMirrored.Outlined.LibraryBooks,
                                 label = "章节",
                                 onClick = onChapters,
                                 modifier = Modifier.weight(1f),

@@ -1,5 +1,6 @@
 package com.xjb.linti.data.images
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
@@ -11,7 +12,14 @@ object ImageBitmaps {
     const val DIALOG_MAX_EDGE = 1280
     const val FULL_MAX_EDGE = 2048
 
-    private val cache = object : LruCache<String, Bitmap>(32 * 1024 * 1024) {
+    private const val MIN_CACHE_BYTES = 8 * 1024 * 1024
+    private const val MAX_CACHE_BYTES = 32 * 1024 * 1024
+
+    private val cacheMaxBytes: Int = (Runtime.getRuntime().maxMemory() / 8L)
+        .coerceIn(MIN_CACHE_BYTES.toLong(), MAX_CACHE_BYTES.toLong())
+        .toInt()
+
+    private val cache = object : LruCache<String, Bitmap>(cacheMaxBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
@@ -30,5 +38,16 @@ object ImageBitmaps {
         // 淘汰不 recycle：被淘汰的 bitmap 可能仍被界面持有，回收交给 GC
         cache.put(key, bitmap)
         return bitmap
+    }
+
+    fun trimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND -> cache.evictAll()
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> cache.trimToSize(cache.maxSize() / 2)
+        }
+    }
+
+    fun clear() {
+        cache.evictAll()
     }
 }

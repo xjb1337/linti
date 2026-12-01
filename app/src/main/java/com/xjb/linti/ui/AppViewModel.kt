@@ -90,6 +90,10 @@ class LintiViewModel(
     private val _questionCollection = MutableStateFlow<QuestionCollectionState?>(null)
     val questionCollection: StateFlow<QuestionCollectionState?> = _questionCollection.asStateFlow()
 
+    private val _backupBusy = MutableStateFlow(false)
+    val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
+
+
     private val updateCoordinator = UpdateCoordinator(
         scope = viewModelScope,
         updateClient = container.updateClient,
@@ -537,6 +541,25 @@ class LintiViewModel(
         output.use { repository.exportBackup(it) }
     }
 
+    fun startExportBackup(uri: Uri) {
+        if (!_backupBusy.compareAndSet(false, true)) {
+            _message.value = "正在处理备份，请稍候"
+            return
+        }
+        viewModelScope.launch {
+            try {
+                exportBackup(uri)
+                _message.value = "备份已导出"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _message.value = "导出失败：${error.message ?: "无法写入文件"}"
+            } finally {
+                _backupBusy.value = false
+            }
+        }
+    }
+
     suspend fun restoreBackup(uri: Uri): Boolean = withContext(Dispatchers.IO) {
         runCatching {
             val input = requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)) { "无法读取备份" }
@@ -544,8 +567,23 @@ class LintiViewModel(
             _message.value = "备份已恢复"
             true
         }.getOrElse { error ->
+            if (error is CancellationException) throw error
             _message.value = "备份恢复失败：${error.message ?: "文件格式不正确"}"
             false
+        }
+    }
+
+    fun startRestoreBackup(uri: Uri) {
+        if (!_backupBusy.compareAndSet(false, true)) {
+            _message.value = "正在处理备份，请稍候"
+            return
+        }
+        viewModelScope.launch {
+            try {
+                restoreBackup(uri)
+            } finally {
+                _backupBusy.value = false
+            }
         }
     }
 

@@ -807,7 +807,10 @@ internal class ImportOcrCoordinator(
                     fileName = OcrUploadNaming.imageUploadFileName(fileName),
                     knownPageCount = 1,
                 )
-                if (ocrGeneration.get() != generation) return@async false
+                if (ocrGeneration.get() != generation) {
+                    uploadFile?.delete()
+                    return@async false
+                }
                 if (success.pages.size != 1) {
                     throw OcrException(
                         OcrFailureKind.PAGE_MISMATCH,

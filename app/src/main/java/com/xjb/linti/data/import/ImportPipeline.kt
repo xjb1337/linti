@@ -54,6 +54,9 @@ class ImportPipeline(
                     }
                     emptyList()
                 } else {
+                    if (cleanText.length > OpenAiCompatibleAiClient.MAX_INPUT_CHARS) {
+                        aiWarnings += "文档文字超过 AI 单次处理上限（${OpenAiCompatibleAiClient.MAX_INPUT_CHARS} 字），超出部分未送入识别，建议拆分文档后分批导入"
+                    }
                     val aiResult = requestAi(cleanText, aiWarnings, method, onProgress)
                     val used = mutableSetOf<Int>()
                     fun normNum(value: String): String =

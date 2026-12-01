@@ -102,9 +102,13 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
         val records = ids.map { requireNotNull(drafts.get(it)) }
         val values = records.map { it to AiDraftCodec.decode(it.payload) }
         require(values.all { AiDraftValidator.validate(it.second).isEmpty() && JsonCodec.decodeStrings(it.first.problemsJson).isEmpty() }) { "请先修正草稿问题" }
+        val touchedBanks = mutableSetOf<Long>()
+        var latestTimestamp = 0L
         values.forEach { (record, field) ->
             val type = QuestionType.valueOf(field.type)
             val timestamp = now()
+            latestTimestamp = maxOf(latestTimestamp, timestamp)
+            touchedBanks += record.bankId
             database.questionDao().insert(Question(bankId = record.bankId, type = type, stem = field.stem.trim(),
                 options = field.options.map { it.copy(label = it.label.trim().uppercase(), text = it.text.trim()) },
                 answer = AnswerNormalizer.normalizeForStorage(type, field.answer), explanation = field.explanation.trim(),
@@ -113,5 +117,6 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
                 createdAt = timestamp, updatedAt = timestamp).toEntity())
             drafts.delete(record.id)
         }
+        touchedBanks.forEach { bankId -> database.questionBankDao().touch(bankId, latestTimestamp) }
     }
 }

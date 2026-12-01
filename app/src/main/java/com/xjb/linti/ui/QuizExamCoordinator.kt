@@ -155,6 +155,7 @@ internal class QuizExamCoordinator(
             )
             QuizStartResult(true)
         }.getOrElse { error ->
+            if (error is CancellationException) throw error
             QuizStartResult(false, "无法开始练习：${error.message ?: "未知错误"}")
         }
     }
@@ -210,7 +211,10 @@ internal class QuizExamCoordinator(
                 attemptStats = attemptStatsFor(quizQuestions),
             )
             QuizStartResult(true)
-        }.getOrElse { error -> QuizStartResult(false, "无法开始错题练习：${error.message}") }
+        }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            QuizStartResult(false, "无法开始错题练习：${error.message}")
+        }
     }
 
     suspend fun startFavoriteQuiz(
@@ -239,7 +243,10 @@ internal class QuizExamCoordinator(
                 attemptStats = attemptStatsFor(quizQuestions),
             )
             QuizStartResult(true)
-        }.getOrElse { error -> QuizStartResult(false, "无法开始收藏练习：${error.message}") }
+        }.getOrElse { error ->
+            if (error is CancellationException) throw error
+            QuizStartResult(false, "无法开始收藏练习：${error.message}")
+        }
     }
 
     suspend fun topicSetupData(): TopicSetupData = withContext(Dispatchers.IO) {

@@ -16,7 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -77,7 +77,7 @@ internal fun LintiCompactHeader(
             color = if (titleColor == Color.Unspecified) LocalLintiPalette.current.textPrimary else titleColor)
         Row(Modifier.align(Alignment.CenterStart).onSizeChanged { leftWidth = it.width }, verticalAlignment = Alignment.CenterVertically) {
             if (onBack != null) IconButton(onClick = onBack, modifier = Modifier.size(48.dp).clip(CircleShape).background(LocalLintiPalette.current.background)) {
-                Icon(Icons.Outlined.ArrowBack, contentDescription = "返回", tint = LocalLintiPalette.current.textPrimary)
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = LocalLintiPalette.current.textPrimary)
             }
         }
         Row(Modifier.align(Alignment.CenterEnd).onSizeChanged { rightWidth = it.width }, verticalAlignment = Alignment.CenterVertically, content = actions)

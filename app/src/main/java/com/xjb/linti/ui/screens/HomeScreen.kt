@@ -31,7 +31,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CallSplit
+import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChevronRight
@@ -41,7 +41,7 @@ import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -49,7 +49,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.TaskAlt
-import androidx.compose.material.icons.outlined.TextSnippet
+import androidx.compose.material.icons.automirrored.outlined.TextSnippet
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -641,7 +641,7 @@ fun HomeScreen(
                             iconColor = palette.aiAccent, iconBackground = palette.aiSoft,
                         )
                         FeatureTile(
-                            icon = Icons.Outlined.MenuBook, label = "背题", onClick = onRecite, modifier = Modifier.weight(1f),
+                            icon = Icons.AutoMirrored.Outlined.MenuBook, label = "背题", onClick = onRecite, modifier = Modifier.weight(1f),
                             iconColor = palette.success, iconBackground = palette.successSoft,
                         )
                         FeatureTile(
@@ -682,7 +682,7 @@ fun HomeScreen(
                                 iconBackground = palette.primaryPale,
                             )
                             FeatureTile(
-                                icon = Icons.Outlined.CallSplit,
+                                icon = Icons.AutoMirrored.Outlined.CallSplit,
                                 label = "分文件导入",
                                 onClick = { if (canStartImport()) onSplitImport() },
                                 modifier = Modifier.weight(1f),
@@ -714,7 +714,7 @@ fun HomeScreen(
                             FormatQuickPill(Icons.Outlined.PictureAsPdf, "PDF") { openDocument(DocumentKind.PDF) }
                             FormatQuickPill(Icons.Outlined.Description, "Word") { openDocument(DocumentKind.DOCX) }
                             FormatQuickPill(Icons.Outlined.TableChart, "Excel") { openDocument(DocumentKind.XLSX) }
-                            FormatQuickPill(Icons.Outlined.TextSnippet, "TXT") { openDocument(DocumentKind.TXT) }
+                            FormatQuickPill(Icons.AutoMirrored.Outlined.TextSnippet, "TXT") { openDocument(DocumentKind.TXT) }
                             FormatQuickPill(Icons.Outlined.TableChart, "CSV") { openDocument(DocumentKind.CSV) }
                             FormatQuickPill(Icons.Outlined.Image, "图片") {
                                 if (canStartImport()) imageLauncher.launch(arrayOf("image/*"))

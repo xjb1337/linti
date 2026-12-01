@@ -362,26 +362,37 @@ class LintiRepository(
             .map { QuestionImage(it.fileName, it.width, it.height) }) }
     }
 
-    private suspend fun attachImages(rows: List<QuestionEntity>): List<Question> = attachImages(rows, imageDao.getAll())
+    private suspend fun attachImages(rows: List<QuestionEntity>): List<Question> {
+        if (rows.isEmpty()) return emptyList()
+        val images = rows.map { it.id }.distinct().chunked(SQL_IN_CHUNK_SIZE).flatMap { imageDao.getByQuestionIds(it) }
+        return attachImages(rows, images)
+    }
 
     suspend fun getQuestions(bankId: Long): List<Question> = attachImages(questionDao.getByBank(bankId))
     suspend fun getAllQuestions(): List<Question> = attachImages(questionDao.getAll())
     suspend fun getQuestion(questionId: Long): Question? = questionDao.getById(questionId)?.let { attachImages(listOf(it)).first() }
-    fun observeQuestion(questionId: Long): Flow<Question?> = combine(questionDao.observeById(questionId), imageDao.observeAll()) { row, images ->
+    fun observeQuestion(questionId: Long): Flow<Question?> = combine(questionDao.observeById(questionId), imageDao.observeByQuestion(questionId)) { row, images ->
         row?.let { attachImages(listOf(it), images).first() }
     }
 
     suspend fun getQuestionsByIds(ids: List<Long>): List<Question> {
         if (ids.isEmpty()) return emptyList()
-        val byId = attachImages(questionDao.getByIds(ids)).associateBy { it.id }
+        val rows = ids.distinct().chunked(SQL_IN_CHUNK_SIZE).flatMap { questionDao.getByIds(it) }
+        val byId = attachImages(rows).associateBy { it.id }
         return ids.mapNotNull { byId[it] }
     }
 
     suspend fun searchQuestions(bankId: Long?, query: String): List<Question> {
         val trimmed = query.trim()
         if (trimmed.isBlank()) return if (bankId == null) getAllQuestions() else getQuestions(bankId)
-        return attachImages(if (bankId == null) questionDao.searchAll(trimmed) else questionDao.searchInBank(bankId, trimmed))
+        val escaped = escapeLikeQuery(trimmed)
+        return attachImages(if (bankId == null) questionDao.searchAll(escaped) else questionDao.searchInBank(bankId, escaped))
     }
+
+    private fun escapeLikeQuery(query: String): String = query
+        .replace("\\", "\\\\")
+        .replace("%", "\\%")
+        .replace("_", "\\_")
 
     private suspend fun replaceImages(questionId: Long, images: List<QuestionImage>) {
         require(images.size <= QuestionImageStore.MAX_IMAGES) { "每题最多 4 张图片" }
@@ -656,7 +667,9 @@ class LintiRepository(
 
     suspend fun statsFor(questionIds: List<Long>): Map<Long, AttemptStatRow> =
         if (questionIds.isEmpty()) emptyMap()
-        else attemptDao.statsFor(questionIds).associateBy { it.questionId }
+        else questionIds.distinct().chunked(SQL_IN_CHUNK_SIZE)
+            .flatMap { attemptDao.statsFor(it) }
+            .associateBy { it.questionId }
 
     suspend fun getAttemptStatRecords(): List<AttemptStatRecord> =
         attemptDao.getAll().map {
@@ -1234,5 +1247,9 @@ class LintiRepository(
         if (job.status == ImportStatus.CONFIRMED) {
             importReviewDraftDao.deleteByJobId(job.id)
         }
+    }
+
+    private companion object {
+        const val SQL_IN_CHUNK_SIZE = 500
     }
 }

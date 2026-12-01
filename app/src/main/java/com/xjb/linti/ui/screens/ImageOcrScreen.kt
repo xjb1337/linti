@@ -27,7 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddAPhoto
 import androidx.compose.material.icons.outlined.CropFree
 import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.outlined.RotateRight
+import androidx.compose.material.icons.automirrored.outlined.RotateRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -236,7 +236,7 @@ fun ImageOcrScreen(
             ) {
                 OutlinedActionButton(
                     text = "旋转",
-                    icon = Icons.Outlined.RotateRight,
+                    icon = Icons.AutoMirrored.Outlined.RotateRight,
                     modifier = Modifier.weight(1f),
                     enabled = rotatedPreview != null && !state.isRunning,
                     onClick = { rotation = (rotation + 90) % 360 },

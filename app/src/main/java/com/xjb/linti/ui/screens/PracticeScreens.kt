@@ -28,14 +28,14 @@ import androidx.compose.material.icons.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.FactCheck
+import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material.icons.outlined.Tune
-import androidx.compose.material.icons.outlined.TrendingUp
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -252,7 +252,7 @@ fun PracticeHubScreen(
                         SectionHeader(title = "练习方式")
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             FeatureTile(
-                                icon = Icons.Outlined.FactCheck,
+                                icon = Icons.AutoMirrored.Outlined.FactCheck,
                                 label = "顺序练习",
                                 caption = lastBank?.let { "${it.sequenceAnsweredCount}/${it.questionCount}" } ?: "选择题库",
                                 onClick = ::continuePractice,
@@ -304,7 +304,7 @@ fun PracticeHubScreen(
                                 iconBackground = palette.primaryPale,
                             )
                             FeatureTile(
-                                icon = Icons.Outlined.TrendingUp,
+                                icon = Icons.AutoMirrored.Outlined.TrendingUp,
                                 label = "收藏练习",
                                 onClick = onFavorites,
                                 modifier = Modifier.weight(1f),
