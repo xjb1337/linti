@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Upload
 import androidx.compose.runtime.Composable
@@ -31,6 +32,7 @@ import java.time.LocalDate
 @Composable
 fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val backupBusy by viewModel.backupBusy.collectAsStateWithLifecycle()
+    val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
     var pendingRestoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -41,6 +43,11 @@ fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val restoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri -> pendingRestoreUri = uri }
+    val shareImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.startImportBankShare(uri)
+    }
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("数据备份", pageListState, onBack = onBack) {
@@ -72,6 +79,15 @@ fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                 if (!backupBusy) restoreLauncher.launch(
                                     arrayOf("application/zip", "application/json", "text/plain", "application/octet-stream"),
                                 )
+                            },
+                        )
+                        ThinDivider()
+                        LintiMenuRow(
+                            icon = Icons.Outlined.FileDownload,
+                            title = "导入分享题库包",
+                            subtitle = if (shareBusy) "正在导入分享题库…" else "导入好友分享的单题库 .zip，新增为独立题库，不覆盖本机数据",
+                            onClick = {
+                                if (!shareBusy) shareImportLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
                             },
                         )
                         ThinDivider()

@@ -93,7 +93,7 @@ class AppContainer(
         val snapshot = settingsStore.snapshot()
         val apiKey = settingsStore.apiKeyForRequest()
         if (apiKey.isBlank()) return null
-        val baseUrl = snapshot.baseUrl.trim().ifBlank { com.xjb.linti.data.ocr.OcrKeyResolver.OFFICIAL_BASE_URL }
+        val baseUrl = com.xjb.linti.data.explanation.normalizeOpenAiBaseUrl(snapshot.baseUrl).ifBlank { com.xjb.linti.data.ocr.OcrKeyResolver.OFFICIAL_BASE_URL }
         val defaultModel = when {
             com.xjb.linti.data.ocr.OcrKeyResolver.isOfficialDeepSeekBaseUrl(baseUrl) -> "deepseek-flash"
             snapshot.provider == AiProvider.DEEPSEEK -> "deepseek-flash"

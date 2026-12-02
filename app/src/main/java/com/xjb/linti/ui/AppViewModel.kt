@@ -95,6 +95,9 @@ class LintiViewModel(
     private val _backupBusy = MutableStateFlow(false)
     val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
 
+    private val _bankShareBusy = MutableStateFlow(false)
+    val bankShareBusy: StateFlow<Boolean> = _bankShareBusy.asStateFlow()
+
     private val _aiConnectionTest = MutableStateFlow(AiConnectionTestUiState())
     val aiConnectionTest: StateFlow<AiConnectionTestUiState> = _aiConnectionTest.asStateFlow()
     private var aiConnectionTestJob: kotlinx.coroutines.Job? = null
@@ -506,12 +509,22 @@ class LintiViewModel(
         apiKey: String?,
         baseUrl: String,
         model: String,
-    ) {
+    ): Boolean {
+        val normalizedBase = com.xjb.linti.data.explanation.normalizeOpenAiBaseUrl(baseUrl).trimEnd('/')
+        if (normalizedBase.isNotBlank()) {
+            val parsed = okhttp3.HttpUrl.Companion.run { normalizedBase.toHttpUrlOrNull() }
+            if (parsed == null || parsed.scheme != "https" || parsed.username.isNotEmpty() ||
+                parsed.password.isNotEmpty() || parsed.query != null || parsed.fragment != null
+            ) {
+                _message.value = "接口地址无效：仅支持不含参数与凭据的 HTTPS 地址"
+                return false
+            }
+        }
         container.settingsStore.saveAiConfiguration(
             provider = provider,
             apiKey = apiKey,
-            baseUrl = baseUrl,
-            model = model,
+            baseUrl = normalizedBase,
+            model = model.trim(),
         )
         _settings.value = container.settingsStore.snapshot()
         _message.value = if (container.settingsStore.apiKeyForRequest().isBlank()) {
@@ -519,6 +532,7 @@ class LintiViewModel(
         } else {
             "AI 设置已保存在本机"
         }
+        return true
     }
 
     fun clearApiKey() {
@@ -559,16 +573,17 @@ class LintiViewModel(
         _aiConnectionTest.value = AiConnectionTestUiState()
     }
 
-    fun testAiConnection(pendingApiKey: String? = null) {
+    fun testAiConnection(pendingApiKey: String? = null, pendingBaseUrl: String? = null) {
         aiConnectionTestJob?.cancel()
         val snapshot = container.settingsStore.snapshot()
         val effectiveKey = pendingApiKey?.trim()?.takeIf { it.isNotEmpty() }
             ?: container.settingsStore.apiKeyForRequest()
+        val effectiveBaseUrl = pendingBaseUrl ?: snapshot.baseUrl
         _aiConnectionTest.value = AiConnectionTestUiState(isTesting = true, message = "正在检测连接…")
         aiConnectionTestJob = viewModelScope.launch {
             val result = container.aiConnectionTester.test(
                 apiKey = effectiveKey,
-                baseUrl = snapshot.baseUrl,
+                baseUrl = effectiveBaseUrl,
             )
             _aiConnectionTest.value = when (result) {
                 is AiConnectionTestResult.Success -> AiConnectionTestUiState(
@@ -642,6 +657,62 @@ class LintiViewModel(
                 restoreBackup(uri)
             } finally {
                 _backupBusy.value = false
+            }
+        }
+    }
+
+    suspend fun prepareBankShareFile(bankId: Long): java.io.File = withContext(Dispatchers.IO) {
+        val bank = requireNotNull(repository.getBank(bankId)) { "题库不存在" }
+        val shareDir = java.io.File(getApplication<Application>().cacheDir, "shared_banks").apply { mkdirs() }
+        shareDir.listFiles()?.forEach { existing ->
+            if (existing.isFile && existing.name.endsWith(".zip")) existing.delete()
+        }
+        val file = java.io.File(shareDir, com.xjb.linti.data.share.BankShareArchive.suggestedFileName(bank.name))
+        file.outputStream().use { repository.exportBankShare(bankId, it) }
+        file
+    }
+
+    fun startExportBankShare(bankId: Long, uri: Uri) {
+        if (!_bankShareBusy.compareAndSet(false, true)) {
+            _message.value = "正在处理题库分享包，请稍候"
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val output = requireNotNull(getApplication<Application>().contentResolver.openOutputStream(uri)) { "无法写入分享包" }
+                    output.use { repository.exportBankShare(bankId, it) }
+                }
+                _message.value = "已导出「${result.bankName}」（${result.questionCount} 题）"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _message.value = "导出题库失败：${error.message ?: "无法写入文件"}"
+            } finally {
+                _bankShareBusy.value = false
+            }
+        }
+    }
+
+    fun startImportBankShare(uri: Uri, onImported: ((Long) -> Unit)? = null) {
+        if (!_bankShareBusy.compareAndSet(false, true)) {
+            _message.value = "正在处理题库分享包，请稍候"
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val input = requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)) { "无法读取分享包" }
+                    input.use { repository.importBankShare(it) }
+                }
+                _message.value = "已导入分享题库「${result.bankName}」（${result.questionCount} 题）"
+                onImported?.invoke(result.bankId)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                _message.value = "导入分享题库失败：${error.message ?: "文件格式不正确"}"
+            } finally {
+                _bankShareBusy.value = false
             }
         }
     }

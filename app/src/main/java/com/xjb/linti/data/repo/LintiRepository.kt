@@ -7,6 +7,14 @@ import com.xjb.linti.data.db.QuestionImageEntity
 import com.xjb.linti.domain.QuestionImage
 import kotlinx.coroutines.flow.combine
 import com.xjb.linti.data.backup.BackupArchive
+import com.xjb.linti.data.share.BankShareArchive
+import com.xjb.linti.data.share.BankShareExportResult
+import com.xjb.linti.data.share.BankShareImportResult
+import com.xjb.linti.data.share.BankSharePayload
+import com.xjb.linti.data.share.SharedChapter
+import com.xjb.linti.data.share.SharedPastPaper
+import com.xjb.linti.data.share.SharedPastPaperItem
+import com.xjb.linti.data.share.SharedQuestion
 import com.xjb.linti.data.backup.backupImageReferences
 import java.io.InputStream
 import java.io.OutputStream
@@ -958,6 +966,200 @@ class LintiRepository(
     suspend fun exportBackup(output: OutputStream) = database.withTransaction {
         val store = requireNotNull(imageStore) { "图片存储不可用" }
         BackupArchive.write(output, exportBackupJson(), store)
+    }
+
+    suspend fun exportBankShare(
+        bankId: Long,
+        output: OutputStream,
+        now: Long = System.currentTimeMillis(),
+    ): BankShareExportResult = database.withTransaction {
+        val store = requireNotNull(imageStore) { "图片存储不可用" }
+        val bank = requireNotNull(bankDao.getById(bankId)) { "题库不存在" }
+        val chapters = chapterDao.getByBank(bankId)
+        val chapterRefById = chapters.mapIndexed { idx, ch -> ch.id to (idx + 1) }.toMap()
+        val questions = attachImages(questionDao.getByBank(bankId))
+        val questionRefById = questions.mapIndexed { idx, q -> q.id to (idx + 1) }.toMap()
+        val pastPapers = pastPaperDao.getByBank(bankId).map { paper ->
+            val items = pastPaperDao.getItems(paper.id).mapNotNull { item ->
+                val refId = questionRefById[item.questionId] ?: return@mapNotNull null
+                SharedPastPaperItem(
+                    questionRefId = refId,
+                    position = item.position,
+                    originalNumber = item.originalNumber,
+                )
+            }
+            SharedPastPaper(
+                year = paper.year,
+                name = paper.name,
+                sourceCategory = runCatching { PastPaperSource.valueOf(paper.sourceCategory) }.getOrDefault(PastPaperSource.UNVERIFIED),
+                note = paper.sourceNote,
+                items = items,
+            )
+        }
+        val payload = BankSharePayload(
+            exportedAt = now,
+            bankName = bank.name,
+            bankNote = bank.note,
+            chapters = chapters.mapIndexed { idx, ch ->
+                SharedChapter(refId = idx + 1, name = ch.name, sortOrder = ch.sortOrder)
+            },
+            questions = questions.mapIndexed { idx, q ->
+                SharedQuestion(
+                    refId = idx + 1,
+                    chapterRefId = q.chapterId?.let { chapterRefById[it] },
+                    type = q.type,
+                    stem = q.stem,
+                    options = q.options,
+                    answer = q.answer,
+                    explanation = q.explanation,
+                    tags = q.tags,
+                    knowledgePoint = q.knowledgePoint,
+                    sourceNumber = q.sourceNumber,
+                    sourceFileName = q.sourceFileName,
+                    origin = q.origin,
+                    sourceExcerpt = q.sourceExcerpt,
+                    acceptedAnswers = q.acceptedAnswers,
+                    images = q.images,
+                )
+            },
+            pastPapers = pastPapers,
+        )
+        BankShareArchive.write(output, payload, store)
+    }
+
+    suspend fun importBankShare(
+        input: InputStream,
+        now: Long = System.currentTimeMillis(),
+    ): BankShareImportResult {
+        val store = requireNotNull(imageStore) { "图片存储不可用" }
+        val staged = BankShareArchive.stage(input, requireNotNull(store.directory.parentFile))
+        val installed = mutableListOf<File>()
+        val originals = mutableListOf<Pair<File, File>>()
+        var cleanupStage = true
+        try {
+            return database.withTransaction {
+                val payload = staged.payload
+                val existingNames = bankDao.getAll().map { it.name }.toSet()
+                val targetName = resolveSharedBankName(payload.bankName, existingNames)
+                val newBankId = bankDao.insert(
+                    com.xjb.linti.data.db.QuestionBankEntity(
+                        name = targetName,
+                        note = payload.bankNote,
+                        createdAt = now,
+                        updatedAt = now,
+                    ),
+                )
+                val chapterIdByRef = mutableMapOf<Int, Long>()
+                payload.chapters.sortedBy { it.sortOrder }.forEachIndexed { idx, ch ->
+                    val cid = chapterDao.insert(
+                        ChapterEntity(
+                            bankId = newBankId,
+                            name = ch.name,
+                            sortOrder = idx,
+                            createdAt = now,
+                            updatedAt = now,
+                        ),
+                    )
+                    chapterIdByRef[ch.refId] = cid
+                }
+                val questionIdByRef = mutableMapOf<Int, Long>()
+                val toInsert = payload.questions.map { q ->
+                    Question(
+                        bankId = newBankId,
+                        chapterId = q.chapterRefId?.let { chapterIdByRef[it] },
+                        type = q.type,
+                        stem = q.stem,
+                        options = q.options,
+                        answer = q.answer,
+                        explanation = q.explanation,
+                        tags = q.tags,
+                        knowledgePoint = q.knowledgePoint,
+                        sourceNumber = q.sourceNumber,
+                        sourceFileName = q.sourceFileName.ifBlank { "分享导入" },
+                        origin = q.origin,
+                        sourceExcerpt = q.sourceExcerpt,
+                        acceptedAnswers = q.acceptedAnswers,
+                        images = q.images,
+                        createdAt = now,
+                        updatedAt = now,
+                    )
+                }
+                val insertedIds = questionDao.insertAll(toInsert.map { it.toEntity() })
+                insertedIds.zip(payload.questions).forEach { (newQid, sharedQ) ->
+                    questionIdByRef[sharedQ.refId] = newQid
+                    replaceImages(newQid, sharedQ.images)
+                }
+                payload.pastPapers.forEach { paper ->
+                    val paperId = pastPaperDao.insert(
+                        PastPaperEntity(
+                            bankId = newBankId,
+                            year = paper.year,
+                            name = paper.name,
+                            sourceCategory = paper.sourceCategory.name,
+                            sourceNote = paper.note,
+                            createdAt = now,
+                            updatedAt = now,
+                        ),
+                    )
+                    val items = paper.items.mapIndexed { idx, item ->
+                        PastPaperItemEntity(
+                            paperId = paperId,
+                            questionId = questionIdByRef.getValue(item.questionRefId),
+                            position = idx + 1,
+                            originalNumber = item.originalNumber,
+                        )
+                    }
+                    if (items.isNotEmpty()) pastPaperDao.insertItems(items)
+                }
+                synchronized(store) {
+                    store.directory.mkdirs()
+                    staged.images.forEach { (name, image) ->
+                        val target = File(store.directory, name)
+                        val validExisting = target.exists() && runCatching { BackupArchive.verifyImage(target, image) }.isSuccess
+                        if (!validExisting) {
+                            if (target.exists()) {
+                                val original = File(staged.directory, "original-$name")
+                                check(target.renameTo(original)) { "分享图片导入失败" }
+                                originals += original to target
+                            }
+                            check(File(staged.directory, name).renameTo(target)) { "分享图片导入失败" }
+                            installed += target
+                        }
+                    }
+                }
+                BankShareImportResult(
+                    bankId = newBankId,
+                    bankName = targetName,
+                    questionCount = payload.questions.size,
+                    chapterCount = payload.chapters.size,
+                    pastPaperCount = payload.pastPapers.size,
+                    imageCount = staged.images.size,
+                )
+            }
+        } catch (error: Throwable) {
+            val rollbackOk = synchronized(store) {
+                val removed = installed.map { !it.exists() || it.delete() }.all { it }
+                val restored = originals.asReversed().map { (original, target) -> original.renameTo(target) }.all { it }
+                removed && restored
+            }
+            if (!rollbackOk) {
+                cleanupStage = false
+                throw IllegalStateException("分享图片回滚失败，原文件保留在 ${staged.directory.name}", error)
+            }
+            throw error
+        } finally {
+            if (cleanupStage) staged.directory.deleteRecursively()
+        }
+    }
+
+    private fun resolveSharedBankName(rawName: String, existingNames: Set<String>): String {
+        val base = rawName.trim().ifBlank { "分享题库" }
+        if (base !in existingNames) return base
+        val first = "$base（分享）"
+        if (first !in existingNames) return first
+        var index = 2
+        while ("$base（分享 $index）" in existingNames) index++
+        return "$base（分享 $index）"
     }
 
     suspend fun restoreBackup(input: InputStream) {

@@ -1,5 +1,6 @@
 package com.xjb.linti.data.import
 
+import com.xjb.linti.data.explanation.normalizeOpenAiBaseUrl
 import com.xjb.linti.data.explanation.putDeepSeekThinking
 import com.xjb.linti.data.net.SharedHttp
 import com.xjb.linti.data.net.executeCancellable
@@ -35,7 +36,7 @@ class OpenAiCompatibleAiClient(
     private val maxRetriesPerChunk: Int = DEFAULT_CHUNK_RETRIES,
     private val retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS,
 ) : AiClient {
-    private val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
+    private val normalizedBaseUrl = normalizeOpenAiBaseUrl(baseUrl).trimEnd('/')
     private val endpoint: String
     private val client = httpClient.newBuilder()
         .followRedirects(false)

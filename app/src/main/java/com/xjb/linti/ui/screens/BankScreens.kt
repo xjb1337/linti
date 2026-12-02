@@ -1,6 +1,10 @@
 package com.xjb.linti.ui.screens
 
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import android.content.ClipData
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,7 +39,10 @@ import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Quiz
+import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
@@ -56,13 +63,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import com.xjb.linti.data.share.BankShareArchive
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.BankSummary
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.FeatureTile
 import com.xjb.linti.ui.components.LintiConfirmationSheet
+import com.xjb.linti.ui.components.LintiMenuRow
+import com.xjb.linti.ui.components.LintiSheet
+import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiPageHeader
@@ -85,10 +99,16 @@ fun BanksScreen(
     onOpenImport: (() -> Unit)? = null,
 ) {
     val banks by viewModel.banks.collectAsStateWithLifecycle()
+    val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val palette = LocalLintiPalette.current
     var query by remember { mutableStateOf("") }
     var restartBankId by remember { mutableStateOf<Long?>(null) }
+    val shareImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.startImportBankShare(uri)
+    }
     val filtered = if (query.isBlank()) {
         banks
     } else {
@@ -99,18 +119,38 @@ fun BanksScreen(
     }
 
     val importAction: @Composable RowScope.() -> Unit = {
-        if (onOpenImport != null) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(palette.primarySoft)
-                    .clickable(onClick = onOpenImport)
-                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                    .background(palette.surface)
+                    .clickable(enabled = !shareBusy) {
+                        shareImportLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                    }
+                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                    .testTag("import-shared-bank"),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
-                Text("导入", style = MaterialTheme.typography.labelMedium, color = palette.primary)
+                Icon(Icons.Outlined.FileDownload, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                Text(if (shareBusy) "导入中…" else "分享包", style = MaterialTheme.typography.labelMedium, color = palette.textPrimary)
+            }
+            if (onOpenImport != null) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.primarySoft)
+                        .clickable(onClick = onOpenImport)
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, tint = palette.primary, modifier = Modifier.size(16.dp))
+                    Text("导入", style = MaterialTheme.typography.labelMedium, color = palette.primary)
+                }
             }
         }
     }
@@ -374,11 +414,20 @@ fun BankHomeScreen(
     onRecite: () -> Unit,
 ) {
     val banks by viewModel.banks.collectAsStateWithLifecycle()
+    val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var showRestartConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showShareSheet by remember { mutableStateOf(false) }
+    var preparingShare by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val bank = banks.firstOrNull { it.id == bankId }
+    val exportShareLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+    ) { uri ->
+        if (uri != null) viewModel.startExportBankShare(bankId, uri)
+    }
 
     if (deleting) {
         Column(Modifier.fillMaxSize()) {
@@ -410,6 +459,17 @@ fun BankHomeScreen(
     }
 
     val deleteActions: @Composable RowScope.() -> Unit = {
+        IconButton(
+            onClick = { showShareSheet = true },
+            enabled = !deleting && !preparingShare && !shareBusy,
+            modifier = Modifier.testTag("share-bank-button"),
+        ) {
+            Icon(
+                Icons.Outlined.Share,
+                contentDescription = "分享题库",
+                tint = LocalLintiPalette.current.textPrimary,
+            )
+        }
         IconButton(onClick = { showDeleteConfirm = true }, enabled = !deleting) {
             Icon(
                 Icons.Outlined.Delete,
@@ -687,6 +747,68 @@ fun BankHomeScreen(
                     if (result.started) onQuiz() else viewModel.showMessage(result.message ?: "无法开始练习")
                 }
             })
+    }
+
+    if (showShareSheet) {
+        LintiSheet(
+            title = "分享题库「${bank.name}」",
+            onDismiss = { showShareSheet = false },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "打包本库 ${bank.questionCount} 道题目、章节、真题卷与题图；不包含个人作答记录、错题、笔记与收藏。对方在「题库 → 分享包」中导入即可新增为独立题库。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = LocalLintiPalette.current.textSecondary,
+                )
+                LintiCard(shapeRadius = 16.dp, containerColor = LocalLintiPalette.current.background) {
+                    Column {
+                        LintiMenuRow(
+                            icon = Icons.Outlined.Share,
+                            title = if (preparingShare) "正在打包题库…" else "系统分享（微信 / QQ / 网盘等）",
+                            subtitle = "生成 .zip 分享包并调用系统分享面板",
+                            onClick = {
+                                if (!preparingShare && !shareBusy) {
+                                    showShareSheet = false
+                                    preparingShare = true
+                                    scope.launch {
+                                        try {
+                                            val file = viewModel.prepareBankShareFile(bank.id)
+                                            val uri = FileProvider.getUriForFile(
+                                                context,
+                                                "${context.packageName}.fileprovider",
+                                                file,
+                                            )
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "application/zip"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                putExtra(Intent.EXTRA_SUBJECT, "临题题库分享：${bank.name}")
+                                                clipData = ClipData.newRawUri(file.name, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "分享题库「${bank.name}」"))
+                                        } catch (error: Exception) {
+                                            viewModel.showMessage("分享失败：${error.message ?: "无法打包题库"}")
+                                        } finally {
+                                            preparingShare = false
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                        ThinDivider()
+                        LintiMenuRow(
+                            icon = Icons.Outlined.SaveAlt,
+                            title = "导出题库分享包到文件",
+                            subtitle = "保存为 ${BankShareArchive.suggestedFileName(bank.name)}",
+                            onClick = {
+                                showShareSheet = false
+                                exportShareLauncher.launch(BankShareArchive.suggestedFileName(bank.name))
+                            },
+                        )
+                    }
+                }
+            }
+        }
     }
 
     if (showDeleteConfirm) {

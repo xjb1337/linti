@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
@@ -99,5 +100,25 @@ class AiExplanationSettingsScreenTest {
             assertEquals("sk-legacy-12345678", fixture.container.settingsStore.apiKeyForRequest())
         }
         compose.onNodeWithTag("reset-default-ai-endpoint").assertDoesNotExist()
+    }
+
+    @Test fun openAiCompatibleEndpointAndModelCanBeConfiguredAndNormalized() {
+        compose.setContent {
+            if (rendering) LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
+                Surface(Modifier.fillMaxSize()) { AiServiceSettingsScreen(fixture.viewModel, onBack = {}) }
+            }
+        }
+        compose.onNodeWithTag("ai-provider-openai_compatible").performScrollTo().performClick()
+        compose.onNodeWithTag("ai-api-key").performScrollTo().performTextInput("sk-openai-test-key")
+        compose.onNodeWithTag("ai-base-url").performScrollTo().performTextInput("https://api.openai.com/v1/chat/completions")
+        compose.onNodeWithTag("ai-model").performScrollTo().performTextInput("gpt-4o-mini")
+        compose.onNodeWithTag("save-ai-settings").performScrollTo().performClick()
+        compose.runOnIdle {
+            val snapshot = fixture.viewModel.settings.value
+            assertEquals(AiProvider.OPENAI_COMPATIBLE, snapshot.provider)
+            assertEquals("https://api.openai.com/v1", snapshot.baseUrl)
+            assertEquals("gpt-4o-mini", snapshot.model)
+            assertEquals(true, snapshot.hasApiKey)
+        }
     }
 }
