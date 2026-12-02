@@ -1,5 +1,6 @@
 package com.xjb.linti.data.import
 
+import com.xjb.linti.data.explanation.normalizeOpenAiBaseUrl
 import com.xjb.linti.data.net.SharedHttp
 import com.xjb.linti.data.net.executeCancellable
 import com.xjb.linti.data.ocr.OcrKeyResolver
@@ -44,7 +45,7 @@ class AiConnectionTester(
         if (trimmedKey.any { it.code !in 33..126 }) {
             return@withContext AiConnectionTestResult.Failure("API Key 包含非法字符，请检查是否有多余空格或换行")
         }
-        val configuredBase = baseUrl.trim().ifBlank { OcrKeyResolver.OFFICIAL_BASE_URL }.trimEnd('/')
+        val configuredBase = normalizeOpenAiBaseUrl(baseUrl).ifBlank { OcrKeyResolver.OFFICIAL_BASE_URL }.trimEnd('/')
         val url = configuredBase.toHttpUrlOrNull()
         if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() ||
             url.query != null || url.fragment != null

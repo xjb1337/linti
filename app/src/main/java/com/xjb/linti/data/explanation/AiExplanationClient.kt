@@ -35,6 +35,18 @@ enum class AiExplanationError(val message: String, val needsSettings: Boolean = 
 class AiExplanationException(val reason: AiExplanationError) : Exception(reason.message)
 
 // 普通类避免默认 toString 把密钥写入日志。
+/** 规范化 OpenAI 兼容 Base URL：若用户粘贴了完整 /chat/completions 端点则自动还原为 Base URL。 */
+fun normalizeOpenAiBaseUrl(raw: String): String {
+    val trimmed = raw.trim()
+    val withoutTrailingSlash = trimmed.trimEnd('/')
+    val suffix = "/chat/completions"
+    return if (withoutTrailingSlash.endsWith(suffix, ignoreCase = true)) {
+        withoutTrailingSlash.dropLast(suffix.length).trimEnd('/')
+    } else {
+        trimmed
+    }
+}
+
 class AiExplanationConfig(
     val baseUrl: String,
     val apiKey: String,
@@ -42,14 +54,14 @@ class AiExplanationConfig(
     val provider: String,
     val reasoningEffort: AiExplanationReasoningEffort = AiExplanationReasoningEffort.HIGH,
 ) {
-    val endpoint: String get() = "${baseUrl.trimEnd('/')}/chat/completions"
+    val endpoint: String get() = "${normalizeOpenAiBaseUrl(baseUrl).trimEnd('/')}/chat/completions"
 }
 
 fun explanationConfig(settings: SettingsStore): AiExplanationConfig {
     val snapshot = settings.snapshot()
     val key = settings.apiKeyForRequest()
     // 只填 Key 即可用：空地址兜底官方 DeepSeek，模型默认 deepseek-flash
-    val configuredBase = snapshot.baseUrl.trim().ifBlank { OcrKeyResolver.OFFICIAL_BASE_URL }
+    val configuredBase = normalizeOpenAiBaseUrl(snapshot.baseUrl).ifBlank { OcrKeyResolver.OFFICIAL_BASE_URL }
     val base = configuredBase.trimEnd('/')
     if (key.isBlank()) throw AiExplanationException(AiExplanationError.NOT_CONFIGURED)
     if (!base.startsWith("https://", ignoreCase = true)) throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)

@@ -18,13 +18,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.SmartToy
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,29 +59,49 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val connectionTest by viewModel.aiConnectionTest.collectAsStateWithLifecycle()
+    var provider by remember { mutableStateOf(settings.provider) }
+    var baseUrl by remember { mutableStateOf(settings.baseUrl) }
+    var model by remember { mutableStateOf(settings.model) }
     var apiKey by remember { mutableStateOf("") }
+
+    LaunchedEffect(settings.provider, settings.baseUrl, settings.model) {
+        provider = settings.provider
+        baseUrl = settings.baseUrl
+        model = settings.model
+    }
 
     DisposableEffect(Unit) {
         onDispose { viewModel.clearAiConnectionTest() }
     }
 
-    fun saveAiSettings() {
-        viewModel.saveAiSettings(
-            provider = settings.provider,
+    val isDirty = apiKey.isNotBlank() ||
+        provider != settings.provider ||
+        baseUrl.trim() != settings.baseUrl ||
+        model.trim() != settings.model
+
+    fun saveAiSettings(): Boolean {
+        val saved = viewModel.saveAiSettings(
+            provider = provider,
             apiKey = apiKey.takeIf { it.isNotBlank() },
-            baseUrl = settings.baseUrl,
-            model = settings.model,
+            baseUrl = baseUrl,
+            model = model,
         )
-        apiKey = ""
+        if (saved) {
+            apiKey = ""
+        }
+        return saved
     }
 
     val handleBack: () -> Unit = {
-        if (apiKey.isNotBlank()) {
-            saveAiSettings()
+        if (!isDirty || saveAiSettings()) {
+            onBack()
         }
-        onBack()
     }
     BackHandler(onBack = handleBack)
+
+    val isCustomMode = provider != AiProvider.DEEPSEEK || baseUrl.isNotBlank() || model.isNotBlank()
+    val hasSavedCustomEndpoint = settings.provider != AiProvider.DEEPSEEK ||
+        settings.baseUrl.isNotBlank() || settings.model.isNotBlank()
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("AI 服务", pageListState, onBack = handleBack) {
@@ -100,7 +123,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "DeepSeek API Key",
+                                text = if (isCustomMode) "AI 接口配置" else "DeepSeek API Key",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = LocalLintiPalette.current.textPrimary,
                             )
@@ -110,13 +133,42 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                 background = if (settings.hasApiKey) LocalLintiPalette.current.successSoft else LocalLintiPalette.current.warningSoft,
                             )
                         }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "接口类型",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LocalLintiPalette.current.textPrimary,
+                            )
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth().selectableGroup(),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                AiProvider.entries.forEach { entry ->
+                                    LintiFilterChip(
+                                        modifier = Modifier.testTag("ai-provider-${entry.name.lowercase()}"),
+                                        selected = provider == entry,
+                                        onClick = {
+                                            provider = entry
+                                            if (entry == AiProvider.DEEPSEEK && baseUrl.isNotBlank() &&
+                                                !OcrKeyResolver.isOfficialDeepSeekBaseUrl(baseUrl)
+                                            ) {
+                                                baseUrl = ""
+                                                model = ""
+                                            }
+                                            if (connectionTest.message != null) viewModel.clearAiConnectionTest()
+                                        },
+                                        label = entry.label,
+                                    )
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = apiKey,
                             onValueChange = {
                                 apiKey = it
                                 if (connectionTest.message != null) viewModel.clearAiConnectionTest()
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag("ai-api-key"),
                             label = { Text("API Key") },
                             placeholder = {
                                 Text(
@@ -141,21 +193,84 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                             textStyle = MaterialTheme.typography.bodyMedium,
                             shape = RoundedCornerShape(12.dp),
                         )
-                        Text(
-                            text = "通用密钥：支持 deepseek-flash 导题/出题/解析与官方 OCR 识图",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LocalLintiPalette.current.textSecondary,
-                        )
-                        val hasLegacyCustomEndpoint = settings.provider != AiProvider.DEEPSEEK ||
-                            settings.baseUrl.isNotBlank() || settings.model.isNotBlank()
-                        if (hasLegacyCustomEndpoint) {
+                        if (isCustomMode) {
+                            OutlinedTextField(
+                                value = baseUrl,
+                                onValueChange = {
+                                    baseUrl = it
+                                    if (connectionTest.message != null) viewModel.clearAiConnectionTest()
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("ai-base-url"),
+                                label = { Text("OpenAI 兼容接口地址（Base URL）") },
+                                placeholder = {
+                                    Text(
+                                        if (provider == AiProvider.DEEPSEEK) {
+                                            OcrKeyResolver.OFFICIAL_BASE_URL
+                                        } else {
+                                            "https://api.openai.com/v1"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.Link,
+                                        contentDescription = null,
+                                        tint = LocalLintiPalette.current.textSecondary,
+                                    )
+                                },
+                                textStyle = MaterialTheme.typography.bodyMedium,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            OutlinedTextField(
+                                value = model,
+                                onValueChange = { model = it },
+                                modifier = Modifier.fillMaxWidth().testTag("ai-model"),
+                                label = { Text("模型名称（可选）") },
+                                placeholder = {
+                                    Text(
+                                        if (provider == AiProvider.DEEPSEEK) "deepseek-flash" else "gpt-4o-mini",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                },
+                                singleLine = true,
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Outlined.SmartToy,
+                                        contentDescription = null,
+                                        tint = LocalLintiPalette.current.textSecondary,
+                                    )
+                                },
+                                textStyle = MaterialTheme.typography.bodyMedium,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            Text(
+                                text = "支持 OpenAI /v1/chat/completions 兼容服务（仅 HTTPS）；粘贴完整 /chat/completions 地址会自动识别。自定义接口的 Key 不会发送给 DeepSeek OCR。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalLintiPalette.current.textSecondary,
+                            )
+                        } else {
+                            Text(
+                                text = "通用密钥：支持 deepseek-flash 导题/出题/解析与官方 OCR 识图；如需使用其他平台可切换「OpenAI 兼容」",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalLintiPalette.current.textSecondary,
+                            )
+                        }
+                        if (hasSavedCustomEndpoint) {
                             val activeBase = settings.baseUrl.ifBlank { OcrKeyResolver.OFFICIAL_BASE_URL }
                             val activeModel = settings.model.ifBlank { "默认模型" }
-                            WarningNote("当前保留了旧版配置（${settings.provider.label} · $activeBase · $activeModel），可恢复为默认 DeepSeek。")
+                            WarningNote("当前使用自定义配置（${settings.provider.label} · $activeBase · $activeModel），可一键恢复默认 DeepSeek。")
                             OutlinedActionButton(
                                 text = "恢复默认 DeepSeek",
                                 modifier = Modifier.fillMaxWidth().testTag("reset-default-ai-endpoint"),
-                                onClick = viewModel::resetAiEndpointToDefault,
+                                onClick = {
+                                    viewModel.resetAiEndpointToDefault()
+                                    provider = AiProvider.DEEPSEEK
+                                    baseUrl = ""
+                                    model = ""
+                                },
                             )
                         }
                         if (settings.hasOcrApiKey) {
@@ -165,7 +280,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(
-                                    text = "旧版独立 OCR Key：${settings.ocrApiKeyHint}",
+                                    text = "独立 OCR Key：${settings.ocrApiKeyHint}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = LocalLintiPalette.current.textSecondary,
                                     modifier = Modifier.weight(1f),
@@ -193,15 +308,20 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedActionButton(
-                                text = "保存 Key",
-                                modifier = Modifier.weight(1f),
-                                onClick = ::saveAiSettings,
+                                text = "保存设置",
+                                modifier = Modifier.weight(1f).testTag("save-ai-settings"),
+                                onClick = { saveAiSettings() },
                             )
                             OutlinedActionButton(
                                 text = if (connectionTest.isTesting) "检测中…" else "测试连接",
                                 modifier = Modifier.weight(1f).testTag("test-ai-connection"),
                                 enabled = !connectionTest.isTesting && (apiKey.isNotBlank() || settings.hasApiKey),
-                                onClick = { viewModel.testAiConnection(apiKey.takeIf { it.isNotBlank() }) },
+                                onClick = {
+                                    viewModel.testAiConnection(
+                                        pendingApiKey = apiKey.takeIf { it.isNotBlank() },
+                                        pendingBaseUrl = baseUrl,
+                                    )
+                                },
                             )
                             if (settings.hasApiKey) {
                                 OutlinedActionButton(

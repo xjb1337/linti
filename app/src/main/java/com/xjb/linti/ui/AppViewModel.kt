@@ -506,12 +506,22 @@ class LintiViewModel(
         apiKey: String?,
         baseUrl: String,
         model: String,
-    ) {
+    ): Boolean {
+        val normalizedBase = com.xjb.linti.data.explanation.normalizeOpenAiBaseUrl(baseUrl).trimEnd('/')
+        if (normalizedBase.isNotBlank()) {
+            val parsed = okhttp3.HttpUrl.Companion.run { normalizedBase.toHttpUrlOrNull() }
+            if (parsed == null || parsed.scheme != "https" || parsed.username.isNotEmpty() ||
+                parsed.password.isNotEmpty() || parsed.query != null || parsed.fragment != null
+            ) {
+                _message.value = "接口地址无效：仅支持不含参数与凭据的 HTTPS 地址"
+                return false
+            }
+        }
         container.settingsStore.saveAiConfiguration(
             provider = provider,
             apiKey = apiKey,
-            baseUrl = baseUrl,
-            model = model,
+            baseUrl = normalizedBase,
+            model = model.trim(),
         )
         _settings.value = container.settingsStore.snapshot()
         _message.value = if (container.settingsStore.apiKeyForRequest().isBlank()) {
@@ -519,6 +529,7 @@ class LintiViewModel(
         } else {
             "AI 设置已保存在本机"
         }
+        return true
     }
 
     fun clearApiKey() {
@@ -559,16 +570,17 @@ class LintiViewModel(
         _aiConnectionTest.value = AiConnectionTestUiState()
     }
 
-    fun testAiConnection(pendingApiKey: String? = null) {
+    fun testAiConnection(pendingApiKey: String? = null, pendingBaseUrl: String? = null) {
         aiConnectionTestJob?.cancel()
         val snapshot = container.settingsStore.snapshot()
         val effectiveKey = pendingApiKey?.trim()?.takeIf { it.isNotEmpty() }
             ?: container.settingsStore.apiKeyForRequest()
+        val effectiveBaseUrl = pendingBaseUrl ?: snapshot.baseUrl
         _aiConnectionTest.value = AiConnectionTestUiState(isTesting = true, message = "正在检测连接…")
         aiConnectionTestJob = viewModelScope.launch {
             val result = container.aiConnectionTester.test(
                 apiKey = effectiveKey,
-                baseUrl = snapshot.baseUrl,
+                baseUrl = effectiveBaseUrl,
             )
             _aiConnectionTest.value = when (result) {
                 is AiConnectionTestResult.Success -> AiConnectionTestUiState(
