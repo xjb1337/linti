@@ -164,6 +164,8 @@ fun WrongQuestionRow.toDomain(): WrongQuestionItem = WrongQuestionItem(
     sourceNumber = sourceNumber,
     type = questionTypeFromStorage(type),
     stem = stem,
+    tags = tags,
+    knowledgePoint = knowledgePoint,
 )
 
 fun FavoriteQuestionRow.toDomain(): FavoriteQuestionItem = FavoriteQuestionItem(

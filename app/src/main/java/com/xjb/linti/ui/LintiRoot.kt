@@ -163,11 +163,9 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onExamSetup = { navController.navigate(Routes.examSetup(it)) },
                     onOpenBanks = { navController.navigateTopLevel(Routes.Banks) },
                     onWrongBook = { navController.navigate(Routes.wrongBook(null)) },
-                    onFavorites = { navController.navigate(Routes.favorites(null)) },
-                    onFlashcards = { navController.navigate(Routes.flashcards(null)) },
-                    onRecite = { navController.navigate(Routes.recite(null)) },
-                    onTopicPractice = { navController.navigate(Routes.topicSetup(null)) },
                     onOpenAiSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
+                    onFlashcards = { navController.navigate(Routes.flashcards(null)) },
+                    onStats = { navController.navigate(Routes.SettingsStats) },
                 )
             }
             page(Routes.Banks) {
@@ -191,6 +189,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onFavorites = { navController.navigate(Routes.favorites(null)) },
                     onFlashcards = { navController.navigate(Routes.flashcards(null)) },
                     onRecite = { navController.navigate(Routes.recite(null)) },
+                    onStats = { navController.navigate(Routes.SettingsStats) },
                 )
             }
             page(Routes.Settings) {
@@ -200,7 +199,11 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 )
             }
             page(Routes.SettingsStats) {
-                StatsScreen(viewModel, onBack = { navController.popBackStack() })
+                StatsScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() },
+                    onQuiz = { navController.navigate(Routes.Quiz) },
+                )
             }
             page(Routes.SettingsAppearance) {
                 AppearanceSettingsScreen(viewModel, onBack = { navController.popBackStack() })

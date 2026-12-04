@@ -299,7 +299,18 @@ data class WrongQuestionItem(
     val type: QuestionType,
     val stem: String,
     val images: List<QuestionImage> = emptyList(),
+    val tags: String? = null,
+    val knowledgePoint: String? = null,
 )
+
+private val KNOWLEDGE_TAG_SPLIT = Regex("[,，、;；|/\\n]+")
+
+fun parseKnowledgeTags(knowledgePoint: String?, tags: String?): List<String> =
+    listOfNotNull(knowledgePoint, tags)
+        .flatMap { it.split(KNOWLEDGE_TAG_SPLIT) }
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinct()
 
 data class FavoriteQuestionItem(
     val questionId: Long,

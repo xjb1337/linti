@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -36,24 +38,32 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.AppearanceMode
 import com.xjb.linti.domain.ColorTheme
+import com.xjb.linti.domain.FontScale
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiChoiceSheet
 import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiGroupRow
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.palette
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppearanceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
     val colorTheme by viewModel.colorTheme.collectAsStateWithLifecycle()
+    val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
     var showAppearance by remember { mutableStateOf(false) }
 
     val pageListState = rememberLazyListState()
@@ -67,13 +77,20 @@ fun AppearanceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                 LintiPageHeader(title = "外观", onBack = onBack)
             }
             item {
+                AppearancePreviewCard(fontScale = fontScale)
+            }
+            item {
                 LintiCard(shapeRadius = 20.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        LintiGroupRow(title = "显示模式", icon = Icons.Outlined.Palette,
-                            onClick = { showAppearance = true }, trailing = {
+                        LintiGroupRow(
+                            title = "显示模式",
+                            icon = Icons.Outlined.Palette,
+                            onClick = { showAppearance = true },
+                            trailing = {
                                 Text(appearanceMode.label, style = MaterialTheme.typography.bodySmall, color = LocalLintiPalette.current.textSecondary)
                                 Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = LocalLintiPalette.current.textSecondary)
-                            })
+                            },
+                        )
                         ThinDivider()
                         Text(
                             text = "配色",
@@ -84,6 +101,36 @@ fun AppearanceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                             selected = colorTheme,
                             onSelect = viewModel::setColorTheme,
                         )
+                        ThinDivider()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "答题字号",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LocalLintiPalette.current.textSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = fontScale.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalLintiPalette.current.primary,
+                            )
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            FontScale.entries.forEach { value ->
+                                LintiFilterChip(
+                                    modifier = Modifier.testTag("appearance-font-${value.name.lowercase()}"),
+                                    selected = fontScale == value,
+                                    onClick = { viewModel.setFontScale(value) },
+                                    label = value.label,
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -91,8 +138,111 @@ fun AppearanceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     }
 
     if (showAppearance) {
-        LintiChoiceSheet("外观", AppearanceMode.entries, appearanceMode, { it.label },
-            onSelect = viewModel::setAppearanceMode, onDismiss = { showAppearance = false })
+        LintiChoiceSheet(
+            "外观",
+            AppearanceMode.entries,
+            appearanceMode,
+            { it.label },
+            onSelect = viewModel::setAppearanceMode,
+            onDismiss = { showAppearance = false },
+        )
+    }
+}
+
+@Composable
+private fun AppearancePreviewCard(fontScale: FontScale) {
+    val palette = LocalLintiPalette.current
+    LintiCard(
+        modifier = Modifier.fillMaxWidth().testTag("appearance-preview-card"),
+        containerColor = palette.surface,
+        borderColor = palette.line.copy(alpha = 0.7f),
+        shapeRadius = 18.dp,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusPill("实时预览", color = palette.primary, background = palette.primaryPale)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "单选题",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                )
+            }
+            Text(
+                text = "以下哪项最适合作为临题的日常刷题体验？",
+                style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale.factor),
+                color = palette.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            PreviewOptionRow(
+                badge = "A",
+                text = "温润纸感护眼，排版清晰",
+                selected = true,
+                fontScale = fontScale.factor,
+            )
+            PreviewOptionRow(
+                badge = "B",
+                text = "深石墨低眩光，夜间舒适",
+                selected = false,
+                fontScale = fontScale.factor,
+            )
+        }
+    }
+}
+
+@Composable
+private fun PreviewOptionRow(
+    badge: String,
+    text: String,
+    selected: Boolean,
+    fontScale: Float,
+) {
+    val palette = LocalLintiPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (selected) palette.successSoft else palette.surfaceContainer)
+            .border(
+                width = 1.dp,
+                color = if (selected) palette.success.copy(alpha = 0.65f) else palette.line.copy(alpha = 0.65f),
+                shape = RoundedCornerShape(11.dp),
+            )
+            .padding(horizontal = 10.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(if (selected) palette.success else palette.surface),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = badge,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (selected) palette.surfaceLowest else palette.textSecondary,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = text,
+            style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale),
+            color = palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        if (selected) {
+            Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = null,
+                tint = palette.success,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 

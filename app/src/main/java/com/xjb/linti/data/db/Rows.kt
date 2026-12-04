@@ -30,6 +30,8 @@ data class WrongQuestionRow(
     val sourceNumber: String,
     val type: String,
     val stem: String,
+    val tags: String? = null,
+    val knowledgePoint: String? = null,
 )
 
 data class FavoriteQuestionRow(

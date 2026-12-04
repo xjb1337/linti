@@ -74,7 +74,13 @@ fun PastPapersScreen(viewModel: LintiViewModel, bankId: Long, onBack: () -> Unit
     val paper = papers.firstOrNull { it.id == paperId }
     val scope = rememberCoroutineScope()
     fun perform(block: suspend () -> Unit) {
-        scope.launch { runCatching { block() }.onFailure { viewModel.showMessage(it.message ?: "操作失败") } }
+        scope.launch {
+            try {
+                block()
+            } catch (error: IllegalArgumentException) {
+                viewModel.showMessage(error.message ?: "操作失败")
+            }
+        }
     }
     BackHandler(enabled = editing || selecting || paperId != null) {
         when {

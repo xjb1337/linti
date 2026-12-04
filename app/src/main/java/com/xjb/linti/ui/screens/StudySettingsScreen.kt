@@ -13,8 +13,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xjb.linti.data.prefs.QuizPreferences
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiFilterChip
@@ -26,6 +28,7 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 fun StudySettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val masteryThreshold by viewModel.masteryThreshold.collectAsStateWithLifecycle()
     val dailyNewCards by viewModel.dailyNewCards.collectAsStateWithLifecycle()
+    val dailyStudyGoal by viewModel.dailyStudyGoal.collectAsStateWithLifecycle()
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("练习设置", pageListState, onBack = onBack) {
@@ -38,10 +41,34 @@ fun StudySettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                 LintiPageHeader(title = "练习设置", onBack = onBack)
             }
             item {
+                LintiCard(shapeRadius = 20.dp) { DailyGoalSettingsContent(dailyStudyGoal, viewModel::setDailyStudyGoal) }
+            }
+            item {
                 LintiCard(shapeRadius = 20.dp) { MasterySettingsContent(masteryThreshold, viewModel::setMasteryThreshold) }
             }
             item {
                 LintiCard(shapeRadius = 20.dp) { DailyNewCardsSettingsContent(dailyNewCards, viewModel::setDailyNewCards) }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DailyGoalSettingsContent(goal: Int?, onGoalChange: (Int?) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("每日刷题目标", style = MaterialTheme.typography.bodyMedium, color = LocalLintiPalette.current.textPrimary)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            (listOf<Int?>(null) + QuizPreferences.DAILY_STUDY_GOAL_OPTIONS).forEach { value ->
+                LintiFilterChip(
+                    selected = goal == value,
+                    onClick = { onGoalChange(value) },
+                    label = value?.let { "${it} 题" } ?: "关闭",
+                    modifier = Modifier.testTag("daily-goal-${value ?: 0}"),
+                )
             }
         }
     }

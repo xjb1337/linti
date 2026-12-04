@@ -37,6 +37,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.BuildConfig
+import com.xjb.linti.data.ocr.OcrKeyResolver
+import com.xjb.linti.data.prefs.AiProvider
+import com.xjb.linti.data.prefs.SettingsSnapshot
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.StudySummary
 import com.xjb.linti.ui.components.LintiCard
@@ -56,10 +59,13 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
     val colorTheme by viewModel.colorTheme.collectAsStateWithLifecycle()
+    val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
+    val dailyStudyGoal by viewModel.dailyStudyGoal.collectAsStateWithLifecycle()
+    val attemptCount by viewModel.attemptCount.collectAsStateWithLifecycle()
     val palette = LocalLintiPalette.current
     var summary by remember { mutableStateOf<StudySummary?>(null) }
 
-    LaunchedEffect(banks.size, banks.sumOf { it.sequenceAnsweredCount }) {
+    LaunchedEffect(banks.size, banks.sumOf { it.sequenceAnsweredCount }, attemptCount) {
         summary = viewModel.studySummary()
     }
 
@@ -133,14 +139,14 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                             LintiMenuRow(
                                 icon = Icons.Outlined.Palette,
                                 title = "外观",
-                                subtitle = "${appearanceMode.label} · ${colorTheme.label}",
+                                subtitle = "${appearanceMode.label} · ${colorTheme.label} · ${fontScale.label}字号",
                                 onClick = { onNavigate(Routes.SettingsAppearance) },
                             )
                             ThinDivider()
                             LintiMenuRow(
                                 icon = Icons.Outlined.TaskAlt,
                                 title = "练习设置",
-                                subtitle = "掌握判定 · 每日新卡",
+                                subtitle = dailyStudyGoal?.let { "掌握判定 · 每日新卡 · 目标 ${it} 题" } ?: "掌握判定 · 每日新卡 · 目标关闭",
                                 onClick = { onNavigate(Routes.SettingsStudy) },
                             )
                         }
@@ -155,7 +161,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                             LintiMenuRow(
                                 icon = Icons.Outlined.AutoAwesome,
                                 title = "AI 服务",
-                                subtitle = if (settings.hasApiKey) "已配置 Key · deepseek-flash + OCR" else "未配置",
+                                subtitle = formatAiServiceSubtitle(settings),
                                 onClick = { onNavigate(Routes.SettingsAi) },
                             )
                             if (settings.hasOcrApiKey) {
@@ -232,5 +238,19 @@ private fun ProfileStatCell(
             style = MaterialTheme.typography.labelSmall,
             color = palette.textSecondary,
         )
+    }
+}
+
+internal fun formatAiServiceSubtitle(settings: SettingsSnapshot): String {
+    if (!settings.hasApiKey) return "未配置"
+    val model = settings.model.trim()
+    val isOfficialDeepSeek = settings.provider == AiProvider.DEEPSEEK &&
+        OcrKeyResolver.isOfficialDeepSeekBaseUrl(settings.baseUrl)
+    return if (isOfficialDeepSeek) {
+        val activeModel = model.ifBlank { "deepseek-flash" }
+        "DeepSeek · $activeModel + OCR"
+    } else {
+        val activeModel = model.ifBlank { "gpt-4o-mini" }
+        "${settings.provider.label} · $activeModel"
     }
 }

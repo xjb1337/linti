@@ -30,21 +30,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.AutoStories
-import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.automirrored.outlined.FactCheck
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Quiz
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.Style
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -88,6 +82,7 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
+import com.xjb.linti.ui.components.StudyFeature
 import com.xjb.linti.ui.formatRelativeDay
 import kotlinx.coroutines.launch
 
@@ -618,34 +613,35 @@ fun BankHomeScreen(
                 LintiCard {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val palette = LocalLintiPalette.current
                             FeatureTile(
-                                icon = Icons.Outlined.Quiz,
+                                icon = StudyFeature.EXAM.icon,
                                 label = "模拟考试",
                                 onClick = onExamSetup,
                                 modifier = Modifier.weight(1f),
-                                iconColor = LocalLintiPalette.current.primary,
-                                iconBackground = LocalLintiPalette.current.primaryPale,
+                                iconColor = StudyFeature.EXAM.iconColor(palette),
+                                iconBackground = StudyFeature.EXAM.iconBackground(palette),
                             )
                             FeatureTile(
-                                icon = Icons.AutoMirrored.Outlined.FactCheck,
+                                icon = StudyFeature.WRONG_BOOK.icon,
                                 label = "错题重练",
                                 onClick = onWrongBook,
                                 modifier = Modifier.weight(1f),
-                                iconColor = LocalLintiPalette.current.error,
-                                iconBackground = LocalLintiPalette.current.errorSoft,
+                                iconColor = StudyFeature.WRONG_BOOK.iconColor(palette),
+                                iconBackground = StudyFeature.WRONG_BOOK.iconBackground(palette),
                                 badge = bank.pendingWrongCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
                                 contentDesc = bank.pendingWrongCount.takeIf { it > 0 }?.let { "错题重练，待复习 $it 题" },
                             )
                             FeatureTile(
-                                icon = Icons.Outlined.BookmarkBorder,
+                                icon = StudyFeature.FAVORITES.icon,
                                 label = "收藏",
                                 onClick = onFavorites,
                                 modifier = Modifier.weight(1f),
-                                iconColor = LocalLintiPalette.current.warning,
-                                iconBackground = LocalLintiPalette.current.warningSoft,
+                                iconColor = StudyFeature.FAVORITES.iconColor(palette),
+                                iconBackground = StudyFeature.FAVORITES.iconBackground(palette),
                                 badge = bank.favoriteCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
-                                badgeColor = LocalLintiPalette.current.warning,
-                                badgeBackground = LocalLintiPalette.current.warningSoft,
+                                badgeColor = palette.warning,
+                                badgeBackground = palette.warningSoft,
                                 contentDesc = bank.favoriteCount.takeIf { it > 0 }?.let { "收藏，共 $it 题" },
                             )
                         }
@@ -687,29 +683,30 @@ fun BankHomeScreen(
                             androidx.compose.foundation.layout.Spacer(Modifier.weight(2f))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            val palette = LocalLintiPalette.current
                             FeatureTile(
-                                icon = Icons.Outlined.Tune,
+                                icon = StudyFeature.TOPIC.icon,
                                 label = "专项练习",
                                 onClick = onTopicPractice,
                                 modifier = Modifier.weight(1f),
-                                iconColor = LocalLintiPalette.current.primary,
-                                iconBackground = LocalLintiPalette.current.primaryPale,
+                                iconColor = StudyFeature.TOPIC.iconColor(palette),
+                                iconBackground = StudyFeature.TOPIC.iconBackground(palette),
                             )
                             FeatureTile(
-                                icon = Icons.Outlined.Style,
+                                icon = StudyFeature.FLASHCARDS.icon,
                                 label = "闪卡",
                                 onClick = onFlashcards,
                                 modifier = Modifier.weight(1f),
-                                iconColor = LocalLintiPalette.current.aiAccent,
-                                iconBackground = LocalLintiPalette.current.aiSoft,
+                                iconColor = StudyFeature.FLASHCARDS.iconColor(palette),
+                                iconBackground = StudyFeature.FLASHCARDS.iconBackground(palette),
                             )
                             FeatureTile(
-                                icon = Icons.Outlined.AutoStories,
+                                icon = StudyFeature.RECITE.icon,
                                 label = "背题",
                                 onClick = onRecite,
                                 modifier = Modifier.weight(1f),
-                                iconColor = LocalLintiPalette.current.success,
-                                iconBackground = LocalLintiPalette.current.successSoft,
+                                iconColor = StudyFeature.RECITE.iconColor(palette),
+                                iconBackground = StudyFeature.RECITE.iconBackground(palette),
                             )
                         }
                     }
@@ -822,13 +819,12 @@ fun BankHomeScreen(
                 if (!deleting) {
                     deleting = true
                     scope.launch {
-                        runCatching { viewModel.deleteBank(bank.id) }.fold(
-                            onSuccess = { onBack() },
-                            onFailure = { error ->
-                                deleting = false
-                                viewModel.showMessage("删除失败：${error.message ?: "未知错误"}")
-                            },
-                        )
+                        try {
+                            viewModel.deleteBank(bank.id)
+                            onBack()
+                        } finally {
+                            deleting = false
+                        }
                     }
                 }
             },

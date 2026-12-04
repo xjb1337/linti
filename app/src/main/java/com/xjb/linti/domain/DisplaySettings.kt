@@ -15,9 +15,9 @@ enum class ColorTheme(val label: String) {
     DYNAMIC("动态取色"),
 }
 
-enum class FontScale(val factor: Float) {
-    SMALL(0.875f),
-    STANDARD(1.0f),
-    LARGE(1.125f),
-    EXTRA_LARGE(1.25f),
+enum class FontScale(val factor: Float, val label: String) {
+    SMALL(0.875f, "小"),
+    STANDARD(1.0f, "标准"),
+    LARGE(1.125f, "大"),
+    EXTRA_LARGE(1.25f, "较大"),
 }

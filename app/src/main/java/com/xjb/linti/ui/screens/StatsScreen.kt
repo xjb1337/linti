@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
@@ -16,17 +17,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.ui.LintiViewModel
-import com.xjb.linti.ui.StudySummary
+import com.xjb.linti.ui.StudyStatsSnapshot
+import com.xjb.linti.ui.components.AccuracyDistributionRow
+import com.xjb.linti.ui.components.DailyTrendBarChart
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.MetricItem
 import com.xjb.linti.ui.components.MetricStrip
@@ -35,25 +44,73 @@ import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import kotlinx.coroutines.launch
 
 @Composable
-fun StatsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
+fun StatsScreen(
+    viewModel: LintiViewModel,
+    onBack: () -> Unit,
+    onQuiz: () -> Unit = {},
+) {
     val banks by viewModel.banks.collectAsStateWithLifecycle()
-    var summary by remember { mutableStateOf<StudySummary?>(null) }
+    val wrongQuestions by viewModel.wrongQuestions.collectAsStateWithLifecycle()
+    val attemptCount by viewModel.attemptCount.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    var selectedBankId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var trendDays by rememberSaveable { mutableIntStateOf(14) }
+    val activeBankId = selectedBankId?.takeIf { id -> banks.any { it.id == id } }
+    var snapshot by remember { mutableStateOf<StudyStatsSnapshot?>(null) }
 
-    LaunchedEffect(banks.size, banks.sumOf { it.sequenceAnsweredCount }) {
-        summary = viewModel.studySummary()
+    LaunchedEffect(
+        activeBankId,
+        banks.size,
+        banks.sumOf { it.sequenceAnsweredCount },
+        attemptCount,
+        wrongQuestions.size,
+    ) {
+        snapshot = viewModel.studyStatsSnapshot(activeBankId)
     }
 
+    val summary = snapshot?.summary
+    val visibleBanks = remember(banks, activeBankId) {
+        activeBankId?.let { id -> banks.filter { it.id == id } } ?: banks
+    }
+    val palette = LocalLintiPalette.current
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("学习统计", pageListState, onBack = onBack) {
         LazyColumn(
             state = pageListState,
+            modifier = Modifier.testTag("stats-list"),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 LintiPageHeader(title = "学习统计", onBack = onBack)
+            }
+            if (banks.isNotEmpty()) {
+                item(key = "stats-bank-filter") {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(end = 4.dp),
+                    ) {
+                        item(key = "bank-all") {
+                            LintiFilterChip(
+                                selected = activeBankId == null,
+                                onClick = { selectedBankId = null },
+                                label = "全部题库",
+                                modifier = Modifier.testTag("stats-bank-all"),
+                            )
+                        }
+                        items(banks, key = { it.id }) { bank ->
+                            LintiFilterChip(
+                                selected = activeBankId == bank.id,
+                                onClick = { selectedBankId = bank.id },
+                                label = bank.name,
+                                modifier = Modifier.testTag("stats-bank-${bank.id}"),
+                            )
+                        }
+                    }
+                }
             }
             item {
                 MetricStrip(
@@ -63,6 +120,144 @@ fun StatsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                         MetricItem("${summary?.streakDays ?: 0}", "连续学习 / 天"),
                     ),
                 )
+            }
+            item(key = "stats-trend-card") {
+                LintiCard(
+                    modifier = Modifier.testTag("stats-trend-card"),
+                    shapeRadius = 20.dp,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "学习趋势",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LintiFilterChip(
+                                    selected = trendDays == 14,
+                                    onClick = { trendDays = 14 },
+                                    label = "14 天",
+                                    modifier = Modifier.testTag("stats-range-14"),
+                                )
+                                LintiFilterChip(
+                                    selected = trendDays == 30,
+                                    onClick = { trendDays = 30 },
+                                    label = "30 天",
+                                    modifier = Modifier.testTag("stats-range-30"),
+                                )
+                            }
+                        }
+                        val points = if (trendDays == 30) {
+                            snapshot?.trend30Days.orEmpty()
+                        } else {
+                            snapshot?.trend14Days.orEmpty()
+                        }
+                        DailyTrendBarChart(points = points)
+                    }
+                }
+            }
+            item(key = "stats-type-card") {
+                val typeStats = snapshot?.typeStats.orEmpty()
+                LintiCard(
+                    modifier = Modifier.fillMaxWidth().testTag("stats-type-card"),
+                    shapeRadius = 20.dp,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "题型掌握度",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.textPrimary,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                        if (typeStats.isEmpty()) {
+                            Text(
+                                text = "暂无答题记录",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        } else {
+                            typeStats.forEachIndexed { index, stat ->
+                                if (index > 0) ThinDivider()
+                                AccuracyDistributionRow(
+                                    title = stat.type.label,
+                                    detailText = "答 ${stat.answeredCount} 次",
+                                    accuracy = stat.accuracy,
+                                    modifier = Modifier.testTag("stats-type-row-${stat.type.name}"),
+                                    onClick = {
+                                        scope.launch {
+                                            val result = viewModel.startWeakPointQuiz(
+                                                bankId = activeBankId,
+                                                type = stat.type,
+                                            )
+                                            if (result.started) onQuiz()
+                                            else viewModel.showMessage(result.message ?: "无法发起专项练习")
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            item(key = "stats-weak-tags-card") {
+                val weakTags = snapshot?.weakTags.orEmpty()
+                LintiCard(
+                    modifier = Modifier.fillMaxWidth().testTag("stats-weak-tags-card"),
+                    shapeRadius = 20.dp,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = "薄弱知识点",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.textPrimary,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                        if (weakTags.isEmpty()) {
+                            Text(
+                                text = if ((summary?.totalAnswered ?: 0) == 0) {
+                                    "完成答题后自动统计薄弱知识点"
+                                } else {
+                                    "暂无明显薄弱知识点"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                                modifier = Modifier.padding(vertical = 4.dp),
+                            )
+                        } else {
+                            weakTags.forEachIndexed { index, stat ->
+                                if (index > 0) ThinDivider()
+                                AccuracyDistributionRow(
+                                    title = stat.tag,
+                                    detailText = "错 ${stat.wrongCount} / 答 ${stat.answeredCount}",
+                                    accuracy = stat.accuracy,
+                                    modifier = Modifier.testTag("stats-weak-tag-${stat.tag}"),
+                                    onClick = {
+                                        scope.launch {
+                                            val result = viewModel.startWeakPointQuiz(
+                                                bankId = activeBankId,
+                                                tag = stat.tag,
+                                            )
+                                            if (result.started) onQuiz()
+                                            else viewModel.showMessage(result.message ?: "无法发起专项练习")
+                                        }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
             item {
                 LintiCard(shapeRadius = 20.dp) {
@@ -80,33 +275,33 @@ fun StatsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
             item {
                 SectionHeader(title = "题库顺序练习进度")
             }
-            if (banks.isEmpty()) {
+            if (visibleBanks.isEmpty()) {
                 item {
                     LintiCard {
                         Text(
                             text = "还没有题库，导入后这里会显示各题库的练习进度。",
                             style = MaterialTheme.typography.bodySmall,
-                            color = LocalLintiPalette.current.textSecondary,
+                            color = palette.textSecondary,
                         )
                     }
                 }
             } else {
-                items(banks, key = { it.id }) { bank ->
+                items(visibleBanks, key = { it.id }) { bank ->
                     LintiCard {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = bank.name,
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = LocalLintiPalette.current.textPrimary,
+                                    color = palette.textPrimary,
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = "${bank.sequenceAnsweredCount}/${bank.questionCount}",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = LocalLintiPalette.current.primary,
+                                    color = palette.primary,
                                 )
                             }
                             Spacer(Modifier.height(8.dp))
@@ -118,7 +313,7 @@ fun StatsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                             Text(
                                 text = "待复习错题 ${bank.pendingWrongCount} · 收藏 ${bank.favoriteCount} · 笔记 ${bank.noteCount}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = LocalLintiPalette.current.textSecondary,
+                                color = palette.textSecondary,
                             )
                         }
                     }

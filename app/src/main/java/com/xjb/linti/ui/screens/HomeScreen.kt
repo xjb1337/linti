@@ -1,6 +1,5 @@
 package com.xjb.linti.ui.screens
 
-import com.xjb.linti.ui.theme.LocalLintiPalette
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -8,49 +7,31 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.CallSplit
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Description
-import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.Image
-import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.PhotoCamera
-import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Style
-import androidx.compose.material.icons.outlined.TableChart
-import androidx.compose.material.icons.outlined.TaskAlt
-import androidx.compose.material.icons.automirrored.outlined.TextSnippet
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -71,42 +52,39 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.domain.BankSummary
-import com.xjb.linti.domain.ImportJob
 import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.domain.ImportStatus
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.ui.ImportNavigationTarget
 import com.xjb.linti.ui.LintiViewModel
-import com.xjb.linti.ui.components.EmptyState
-import com.xjb.linti.ui.components.FeatureTile
-import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.OcrImportSource
+import com.xjb.linti.ui.components.DailyGoalSummaryRow
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiChoiceSheet
+import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
+import com.xjb.linti.ui.components.StudyFeature
 import com.xjb.linti.ui.components.ThinDivider
-import com.xjb.linti.ui.components.WarningNote
-import com.xjb.linti.ui.formatDateTime
+import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.io.File
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     viewModel: LintiViewModel,
@@ -121,11 +99,9 @@ fun HomeScreen(
     onExamSetup: (Long) -> Unit = {},
     onOpenBanks: () -> Unit = {},
     onWrongBook: () -> Unit = {},
-    onFavorites: () -> Unit = {},
-    onFlashcards: () -> Unit = {},
-    onRecite: () -> Unit = {},
-    onTopicPractice: () -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
+    onFlashcards: () -> Unit = {},
+    onStats: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -135,10 +111,27 @@ fun HomeScreen(
     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
     val lastPractice by viewModel.lastPracticeSession.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
+    val dailyNewCards by viewModel.dailyNewCards.collectAsStateWithLifecycle()
+    val flashcardReviews by viewModel.flashcardReviews.collectAsStateWithLifecycle()
+    val dailyStudyGoal by viewModel.dailyStudyGoal.collectAsStateWithLifecycle()
+    val attemptCount by viewModel.attemptCount.collectAsStateWithLifecycle()
     val pendingWrongTotal = banks.sumOf { it.pendingWrongCount }
-    val favoriteTotal = banks.sumOf { it.favoriteCount }
+    var flashcardDueCount by remember { mutableStateOf(0) }
+    var todayAnswered by remember { mutableStateOf(0) }
+    LaunchedEffect(banks.size, banks.sumOf { it.questionCount }, dailyNewCards, flashcardReviews) {
+        val snapshot = viewModel.loadFlashcards(null)
+        flashcardDueCount = viewModel.flashcardQueue(snapshot, dailyNewCards, emptyList()).questions.size
+    }
+    LaunchedEffect(banks.size, attemptCount, dailyStudyGoal) {
+        todayAnswered = if (dailyStudyGoal != null && banks.isNotEmpty()) {
+            viewModel.studySummary().todayAnswered
+        } else {
+            0
+        }
+    }
     var showExamPicker by rememberSaveable { mutableStateOf(false) }
     var showAllPending by rememberSaveable { mutableStateOf(false) }
+    var showCompletedImports by rememberSaveable { mutableStateOf(false) }
     var reviewToDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
     var method by rememberSaveable { mutableStateOf(ImportMethod.LOCAL_ONLY) }
     var pendingKind by rememberSaveable { mutableStateOf(DocumentKind.TXT) }
@@ -297,7 +290,7 @@ fun HomeScreen(
     LintiCollapsingPage("临题", pageListState) {
         LazyColumn(
             state = pageListState,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("home-list"),
             contentPadding = androidx.compose.foundation.layout.PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
@@ -458,7 +451,7 @@ fun HomeScreen(
                                     text = "${featuredBank.sequenceAnsweredCount}/${featuredBank.questionCount} 题",
                                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     color = palette.primary,
-                                    fontWeight = FontWeight.SemiBold,
+                                    fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold,
                                 )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -548,10 +541,18 @@ fun HomeScreen(
                                     modifier = Modifier
                                         .size(34.dp)
                                         .clip(RoundedCornerShape(10.dp))
-                                        .background(if (pendingWrongTotal > 0) palette.surface.copy(alpha = 0.7f) else palette.errorSoft),
+                                        .background(
+                                            if (pendingWrongTotal > 0) palette.surface.copy(alpha = 0.7f)
+                                            else StudyFeature.WRONG_BOOK.iconBackground(palette),
+                                        ),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(Icons.Outlined.ErrorOutline, contentDescription = null, tint = palette.error, modifier = Modifier.size(19.dp))
+                                    Icon(
+                                        StudyFeature.WRONG_BOOK.icon,
+                                        contentDescription = null,
+                                        tint = StudyFeature.WRONG_BOOK.iconColor(palette),
+                                        modifier = Modifier.size(19.dp),
+                                    )
                                 }
                                 Spacer(Modifier.weight(1f))
                                 Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(16.dp))
@@ -594,7 +595,12 @@ fun HomeScreen(
                                     modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(palette.surface.copy(alpha = 0.7f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = palette.aiAccent, modifier = Modifier.size(18.dp))
+                                    Icon(
+                                        StudyFeature.AI_QUESTIONS.icon,
+                                        contentDescription = null,
+                                        tint = StudyFeature.AI_QUESTIONS.iconColor(palette),
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
@@ -616,10 +622,18 @@ fun HomeScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
-                                    modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(palette.primaryPale),
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(StudyFeature.EXAM.iconBackground(palette)),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(Icons.Outlined.TaskAlt, contentDescription = null, tint = palette.primary, modifier = Modifier.size(18.dp))
+                                    Icon(
+                                        StudyFeature.EXAM.icon,
+                                        contentDescription = null,
+                                        tint = StudyFeature.EXAM.iconColor(palette),
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                                 Spacer(Modifier.width(10.dp))
                                 Column(Modifier.weight(1f)) {
@@ -631,197 +645,104 @@ fun HomeScreen(
                     }
                 }
             }
-            item {
-                LintiCard(shapeRadius = 18.dp) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FeatureTile(
-                            icon = Icons.Outlined.BookmarkBorder, label = "收藏", onClick = onFavorites, modifier = Modifier.weight(1f),
-                            iconColor = palette.warning, iconBackground = palette.warningSoft,
-                            badge = favoriteTotal.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
-                            badgeColor = palette.warning, badgeBackground = palette.warningSoft,
-                            contentDesc = favoriteTotal.takeIf { it > 0 }?.let { "收藏，共 $it 题" },
-                        )
-                        FeatureTile(
-                            icon = Icons.Outlined.Style, label = "闪卡", onClick = onFlashcards, modifier = Modifier.weight(1f),
-                            iconColor = palette.aiAccent, iconBackground = palette.aiSoft,
-                        )
-                        FeatureTile(
-                            icon = Icons.AutoMirrored.Outlined.MenuBook, label = "背题", onClick = onRecite, modifier = Modifier.weight(1f),
-                            iconColor = palette.success, iconBackground = palette.successSoft,
-                        )
-                        FeatureTile(
-                            icon = Icons.Outlined.Tune, label = "专项", onClick = onTopicPractice, modifier = Modifier.weight(1f),
-                            iconColor = palette.primary, iconBackground = palette.primaryPale,
+            val goal = dailyStudyGoal
+            if (goal != null && banks.isNotEmpty()) {
+                item(key = "home-daily-goal") {
+                    LintiCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home-daily-goal-card"),
+                        shapeRadius = 16.dp,
+                        onClick = onStats,
+                    ) {
+                        DailyGoalSummaryRow(
+                            completed = todayAnswered,
+                            goal = goal,
                         )
                     }
                 }
             }
-            item {
-                LintiCard(shapeRadius = 20.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SectionHeader(title = "导入与录入")
-                        RecognitionSegment(
-                            method = method,
-                            onMethodChange = { method = it },
-                        )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                            maxItemsInEachRow = importTilesPerRow,
-                        ) {
-                            FeatureTile(
-                                icon = Icons.Outlined.PhotoCamera,
-                                label = "拍照导题",
-                                onClick = ::openCamera,
-                                modifier = Modifier.weight(1f),
-                                iconColor = palette.primary,
-                                iconBackground = palette.primaryPale,
-                            )
-                            FeatureTile(
-                                icon = Icons.Outlined.UploadFile,
-                                label = "上传题库",
-                                onClick = ::openAnyDocument,
-                                modifier = Modifier.weight(1f),
-                                iconColor = palette.primary,
-                                iconBackground = palette.primaryPale,
-                            )
-                            FeatureTile(
-                                icon = Icons.AutoMirrored.Outlined.CallSplit,
-                                label = "分文件导入",
-                                onClick = { if (canStartImport()) onSplitImport() },
-                                modifier = Modifier.weight(1f),
-                                iconColor = palette.aiAccent,
-                                iconBackground = palette.aiSoft,
-                            )
-                            FeatureTile(
-                                icon = Icons.Outlined.Edit,
-                                label = "手动录入",
-                                onClick = {
-                                    if (canStartImport()) {
-                                        scope.launch {
-                                            viewModel.startManualEntry()
-                                            onReview()
-                                        }
-                                    }
-                                },
-                                modifier = Modifier.weight(1f),
-                                iconColor = palette.success,
-                                iconBackground = palette.successSoft,
-                            )
-                        }
-                        ThinDivider()
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            FormatQuickPill(Icons.Outlined.PictureAsPdf, "PDF") { openDocument(DocumentKind.PDF) }
-                            FormatQuickPill(Icons.Outlined.Description, "Word") { openDocument(DocumentKind.DOCX) }
-                            FormatQuickPill(Icons.Outlined.TableChart, "Excel") { openDocument(DocumentKind.XLSX) }
-                            FormatQuickPill(Icons.AutoMirrored.Outlined.TextSnippet, "TXT") { openDocument(DocumentKind.TXT) }
-                            FormatQuickPill(Icons.Outlined.TableChart, "CSV") { openDocument(DocumentKind.CSV) }
-                            FormatQuickPill(Icons.Outlined.Image, "图片") {
-                                if (canStartImport()) imageLauncher.launch(arrayOf("image/*"))
-                            }
-                        }
-                        if (method == ImportMethod.AI_ONLY && !settings.hasApiKey) {
-                            Row(
+            if (flashcardDueCount > 0) {
+                item(key = "home-flashcard-due") {
+                    LintiCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home-flashcard-due-banner"),
+                        shapeRadius = 16.dp,
+                        onClick = onFlashcards,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
+                                    .size(32.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.warningSoft)
-                                    .clickable(onClick = onOpenAiSettings)
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
+                                    .background(StudyFeature.FLASHCARDS.iconBackground(palette)),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = "未配置 AI 服务，需先填写 API Key",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.warning,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text(
-                                    text = "去设置",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.primary,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                            }
-                        }
-                        if (importProgress.isImporting) {
-                            val activeOcrSource = importProgress.activeOcrSource
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(palette.primaryPale)
-                                    .let { mod ->
-                                        if (activeOcrSource != null) {
-                                            mod.clickable {
-                                                when (activeOcrSource) {
-                                                    com.xjb.linti.ui.OcrImportSource.IMAGE -> onImageOcr()
-                                                    com.xjb.linti.ui.OcrImportSource.PDF -> onPdfOcr()
-                                                }
-                                            }
-                                        } else {
-                                            mod
-                                        }
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                CircularProgressIndicator(
+                                Icon(
+                                    StudyFeature.FLASHCARDS.icon,
+                                    contentDescription = null,
+                                    tint = StudyFeature.FLASHCARDS.iconColor(palette),
                                     modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                    color = palette.primary,
                                 )
-                                Column(Modifier.weight(1f)) {
-                                    if (importProgress.fileName.isNotBlank()) {
-                                        Text(
-                                            text = if (importProgress.isBackgrounded) {
-                                                "后台导入中 · ${importProgress.fileName}"
-                                            } else {
-                                                importProgress.fileName
-                                            },
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = palette.textPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Text(
-                                        text = importProgress.progressText.ifBlank { "正在导入题目…" },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.primary,
-                                    )
-                                }
-                                TextButton(onClick = viewModel::cancelActiveImport) {
-                                    Text("取消", color = palette.textSecondary)
-                                }
                             }
-                        } else if (importProgress.error != null) {
-                            val errorMsg = importProgress.error.orEmpty()
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                WarningNote(message = errorMsg)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    if ("AI" in errorMsg || "Key" in errorMsg || "认证" in errorMsg) {
-                                        TextButton(onClick = onOpenAiSettings) {
-                                            Text("前往 AI 设置")
-                                        }
-                                    }
-                                    TextButton(onClick = viewModel::clearImportProgressError) {
-                                        Text("知道了", color = palette.textSecondary)
-                                    }
-                                }
-                            }
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "试题闪卡 · 今日待复习",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            StatusPill(
+                                text = "$flashcardDueCount 题",
+                                color = palette.aiAccent,
+                                background = palette.aiSoft,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                Icons.Outlined.ChevronRight,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(16.dp),
+                            )
                         }
                     }
                 }
+            }
+            item {
+                HomeImportCard(
+                    method = method,
+                    onMethodChange = { method = it },
+                    importTilesPerRow = importTilesPerRow,
+                    hasApiKey = settings.hasApiKey,
+                    importProgress = importProgress,
+                    onOpenCamera = ::openCamera,
+                    onOpenAnyDocument = ::openAnyDocument,
+                    onOpenSplitImport = { if (canStartImport()) onSplitImport() },
+                    onManualEntry = {
+                        if (canStartImport()) {
+                            scope.launch {
+                                viewModel.startManualEntry()
+                                onReview()
+                            }
+                        }
+                    },
+                    onOpenDocumentKind = ::openDocument,
+                    onOpenImages = {
+                        if (canStartImport()) imageLauncher.launch(arrayOf("image/*"))
+                    },
+                    onOpenAiSettings = onOpenAiSettings,
+                    onOpenOcrSource = { source ->
+                        when (source) {
+                            OcrImportSource.IMAGE -> onImageOcr()
+                            OcrImportSource.PDF -> onPdfOcr()
+                        }
+                    },
+                    onCancelActiveImport = viewModel::cancelActiveImport,
+                    onClearImportError = viewModel::clearImportProgressError,
+                )
             }
             val recentBanks = banks.filter { it.lastOpenedAt != null }
                 .sortedByDescending { it.lastOpenedAt }
@@ -897,39 +818,52 @@ fun HomeScreen(
                 }
             }
             val completedImports = recentImports.filter { it.status != ImportStatus.REVIEW }
-            item(key = "recent-imports") {
-                SectionHeader(title = "最近导入")
-            }
-            if (completedImports.isEmpty()) {
-                item {
-                    LintiCard {
-                        EmptyState(
-                            title = if (pendingReviews.isEmpty()) "还没有导入记录" else "暂无已处理的导入记录",
-                            action = {
-                                OutlinedActionButton(
-                                    text = "选择文件",
-                                    onClick = ::openAnyDocument,
-                                )
+            if (completedImports.isNotEmpty()) {
+                item(key = "recent-imports-toggle") {
+                    LintiCard(
+                        shapeRadius = 16.dp,
+                        onClick = { showCompletedImports = !showCompletedImports },
+                        modifier = Modifier.testTag("toggle-recent-imports"),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "最近导入",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${completedImports.size} 条记录",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = if (showCompletedImports) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                                contentDescription = if (showCompletedImports) "收起最近导入" else "展开最近导入",
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+                if (showCompletedImports) {
+                    items(completedImports.take(3), key = { "job-${it.id}" }) { job ->
+                        RecentImportCard(
+                            job = job,
+                            onClick = {
+                                when {
+                                    job.targetBankId != null -> onOpenBank(job.targetBankId)
+                                    job.status == ImportStatus.CONFIRMED -> {
+                                        viewModel.showMessage("关联的题库已被删除")
+                                    }
+                                    else -> {
+                                        viewModel.showMessage(job.warnings.firstOrNull() ?: "该导入尚未关联题库")
+                                    }
+                                }
                             },
                         )
                     }
-                }
-            } else {
-                items(completedImports.take(3), key = { "job-${it.id}" }) { job ->
-                    RecentImportCard(
-                        job = job,
-                        onClick = {
-                            when {
-                                job.targetBankId != null -> onOpenBank(job.targetBankId)
-                                job.status == ImportStatus.CONFIRMED -> {
-                                    viewModel.showMessage("关联的题库已被删除")
-                                }
-                                else -> {
-                                    viewModel.showMessage(job.warnings.firstOrNull() ?: "该导入尚未关联题库")
-                                }
-                            }
-                        },
-                    )
                 }
             }
         }
@@ -1003,198 +937,6 @@ fun HomeScreen(
             },
             onDismiss = { showExamPicker = false },
         )
-    }
-}
-
-@Composable
-private fun RecognitionSegment(
-    method: ImportMethod,
-    onMethodChange: (ImportMethod) -> Unit,
-) {
-    val palette = LocalLintiPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.surfaceContainer)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        RecognitionOption(
-            text = "本地直接识别",
-            selected = method == ImportMethod.LOCAL_ONLY,
-            modifier = Modifier.weight(1f),
-            onClick = { onMethodChange(ImportMethod.LOCAL_ONLY) },
-        )
-        RecognitionOption(
-            text = "AI 识别",
-            selected = method == ImportMethod.AI_ONLY,
-            modifier = Modifier.weight(1f),
-            onClick = { onMethodChange(ImportMethod.AI_ONLY) },
-        )
-    }
-}
-
-@Composable
-private fun RecognitionOption(
-    text: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val palette = LocalLintiPalette.current
-    Box(
-        modifier = modifier
-            .heightIn(min = 40.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) palette.surface else Color.Transparent)
-            .border(
-                width = if (selected) 1.dp else 0.dp,
-                color = if (selected) palette.line else Color.Transparent,
-                shape = RoundedCornerShape(9.dp),
-            )
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(vertical = 8.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) palette.primary else palette.textSecondary,
-        )
-    }
-}
-
-@Composable
-private fun FormatQuickPill(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-) {
-    val palette = LocalLintiPalette.current
-    Row(
-        modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(CircleShape)
-            .background(palette.surfaceContainer)
-            .border(1.dp, palette.line.copy(alpha = 0.65f), CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Icon(icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textPrimary, maxLines = 1)
-    }
-}
-
-@Composable
-private fun RecentImportCard(
-    job: ImportJob,
-    onClick: () -> Unit,
-    onDelete: (() -> Unit)? = null,
-) {
-    val kindColor = when (job.kind) {
-        "pdf" -> LocalLintiPalette.current.error to LocalLintiPalette.current.errorSoft
-        "docx" -> LocalLintiPalette.current.primary to LocalLintiPalette.current.primaryPale
-        "xlsx", "csv" -> LocalLintiPalette.current.success to LocalLintiPalette.current.successSoft
-        "image", "camera" -> LocalLintiPalette.current.aiAccent to LocalLintiPalette.current.aiSoft
-        else -> LocalLintiPalette.current.textSecondary to LocalLintiPalette.current.background
-    }
-    val statusColor = when (job.status) {
-        ImportStatus.REVIEW -> LocalLintiPalette.current.warning
-        ImportStatus.CONFIRMED -> LocalLintiPalette.current.success
-        ImportStatus.FAILED -> LocalLintiPalette.current.error
-    }
-    val statusBackground = when (job.status) {
-        ImportStatus.REVIEW -> LocalLintiPalette.current.warningSoft
-        ImportStatus.CONFIRMED -> LocalLintiPalette.current.successSoft
-        ImportStatus.FAILED -> LocalLintiPalette.current.errorSoft
-    }
-    LintiCard(shapeRadius = 16.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Row(
-                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                    .clickable(role = Role.Button, onClick = onClick),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(width = 38.dp, height = 44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(kindColor.second),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = when (job.kind) {
-                            "pdf" -> Icons.Outlined.PictureAsPdf
-                            "docx" -> Icons.Outlined.Description
-                            "xlsx", "csv" -> Icons.Outlined.TableChart
-                            else -> Icons.Outlined.UploadFile
-                        },
-                        contentDescription = null,
-                        tint = kindColor.first,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
-                Spacer(Modifier.width(11.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = job.fileName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = LocalLintiPalette.current.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        StatusPill(
-                            text = job.status.label,
-                            color = statusColor,
-                            background = statusBackground,
-                        )
-                        Text(
-                            text = "${job.method.label} · ${formatDateTime(job.createdAt)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LocalLintiPalette.current.textSecondary,
-                        )
-                    }
-                    Spacer(Modifier.height(7.dp))
-                    Text(
-                        text = "识别 ${job.recognizedCount} · 待确认 ${job.pendingCount} · 失败 ${job.failedCount}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LocalLintiPalette.current.textSecondary,
-                    )
-                    if (job.status == ImportStatus.FAILED && job.warnings.isNotEmpty()) {
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = job.warnings.first(),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LocalLintiPalette.current.error,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (onDelete == null) {
-                    Icon(
-                        Icons.Outlined.ChevronRight,
-                        contentDescription = null,
-                        tint = LocalLintiPalette.current.textSecondary,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
-            }
-            if (onDelete != null) {
-                IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除 ${job.fileName} 的草稿")
-                }
-            }
-        }
     }
 }
 

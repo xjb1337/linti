@@ -130,15 +130,32 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
             editing != null -> {
                 val targetEditing = editing!!
                 AiDraftEditContent(targetEditing, onSave = { fields ->
-                    scope.launch { runCatching { repository.update(targetEditing.id, fields) }
-                        .onSuccess { editing = null }.onFailure { viewModel.showMessage("保存失败") } }
+                    scope.launch {
+                        try {
+                            repository.update(targetEditing.id, fields)
+                            editing = null
+                        } catch (_: IllegalArgumentException) {
+                            viewModel.showMessage("保存失败")
+                        }
+                    }
                 })
             }
             review -> AiDraftListContent(drafts, onEdit = { editing = it }, onApprove = { draft ->
-                scope.launch { runCatching { repository.approve(draft.id) }.onFailure { viewModel.showMessage("请先修正草稿问题") } }
+                scope.launch {
+                    try {
+                        repository.approve(draft.id)
+                    } catch (_: IllegalArgumentException) {
+                        viewModel.showMessage("请先修正草稿问题")
+                    }
+                }
             }, onDiscard = { draft -> scope.launch { repository.discard(draft.id) } }, onApproveAll = {
-                scope.launch { runCatching { repository.approveAll(drafts.filter { it.problems.isEmpty() }.map { it.id }) }
-                    .onFailure { viewModel.showMessage("通过失败，请重试") } }
+                scope.launch {
+                    try {
+                        repository.approveAll(drafts.filter { it.problems.isEmpty() }.map { it.id })
+                    } catch (_: IllegalArgumentException) {
+                        viewModel.showMessage("通过失败，请重试")
+                    }
+                }
             })
             materialMode -> MaterialQuestionScreen(viewModel, materialState, scope, onSettings, onOtherBasis = { materialMode = false },
                 onGenerateBatch = { batch, config ->

@@ -1,7 +1,6 @@
 package com.xjb.linti.domain
 
 import kotlin.random.Random
-import java.util.Locale
 
 class ExamBuilder {
     fun build(
@@ -63,14 +62,12 @@ class ExamBuilder {
         }
 
         val quizQuestions = chosen.map { question ->
-            val points = config.pointsFor(question.type)
-            if (config.shuffleOptions &&
-                (question.type == QuestionType.SINGLE || question.type == QuestionType.MULTI)
-            ) {
-                shuffleOptions(question, points, random)
-            } else {
-                question.toQuizQuestion(points)
-            }
+            OptionShuffler.toQuizQuestion(
+                question = question,
+                points = config.pointsFor(question.type),
+                shuffleOptions = config.shuffleOptions,
+                random = random,
+            )
         }
         val actualMaxScore = quizQuestions.sumOf { it.points }
         if (quizQuestions.any { !it.points.isFinite() || it.points < 0.0 } || !actualMaxScore.isFinite() ||
@@ -86,53 +83,4 @@ class ExamBuilder {
         }
         return ExamBuildResult(questions = quizQuestions, warnings = warnings)
     }
-
-    private fun shuffleOptions(
-        question: Question,
-        points: Double,
-        random: Random,
-    ): QuizQuestion {
-        if (question.options.size < 2) return question.toQuizQuestion(points)
-
-        val correctOldLabels = AnswerNormalizer.lettersIn(question.answer)
-        val shuffled = question.options.shuffled(random)
-        val newOptions = shuffled.mapIndexed { index, option ->
-            option.copy(label = ('A' + index).toString())
-        }
-        val newAnswer = shuffled.mapIndexedNotNull { index, option ->
-            if (option.label.uppercase(Locale.ROOT) in correctOldLabels) ('A' + index).toString() else null
-        }.sorted().joinToString("")
-        val labelMap = shuffled.mapIndexed { index, option ->
-            ('A' + index).toString() to option.label
-        }.toMap()
-
-        return question.toQuizQuestion(
-            points = points,
-            options = newOptions,
-            answer = newAnswer.ifBlank { question.answer },
-            labelMap = labelMap,
-        )
-    }
-
-    private fun Question.toQuizQuestion(
-        points: Double,
-        options: List<QuestionOption> = this.options,
-        answer: String = this.answer,
-        labelMap: Map<String, String> = emptyMap(),
-    ): QuizQuestion = QuizQuestion(
-        questionId = id,
-        bankId = bankId,
-        sourceNumber = sourceNumber,
-        type = type,
-        stem = stem,
-        options = options,
-        correctAnswer = answer,
-        explanation = explanation,
-        tags = tags,
-        points = points,
-        origin = origin,
-        labelMap = labelMap,
-        acceptedAnswers = acceptedAnswers,
-        images = images,
-    )
 }

@@ -10,6 +10,7 @@ import com.xjb.linti.data.update.UpdateRelease
 import com.xjb.linti.domain.AnswerState
 import com.xjb.linti.domain.AttemptStats
 import com.xjb.linti.domain.Chapter
+import com.xjb.linti.domain.DailyStudyPoint
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.EssayAnswer
 import com.xjb.linti.domain.ExamAccuracyPoint
@@ -23,8 +24,10 @@ import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionBank
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.QuestionTypeStat
 import com.xjb.linti.domain.QuizQuestion
 import com.xjb.linti.domain.QuizSession
+import com.xjb.linti.domain.WeakTagStat
 import com.xjb.linti.domain.recentExamAccuracyPoints
 
 /** OCR 未配置 Key 时的统一提示（不发请求，引导设置）。 */
@@ -342,6 +345,15 @@ data class StudySummary(
     val totalQuestions: Int,
     val sessionCount: Int,
     val streakDays: Int,
+)
+
+data class StudyStatsSnapshot(
+    val bankId: Long?,
+    val summary: StudySummary,
+    val trend14Days: List<DailyStudyPoint>,
+    val trend30Days: List<DailyStudyPoint>,
+    val typeStats: List<QuestionTypeStat>,
+    val weakTags: List<WeakTagStat>,
 )
 
 data class AiExplanationRequestState(

@@ -61,7 +61,6 @@ import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatScore
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -410,13 +409,7 @@ fun ExamSetupScreen(
                                     }
                                     onQuiz()
                                 } else {
-                                    try {
-                                        available = viewModel.examSetupData(bankId).available
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (_: Exception) {
-                                        // Retain the original start error if refreshing fails.
-                                    }
+                                    available = viewModel.examSetupData(bankId).available
                                     viewModel.showMessage(result.message ?: "无法开始考试")
                                 }
                             } finally {

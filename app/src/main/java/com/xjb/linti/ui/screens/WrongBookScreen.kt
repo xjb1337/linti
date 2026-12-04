@@ -1,0 +1,395 @@
+package com.xjb.linti.ui.screens
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xjb.linti.domain.BankSummary
+import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.WrongQuestionItem
+import com.xjb.linti.domain.parseKnowledgeTags
+import com.xjb.linti.ui.LintiViewModel
+import com.xjb.linti.ui.components.EmptyState
+import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.OutlinedActionButton
+import com.xjb.linti.ui.components.QuestionImages
+import com.xjb.linti.ui.components.StatusPill
+import com.xjb.linti.ui.formatDateTime
+import com.xjb.linti.ui.theme.LocalLintiPalette
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.launch
+
+private enum class WrongTimeFilter(val label: String) {
+    ALL("全部时间"),
+    WEEK("近七天"),
+}
+
+internal enum class WrongSortOrder(val label: String) {
+    RECENT("最近答错"),
+    HIGH_FREQUENCY("高频错题"),
+}
+
+@Composable
+fun WrongBookScreen(
+    viewModel: LintiViewModel,
+    initialBankId: Long?,
+    onBack: () -> Unit,
+    onQuiz: () -> Unit,
+) {
+    val wrongQuestions by viewModel.wrongQuestions.collectAsStateWithLifecycle()
+    val banks by viewModel.banks.collectAsStateWithLifecycle()
+    val threshold by viewModel.masteryThreshold.collectAsStateWithLifecycle()
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    var detailQuestionId by remember { mutableStateOf<Long?>(null) }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        WrongBookContent(
+            wrongQuestions = wrongQuestions,
+            banks = banks,
+            initialBankId = initialBankId,
+            threshold = threshold,
+            onBack = onBack,
+            onPractice = { ids ->
+                scope.launch {
+                    val result = viewModel.startWrongQuiz(questionIds = ids)
+                    if (result.started) onQuiz()
+                    else viewModel.showMessage(result.message ?: "无法开始错题练习")
+                }
+            },
+            onRemove = { questionId ->
+                scope.launch {
+                    val previous = viewModel.removeWrongItemForUndo(questionId)
+                    if (previous != null) {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        val result = snackbarHostState.showSnackbar(
+                            message = "已移出待复习",
+                            actionLabel = "撤销",
+                            duration = SnackbarDuration.Short,
+                        )
+                        if (result == SnackbarResult.ActionPerformed) {
+                            viewModel.restoreWrongItem(previous)
+                        }
+                    }
+                }
+            },
+            onDetail = { detailQuestionId = it },
+        )
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 12.dp),
+        )
+    }
+    detailQuestionId?.let { id -> QuestionExplanationDetail(id, viewModel) { detailQuestionId = null } }
+}
+
+@Composable
+internal fun WrongBookContent(
+    wrongQuestions: List<WrongQuestionItem>,
+    banks: List<BankSummary>,
+    initialBankId: Long?,
+    threshold: Int?,
+    onBack: () -> Unit,
+    onPractice: (Set<Long>) -> Unit,
+    onRemove: (Long) -> Unit,
+    now: Long = System.currentTimeMillis(),
+    onDetail: (Long) -> Unit = {},
+) {
+    var bankFilter by remember(initialBankId) { mutableStateOf(initialBankId) }
+    var timeFilter by rememberSaveable { mutableStateOf(WrongTimeFilter.ALL) }
+    var sortOrder by rememberSaveable { mutableStateOf(WrongSortOrder.RECENT) }
+    var typeFilter by rememberSaveable { mutableStateOf<QuestionType?>(null) }
+    var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var showMastered by rememberSaveable { mutableStateOf(false) }
+
+    val weekStart = now - TimeUnit.DAYS.toMillis(7)
+    val baseScope = remember(wrongQuestions, bankFilter, timeFilter, weekStart) {
+        wrongQuestions.filter { item ->
+            (bankFilter == null || item.wrongItem.bankId == bankFilter) &&
+                (timeFilter == WrongTimeFilter.ALL || item.wrongItem.lastWrongAt >= weekStart)
+        }
+    }
+    val availableTypes = remember(baseScope) {
+        val present = baseScope.map { it.type }.toSet()
+        QuestionType.entries.filter { it in present }
+    }
+    LaunchedEffect(availableTypes) {
+        if (typeFilter != null && typeFilter !in availableTypes) {
+            typeFilter = null
+        }
+    }
+    val typeScoped = remember(baseScope, typeFilter) {
+        if (typeFilter == null) baseScope else baseScope.filter { it.type == typeFilter }
+    }
+    val availableTags = remember(typeScoped) {
+        typeScoped
+            .flatMap { parseKnowledgeTags(it.knowledgePoint, it.tags) }
+            .distinct()
+    }
+    LaunchedEffect(availableTags) {
+        if (tagFilter != null && tagFilter !in availableTags) {
+            tagFilter = null
+        }
+    }
+    val inScope = remember(typeScoped, tagFilter) {
+        val selectedTag = tagFilter
+        if (selectedTag == null) {
+            typeScoped
+        } else {
+            typeScoped.filter { selectedTag in parseKnowledgeTags(it.knowledgePoint, it.tags) }
+        }
+    }
+    val filtered = remember(inScope, showMastered, sortOrder) {
+        val statusFiltered = inScope.filter { it.wrongItem.pendingReview != showMastered }
+        when (sortOrder) {
+            WrongSortOrder.RECENT -> statusFiltered.sortedWith(
+                compareByDescending<WrongQuestionItem> { it.wrongItem.lastWrongAt }
+                    .thenByDescending { it.wrongItem.questionId },
+            )
+            WrongSortOrder.HIGH_FREQUENCY -> statusFiltered.sortedWith(
+                compareByDescending<WrongQuestionItem> { it.wrongItem.wrongCount }
+                    .thenByDescending { it.wrongItem.lastWrongAt },
+            )
+        }
+    }
+    val selectedBankName = banks.firstOrNull { it.id == bankFilter }?.name
+
+    val pageListState = rememberLazyListState()
+    LintiCollapsingPage("错题本", pageListState, onBack = onBack) {
+        LazyColumn(
+            state = pageListState,
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item { LintiPageHeader(title = "错题本", subtitle = selectedBankName ?: "全部题库", onBack = onBack) }
+            if (banks.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        FilterChip(selected = bankFilter == null, onClick = { bankFilter = null }, label = { Text("全部题库") })
+                        banks.forEach { bank ->
+                            FilterChip(
+                                selected = bankFilter == bank.id,
+                                onClick = { bankFilter = bank.id },
+                                label = { Text(bank.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    WrongTimeFilter.entries.forEach { filter ->
+                        FilterChip(
+                            selected = timeFilter == filter,
+                            onClick = { timeFilter = filter },
+                            label = { Text(filter.label) },
+                        )
+                    }
+                    WrongSortOrder.entries.forEach { order ->
+                        FilterChip(
+                            selected = sortOrder == order,
+                            onClick = { sortOrder = order },
+                            label = { Text(order.label) },
+                            modifier = Modifier.testTag(
+                                when (order) {
+                                    WrongSortOrder.RECENT -> "wrong-sort-recent"
+                                    WrongSortOrder.HIGH_FREQUENCY -> "wrong-sort-frequency"
+                                },
+                            ),
+                        )
+                    }
+                }
+            }
+            if (availableTypes.size > 1) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        FilterChip(
+                            selected = typeFilter == null,
+                            onClick = { typeFilter = null },
+                            label = { Text("全部题型") },
+                            modifier = Modifier.testTag("wrong-type-all"),
+                        )
+                        availableTypes.forEach { type ->
+                            FilterChip(
+                                selected = typeFilter == type,
+                                onClick = { typeFilter = type },
+                                label = { Text(type.label) },
+                                modifier = Modifier.testTag("wrong-type-${type.name.lowercase()}"),
+                            )
+                        }
+                    }
+                }
+            }
+            if (availableTags.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        FilterChip(
+                            selected = tagFilter == null,
+                            onClick = { tagFilter = null },
+                            label = { Text("全部知识点") },
+                            modifier = Modifier.testTag("wrong-tag-all"),
+                        )
+                        availableTags.forEach { tag ->
+                            FilterChip(
+                                selected = tagFilter == tag,
+                                onClick = { tagFilter = tag },
+                                label = { Text(tag, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.testTag("wrong-tag-$tag"),
+                            )
+                        }
+                    }
+                }
+            }
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    FilterChip(
+                        selected = !showMastered,
+                        onClick = { showMastered = false },
+                        label = { Text("待复习 ${inScope.count { it.wrongItem.pendingReview }}") },
+                    )
+                    FilterChip(
+                        selected = showMastered,
+                        onClick = { showMastered = true },
+                        label = { Text("已掌握 ${inScope.count { !it.wrongItem.pendingReview }}") },
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (!showMastered) {
+                        OutlinedActionButton(
+                            text = "一键重练",
+                            enabled = filtered.isNotEmpty(),
+                            onClick = { onPractice(filtered.map { it.wrongItem.questionId }.toSet()) },
+                        )
+                    }
+                }
+            }
+            if (filtered.isEmpty()) {
+                item {
+                    LintiCard(containerColor = LocalLintiPalette.current.primaryPale) {
+                        EmptyState(
+                            title = if (showMastered) "暂无已掌握题目" else "暂无待复习题目",
+                            action = { OutlinedActionButton(text = "返回练习", onClick = onBack) },
+                        )
+                    }
+                }
+            } else {
+                items(filtered, key = { it.wrongItem.questionId }) { item ->
+                    WrongRow(
+                        item = item,
+                        threshold = threshold,
+                        onPractice = { onPractice(setOf(item.wrongItem.questionId)) },
+                        onRemove = { onRemove(item.wrongItem.questionId) },
+                        onDetail = { onDetail(item.wrongItem.questionId) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WrongRow(
+    item: WrongQuestionItem,
+    threshold: Int?,
+    onPractice: () -> Unit,
+    onRemove: () -> Unit,
+    onDetail: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    val pending = item.wrongItem.pendingReview
+    val rowTags = remember(item.knowledgePoint, item.tags) {
+        parseKnowledgeTags(item.knowledgePoint, item.tags).take(2)
+    }
+    LintiCard(shapeRadius = 15.dp, onClick = if (pending) onPractice else null) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                StatusPill(item.type.label, color = palette.primary, background = palette.primaryPale)
+                rowTags.forEach { tag ->
+                    StatusPill(tag, color = palette.textSecondary, background = palette.surfaceContainer)
+                }
+                Text(
+                    text = item.bankName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(Modifier.height(7.dp))
+            Text(
+                text = item.sourceNumber.ifBlank { "—" } + ". " + item.stem,
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            QuestionImages(item.images)
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = "答错 ${item.wrongItem.wrongCount} 次 · 上次 ${formatDateTime(item.wrongItem.lastWrongAt)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "连对 ${item.wrongItem.correctStreak}" + (threshold?.let { "/$it" } ?: ""),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.primary,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = onDetail) { Text("详情") }
+                if (pending) TextButton(onClick = onRemove) { Text("移出") }
+            }
+        }
+    }
+}
