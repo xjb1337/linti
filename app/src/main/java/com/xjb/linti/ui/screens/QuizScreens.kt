@@ -16,6 +16,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,12 +25,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Bookmark
@@ -71,10 +78,12 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xjb.linti.data.prefs.QuizPreferences
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.QuestionOutcome
@@ -132,6 +141,8 @@ fun QuizScreen(
     val submittingToken by viewModel.submittingExamToken.collectAsStateWithLifecycle()
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
     val autoNext by viewModel.autoNextOnCorrect.collectAsStateWithLifecycle()
+    val autoNextDelayMs by viewModel.autoNextDelayMs.collectAsStateWithLifecycle()
+    val shuffleOptions by viewModel.shufflePracticeOptions.collectAsStateWithLifecycle()
     val pagerJump by viewModel.pagerJump.collectAsStateWithLifecycle()
     val palette = LocalLintiPalette.current
     val scope = rememberCoroutineScope()
@@ -145,6 +156,7 @@ fun QuizScreen(
     var noteOriginal by remember { mutableStateOf("") }
     var showNoteDiscardConfirm by remember { mutableStateOf(false) }
     var noteRefresh by remember { mutableIntStateOf(0) }
+    var autoNextCancelToken by remember(quiz.sessionToken) { mutableIntStateOf(0) }
     val isSubmitting = submittingToken == quiz.sessionToken
     var isLeaving by remember { mutableStateOf(false) }
 
@@ -233,14 +245,26 @@ fun QuizScreen(
                     viewModel.outcomeFor(current.questionId) == QuestionOutcome.CORRECT &&
                     indexAtCommit < questions.lastIndex
                 ) {
-                    delay(600L)
-                    if (pagerState.settledPage == indexAtCommit) {
+                    val cancelBefore = autoNextCancelToken
+                    delay(autoNextDelayMs)
+                    if (autoNextCancelToken == cancelBefore &&
+                        pagerState.settledPage == indexAtCommit &&
+                        !quiz.reciting &&
+                        noteDialogFor == null &&
+                        !showSettings
+                    ) {
                         viewModel.goToQuestion(indexAtCommit + 1)
                     }
                 }
             }
         }
         lastCommittedCount = count
+    }
+
+    var currentHasNote by remember(quiz.currentQuestion?.questionId) { mutableStateOf(false) }
+    LaunchedEffect(quiz.currentQuestion?.questionId, noteRefresh) {
+        val questionId = quiz.currentQuestion?.questionId
+        currentHasNote = if (questionId == null) false else viewModel.loadNote(questionId).isNotBlank()
     }
 
     val correctCount = quiz.committedIds.count {
@@ -252,6 +276,7 @@ fun QuizScreen(
         QuizHeader(
             quiz = quiz,
             viewModel = viewModel,
+            hasNote = currentHasNote,
             onBack = { handleBack() },
             onToggleBookmark = viewModel::toggleCurrentBookmark,
             onOpenNote = { noteDialogFor = quiz.currentQuestion?.questionId },
@@ -329,7 +354,18 @@ fun QuizScreen(
         }
         HorizontalPager(
             state = pagerState,
-            modifier = Modifier.weight(1f),
+            modifier = Modifier
+                .weight(1f)
+                .pointerInput(quiz.sessionToken) {
+                    awaitPointerEventScope {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            if (event.changes.any { it.pressed }) {
+                                autoNextCancelToken++
+                            }
+                        }
+                    }
+                },
             key = { questions[it].questionId },
             beyondViewportPageCount = 1,
         ) { page ->
@@ -341,6 +377,10 @@ fun QuizScreen(
                 fontScale = fontScale.factor,
                 noteRefresh = noteRefresh,
                 onOpenNote = { noteDialogFor = question.questionId },
+                onNoteSaved = {
+                    autoNextCancelToken++
+                    noteRefresh++
+                },
                 allCommitted = quiz.committedIds.size == questions.size,
                 isLast = page == questions.lastIndex,
                 correctCount = correctCount,
@@ -350,8 +390,28 @@ fun QuizScreen(
                 onBackToBank = { handleBack() },
             )
         }
+        val activeQuestion = quiz.currentQuestion
+        val showBottomConfirm = quiz.mode != PracticeMode.EXAM &&
+            activeQuestion != null &&
+            !quiz.revealed(activeQuestion.questionId) &&
+            viewModel.needsConfirm(activeQuestion.questionId)
         Surface(color = palette.surface, shadowElevation = 0.dp) {
             Column {
+                if (showBottomConfirm) {
+                    ThinDivider()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                    ) {
+                        PrimaryActionButton(
+                            text = "确认答案",
+                            onClick = { viewModel.commitAnswer(activeQuestion.questionId) },
+                            enabled = viewModel.canCommit(activeQuestion.questionId),
+                            modifier = Modifier.fillMaxWidth().testTag("quiz-bottom-confirm"),
+                        )
+                    }
+                }
                 ThinDivider()
                 Row(
                     modifier = Modifier
@@ -479,12 +539,14 @@ fun QuizScreen(
     if (showSettings) {
         ModalBottomSheet(
             onDismissRequest = { showSettings = false },
-            sheetState = rememberModalBottomSheetState(),
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             QuizSettingsSheet(
                 quiz = quiz,
                 fontScale = fontScale,
                 autoNext = autoNext,
+                autoNextDelayMs = autoNextDelayMs,
+                shuffleOptions = shuffleOptions,
                 onEditQuestion = { questionId ->
                     showSettings = false
                     onEditQuestion(questionId)
@@ -496,6 +558,8 @@ fun QuizScreen(
                 onToggleFlag = viewModel::toggleCurrentFlag,
                 onFontScale = viewModel::setFontScale,
                 onAutoNext = viewModel::setAutoNextOnCorrect,
+                onAutoNextDelayMs = viewModel::setAutoNextDelayMs,
+                onShuffleOptions = viewModel::setShufflePracticeOptions,
                 onDismiss = { showSettings = false },
             )
         }
@@ -602,6 +666,7 @@ private fun QuizModeTab(
 private fun QuizHeader(
     quiz: QuizUiState,
     viewModel: LintiViewModel,
+    hasNote: Boolean,
     onBack: () -> Unit,
     onToggleBookmark: () -> Unit,
     onOpenNote: () -> Unit,
@@ -669,11 +734,23 @@ private fun QuizHeader(
             )
         }
         IconButton(onClick = onOpenNote) {
-            Icon(
-                imageVector = Icons.Outlined.EditNote,
-                contentDescription = "笔记",
-                tint = palette.aiAccent,
-            )
+            Box(contentAlignment = Alignment.TopEnd) {
+                Icon(
+                    imageVector = Icons.Outlined.EditNote,
+                    contentDescription = if (hasNote) "笔记（已有内容）" else "笔记",
+                    tint = if (hasNote) palette.aiAccent else palette.textSecondary,
+                )
+                if (hasNote) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = 2.dp, y = (-2).dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(palette.aiAccent)
+                            .testTag("quiz-note-indicator"),
+                    )
+                }
+            }
         }
         IconButton(onClick = onOpenSettings) {
             Icon(
@@ -693,6 +770,7 @@ private fun QuizQuestionPage(
     fontScale: Float,
     noteRefresh: Int,
     onOpenNote: () -> Unit,
+    onNoteSaved: () -> Unit,
     allCommitted: Boolean,
     isLast: Boolean,
     correctCount: Int,
@@ -704,7 +782,12 @@ private fun QuizQuestionPage(
     val palette = LocalLintiPalette.current
     val reveal = quiz.revealed(question.questionId)
     val currentAnswer = quiz.answers[question.questionId].orEmpty()
-    val outcome = if (reveal && question.questionId in quiz.committedIds) {
+    val essayShown = question.type == QuestionType.ESSAY &&
+        (question.questionId in quiz.essayRevealedIds ||
+            com.xjb.linti.domain.EssayAnswer.isAssessed(currentAnswer) ||
+            (quiz.reciting && quiz.canSwitchRecite))
+    val feedbackVisible = if (question.type == QuestionType.ESSAY) essayShown else reveal
+    val outcome = if (feedbackVisible && question.questionId in quiz.committedIds) {
         viewModel.outcomeFor(question.questionId)
     } else {
         QuestionOutcome.UNANSWERED
@@ -733,11 +816,13 @@ private fun QuizQuestionPage(
                 )
             }
         }
-        Text(
-            text = question.stem,
-            style = scaledTextStyle(MaterialTheme.typography.bodyLarge, fontScale),
-            color = palette.textPrimary,
-        )
+        SelectionContainer {
+            Text(
+                text = question.stem,
+                style = scaledTextStyle(MaterialTheme.typography.bodyLarge, fontScale),
+                color = palette.textPrimary,
+            )
+        }
         QuestionImages(question.images)
         when (question.type) {
             QuestionType.SINGLE, QuestionType.MULTI -> {
@@ -753,7 +838,7 @@ private fun QuizQuestionPage(
                         onClick = { viewModel.selectAnswer(question.questionId, option.label) },
                     )
                 }
-                if (!reveal && viewModel.needsConfirm(question.questionId)) {
+                if (quiz.mode == PracticeMode.EXAM && !reveal && viewModel.needsConfirm(question.questionId)) {
                     PrimaryActionButton(
                         text = "确认答案",
                         onClick = { viewModel.commitAnswer(question.questionId) },
@@ -797,7 +882,7 @@ private fun QuizQuestionPage(
                     textStyle = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (!reveal && viewModel.needsConfirm(question.questionId)) {
+                if (quiz.mode == PracticeMode.EXAM && !reveal && viewModel.needsConfirm(question.questionId)) {
                     PrimaryActionButton(
                         text = "确认答案",
                         onClick = { viewModel.commitAnswer(question.questionId) },
@@ -808,11 +893,10 @@ private fun QuizQuestionPage(
             }
             QuestionType.ESSAY -> {
                 val assessed = com.xjb.linti.domain.EssayAnswer.isAssessed(currentAnswer)
-                val shown = question.questionId in quiz.essayRevealedIds || assessed || (quiz.reciting && quiz.canSwitchRecite)
                 EssayAnswerContent(
                     answer = com.xjb.linti.domain.EssayAnswer.text(currentAnswer),
                     reference = question.correctAnswer,
-                    shown = shown,
+                    shown = essayShown,
                     assessed = assessed,
                     correct = assessed && com.xjb.linti.domain.EssayAnswer.isCorrect(currentAnswer),
                     reciting = quiz.reciting && quiz.canSwitchRecite,
@@ -824,7 +908,7 @@ private fun QuizQuestionPage(
             }
         }
         AnimatedVisibility(
-            visible = reveal && question.type != QuestionType.ESSAY,
+            visible = feedbackVisible,
             enter = fadeIn(tween(LintiMotion.TransitionMillis)) + expandVertically(tween(LintiMotion.TransitionMillis)),
             exit = ExitTransition.None,
         ) {
@@ -836,9 +920,16 @@ private fun QuizQuestionPage(
                     viewModel = viewModel,
                     fontScale = fontScale,
                     noteRefresh = noteRefresh,
+                    showAnswerSummary = question.type != QuestionType.ESSAY,
                     onOpenNote = onOpenNote,
                 )
-                if (quiz.mode != PracticeMode.EXAM) AiExplanationSection(question.questionId, viewModel)
+                if (quiz.mode != PracticeMode.EXAM) {
+                    AiExplanationSection(
+                        questionId = question.questionId,
+                        viewModel = viewModel,
+                        onSavedToNote = onNoteSaved,
+                    )
+                }
             }
         }
         if (quiz.mode != PracticeMode.EXAM && allCommitted && isLast) {
@@ -868,11 +959,13 @@ internal fun EssayAnswerContent(
     if (!shown) {
         PrimaryActionButton(text = "看参考答案", onClick = onReveal, modifier = Modifier.fillMaxWidth())
     } else {
-        Text(
-            text = "参考答案：$reference",
-            style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
-            color = palette.textPrimary,
-        )
+        SelectionContainer {
+            Text(
+                text = "参考答案：$reference",
+                style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                color = palette.textPrimary,
+            )
+        }
         if (!assessed && !reciting) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(onClick = { onAssess(false) }, modifier = Modifier.weight(1f)) { Text("没答对") }
@@ -916,6 +1009,7 @@ private fun AnswerFeedback(
     viewModel: LintiViewModel,
     fontScale: Float,
     noteRefresh: Int,
+    showAnswerSummary: Boolean = true,
     onOpenNote: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
@@ -939,30 +1033,34 @@ private fun AnswerFeedback(
     }
     LintiCard(containerColor = background, borderColor = accent.copy(alpha = 0.35f)) {
         Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(
-                text = when (outcome) {
-                    QuestionOutcome.CORRECT -> "回答正确"
-                    QuestionOutcome.WRONG -> "回答错误"
-                    else -> "尚未作答"
-                },
-                style = scaledTextStyle(MaterialTheme.typography.titleMedium, fontScale),
-                color = accent,
-            )
-            Text(
-                text = "正确答案：" + AnswerNormalizer.displayAnswer(question.type, question.correctAnswer),
-                style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
-                color = palette.success,
-            )
-            if (userAnswer.isNotBlank()) {
+            if (showAnswerSummary || outcome != QuestionOutcome.UNANSWERED) {
                 Text(
-                    text = "你的答案：" + AnswerNormalizer.displayAnswer(question.type, userAnswer),
-                    style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
-                    color = when (outcome) {
-                        QuestionOutcome.CORRECT -> palette.success
-                        QuestionOutcome.WRONG -> palette.error
-                        QuestionOutcome.UNANSWERED -> palette.textSecondary
+                    text = when (outcome) {
+                        QuestionOutcome.CORRECT -> "回答正确"
+                        QuestionOutcome.WRONG -> "回答错误"
+                        else -> "尚未作答"
                     },
+                    style = scaledTextStyle(MaterialTheme.typography.titleMedium, fontScale),
+                    color = accent,
                 )
+            }
+            if (showAnswerSummary) {
+                Text(
+                    text = "正确答案：" + AnswerNormalizer.displayAnswer(question.type, question.correctAnswer),
+                    style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                    color = palette.success,
+                )
+                if (userAnswer.isNotBlank()) {
+                    Text(
+                        text = "你的答案：" + AnswerNormalizer.displayAnswer(question.type, userAnswer),
+                        style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                        color = when (outcome) {
+                            QuestionOutcome.CORRECT -> palette.success
+                            QuestionOutcome.WRONG -> palette.error
+                            QuestionOutcome.UNANSWERED -> palette.textSecondary
+                        },
+                    )
+                }
             }
             Text(
                 text = "本人作答 ${stats.total} 次 · 正确率 ${formatPercent(stats.accuracy)}",
@@ -976,11 +1074,13 @@ private fun AnswerFeedback(
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.textSecondary,
             )
-            Text(
-                text = if (question.explanation.isBlank()) "暂无解析" else question.explanation,
-                style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale),
-                color = palette.textPrimary,
-            )
+            SelectionContainer {
+                Text(
+                    text = if (question.explanation.isBlank()) "暂无解析" else question.explanation,
+                    style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale),
+                    color = palette.textPrimary,
+                )
+            }
             ThinDivider()
             val notePreview = note.lines().filter { it.isNotBlank() }.take(3).joinToString("\n")
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1045,16 +1145,21 @@ private fun RoundCompleteCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun QuizSettingsSheet(
     quiz: QuizUiState,
     fontScale: FontScale,
     autoNext: Boolean,
+    autoNextDelayMs: Long,
+    shuffleOptions: Boolean,
     onEditQuestion: (Long) -> Unit,
     onRetry: () -> Unit,
     onToggleFlag: () -> Unit,
     onFontScale: (FontScale) -> Unit,
     onAutoNext: (Boolean) -> Unit,
+    onAutoNextDelayMs: (Long) -> Unit,
+    onShuffleOptions: (Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
@@ -1113,8 +1218,40 @@ private fun QuizSettingsSheet(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("选项乱序", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                    Text("防背选项位置，下次进入练习生效", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                }
+                Switch(
+                    checked = shuffleOptions,
+                    onCheckedChange = onShuffleOptions,
+                    modifier = Modifier.testTag("quiz-setting-shuffle-options"),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text("答对自动跳转下一题", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
                 Switch(checked = autoNext, onCheckedChange = onAutoNext)
+            }
+            if (autoNext) {
+                Text("跳转延迟", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    QuizPreferences.AUTO_NEXT_DELAY_OPTIONS.forEach { delayMs ->
+                        val secondsLabel = when (delayMs) {
+                            600L -> "0.6 秒"
+                            1200L -> "1.2 秒"
+                            else -> "2.0 秒"
+                        }
+                        LintiFilterChip(
+                            modifier = Modifier.testTag("quiz-setting-auto-next-$delayMs"),
+                            selected = autoNextDelayMs == delayMs,
+                            onClick = { onAutoNextDelayMs(delayMs) },
+                            label = secondsLabel,
+                        )
+                    }
+                }
             }
         }
         ThinDivider()
@@ -1124,12 +1261,7 @@ private fun QuizSettingsSheet(
                 LintiFilterChip(
                     selected = fontScale == value,
                     onClick = { onFontScale(value) },
-                    label = when (value) {
-                        FontScale.SMALL -> "小"
-                        FontScale.STANDARD -> "标准"
-                        FontScale.LARGE -> "大"
-                        FontScale.EXTRA_LARGE -> "较大"
-                    },
+                    label = value.label,
                 )
             }
         }
@@ -1148,8 +1280,8 @@ internal fun scaledTextStyle(style: TextStyle, factor: Float): TextStyle =
         style
     } else {
         style.copy(
-            fontSize = style.fontSize * factor,
-            lineHeight = style.lineHeight * factor,
+            fontSize = if (style.fontSize.isSpecified) style.fontSize * factor else style.fontSize,
+            lineHeight = if (style.lineHeight.isSpecified) style.lineHeight * factor else style.lineHeight,
         )
     }
 

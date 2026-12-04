@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.xjb.linti.data.backup.BackupCodec
 import com.xjb.linti.data.repo.LintiRepository
 import com.xjb.linti.data.repo.PracticeCommit
+import com.xjb.linti.domain.FlashcardRating
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.QuizClock
 import java.time.ZoneId
@@ -105,5 +106,33 @@ class FlashcardRepositoryTest {
             assertTrue(db.flashcardReviewDao().getAll().isEmpty())
             assertEquals(3, repo.flashcardSnapshot(null).questions.size)
         }
+    }
+
+    @Test fun threeTierReviewAndUndoRestoresPreviousOrDeletesFirstReview() = runBlocking {
+        val first = repo.reviewFlashcardWithUndo(1, FlashcardRating.REMEMBERED, clock(100_000), zone, null)
+        assertNull(first.previous)
+        assertEquals(1, db.flashcardReviewDao().get(1)!!.step)
+
+        val second = repo.reviewFlashcardWithUndo(1, FlashcardRating.FUZZY, clock(200_000), zone, null)
+        assertEquals(1, second.previous!!.step)
+        val afterFuzzy = db.flashcardReviewDao().get(1)!!
+        assertEquals(1, afterFuzzy.step)
+        assertEquals(2, afterFuzzy.reviewCount)
+
+        val undoneSecond = repo.restoreFlashcardReviewAndSnapshot(1, second.previous, null)
+        assertEquals(first.snapshot.reviews.first { it.questionId == 1L }, undoneSecond.reviews.first { it.questionId == 1L })
+        assertEquals(1, db.flashcardReviewDao().get(1)!!.reviewCount)
+
+        val undoneFirst = repo.restoreFlashcardReviewAndSnapshot(1, first.previous, null)
+        assertNull(db.flashcardReviewDao().get(1))
+        assertTrue(undoneFirst.reviews.none { it.questionId == 1L })
+
+        // Verify backup compatibility after 3-tier reviews
+        repo.reviewFlashcardWithUndo(1, FlashcardRating.REMEMBERED, clock(300_000), zone, null)
+        repo.reviewFlashcardWithUndo(1, FlashcardRating.FUZZY, clock(400_000), zone, null)
+        val saved = db.flashcardReviewDao().getAll()
+        val backup = repo.exportBackupJson(500_000)
+        repo.restoreBackupJson(backup)
+        assertEquals(saved, db.flashcardReviewDao().getAll())
     }
 }

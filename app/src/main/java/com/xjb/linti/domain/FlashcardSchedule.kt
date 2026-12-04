@@ -3,6 +3,12 @@ package com.xjb.linti.domain
 import java.time.Instant
 import java.time.ZoneId
 
+enum class FlashcardRating {
+    FORGOT,
+    FUZZY,
+    REMEMBERED,
+}
+
 data class FlashcardReview(
     val questionId: Long,
     val bankId: Long,
@@ -32,19 +38,59 @@ object FlashcardSchedule {
         else -> 60
     }
 
-    fun review(questionId: Long, bankId: Long, previous: FlashcardReview?, remembered: Boolean, clock: QuizClock, zone: ZoneId): FlashcardReview {
+    /** 模糊档保持当前 step 不升档也不归零，采用较短过渡间隔回调。 */
+    fun fuzzyDays(currentStep: Int): Int =
+        if (currentStep <= 0) 1 else (rememberedDays(currentStep - 1) / 2).coerceAtLeast(1)
+
+    fun review(
+        questionId: Long,
+        bankId: Long,
+        previous: FlashcardReview?,
+        rating: FlashcardRating,
+        clock: QuizClock,
+        zone: ZoneId,
+    ): FlashcardReview {
         val now = clock.nowMillis()
-        val nextStep = if (remembered) ((previous?.step ?: 0).toLong() + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt() else 0
-        val due = if (remembered) {
-            Instant.ofEpochMilli(now).atZone(zone).plusDays(rememberedDays(previous?.step ?: 0).toLong()).toInstant().toEpochMilli()
-        } else now + 10 * 60_000L
+        val prevStep = previous?.step ?: 0
+        val nextStep = when (rating) {
+            FlashcardRating.FORGOT -> 0
+            FlashcardRating.FUZZY -> prevStep
+            FlashcardRating.REMEMBERED -> (prevStep.toLong() + 1).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        }
+        val due = when (rating) {
+            FlashcardRating.FORGOT -> now + 10 * 60_000L
+            FlashcardRating.FUZZY -> Instant.ofEpochMilli(now)
+                .atZone(zone)
+                .plusDays(fuzzyDays(prevStep).toLong())
+                .toInstant()
+                .toEpochMilli()
+            FlashcardRating.REMEMBERED -> Instant.ofEpochMilli(now)
+                .atZone(zone)
+                .plusDays(rememberedDays(prevStep).toLong())
+                .toInstant()
+                .toEpochMilli()
+        }
         return FlashcardReview(
-            questionId = questionId, bankId = bankId, step = nextStep, dueAt = due,
-            firstReviewedAt = previous?.firstReviewedAt ?: now, lastReviewedAt = now,
+            questionId = questionId,
+            bankId = bankId,
+            step = nextStep,
+            dueAt = due,
+            firstReviewedAt = previous?.firstReviewedAt ?: now,
+            lastReviewedAt = now,
             reviewCount = (previous?.reviewCount ?: 0) + 1,
-            lapseCount = (previous?.lapseCount ?: 0) + if (remembered) 0 else 1,
+            lapseCount = (previous?.lapseCount ?: 0) + if (rating == FlashcardRating.FORGOT) 1 else 0,
         )
     }
+
+    fun review(questionId: Long, bankId: Long, previous: FlashcardReview?, remembered: Boolean, clock: QuizClock, zone: ZoneId): FlashcardReview =
+        review(
+            questionId = questionId,
+            bankId = bankId,
+            previous = previous,
+            rating = if (remembered) FlashcardRating.REMEMBERED else FlashcardRating.FORGOT,
+            clock = clock,
+            zone = zone,
+        )
 
     /** reviews 包含所有题库，以便新卡额度在题库之间共享。sessionTail 保持本次忘记的顺序。 */
     fun queue(questions: List<Question>, reviews: List<FlashcardReview>, dailyNewLimit: Int?, clock: QuizClock, zone: ZoneId, sessionTail: List<Long> = emptyList()): FlashcardQueue {

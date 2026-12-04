@@ -34,24 +34,73 @@ data class StudyAggregate(
         get() = if (totalAnswered == 0) 0.0 else totalCorrect.toDouble() / totalAnswered
 }
 
+data class DailyStudyPoint(
+    val date: LocalDate,
+    val answeredCount: Int,
+    val correctCount: Int,
+) {
+    val accuracy: Double
+        get() = if (answeredCount == 0) 0.0 else correctCount.toDouble() / answeredCount
+}
+
+data class QuestionTypeStat(
+    val type: QuestionType,
+    val answeredCount: Int,
+    val correctCount: Int,
+    val questionCount: Int,
+) {
+    val accuracy: Double
+        get() = if (answeredCount == 0) 0.0 else correctCount.toDouble() / answeredCount
+}
+
+data class WeakTagStat(
+    val tag: String,
+    val answeredCount: Int,
+    val correctCount: Int,
+    val wrongCount: Int,
+    val questionCount: Int,
+) {
+    val accuracy: Double
+        get() = if (answeredCount == 0) 0.0 else correctCount.toDouble() / answeredCount
+}
+
 object StudyStatsCalculator {
     private const val COMPLETED = "COMPLETED"
+    const val DEFAULT_MIN_WEAK_TAG_ATTEMPTS = 2
 
     fun aggregate(
         attempts: List<AttemptStatRecord>,
         sessions: List<LegacySessionRecord>,
         todayStart: Long,
         zone: ZoneId,
+    ): StudyAggregate = aggregateForScope(
+        attempts = attempts,
+        sessions = sessions,
+        todayStart = todayStart,
+        zone = zone,
+        bankId = null,
+        today = LocalDate.now(zone),
+    )
+
+    fun aggregateForScope(
+        attempts: List<AttemptStatRecord>,
+        sessions: List<LegacySessionRecord>,
+        todayStart: Long,
+        zone: ZoneId,
+        bankId: Long? = null,
+        today: LocalDate = LocalDate.now(zone),
     ): StudyAggregate {
         val backfilledIds = attempts.mapNotNull { it.sessionId }.toSet()
-        val legacySessions = sessions.filter {
-            it.status == COMPLETED && it.id !in backfilledIds
+        val scopedAttempts = if (bankId == null) attempts else attempts.filter { it.bankId == bankId }
+        val completedSessions = sessions.filter {
+            it.status == COMPLETED && (bankId == null || it.bankId == bankId)
         }
+        val legacySessions = completedSessions.filter { it.id !in backfilledIds }
         var totalAnswered = 0
         var todayAnswered = 0
         var totalCorrect = 0
         val days = mutableSetOf<LocalDate>()
-        attempts.forEach { attempt ->
+        scopedAttempts.forEach { attempt ->
             totalAnswered++
             if (attempt.isCorrect && !attempt.answerViewed) totalCorrect++
             if (attempt.answeredAt >= todayStart) todayAnswered++
@@ -64,7 +113,7 @@ object StudyStatsCalculator {
             days += Instant.ofEpochMilli(session.at).atZone(zone).toLocalDate()
         }
         var streak = 0
-        var expected = LocalDate.now(zone)
+        var expected = today
         for (day in days.sortedDescending()) {
             if (day == expected) {
                 streak++
@@ -78,8 +127,146 @@ object StudyStatsCalculator {
             todayAnswered = todayAnswered,
             totalCorrect = totalCorrect,
             streakDays = streak,
-            sessionCount = sessions.count { it.status == COMPLETED },
+            sessionCount = completedSessions.size,
         )
+    }
+
+    fun dailyTrend(
+        attempts: List<AttemptStatRecord>,
+        sessions: List<LegacySessionRecord>,
+        days: Int,
+        today: LocalDate,
+        zone: ZoneId,
+        bankId: Long? = null,
+    ): List<DailyStudyPoint> {
+        if (days <= 0) return emptyList()
+        val startDate = today.minusDays((days - 1).toLong())
+        val backfilledIds = attempts.mapNotNull { it.sessionId }.toSet()
+        val scopedAttempts = if (bankId == null) attempts else attempts.filter { it.bankId == bankId }
+        val legacySessions = sessions.filter {
+            it.status == COMPLETED && it.id !in backfilledIds && (bankId == null || it.bankId == bankId)
+        }
+        val answeredByDay = mutableMapOf<LocalDate, Int>()
+        val correctByDay = mutableMapOf<LocalDate, Int>()
+        scopedAttempts.forEach { attempt ->
+            val date = Instant.ofEpochMilli(attempt.answeredAt).atZone(zone).toLocalDate()
+            if (!date.isBefore(startDate) && !date.isAfter(today)) {
+                answeredByDay[date] = (answeredByDay[date] ?: 0) + 1
+                if (attempt.isCorrect && !attempt.answerViewed) {
+                    correctByDay[date] = (correctByDay[date] ?: 0) + 1
+                }
+            }
+        }
+        legacySessions.forEach { session ->
+            val date = Instant.ofEpochMilli(session.at).atZone(zone).toLocalDate()
+            if (!date.isBefore(startDate) && !date.isAfter(today)) {
+                answeredByDay[date] = (answeredByDay[date] ?: 0) + session.answeredCount
+                correctByDay[date] = (correctByDay[date] ?: 0) + session.correctCount
+            }
+        }
+        return (0 until days).map { offset ->
+            val date = startDate.plusDays(offset.toLong())
+            DailyStudyPoint(
+                date = date,
+                answeredCount = answeredByDay[date] ?: 0,
+                correctCount = correctByDay[date] ?: 0,
+            )
+        }
+    }
+
+    fun typeBreakdown(
+        attempts: List<AttemptStatRecord>,
+        questions: List<Question>,
+        bankId: Long? = null,
+    ): List<QuestionTypeStat> {
+        val scopedQuestions = if (bankId == null) questions else questions.filter { it.bankId == bankId }
+        val scopedAttempts = if (bankId == null) attempts else attempts.filter { it.bankId == bankId }
+        val questionById = scopedQuestions.associateBy { it.id }
+        val questionCounts = scopedQuestions.groupingBy { it.type }.eachCount()
+        val answeredByType = mutableMapOf<QuestionType, Int>()
+        val correctByType = mutableMapOf<QuestionType, Int>()
+        scopedAttempts.forEach { attempt ->
+            val type = questionById[attempt.questionId]?.type ?: return@forEach
+            answeredByType[type] = (answeredByType[type] ?: 0) + 1
+            if (attempt.isCorrect && !attempt.answerViewed) {
+                correctByType[type] = (correctByType[type] ?: 0) + 1
+            }
+        }
+        return QuestionType.entries.mapNotNull { type ->
+            val answered = answeredByType[type] ?: 0
+            if (answered == 0) {
+                null
+            } else {
+                QuestionTypeStat(
+                    type = type,
+                    answeredCount = answered,
+                    correctCount = correctByType[type] ?: 0,
+                    questionCount = questionCounts[type] ?: 0,
+                )
+            }
+        }.sortedWith(
+            compareBy<QuestionTypeStat> { it.accuracy }
+                .thenByDescending { it.answeredCount }
+                .thenBy { it.type.ordinal },
+        )
+    }
+
+    fun weakTags(
+        attempts: List<AttemptStatRecord>,
+        questions: List<Question>,
+        bankId: Long? = null,
+        minAttempts: Int = DEFAULT_MIN_WEAK_TAG_ATTEMPTS,
+        limit: Int = 8,
+    ): List<WeakTagStat> {
+        if (limit <= 0) return emptyList()
+        val scopedQuestions = if (bankId == null) questions else questions.filter { it.bankId == bankId }
+        val scopedAttempts = if (bankId == null) attempts else attempts.filter { it.bankId == bankId }
+        val tagsByQuestionId = mutableMapOf<Long, List<String>>()
+        val questionCounts = mutableMapOf<String, Int>()
+        scopedQuestions.forEach { question ->
+            val tags = parseKnowledgeTags(question.knowledgePoint, question.tags)
+            if (tags.isNotEmpty()) {
+                tagsByQuestionId[question.id] = tags
+                tags.forEach { tag ->
+                    questionCounts[tag] = (questionCounts[tag] ?: 0) + 1
+                }
+            }
+        }
+        if (tagsByQuestionId.isEmpty()) return emptyList()
+        val answeredCounts = mutableMapOf<String, Int>()
+        val correctCounts = mutableMapOf<String, Int>()
+        val wrongCounts = mutableMapOf<String, Int>()
+        scopedAttempts.forEach { attempt ->
+            val tags = tagsByQuestionId[attempt.questionId] ?: return@forEach
+            val isTrulyCorrect = attempt.isCorrect && !attempt.answerViewed
+            tags.forEach { tag ->
+                answeredCounts[tag] = (answeredCounts[tag] ?: 0) + 1
+                if (isTrulyCorrect) {
+                    correctCounts[tag] = (correctCounts[tag] ?: 0) + 1
+                } else {
+                    wrongCounts[tag] = (wrongCounts[tag] ?: 0) + 1
+                }
+            }
+        }
+        return answeredCounts.entries.mapNotNull { (tag, answered) ->
+            val wrong = wrongCounts[tag] ?: 0
+            if (answered < minAttempts || wrong <= 0) {
+                null
+            } else {
+                WeakTagStat(
+                    tag = tag,
+                    answeredCount = answered,
+                    correctCount = correctCounts[tag] ?: 0,
+                    wrongCount = wrong,
+                    questionCount = questionCounts[tag] ?: 0,
+                )
+            }
+        }.sortedWith(
+            compareBy<WeakTagStat> { it.accuracy }
+                .thenByDescending { it.wrongCount }
+                .thenByDescending { it.answeredCount }
+                .thenBy { it.tag },
+        ).take(limit)
     }
 
     fun answeredQuestionIds(

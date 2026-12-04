@@ -66,6 +66,7 @@ import com.xjb.linti.domain.ExamConfig
 import com.xjb.linti.domain.ExamHistoryDetail
 import com.xjb.linti.domain.ExamHistoryEntry
 import com.xjb.linti.domain.ExamPaperReview
+import com.xjb.linti.domain.FlashcardRating
 import com.xjb.linti.domain.FlashcardReview
 import com.xjb.linti.domain.FlashcardSchedule
 import com.xjb.linti.domain.QuizClock
@@ -83,10 +84,15 @@ import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionBank
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuizQuestion
+import com.xjb.linti.domain.DailyStudyPoint
+import com.xjb.linti.domain.QuestionTypeStat
+import com.xjb.linti.domain.StudyAggregate
 import com.xjb.linti.domain.StudyStatsCalculator
+import com.xjb.linti.domain.WeakTagStat
 import com.xjb.linti.domain.WrongItemState
 import com.xjb.linti.domain.WrongItemStateMachine
 import com.xjb.linti.domain.WrongQuestionItem
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -132,6 +138,16 @@ data class ExamRecord(
 )
 
 data class ExamDraftSummary(val draftId: String, val bankId: Long)
+
+data class StudyStatsData(
+    val aggregate: StudyAggregate,
+    val pendingWrong: Int,
+    val totalQuestions: Int,
+    val trend14Days: List<DailyStudyPoint>,
+    val trend30Days: List<DailyStudyPoint>,
+    val typeStats: List<QuestionTypeStat>,
+    val weakTags: List<WeakTagStat>,
+)
 
 class LintiRepository(
     private val database: LintiDatabase,
@@ -183,6 +199,13 @@ class LintiRepository(
 
     val noteQuestions: Flow<List<NoteQuestionItem>> = noteDao.observeRows()
         .map { rows -> rows.map { it.toDomain() } }
+        .flowOn(Dispatchers.IO)
+
+    val flashcardReviews: Flow<List<FlashcardReview>> = flashcardDao.observeAll()
+        .map { rows -> rows.map { it.toReview() } }
+        .flowOn(Dispatchers.IO)
+
+    val attemptCount: Flow<Int> = attemptDao.observeCount()
         .flowOn(Dispatchers.IO)
 
     val observableQuestionsByBank: (Long) -> Flow<List<Question>> = { bankId ->
@@ -460,20 +483,59 @@ class LintiRepository(
 
     data class FlashcardSnapshot(val questions: List<Question>, val reviews: List<FlashcardReview>)
 
+    data class FlashcardReviewResult(val previous: FlashcardReview?, val snapshot: FlashcardSnapshot)
+
     suspend fun flashcardSnapshot(bankId: Long?): FlashcardSnapshot = database.withTransaction {
         val questions = if (bankId == null) questionDao.getAll() else questionDao.getByBank(bankId)
         FlashcardSnapshot(attachImages(questions), flashcardDao.getAll().map { it.toReview() })
     }
 
-    suspend fun reviewFlashcard(questionId: Long, remembered: Boolean, clock: QuizClock, zone: ZoneId) = database.withTransaction {
-        val question = requireNotNull(questionDao.getById(questionId)) { "题目不存在" }
-        val previous = flashcardDao.get(questionId)?.toReview()
-        val review = FlashcardSchedule.review(questionId, question.bankId, previous, remembered, clock, zone)
-        flashcardDao.upsert(review.toEntity())
+    suspend fun reviewFlashcard(questionId: Long, remembered: Boolean, clock: QuizClock, zone: ZoneId) =
+        reviewFlashcard(
+            questionId = questionId,
+            rating = if (remembered) FlashcardRating.REMEMBERED else FlashcardRating.FORGOT,
+            clock = clock,
+            zone = zone,
+        )
+
+    suspend fun reviewFlashcard(questionId: Long, rating: FlashcardRating, clock: QuizClock, zone: ZoneId) {
+        database.withTransaction {
+            val question = requireNotNull(questionDao.getById(questionId)) { "题目不存在" }
+            val previous = flashcardDao.get(questionId)?.toReview()
+            val review = FlashcardSchedule.review(questionId, question.bankId, previous, rating, clock, zone)
+            flashcardDao.upsert(review.toEntity())
+        }
     }
 
     suspend fun reviewFlashcardAndSnapshot(questionId: Long, remembered: Boolean, clock: QuizClock, zone: ZoneId, bankId: Long?): FlashcardSnapshot = database.withTransaction {
         reviewFlashcard(questionId, remembered, clock, zone)
+        flashcardSnapshot(bankId)
+    }
+
+    suspend fun reviewFlashcardWithUndo(
+        questionId: Long,
+        rating: FlashcardRating,
+        clock: QuizClock,
+        zone: ZoneId,
+        bankId: Long?,
+    ): FlashcardReviewResult = database.withTransaction {
+        val question = requireNotNull(questionDao.getById(questionId)) { "题目不存在" }
+        val previous = flashcardDao.get(questionId)?.toReview()
+        val review = FlashcardSchedule.review(questionId, question.bankId, previous, rating, clock, zone)
+        flashcardDao.upsert(review.toEntity())
+        FlashcardReviewResult(previous = previous, snapshot = flashcardSnapshot(bankId))
+    }
+
+    suspend fun restoreFlashcardReviewAndSnapshot(
+        questionId: Long,
+        previous: FlashcardReview?,
+        bankId: Long?,
+    ): FlashcardSnapshot = database.withTransaction {
+        if (previous != null) {
+            flashcardDao.upsert(previous.toEntity())
+        } else {
+            flashcardDao.delete(questionId)
+        }
         flashcardSnapshot(bankId)
     }
 
@@ -567,6 +629,20 @@ class LintiRepository(
             wrongDao.upsert(updated.toEntity())
             updated
         }
+
+    suspend fun markWrongCorrectedWithPrevious(questionId: Long, now: Long): WrongItemState? =
+        database.withTransaction {
+            val existing = wrongDao.getByQuestion(questionId)?.toDomain() ?: return@withTransaction null
+            val updated = WrongItemStateMachine.markMastered(existing, now)
+            wrongDao.upsert(updated.toEntity())
+            existing
+        }
+
+    suspend fun restoreWrongItem(state: WrongItemState) {
+        database.withTransaction {
+            wrongDao.upsert(state.toEntity())
+        }
+    }
 
     suspend fun getWrongRows(): List<WrongQuestionItem> {
         val images = imageDao.getAll().groupBy { it.questionId }
@@ -926,12 +1002,47 @@ class LintiRepository(
     suspend fun studyAggregate(
         todayStart: Long,
         zone: java.time.ZoneId,
-    ) = StudyStatsCalculator.aggregate(
+        today: LocalDate = LocalDate.now(zone),
+    ) = StudyStatsCalculator.aggregateForScope(
         attempts = getAttemptStatRecords(),
         sessions = getLegacySessionRecords(),
         todayStart = todayStart,
         zone = zone,
+        bankId = null,
+        today = today,
     )
+
+    suspend fun studyStatsData(
+        bankId: Long?,
+        today: LocalDate,
+        zone: ZoneId,
+    ): StudyStatsData = withContext(Dispatchers.IO) {
+        val attempts = getAttemptStatRecords()
+        val sessions = getLegacySessionRecords()
+        val questions = if (bankId == null) getAllQuestions() else getQuestions(bankId)
+        val wrongRows = getWrongRows()
+        val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val aggregate = StudyStatsCalculator.aggregateForScope(
+            attempts = attempts,
+            sessions = sessions,
+            todayStart = todayStart,
+            zone = zone,
+            bankId = bankId,
+            today = today,
+        )
+        val pendingWrong = wrongRows.count {
+            it.wrongItem.pendingReview && (bankId == null || it.wrongItem.bankId == bankId)
+        }
+        StudyStatsData(
+            aggregate = aggregate,
+            pendingWrong = pendingWrong,
+            totalQuestions = questions.size,
+            trend14Days = StudyStatsCalculator.dailyTrend(attempts, sessions, 14, today, zone, bankId),
+            trend30Days = StudyStatsCalculator.dailyTrend(attempts, sessions, 30, today, zone, bankId),
+            typeStats = StudyStatsCalculator.typeBreakdown(attempts, questions, bankId),
+            weakTags = StudyStatsCalculator.weakTags(attempts, questions, bankId),
+        )
+    }
 
     suspend fun exportBackupJson(now: Long = System.currentTimeMillis()): String =
         database.withTransaction {

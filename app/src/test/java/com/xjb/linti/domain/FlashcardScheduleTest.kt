@@ -98,4 +98,32 @@ class FlashcardScheduleTest {
         assertEquals(now + 86_400_000, completed.nextDueAt)
         assertNull(FlashcardSchedule.queue(emptyList(), reviews, 0, clock(now), zone).nextDueAt)
     }
+
+    @Test fun fuzzyKeepsStepUsesShorterIntervalAndNoLapse() {
+        val now = instant("2026-06-01T12:30:00")
+        val expectedFuzzyDays = listOf(1, 1, 1, 2, 4, 8, 16, 30)
+        expectedFuzzyDays.forEachIndexed { step, days ->
+            assertEquals(days, FlashcardSchedule.fuzzyDays(step))
+            val previous = if (step == 0) null else reviewed(1, now, now - 86_400_000, step = step, count = 2).copy(lapseCount = 1)
+            val result = FlashcardSchedule.review(1, 1, previous, FlashcardRating.FUZZY, clock(now), zone)
+            assertEquals(step, result.step)
+            assertEquals(now + days * 86_400_000L, result.dueAt)
+            assertEquals((previous?.reviewCount ?: 0) + 1, result.reviewCount)
+            assertEquals(previous?.lapseCount ?: 0, result.lapseCount)
+            assertEquals(previous?.firstReviewedAt ?: now, result.firstReviewedAt)
+        }
+    }
+
+    @Test fun fuzzyRespectsDaylightSavingAndRatingEnumOverload() {
+        val ny = ZoneId.of("America/New_York")
+        val now = Instant.parse("2026-03-07T17:00:00Z").toEpochMilli()
+        val fuzzyReview = FlashcardSchedule.review(1, 1, reviewed(1, now, now - 10_000, step = 4), FlashcardRating.FUZZY, clock(now), ny)
+        assertEquals(4, fuzzyReview.step)
+        assertEquals(Instant.parse("2026-03-11T16:00:00Z").toEpochMilli(), fuzzyReview.dueAt)
+
+        val forgotReview = FlashcardSchedule.review(1, 1, fuzzyReview, FlashcardRating.FORGOT, clock(now), ny)
+        assertEquals(0, forgotReview.step)
+        assertEquals(now + 600_000L, forgotReview.dueAt)
+        assertEquals(1, forgotReview.lapseCount)
+    }
 }

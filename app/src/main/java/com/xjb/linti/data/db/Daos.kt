@@ -198,6 +198,9 @@ interface FlashcardReviewDao {
     @Query("SELECT * FROM flashcard_reviews ORDER BY question_id")
     suspend fun getAll(): List<FlashcardReviewEntity>
 
+    @Query("SELECT * FROM flashcard_reviews ORDER BY question_id")
+    fun observeAll(): Flow<List<FlashcardReviewEntity>>
+
     @Query("SELECT * FROM flashcard_reviews WHERE question_id = :questionId")
     suspend fun get(questionId: Long): FlashcardReviewEntity?
 
@@ -209,6 +212,9 @@ interface FlashcardReviewDao {
 
     @Query("UPDATE flashcard_reviews SET bank_id = :bankId WHERE question_id = :questionId")
     suspend fun updateBank(questionId: Long, bankId: Long)
+
+    @Query("DELETE FROM flashcard_reviews WHERE question_id = :questionId")
+    suspend fun delete(questionId: Long)
 }
 
 @Dao
@@ -375,7 +381,9 @@ interface WrongItemDao {
             w.mastered_at AS masteredAt,
             q.source_number AS sourceNumber,
             q.type AS type,
-            q.stem AS stem
+            q.stem AS stem,
+            q.tags AS tags,
+            q.knowledge_point AS knowledgePoint
         FROM wrong_items w
         INNER JOIN questions q ON q.id = w.question_id
         INNER JOIN question_banks b ON b.id = w.bank_id
@@ -398,7 +406,9 @@ interface WrongItemDao {
             w.mastered_at AS masteredAt,
             q.source_number AS sourceNumber,
             q.type AS type,
-            q.stem AS stem
+            q.stem AS stem,
+            q.tags AS tags,
+            q.knowledge_point AS knowledgePoint
         FROM wrong_items w
         INNER JOIN questions q ON q.id = w.question_id
         INNER JOIN question_banks b ON b.id = w.bank_id
@@ -560,6 +570,9 @@ interface QuestionAttemptDao {
 
     @Query("SELECT * FROM question_attempts ORDER BY answered_at DESC, id DESC")
     suspend fun getAll(): List<QuestionAttemptEntity>
+
+    @Query("SELECT COUNT(*) FROM question_attempts")
+    fun observeCount(): Flow<Int>
 
     @Query(
         """

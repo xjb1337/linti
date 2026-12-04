@@ -32,8 +32,23 @@ class QuizPreferences(context: Context) {
         _dailyNewCards.value = value
     }
 
+    private val _dailyStudyGoal = MutableStateFlow(readDailyStudyGoal())
+    val dailyStudyGoal: StateFlow<Int?> = _dailyStudyGoal
+
+    fun setDailyStudyGoal(value: Int?) {
+        require(value == null || value in DAILY_STUDY_GOAL_OPTIONS)
+        prefs.edit().putInt(KEY_DAILY_STUDY_GOAL, value ?: 0).apply()
+        _dailyStudyGoal.value = value
+    }
+
     private val _autoNextOnCorrect = MutableStateFlow(prefs.getBoolean(KEY_AUTO_NEXT, true))
     val autoNextOnCorrect: StateFlow<Boolean> = _autoNextOnCorrect
+
+    private val _autoNextDelayMs = MutableStateFlow(readAutoNextDelayMs())
+    val autoNextDelayMs: StateFlow<Long> = _autoNextDelayMs
+
+    private val _shufflePracticeOptions = MutableStateFlow(prefs.getBoolean(KEY_SHUFFLE_PRACTICE_OPTIONS, false))
+    val shufflePracticeOptions: StateFlow<Boolean> = _shufflePracticeOptions
 
     private val _fontScale = MutableStateFlow(readFontScale())
     val fontScale: StateFlow<FontScale> = _fontScale
@@ -50,6 +65,17 @@ class QuizPreferences(context: Context) {
     fun setAutoNextOnCorrect(value: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_NEXT, value).apply()
         _autoNextOnCorrect.value = value
+    }
+
+    fun setAutoNextDelayMs(value: Long) {
+        require(value in AUTO_NEXT_DELAY_OPTIONS)
+        prefs.edit().putLong(KEY_AUTO_NEXT_DELAY_MS, value).apply()
+        _autoNextDelayMs.value = value
+    }
+
+    fun setShufflePracticeOptions(value: Boolean) {
+        prefs.edit().putBoolean(KEY_SHUFFLE_PRACTICE_OPTIONS, value).apply()
+        _shufflePracticeOptions.value = value
     }
 
     fun setFontScale(value: FontScale) {
@@ -72,6 +98,20 @@ class QuizPreferences(context: Context) {
         _autoCheckUpdates.value = value
     }
 
+    private fun readDailyStudyGoal(): Int? {
+        val stored = prefs.getInt(KEY_DAILY_STUDY_GOAL, DEFAULT_DAILY_STUDY_GOAL)
+        return when {
+            stored == 0 -> null
+            stored in DAILY_STUDY_GOAL_OPTIONS -> stored
+            else -> DEFAULT_DAILY_STUDY_GOAL
+        }
+    }
+
+    private fun readAutoNextDelayMs(): Long {
+        val stored = prefs.getLong(KEY_AUTO_NEXT_DELAY_MS, DEFAULT_AUTO_NEXT_DELAY_MS)
+        return if (stored in AUTO_NEXT_DELAY_OPTIONS) stored else DEFAULT_AUTO_NEXT_DELAY_MS
+    }
+
     private fun readFontScale(): FontScale =
         FontScale.entries.firstOrNull { it.name == prefs.getString(KEY_FONT_SCALE, null) }
             ?: FontScale.STANDARD
@@ -91,15 +131,23 @@ class QuizPreferences(context: Context) {
         ColorTheme.entries.firstOrNull { it.name == prefs.getString(KEY_COLOR_THEME, null) }
             ?: ColorTheme.DEFAULT
 
-    private companion object {
-        const val FILE_NAME = "linti_quiz_prefs"
-        const val KEY_DAILY_NEW_CARDS = "dailyNewCards"
-        const val KEY_MASTERY_THRESHOLD = "masteryThreshold"
-        const val KEY_AUTO_NEXT = "autoNextOnCorrect"
-        const val KEY_FONT_SCALE = "fontScale"
-        const val KEY_APPEARANCE_MODE = "appearanceMode"
-        const val KEY_COLOR_THEME = "colorTheme"
-        const val KEY_AUTO_CHECK_UPDATES = "autoCheckUpdates"
-        const val KEY_LEGACY_READING_MODE = "readingMode"
+    companion object {
+        const val DEFAULT_AUTO_NEXT_DELAY_MS = 600L
+        val AUTO_NEXT_DELAY_OPTIONS = listOf(600L, 1200L, 2000L)
+        const val DEFAULT_DAILY_STUDY_GOAL = 30
+        val DAILY_STUDY_GOAL_OPTIONS = listOf(20, 30, 50, 100)
+
+        private const val FILE_NAME = "linti_quiz_prefs"
+        private const val KEY_DAILY_NEW_CARDS = "dailyNewCards"
+        private const val KEY_DAILY_STUDY_GOAL = "daily_study_goal"
+        private const val KEY_MASTERY_THRESHOLD = "masteryThreshold"
+        private const val KEY_AUTO_NEXT = "autoNextOnCorrect"
+        private const val KEY_AUTO_NEXT_DELAY_MS = "auto_next_delay_ms"
+        private const val KEY_SHUFFLE_PRACTICE_OPTIONS = "shuffle_practice_options"
+        private const val KEY_FONT_SCALE = "fontScale"
+        private const val KEY_APPEARANCE_MODE = "appearanceMode"
+        private const val KEY_COLOR_THEME = "colorTheme"
+        private const val KEY_AUTO_CHECK_UPDATES = "autoCheckUpdates"
+        private const val KEY_LEGACY_READING_MODE = "readingMode"
     }
 }

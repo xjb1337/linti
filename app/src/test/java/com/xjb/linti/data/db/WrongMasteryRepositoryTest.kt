@@ -151,4 +151,44 @@ class WrongMasteryRepositoryTest {
             if (version >= 2) assertEquals(attempts, db.questionAttemptDao().getAll())
         }
     }
+
+    @Test fun removeWrongForUndoAndRestorePreservesStateAndTags() = runBlocking {
+        db.questionDao().insert(
+            QuestionEntity(
+                id = 3,
+                bankId = 1,
+                sourceNumber = "3",
+                type = "SINGLE",
+                stem = "虚构标签题",
+                optionsJson = "[]",
+                answer = "A",
+                explanation = "",
+                tags = "高频,基础",
+                knowledgePoint = "生理学",
+                sourceFileName = "虚构来源",
+                createdAt = 1,
+                updatedAt = 1,
+            ),
+        )
+        repository.commitPracticeAnswer(commit(id = 3, correct = false, token = "wrong-3", at = 150))
+        repository.commitPracticeAnswer(commit(id = 3, correct = true, token = "right-3", at = 250))
+
+        val rows = repository.getWrongRows()
+        val taggedRow = rows.first { it.wrongItem.questionId == 3L }
+        assertEquals("高频,基础", taggedRow.tags)
+        assertEquals("生理学", taggedRow.knowledgePoint)
+        assertEquals(listOf("生理学", "高频", "基础"), parseKnowledgeTags(taggedRow.knowledgePoint, taggedRow.tags))
+
+        val previous = repository.markWrongCorrectedWithPrevious(3, 500)!!
+        assertTrue(previous.pendingReview)
+        assertEquals(1, previous.correctStreak)
+        assertNull(previous.masteredAt)
+        assertFalse(db.wrongItemDao().getByQuestion(3)!!.pendingReview)
+
+        repository.restoreWrongItem(previous)
+        val restored = db.wrongItemDao().getByQuestion(3)!!
+        assertTrue(restored.pendingReview)
+        assertEquals(1, restored.correctStreak)
+        assertNull(restored.masteredAt)
+    }
 }

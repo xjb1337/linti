@@ -21,12 +21,14 @@ object TopicPractice {
         bankIds: Set<Long>,
         types: Set<QuestionType>,
         chapterIds: Set<Long?>? = null,
+        tag: String? = null,
     ): List<Question> {
         if (bankIds.isEmpty() || types.isEmpty()) return emptyList()
         return allQuestions.filter { question ->
             question.bankId in bankIds &&
                 question.type in types &&
                 (bankIds.size != 1 || chapterIds == null || question.chapterId in chapterIds) &&
+                (tag == null || tag in parseKnowledgeTags(question.knowledgePoint, question.tags)) &&
                 ExamEligibility.isEligible(question)
         }
     }

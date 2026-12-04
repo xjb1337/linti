@@ -33,6 +33,8 @@ import com.xjb.linti.domain.CountdownState
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.ExamConfig
 import com.xjb.linti.domain.FavoriteQuestionItem
+import com.xjb.linti.domain.FlashcardRating
+import com.xjb.linti.domain.FlashcardReview
 import com.xjb.linti.domain.FlashcardSchedule
 import com.xjb.linti.domain.FontScale
 import com.xjb.linti.domain.GradingResult
@@ -48,6 +50,7 @@ import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuizClock
 import com.xjb.linti.domain.SystemQuizClock
+import com.xjb.linti.domain.WrongItemState
 import com.xjb.linti.domain.WrongQuestionItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +62,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlin.random.Random
@@ -128,6 +132,7 @@ class LintiViewModel(
         clock = clock,
         flashcardZone = flashcardZone,
         scope = viewModelScope,
+        shouldShufflePractice = { container.quizPreferences.shufflePracticeOptions.value },
         onMessage = { _message.value = it },
     )
 
@@ -160,6 +165,16 @@ class LintiViewModel(
         SharingStarted.WhileSubscribed(5_000),
         emptyList(),
     )
+    val flashcardReviews: StateFlow<List<FlashcardReview>> = repository.flashcardReviews.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        emptyList(),
+    )
+    val attemptCount: StateFlow<Int> = repository.attemptCount.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        0,
+    )
     val examDrafts: StateFlow<List<ExamDraftSummary>?> = repository.examDrafts.stateIn(
         viewModelScope,
         SharingStarted.Eagerly,
@@ -190,9 +205,12 @@ class LintiViewModel(
     val appearanceMode: StateFlow<AppearanceMode> = container.quizPreferences.appearanceMode
     val colorTheme: StateFlow<ColorTheme> = container.quizPreferences.colorTheme
     val autoNextOnCorrect: StateFlow<Boolean> = container.quizPreferences.autoNextOnCorrect
+    val autoNextDelayMs: StateFlow<Long> = container.quizPreferences.autoNextDelayMs
+    val shufflePracticeOptions: StateFlow<Boolean> = container.quizPreferences.shufflePracticeOptions
     val autoCheckUpdates: StateFlow<Boolean> = container.quizPreferences.autoCheckUpdates
     val masteryThreshold: StateFlow<Int?> = container.quizPreferences.masteryThreshold
     val dailyNewCards: StateFlow<Int?> = container.quizPreferences.dailyNewCards
+    val dailyStudyGoal: StateFlow<Int?> = container.quizPreferences.dailyStudyGoal
 
     init {
         if (container.quizPreferences.autoCheckUpdates.value) {
@@ -206,8 +224,11 @@ class LintiViewModel(
     fun setAppearanceMode(value: AppearanceMode) = container.quizPreferences.setAppearanceMode(value)
     fun setColorTheme(value: ColorTheme) = container.quizPreferences.setColorTheme(value)
     fun setAutoNextOnCorrect(value: Boolean) = container.quizPreferences.setAutoNextOnCorrect(value)
+    fun setAutoNextDelayMs(value: Long) = container.quizPreferences.setAutoNextDelayMs(value)
+    fun setShufflePracticeOptions(value: Boolean) = container.quizPreferences.setShufflePracticeOptions(value)
     fun setMasteryThreshold(value: Int?) = container.quizPreferences.setMasteryThreshold(value)
     fun setDailyNewCards(value: Int?) = container.quizPreferences.setDailyNewCards(value)
+    fun setDailyStudyGoal(value: Int?) = container.quizPreferences.setDailyStudyGoal(value)
     fun setAutoCheckUpdates(value: Boolean) = container.quizPreferences.setAutoCheckUpdates(value)
 
     fun checkForUpdates(silent: Boolean = false) = updateCoordinator.checkForUpdates(silent)
@@ -303,6 +324,12 @@ class LintiViewModel(
         random: Random = Random.Default,
         chapterIds: Set<Long?>? = null,
     ): QuizStartResult = quizExam.startTopicQuiz(bankIds, types, count, random, chapterIds)
+    suspend fun startWeakPointQuiz(
+        bankId: Long? = null,
+        type: QuestionType? = null,
+        tag: String? = null,
+        maxCount: Int = 20,
+    ): QuizStartResult = quizExam.startWeakPointQuiz(bankId, type, tag, maxCount)
     suspend fun startSingleQuestionQuiz(questionId: Long, mode: PracticeMode = PracticeMode.FAVORITE): QuizStartResult =
         quizExam.startSingleQuestionQuiz(questionId, mode)
     suspend fun examSetupData(bankId: Long): ExamSetupData = quizExam.examSetupData(bankId)
@@ -380,6 +407,12 @@ class LintiViewModel(
         viewModelScope.launch { repository.markWrongCorrected(questionId, clock.nowMillis()) }
     }
 
+    suspend fun removeWrongItemForUndo(questionId: Long): WrongItemState? =
+        repository.markWrongCorrectedWithPrevious(questionId, clock.nowMillis())
+
+    suspend fun restoreWrongItem(state: WrongItemState) =
+        repository.restoreWrongItem(state)
+
     fun pastPapersForBank(bankId: Long) = repository.observePastPapers(bankId)
     fun pastPaperItems(paperId: Long) = repository.observePastPaperItems(paperId)
     suspend fun createPastPaper(bankId: Long, year: Int, name: String, source: PastPaperSource, note: String?) =
@@ -423,29 +456,45 @@ class LintiViewModel(
             updatedAt = clock.nowMillis(),
         )
         return withContext(Dispatchers.IO) {
-            runCatching { repository.saveQuestion(normalized) }
-                .onSuccess { replaceQuestionInSession(normalized) }
-                .isSuccess
+            repository.saveQuestion(normalized)
+            replaceQuestionInSession(normalized)
+            true
         }
     }
 
     suspend fun loadNote(questionId: Long): String =
         repository.getNote(questionId).orEmpty()
 
-    suspend fun saveNote(questionId: Long, content: String): Boolean =
-        runCatching {
-            repository.saveNote(questionId, content, System.currentTimeMillis())
-            _message.value = if (content.isBlank()) "笔记已删除" else "笔记已保存"
-            true
-        }.getOrElse {
-            _message.value = "笔记保存失败：${it.message}"
-            false
+    suspend fun saveNote(questionId: Long, content: String): Boolean {
+        repository.saveNote(questionId, content, System.currentTimeMillis())
+        _message.value = if (content.isBlank()) "笔记已删除" else "笔记已保存"
+        return true
+    }
+
+    suspend fun appendAiExplanationToNote(questionId: Long, content: String): Boolean {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return false
+        val existing = repository.getNote(questionId).orEmpty().trim()
+        if (existing.contains(trimmed)) {
+            _message.value = "笔记中已包含该解析"
+            return false
         }
+        val merged = if (existing.isEmpty()) trimmed else "$existing\n\n$trimmed"
+        repository.saveNote(questionId, merged, clock.nowMillis())
+        _message.value = "已追加到本题笔记"
+        return true
+    }
 
     suspend fun loadFlashcards(bankId: Long?) = repository.flashcardSnapshot(bankId)
 
     suspend fun reviewFlashcard(questionId: Long, remembered: Boolean, bankId: Long?) =
         repository.reviewFlashcardAndSnapshot(questionId, remembered, clock, flashcardZone, bankId)
+
+    suspend fun reviewFlashcardWithUndo(questionId: Long, rating: FlashcardRating, bankId: Long?) =
+        repository.reviewFlashcardWithUndo(questionId, rating, clock, flashcardZone, bankId)
+
+    suspend fun undoFlashcardReview(questionId: Long, previous: FlashcardReview?, bankId: Long?) =
+        repository.restoreFlashcardReviewAndSnapshot(questionId, previous, bankId)
 
     fun flashcardQueue(snapshot: LintiRepository.FlashcardSnapshot, limit: Int?, tail: List<Long>) =
         FlashcardSchedule.queue(snapshot.questions, snapshot.reviews, limit, clock, flashcardZone, tail)
@@ -486,9 +535,10 @@ class LintiViewModel(
     }
 
     suspend fun studySummary(): StudySummary {
-        val zone = ZoneId.systemDefault()
-        val todayStart = LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
-        val aggregate = repository.studyAggregate(todayStart, zone)
+        val zone = flashcardZone
+        val today = Instant.ofEpochMilli(clock.nowMillis()).atZone(zone).toLocalDate()
+        val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val aggregate = repository.studyAggregate(todayStart, zone, today)
         val pendingWrong = repository.getWrongRows().count { it.wrongItem.pendingReview }
         val totalQuestions = repository.getAllQuestions().size
         return StudySummary(
@@ -499,6 +549,28 @@ class LintiViewModel(
             totalQuestions = totalQuestions,
             sessionCount = aggregate.sessionCount,
             streakDays = aggregate.streakDays,
+        )
+    }
+
+    suspend fun studyStatsSnapshot(bankId: Long? = null): StudyStatsSnapshot {
+        val zone = flashcardZone
+        val today = Instant.ofEpochMilli(clock.nowMillis()).atZone(zone).toLocalDate()
+        val data = repository.studyStatsData(bankId = bankId, today = today, zone = zone)
+        return StudyStatsSnapshot(
+            bankId = bankId,
+            summary = StudySummary(
+                totalAnswered = data.aggregate.totalAnswered,
+                todayAnswered = data.aggregate.todayAnswered,
+                accuracy = data.aggregate.accuracy,
+                pendingWrong = data.pendingWrong,
+                totalQuestions = data.totalQuestions,
+                sessionCount = data.aggregate.sessionCount,
+                streakDays = data.aggregate.streakDays,
+            ),
+            trend14Days = data.trend14Days,
+            trend30Days = data.trend30Days,
+            typeStats = data.typeStats,
+            weakTags = data.weakTags,
         )
     }
 
@@ -607,7 +679,7 @@ class LintiViewModel(
 
     fun releaseQuestionImages(images: List<QuestionImage>) {
         images.forEach(container.imageStore::release)
-        viewModelScope.launch(Dispatchers.IO) { runCatching { repository.cleanImages() } }
+        viewModelScope.launch(Dispatchers.IO) { repository.cleanImages() }
     }
 
     suspend fun exportBackup(uri: Uri) = withContext(Dispatchers.IO) {
@@ -719,18 +791,20 @@ class LintiViewModel(
 
     suspend fun exportBackupJson(): String = repository.exportBackupJson()
 
-    suspend fun restoreBackupJson(json: String): Boolean = runCatching {
+    suspend fun restoreBackupJson(json: String): Boolean = try {
         repository.restoreBackupJson(json)
         _message.value = "备份已恢复"
         true
-    }.getOrElse { error ->
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
         _message.value = "备份恢复失败：${error.message ?: "文件格式不正确"}"
         false
     }
 
     fun loadSampleData() {
         viewModelScope.launch {
-            val bankId = runCatching { repository.loadSampleDataIfMissing() }.getOrNull()
+            val bankId = repository.loadSampleDataIfMissing()
             _message.value = if (bankId != null) "示例题库已载入" else "示例题库已存在"
         }
     }
