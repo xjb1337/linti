@@ -3,6 +3,7 @@ package com.xjb.linti.ui
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Log
 import com.xjb.linti.data.AppContainer
 import com.xjb.linti.data.db.ImportReviewSnapshot
 import com.xjb.linti.data.import.AiConfigurationException
@@ -222,8 +223,9 @@ internal class ImportOcrCoordinator(
                 repository.cleanImages()
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                onMessage("删除草稿失败，请重试")
+            } catch (error: Exception) {
+                Log.w(TAG, "deletePendingImportReview failed", error)
+                onMessage("删除草稿失败：${error.message ?: "请重试"}")
             }
         }
     }
@@ -261,8 +263,9 @@ internal class ImportOcrCoordinator(
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                onMessage("校对草稿保存失败，请检查可用空间后重试")
+            } catch (error: Exception) {
+                Log.w(TAG, "saveImportReviewDraft failed", error)
+                onMessage("校对草稿保存失败：${error.message ?: "请重试"}")
             }
         }
     }
@@ -369,7 +372,8 @@ internal class ImportOcrCoordinator(
         } catch (error: CancellationException) {
             _importProgress.value = ImportProgressUiState()
             throw error
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
+            Log.w(TAG, "importFromUri failed", error)
             val message = "导入失败：${error.message ?: "未知错误"}"
             _importProgress.value = ImportProgressUiState(error = message)
             onMessage(message)
@@ -607,7 +611,6 @@ internal class ImportOcrCoordinator(
                     return false
                 }
                 is SplitImportOutcome.Success -> {
-                    if (splitMatchGeneration.get() != generation) return false
                     val banks = repository.getBanks()
                     if (splitMatchGeneration.get() != generation) return false
                     val job = ImportJob(
@@ -680,8 +683,9 @@ internal class ImportOcrCoordinator(
         } catch (cancelled: CancellationException) {
             _importState.update { it.copy(isConfirming = false) }
             throw cancelled
-        } catch (_: Exception) {
-            ConfirmImportResult.Failure("入库失败，请检查可用空间后重试")
+        } catch (error: Exception) {
+            Log.w(TAG, "confirmImport failed", error)
+            ConfirmImportResult.Failure("入库失败：${error.message ?: "请重试"}")
         }
         when (result) {
             is ConfirmImportResult.Success -> {
@@ -1250,11 +1254,15 @@ internal class ImportOcrCoordinator(
                     }
                 }
                 true
-            } catch (error: Throwable) {
+            } catch (cancelled: CancellationException) {
                 currentUploadFile?.delete()
-                if (ocrGeneration.get() != generation || error is CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                currentUploadFile?.delete()
+                if (ocrGeneration.get() != generation) {
                     return@async false
                 }
+                Log.w(TAG, "Image OCR failed", error)
                 handleImageOcrFailure(error, ocrStageCompleted = ocrStageCompleted)
                 false
             }
@@ -1262,7 +1270,8 @@ internal class ImportOcrCoordinator(
         ocrJob = deferred
         return try {
             deferred.await()
-        } catch (_: CancellationException) {
+        } catch (cancelled: CancellationException) {
+            if (ocrGeneration.get() == generation) throw cancelled
             false
         } finally {
             if (ocrJob === deferred) ocrJob = null
@@ -1312,12 +1321,12 @@ internal class ImportOcrCoordinator(
 
     private fun cleanupLoadedPage(page: LoadedImagePage) {
         if (!page.preview.isRecycled) page.preview.recycle()
-        runCatching { File(page.item.sourcePath).delete() }
+        File(page.item.sourcePath).delete()
     }
 
     private fun invalidatePageCache(pageId: Long) {
         imageOcrCache.remove(pageId)?.let { cached ->
-            runCatching { File(cached.uploadCopyPath).delete() }
+            File(cached.uploadCopyPath).delete()
         }
     }
 
@@ -1326,15 +1335,15 @@ internal class ImportOcrCoordinator(
         imagePreviewBitmaps.remove(page.id)?.let { bmp ->
             if (!bmp.isRecycled) bmp.recycle()
         }
-        runCatching { File(page.sourcePath).delete() }
+        File(page.sourcePath).delete()
     }
 
     private fun clearImageOcrResources() {
         _imageOcrState.value.pages.forEach { page ->
-            runCatching { File(page.sourcePath).delete() }
+            File(page.sourcePath).delete()
         }
         imageOcrCache.values.forEach { cached ->
-            runCatching { File(cached.uploadCopyPath).delete() }
+            File(cached.uploadCopyPath).delete()
         }
         imageOcrCache.clear()
         imagePreviewBitmaps.values.forEach { bmp ->
@@ -1513,7 +1522,7 @@ internal class ImportOcrCoordinator(
         cachedPdfOcr = null
         _pdfOcrState.value = PdfOcrUiState()
         pdfInspection = null
-        source?.let { path -> runCatching { File(path).delete() } }
+        source?.let { path -> File(path).delete() }
         if (_importProgress.value.activeOcrSource == OcrImportSource.PDF) {
             _importProgress.value = ImportProgressUiState()
         }
@@ -1663,10 +1672,13 @@ internal class ImportOcrCoordinator(
                     }
                 }
                 true
-            } catch (error: Throwable) {
-                if (ocrGeneration.get() != generation || error is CancellationException) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (ocrGeneration.get() != generation) {
                     return@async false
                 }
+                Log.w(TAG, "PDF OCR failed", error)
                 handlePdfOcrFailure(error, ocrStageCompleted = ocrStageCompleted)
                 false
             }
@@ -1674,7 +1686,8 @@ internal class ImportOcrCoordinator(
         ocrJob = deferred
         return try {
             deferred.await()
-        } catch (_: CancellationException) {
+        } catch (cancelled: CancellationException) {
+            if (ocrGeneration.get() == generation) throw cancelled
             false
         } finally {
             if (ocrJob === deferred) ocrJob = null
@@ -1726,9 +1739,9 @@ internal class ImportOcrCoordinator(
 
     private fun deleteOcrPreviewFiles() {
         val state = _importState.value
-        state.originalPreviewPath?.let { path -> runCatching { File(path).delete() } }
-        state.originalPreviewPaths.forEach { path -> runCatching { File(path).delete() } }
-        state.pdfPreviewPath?.let { path -> runCatching { File(path).delete() } }
+        state.originalPreviewPath?.let { path -> File(path).delete() }
+        state.originalPreviewPaths.forEach { path -> File(path).delete() }
+        state.pdfPreviewPath?.let { path -> File(path).delete() }
     }
 
     private fun cancelOcrRequest() {
@@ -1782,7 +1795,7 @@ internal class ImportOcrCoordinator(
                     aiClient.parseQuestionsDetailed(joined, onStatus)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Throwable) {
+                } catch (e: Exception) {
                     throw OcrException(
                         OcrFailureKind.SERVER,
                         "OCR 已识别文字，但 AI 整理题目失败：${e.message ?: "未知错误"}（可直接重试 AI，不重复上传）",
@@ -1979,5 +1992,6 @@ internal class ImportOcrCoordinator(
 
     private companion object {
         const val MAX_BATCH_IMAGES = 20
+        const val TAG = "ImportOcrCoordinator"
     }
 }

@@ -2,6 +2,7 @@ package com.xjb.linti.ui
 
 import com.xjb.linti.data.db.SessionBackfill
 import com.xjb.linti.data.db.ExamDraftSnapshot
+import android.util.Log
 import com.xjb.linti.data.prefs.PracticeSessionStore
 import com.xjb.linti.data.repo.ExamRecord
 import com.xjb.linti.data.repo.LintiRepository
@@ -1107,7 +1108,8 @@ internal class QuizExamCoordinator(
                 _examHistory.value = ExamHistoryState(entries = entries)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w("QuizExamCoordinator", "getExamHistory failed", error)
                 _examHistory.update { state -> state.copy(loading = false, failed = true) }
             }
         }
@@ -1126,7 +1128,8 @@ internal class QuizExamCoordinator(
                 ExamHistoryDetailState(sessionId = sessionId, detail = repository.getExamHistoryDetail(sessionId))
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w("QuizExamCoordinator", "getExamHistoryDetail failed: sessionId=$sessionId", error)
                 ExamHistoryDetailState(sessionId = sessionId, failed = true)
             }
             if (_examHistoryDetail.value.sessionId == sessionId) {
@@ -1148,7 +1151,8 @@ internal class QuizExamCoordinator(
                 ExamPaperReviewState(sessionId = sessionId, review = repository.getExamPaperReview(sessionId))
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (error: Exception) {
+                Log.w("QuizExamCoordinator", "getExamPaperReview failed: sessionId=$sessionId", error)
                 ExamPaperReviewState(sessionId = sessionId, failed = true)
             }
             if (_examPaperReview.value.sessionId == sessionId) {

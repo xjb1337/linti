@@ -3,6 +3,8 @@ package com.xjb.linti.ui
 import android.app.Application
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.Log
+import java.io.IOException
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
@@ -384,8 +386,12 @@ class LintiViewModel(
                 throw e
             } catch (e: AiExplanationException) {
                 AiExplanationRequestState(error = e.reason)
-            } catch (_: Exception) {
+            } catch (e: IOException) {
+                Log.w("AppViewModel", "requestAiExplanation network error", e)
                 AiExplanationRequestState(error = com.xjb.linti.data.explanation.AiExplanationError.NETWORK)
+            } catch (e: Exception) {
+                Log.w("AppViewModel", "requestAiExplanation unexpected error", e)
+                AiExplanationRequestState(error = com.xjb.linti.data.explanation.AiExplanationError.SERVER)
             }
             _aiExplanationRequests.value = _aiExplanationRequests.value + (questionId to result)
             if (result.error?.needsSettings == true) onOpenSettings()
