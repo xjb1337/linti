@@ -108,8 +108,11 @@ object ImportReviewCodec {
         buildList {
             for (i in 0 until draftsArray.length()) {
                 val obj = draftsArray.optJSONObject(i) ?: continue
-                val images = runCatching { JsonCodec.decodeImages(obj.optJSONArray("images")) }.getOrDefault(emptyList())
-                images.forEach { add(it.fileName) }
+                val imagesArray = obj.optJSONArray("images") ?: continue
+                for (j in 0 until imagesArray.length()) {
+                    val fileName = imagesArray.optJSONObject(j)?.optString("fileName").orEmpty()
+                    if (fileName.isNotBlank()) add(fileName)
+                }
             }
         }
     }.getOrDefault(emptyList())
@@ -144,7 +147,7 @@ object ImportReviewCodec {
             }
         }
         val acceptedJson = obj.optJSONArray("acceptedAnswers")?.toString() ?: "[]"
-        val images = runCatching { JsonCodec.decodeImages(obj.optJSONArray("images")) }.getOrDefault(emptyList())
+        val images = JsonCodec.decodeImages(obj.optJSONArray("images"))
         return DraftQuestion(
             sourceNumber = obj.optString("sourceNumber", ""),
             type = runCatching { QuestionType.valueOf(obj.optString("type")) }.getOrDefault(QuestionType.SINGLE),

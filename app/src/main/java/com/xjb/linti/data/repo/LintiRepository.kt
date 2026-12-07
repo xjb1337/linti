@@ -461,6 +461,10 @@ class LintiRepository(
 
     suspend fun cleanImages() {
         val store = imageStore ?: return
+        val hasImageFiles = withContext(Dispatchers.IO) {
+            store.directory.listFiles()?.any { it.isFile && QuestionImageStore.FILE_NAME.matches(it.name) } == true
+        }
+        if (!hasImageFiles) return
         database.withTransaction {
             val references = imageDao.getAll().map { it.fileName }.toMutableSet()
             val chunks = examPaperDao.getAllChunks().groupBy { it.sessionId }
@@ -1547,9 +1551,24 @@ class LintiRepository(
         createBank(name = name, now = now)
 
     override suspend fun insertImportQuestions(questions: List<Question>): List<Long> {
-        questions.forEach { validateChapter(it.bankId, it.chapterId) }
+        questions.map { it.bankId to it.chapterId }.distinct().forEach { (bankId, chapterId) ->
+            validateChapter(bankId, chapterId)
+        }
+        questions.forEach { question ->
+            require(question.images.size <= QuestionImageStore.MAX_IMAGES) { "每题最多 4 张图片" }
+            question.images.forEach { image ->
+                require(QuestionImageStore.FILE_NAME.matches(image.fileName) && image.width in 1..2048 && image.height in 1..2048) { "图片引用无效" }
+            }
+        }
         val ids = questionDao.insertAll(questions.map { it.toEntity() })
-        ids.zip(questions).forEach { (id, question) -> replaceImages(id, question.images) }
+        val imageEntities = buildList {
+            ids.zip(questions).forEach { (id, question) ->
+                question.images.forEachIndexed { index, image ->
+                    add(QuestionImageEntity(id, index, image.fileName, image.width, image.height))
+                }
+            }
+        }
+        if (imageEntities.isNotEmpty()) imageDao.insertAll(imageEntities)
         return ids
     }
 
