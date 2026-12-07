@@ -25,7 +25,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 class OpenAiCompatibleAiClient(
@@ -109,7 +108,7 @@ class OpenAiCompatibleAiClient(
                 accumulated += requestChunkWithRetry(chunk, index + 1, chunks.size, onProgress)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (error: Throwable) {
+            } catch (error: Exception) {
                 if (firstError == null) firstError = error
                 if (chunks.size == 1) {
                     throw error
@@ -226,8 +225,6 @@ class OpenAiCompatibleAiClient(
             }
         } catch (e: ChunkRequestException) {
             throw e
-        } catch (e: SocketTimeoutException) {
-            throw ChunkRequestException("AI 请求超时（超过 90 秒），请检查网络或缩小文件后重试", retryable = true)
         } catch (e: InterruptedIOException) {
             throw ChunkRequestException("AI 请求超时（超过 90 秒），请检查网络或缩小文件后重试", retryable = true)
         } catch (e: IOException) {

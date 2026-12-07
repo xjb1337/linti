@@ -199,7 +199,7 @@ class ImportPipeline(
             }
         } catch (error: CancellationException) {
             throw error
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             warnings += "AI 识别失败：${error.message ?: "未知错误"}"
             emptyList()
         }

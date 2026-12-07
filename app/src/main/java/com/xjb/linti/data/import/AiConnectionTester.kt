@@ -12,7 +12,6 @@ import okhttp3.Request
 import org.json.JSONObject
 import java.io.IOException
 import java.io.InterruptedIOException
-import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 sealed interface AiConnectionTestResult {
@@ -91,8 +90,6 @@ class AiConnectionTester(
                     }
                 }
             }
-        } catch (_: SocketTimeoutException) {
-            AiConnectionTestResult.Failure("连接超时，请检查网络或代理设置")
         } catch (_: InterruptedIOException) {
             AiConnectionTestResult.Failure("连接超时，请检查网络或代理设置")
         } catch (_: IOException) {

@@ -1,6 +1,8 @@
 package com.xjb.linti.data
 
 import android.content.Context
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import com.xjb.linti.data.images.QuestionImageStore
 import java.io.File
 import com.xjb.linti.data.import.AiClient
@@ -84,8 +86,20 @@ class AppContainer(
 
     fun start() {
         appScope.launch {
-            runCatching { repository.seedSampleDataIfEmpty() }
-            runCatching { repository.cleanImages() }
+            try {
+                repository.seedSampleDataIfEmpty()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("AppContainer", "seedSampleDataIfEmpty failed", error)
+            }
+            try {
+                repository.cleanImages()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("AppContainer", "cleanImages failed", error)
+            }
         }
     }
 

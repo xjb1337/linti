@@ -17,7 +17,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
-import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
 
 enum class AiExplanationError(val message: String, val needsSettings: Boolean = false) {
@@ -152,10 +151,8 @@ class OpenAiExplanationClient(
                 if (content.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
                 content
             }
-        } catch (e: SocketTimeoutException) {
-            throw AiExplanationException(AiExplanationError.TIMEOUT)
         } catch (e: IOException) {
-            // OkHttp callTimeout 有时以 InterruptedIOException 表示。
+            // SocketTimeoutException 是 InterruptedIOException 的子类；OkHttp callTimeout 也会以 InterruptedIOException 抛出。
             throw AiExplanationException(if (e is java.io.InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK)
         }
     }
