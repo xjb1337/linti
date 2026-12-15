@@ -12,11 +12,14 @@ import org.junit.Test
 
 class QuizAnswerSheetModalTest {
 
-    private fun sampleQuestion(id: Long): QuizQuestion = QuizQuestion(
+    private fun sampleQuestion(
+        id: Long,
+        type: QuestionType = QuestionType.SINGLE,
+    ): QuizQuestion = QuizQuestion(
         questionId = id,
         bankId = 1L,
         sourceNumber = id.toString(),
-        type = QuestionType.SINGLE,
+        type = type,
         stem = "题干 $id",
         options = listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙")),
         correctAnswer = "A",
@@ -108,5 +111,113 @@ class QuizAnswerSheetModalTest {
         assertEquals("已有内容\n#必背口诀 ", insertNoteQuickTag("已有内容", "#必背口诀"))
         assertEquals("#易混点 #高频考点 ", insertNoteQuickTag("#易混点 ", "#高频考点"))
         assertEquals("已有 #审题陷阱 内容", insertNoteQuickTag("已有 #审题陷阱 内容", "#审题陷阱"))
+    }
+
+    @Test
+    fun questionTypeSectionTitleCoversAllQuestionTypes() {
+        assertEquals(
+            mapOf(
+                QuestionType.SINGLE to "单选题",
+                QuestionType.MULTI to "多选题",
+                QuestionType.JUDGE to "判断题",
+                QuestionType.FILL to "填空题",
+                QuestionType.ESSAY to "简答题",
+            ),
+            QuestionType.entries.associateWith { questionTypeSectionTitle(it) },
+        )
+    }
+
+    @Test
+    fun groupAnswerSheetEntriesByTypeFollowsStandardOrderSkipsEmptyAndPreservesIndices() {
+        assertEquals(emptyList<AnswerSheetTypeSection>(), groupAnswerSheetEntriesByType(emptyList()))
+
+        val quiz = QuizUiState(
+            active = true,
+            mode = PracticeMode.SEQUENCE,
+            questions = listOf(
+                sampleQuestion(101L, QuestionType.ESSAY),
+                sampleQuestion(102L, QuestionType.SINGLE),
+                sampleQuestion(103L, QuestionType.JUDGE),
+                sampleQuestion(104L, QuestionType.SINGLE),
+                sampleQuestion(105L, QuestionType.MULTI),
+            ),
+            currentIndex = 2,
+        )
+
+        val entries = buildAnswerSheetEntries(quiz) { QuestionOutcome.UNANSWERED }
+        assertEquals(
+            listOf(
+                QuestionType.ESSAY,
+                QuestionType.SINGLE,
+                QuestionType.JUDGE,
+                QuestionType.SINGLE,
+                QuestionType.MULTI,
+            ),
+            entries.map { it.type },
+        )
+
+        val sections = groupAnswerSheetEntriesByType(entries)
+        assertEquals(
+            listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE, QuestionType.ESSAY),
+            sections.map { it.type },
+        )
+        assertEquals(
+            listOf("单选题", "多选题", "判断题", "简答题"),
+            sections.map { it.title },
+        )
+        assertEquals(listOf(1, 3), sections[0].entries.map { it.index })
+        assertEquals(listOf(102L, 104L), sections[0].entries.map { it.questionId })
+        assertEquals(listOf(4), sections[1].entries.map { it.index })
+        assertEquals(listOf(2), sections[2].entries.map { it.index })
+        assertEquals(listOf(0), sections[3].entries.map { it.index })
+    }
+
+    @Test
+    fun groupAnswerSheetEntriesByTypeUpdatesWithFilters() {
+        val quiz = QuizUiState(
+            active = true,
+            mode = PracticeMode.SEQUENCE,
+            questions = listOf(
+                sampleQuestion(1L, QuestionType.SINGLE),
+                sampleQuestion(2L, QuestionType.SINGLE),
+                sampleQuestion(3L, QuestionType.MULTI),
+                sampleQuestion(4L, QuestionType.JUDGE),
+                sampleQuestion(5L, QuestionType.FILL),
+            ),
+            answers = mapOf(1L to "A", 2L to "B", 3L to "A"),
+            committedIds = setOf(1L, 2L, 3L),
+            flaggedIds = setOf(2L),
+            bookmarkedIds = setOf(5L),
+            currentIndex = 0,
+        )
+        val outcomes = mapOf(
+            1L to QuestionOutcome.CORRECT,
+            2L to QuestionOutcome.WRONG,
+            3L to QuestionOutcome.WRONG,
+            4L to QuestionOutcome.UNANSWERED,
+            5L to QuestionOutcome.UNANSWERED,
+        )
+        val entries = buildAnswerSheetEntries(quiz) { outcomes[it] ?: QuestionOutcome.UNANSWERED }
+
+        val wrongSections = groupAnswerSheetEntriesByType(
+            filterAnswerSheetEntries(entries, AnswerSheetFilter.WRONG),
+        )
+        assertEquals(listOf(QuestionType.SINGLE, QuestionType.MULTI), wrongSections.map { it.type })
+        assertEquals(listOf(1), wrongSections[0].entries.map { it.index })
+        assertEquals(listOf(2), wrongSections[1].entries.map { it.index })
+
+        val unansweredSections = groupAnswerSheetEntriesByType(
+            filterAnswerSheetEntries(entries, AnswerSheetFilter.UNANSWERED),
+        )
+        assertEquals(listOf(QuestionType.JUDGE, QuestionType.FILL), unansweredSections.map { it.type })
+        assertEquals(listOf(3), unansweredSections[0].entries.map { it.index })
+        assertEquals(listOf(4), unansweredSections[1].entries.map { it.index })
+
+        val flaggedSections = groupAnswerSheetEntriesByType(
+            filterAnswerSheetEntries(entries, AnswerSheetFilter.FLAGGED),
+        )
+        assertEquals(listOf(QuestionType.SINGLE, QuestionType.FILL), flaggedSections.map { it.type })
+        assertEquals(listOf(1), flaggedSections[0].entries.map { it.index })
+        assertEquals(listOf(4), flaggedSections[1].entries.map { it.index })
     }
 }

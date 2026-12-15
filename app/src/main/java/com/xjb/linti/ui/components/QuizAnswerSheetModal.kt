@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
@@ -47,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -83,8 +85,42 @@ data class AnswerSheetEntry(
     val current: Boolean,
     val flagged: Boolean,
     val bookmarked: Boolean,
+    val type: QuestionType = QuestionType.SINGLE,
 ) {
     val marked: Boolean get() = flagged || bookmarked
+}
+
+data class AnswerSheetTypeSection(
+    val type: QuestionType,
+    val title: String,
+    val entries: List<AnswerSheetEntry>,
+)
+
+fun questionTypeSectionTitle(type: QuestionType): String = when (type) {
+    QuestionType.SINGLE -> "单选题"
+    QuestionType.MULTI -> "多选题"
+    QuestionType.JUDGE -> "判断题"
+    QuestionType.FILL -> "填空题"
+    QuestionType.ESSAY -> "简答题"
+}
+
+fun groupAnswerSheetEntriesByType(
+    entries: List<AnswerSheetEntry>,
+): List<AnswerSheetTypeSection> {
+    if (entries.isEmpty()) return emptyList()
+    val grouped = entries.groupBy { it.type }
+    return QuestionType.entries.mapNotNull { type ->
+        val items = grouped[type]?.sortedBy { it.index }.orEmpty()
+        if (items.isEmpty()) {
+            null
+        } else {
+            AnswerSheetTypeSection(
+                type = type,
+                title = questionTypeSectionTitle(type),
+                entries = items,
+            )
+        }
+    }
 }
 
 fun availableAnswerSheetFilters(isExam: Boolean): List<AnswerSheetFilter> =
@@ -135,6 +171,7 @@ fun buildAnswerSheetEntries(
             current = index == quiz.currentIndex,
             flagged = questionId in quiz.flaggedIds,
             bookmarked = questionId in quiz.bookmarkedIds,
+            type = question.type,
         )
     }
 }
@@ -211,6 +248,7 @@ internal fun QuizAnswerSheetModalContent(
     var selectedFilter by remember(quiz.sessionToken, isExam) { mutableStateOf(AnswerSheetFilter.ALL) }
     val entries = remember(quiz, outcomeProvider) { buildAnswerSheetEntries(quiz, outcomeProvider) }
     val filteredEntries = remember(entries, selectedFilter) { filterAnswerSheetEntries(entries, selectedFilter) }
+    val sections = remember(filteredEntries) { groupAnswerSheetEntriesByType(filteredEntries) }
     val correctCount = entries.count { it.state == AnswerSheetCellState.CORRECT }
     val wrongCount = entries.count { it.state == AnswerSheetCellState.WRONG }
     val answeredTotal = entries.count { it.state != AnswerSheetCellState.UNANSWERED }
@@ -250,38 +288,12 @@ internal fun QuizAnswerSheetModalContent(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            filters.forEach { filter ->
-                val count = countAnswerSheetFilter(entries, filter)
-                val active = selectedFilter == filter
-                Surface(
-                    shape = CircleShape,
-                    color = if (active) palette.primary else palette.surfaceContainer,
-                    border = if (active) null else BorderStroke(1.dp, palette.line.copy(alpha = 0.7f)),
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { selectedFilter = filter }
-                        .semantics {
-                            role = Role.Tab
-                            selected = active
-                        }
-                        .testTag("answer-sheet-filter-${filter.name}"),
-                ) {
-                    Text(
-                        text = "${filter.label} $count",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (active) palette.onPrimary else palette.textSecondary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    )
-                }
-            }
-        }
+        AnswerSheetFilterRow(
+            filters = filters,
+            entries = entries,
+            selectedFilter = selectedFilter,
+            onSelectFilter = { selectedFilter = it },
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -318,17 +330,29 @@ internal fun QuizAnswerSheetModalContent(
                 columns = GridCells.Adaptive(minSize = 46.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = 320.dp),
+                    .heightIn(min = 120.dp, max = 340.dp)
+                    .testTag("answer-sheet-grid"),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(filteredEntries, key = { it.questionId }) { entry ->
-                    ModalAnswerCell(
-                        entry = entry,
-                        showDot = if (isExam) entry.flagged else entry.marked,
-                        onClick = { onSelectQuestion(entry.index) },
-                    )
+                sections.forEachIndexed { sectionIndex, section ->
+                    item(
+                        key = "section-${section.type.name}",
+                        span = { GridItemSpan(maxLineSpan) },
+                    ) {
+                        AnswerSheetSectionHeader(
+                            section = section,
+                            isFirst = sectionIndex == 0,
+                        )
+                    }
+                    items(section.entries, key = { it.questionId }) { entry ->
+                        ModalAnswerCell(
+                            entry = entry,
+                            showDot = if (isExam) entry.flagged else entry.marked,
+                            onClick = { onSelectQuestion(entry.index) },
+                        )
+                    }
                 }
             }
         }
@@ -344,6 +368,87 @@ internal fun QuizAnswerSheetModalContent(
                     .testTag("answer-sheet-submit-exam"),
             )
         }
+    }
+}
+
+@Composable
+internal fun AnswerSheetFilterRow(
+    filters: List<AnswerSheetFilter>,
+    entries: List<AnswerSheetEntry>,
+    selectedFilter: AnswerSheetFilter,
+    onSelectFilter: (AnswerSheetFilter) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        filters.forEach { filter ->
+            val count = countAnswerSheetFilter(entries, filter)
+            val active = selectedFilter == filter
+            Surface(
+                shape = CircleShape,
+                color = if (active) palette.primary else palette.surfaceContainer,
+                border = if (active) null else BorderStroke(1.dp, palette.line.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable { onSelectFilter(filter) }
+                    .semantics {
+                        role = Role.Tab
+                        selected = active
+                    }
+                    .testTag("answer-sheet-filter-${filter.name}"),
+            ) {
+                Text(
+                    text = "${filter.label} $count",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) palette.onPrimary else palette.textSecondary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AnswerSheetSectionHeader(
+    section: AnswerSheetTypeSection,
+    isFirst: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = if (isFirst) 2.dp else 10.dp)
+            .semantics { heading() }
+            .testTag("answer-sheet-section-${section.type.name}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(14.dp)
+                .clip(CircleShape)
+                .background(palette.primary),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = section.title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = palette.textPrimary,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = "${section.entries.size} 题",
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            color = palette.textSecondary,
+        )
     }
 }
 

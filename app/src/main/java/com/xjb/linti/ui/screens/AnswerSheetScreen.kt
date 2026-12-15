@@ -19,8 +19,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -38,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -45,8 +47,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.QuestionOutcome
-import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.ui.LintiViewModel
+import com.xjb.linti.ui.components.AnswerSheetCellState
+import com.xjb.linti.ui.components.AnswerSheetFilter
+import com.xjb.linti.ui.components.AnswerSheetFilterRow
+import com.xjb.linti.ui.components.AnswerSheetSectionHeader
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiPageHeader
@@ -55,6 +60,10 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.components.availableAnswerSheetFilters
+import com.xjb.linti.ui.components.buildAnswerSheetEntries
+import com.xjb.linti.ui.components.filterAnswerSheetEntries
+import com.xjb.linti.ui.components.groupAnswerSheetEntriesByType
 
 @Composable
 fun AnswerSheetScreen(
@@ -75,6 +84,16 @@ fun AnswerSheetScreen(
         grade?.outcomes?.get(it)?.outcome == QuestionOutcome.WRONG
     }
     val unanswered = (quiz.questions.size - revealedIds.size).coerceAtLeast(0)
+
+    val isExam = quiz.mode == PracticeMode.EXAM
+    val filters = remember(isExam) { availableAnswerSheetFilters(isExam) }
+    var selectedFilter by remember(quiz.sessionToken, isExam) { mutableStateOf(AnswerSheetFilter.ALL) }
+    val outcomeProvider = remember(grade) {
+        { questionId: Long -> grade?.outcomes?.get(questionId)?.outcome ?: QuestionOutcome.UNANSWERED }
+    }
+    val entries = remember(quiz, outcomeProvider) { buildAnswerSheetEntries(quiz, outcomeProvider) }
+    val filteredEntries = remember(entries, selectedFilter) { filterAnswerSheetEntries(entries, selectedFilter) }
+    val sections = remember(filteredEntries) { groupAnswerSheetEntriesByType(filteredEntries) }
 
     if (!quiz.active || quiz.questions.isEmpty()) {
         Column(modifier = Modifier.fillMaxSize()) {
@@ -152,37 +171,67 @@ fun AnswerSheetScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(48.dp),
-                modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(bottom = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                itemsIndexed(quiz.questions, key = { _, q -> q.questionId }) { index, item ->
-                    val revealed = item.questionId in revealedIds
-                    val outcome = if (revealed) {
-                        grade?.outcomes?.get(item.questionId)?.outcome?.takeUnless {
-                            it == QuestionOutcome.CORRECT && item.questionId in quiz.answerViewedIds
-                        }
-                    } else {
-                        null
-                    }
-                    val rawAnswer = quiz.answers[item.questionId].orEmpty()
-                    val answered = rawAnswer.isNotBlank() && (item.type != QuestionType.ESSAY || com.xjb.linti.domain.EssayAnswer.isAssessed(rawAnswer))
-                    val current = index == quiz.currentIndex
-                    val flagged = item.questionId in quiz.flaggedIds
-                    AnswerGridCell(
-                        number = index + 1,
-                        current = current,
-                        flagged = flagged,
-                        outcome = outcome,
-                        answered = answered,
-                        onClick = {
-                            viewModel.goToQuestion(index)
-                            onBack()
-                        },
+            AnswerSheetFilterRow(
+                filters = filters,
+                entries = entries,
+                selectedFilter = selectedFilter,
+                onSelectFilter = { selectedFilter = it },
+            )
+            Spacer(Modifier.height(10.dp))
+            if (filteredEntries.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .testTag("answer-sheet-empty"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "暂无${selectedFilter.label}题目",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = LocalLintiPalette.current.textSecondary,
                     )
+                }
+            } else {
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(48.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("answer-sheet-grid"),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    sections.forEachIndexed { sectionIndex, section ->
+                        item(
+                            key = "section-${section.type.name}",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            AnswerSheetSectionHeader(
+                                section = section,
+                                isFirst = sectionIndex == 0,
+                            )
+                        }
+                        items(section.entries, key = { it.questionId }) { entry ->
+                            val outcome = when (entry.state) {
+                                AnswerSheetCellState.CORRECT -> QuestionOutcome.CORRECT
+                                AnswerSheetCellState.WRONG -> QuestionOutcome.WRONG
+                                else -> null
+                            }
+                            AnswerGridCell(
+                                number = entry.index + 1,
+                                current = entry.current,
+                                flagged = if (isExam) entry.flagged else entry.marked,
+                                outcome = outcome,
+                                answered = entry.state != AnswerSheetCellState.UNANSWERED,
+                                modifier = Modifier.testTag("answer-sheet-cell-${entry.index + 1}"),
+                                onClick = {
+                                    viewModel.goToQuestion(entry.index)
+                                    onBack()
+                                },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -248,6 +297,7 @@ internal fun AnswerGridCell(
     outcome: QuestionOutcome?,
     answered: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val background = when (outcome) {
         QuestionOutcome.CORRECT -> LocalLintiPalette.current.successSoft
@@ -260,7 +310,7 @@ internal fun AnswerGridCell(
         else -> if (answered) LocalLintiPalette.current.primary else LocalLintiPalette.current.textSecondary
     }
     Box(
-        modifier = Modifier
+        modifier = modifier
             .aspectRatio(1f)
             .clip(RoundedCornerShape(11.dp))
             .background(background)
