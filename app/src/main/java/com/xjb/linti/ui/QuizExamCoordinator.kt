@@ -52,6 +52,57 @@ import java.time.ZoneId
 import java.util.UUID
 import kotlin.random.Random
 
+/** 规范化排除法选项键：单/多选统一大写标签，判断题统一小写 true/false。 */
+fun normalizeEliminationKey(optionKey: String): String {
+    val trimmed = optionKey.trim()
+    return when {
+        trimmed.equals("true", ignoreCase = true) -> "true"
+        trimmed.equals("false", ignoreCase = true) -> "false"
+        else -> trimmed.uppercase()
+    }
+}
+
+/** 切换某题某选项的排除态（纯函数，便于 UI 复用与单元测试）。 */
+fun toggleEliminatedOption(
+    eliminatedByQuestion: Map<Long, Set<String>>,
+    questionId: Long,
+    optionKey: String,
+): Map<Long, Set<String>> {
+    val key = normalizeEliminationKey(optionKey)
+    if (key.isEmpty()) return eliminatedByQuestion
+    val current = eliminatedByQuestion[questionId].orEmpty()
+    val updated = if (key in current) current - key else current + key
+    return if (updated.isEmpty()) {
+        eliminatedByQuestion - questionId
+    } else {
+        eliminatedByQuestion + (questionId to updated)
+    }
+}
+
+/** 选中某选项时自动取消其排除态。 */
+fun clearEliminatedOption(
+    eliminatedByQuestion: Map<Long, Set<String>>,
+    questionId: Long,
+    optionKey: String,
+): Map<Long, Set<String>> {
+    val key = normalizeEliminationKey(optionKey)
+    val current = eliminatedByQuestion[questionId] ?: return eliminatedByQuestion
+    if (key !in current) return eliminatedByQuestion
+    val updated = current - key
+    return if (updated.isEmpty()) {
+        eliminatedByQuestion - questionId
+    } else {
+        eliminatedByQuestion + (questionId to updated)
+    }
+}
+
+/** 重练本题时清空该题的全部排除态。 */
+fun clearEliminatedForQuestion(
+    eliminatedByQuestion: Map<Long, Set<String>>,
+    questionId: Long,
+): Map<Long, Set<String>> =
+    if (questionId in eliminatedByQuestion) eliminatedByQuestion - questionId else eliminatedByQuestion
+
 /** 练题、模拟考试、倒计时、交卷与历史记录协调器。 */
 internal class QuizExamCoordinator(
     private val repository: LintiRepository,
@@ -75,6 +126,9 @@ internal class QuizExamCoordinator(
 
     private val _quizState = MutableStateFlow(QuizUiState())
     val quizState: StateFlow<QuizUiState> = _quizState.asStateFlow()
+
+    private val _eliminatedOptions = MutableStateFlow<Map<Long, Set<String>>>(emptyMap())
+    val eliminatedOptions: StateFlow<Map<Long, Set<String>>> = _eliminatedOptions.asStateFlow()
 
     private val _lastPracticeSession = MutableStateFlow(practiceSessionStore.load())
     val lastPracticeSession: StateFlow<PracticeSessionDescriptor?> = _lastPracticeSession.asStateFlow()
@@ -489,6 +543,7 @@ internal class QuizExamCoordinator(
         examNavigation.clear()
         examDraftRevision = draftRevision
         notifiedCommitted.clear()
+        _eliminatedOptions.value = emptyMap()
         _quizState.value = QuizUiState(
             active = true,
             sessionToken = ++sessionTokenCounter,
@@ -663,6 +718,7 @@ internal class QuizExamCoordinator(
             config = state.config,
         )
         _quizState.update { it.copy(answers = after.answers, committedIds = after.committedIds) }
+        _eliminatedOptions.update { clearEliminatedOption(it, questionId, rawAnswer) }
         saveExamProgress()
         if (questionId in after.committedIds && questionId !in before.committedIds) {
             onCommitted(state, question, after.answers[questionId].orEmpty())
@@ -733,6 +789,14 @@ internal class QuizExamCoordinator(
             )
         }
         notifiedCommitted.remove(questionId)
+        _eliminatedOptions.update { clearEliminatedForQuestion(it, questionId) }
+    }
+
+    fun toggleEliminated(questionId: Long, optionKey: String) {
+        val state = _quizState.value
+        if (state.reciting && state.canSwitchRecite) return
+        if (examIsBusy(state) || state.revealed(questionId)) return
+        _eliminatedOptions.update { toggleEliminatedOption(it, questionId, optionKey) }
     }
 
     fun replaceQuestionInSession(question: Question) {
@@ -815,6 +879,7 @@ internal class QuizExamCoordinator(
         if (_quizState.value.bankId == bankId) {
             examCountdownJob?.cancel()
             examCountdownJob = null
+            _eliminatedOptions.value = emptyMap()
             _quizState.value = QuizUiState()
         }
         clearLastPracticeIfBank(bankId)

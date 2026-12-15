@@ -5,8 +5,12 @@ import com.xjb.linti.data.db.AiExplanationEntity
 import com.xjb.linti.data.db.LintiDatabase
 import com.xjb.linti.data.db.toDomain
 import com.xjb.linti.data.prefs.SettingsStore
+import com.xjb.linti.domain.Question
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import java.io.IOException
+import java.io.InterruptedIOException
 
 data class AiExplanationRecord(val explanation: AiExplanationEntity, val stale: Boolean)
 
@@ -46,4 +50,57 @@ class AiExplanationRepository(
     }
 
     suspend fun delete(questionId: Long) = explanations.delete(questionId)
+
+    suspend fun askFollowUp(
+        question: Question,
+        baseExplanation: String?,
+        history: List<AiFollowUpTurn>,
+        userQuestion: String,
+    ): Result<String> {
+        val trimmed = userQuestion.trim()
+        if (trimmed.isEmpty()) return Result.failure(AiExplanationException(AiExplanationError.RESPONSE))
+        return try {
+            val config = explanationConfig(settings)
+            val content = client.askFollowUp(
+                question = question,
+                baseExplanation = baseExplanation,
+                history = history,
+                userQuestion = trimmed,
+                config = config,
+            ).replace(config.apiKey, "[已隐藏]").trim()
+            if (content.isBlank()) {
+                Result.failure(AiExplanationException(AiExplanationError.RESPONSE))
+            } else {
+                Result.success(content)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AiExplanationException) {
+            Result.failure(e)
+        } catch (e: IOException) {
+            Result.failure(
+                AiExplanationException(
+                    if (e is InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK,
+                ),
+            )
+        } catch (_: Exception) {
+            Result.failure(AiExplanationException(AiExplanationError.SERVER))
+        }
+    }
+
+    suspend fun askFollowUp(
+        questionId: Long,
+        baseExplanation: String?,
+        history: List<AiFollowUpTurn>,
+        userQuestion: String,
+    ): Result<String> {
+        val question = questions.getById(questionId)?.toDomain()
+            ?: return Result.failure(AiExplanationException(AiExplanationError.QUESTION_MISSING))
+        return askFollowUp(
+            question = question,
+            baseExplanation = baseExplanation,
+            history = history,
+            userQuestion = userQuestion,
+        )
+    }
 }

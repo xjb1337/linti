@@ -1,18 +1,31 @@
 package com.xjb.linti.ui.screens
 
 import android.annotation.SuppressLint
+import com.xjb.linti.ui.AiFollowUpCoordinator
+import com.xjb.linti.ui.clearEliminatedForQuestion
+import com.xjb.linti.ui.clearEliminatedOption
 import com.xjb.linti.ui.components.LintiChoiceCard
 import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.QuestionImages
+import com.xjb.linti.ui.components.QuizAnswerSheetModal
+import com.xjb.linti.ui.components.QuizNoteSheet
+import com.xjb.linti.ui.normalizeEliminationKey
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.toggleEliminatedOption
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +51,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
@@ -47,9 +61,10 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import com.xjb.linti.ui.theme.LintiMotion
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +75,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -71,13 +87,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -136,6 +156,9 @@ fun QuizScreen(
     onAnswerSheet: () -> Unit,
     onWrongBook: (Long?) -> Unit = {},
     onEditQuestion: (Long) -> Unit = {},
+    eyeCarePaper: Boolean = false,
+    onToggleEyeCarePaper: (() -> Unit)? = null,
+    followUpCoordinator: AiFollowUpCoordinator? = null,
 ) {
     val quiz by viewModel.quizState.collectAsStateWithLifecycle()
     val submittingToken by viewModel.submittingExamToken.collectAsStateWithLifecycle()
@@ -148,6 +171,7 @@ fun QuizScreen(
     val scope = rememberCoroutineScope()
 
     var showSettings by remember { mutableStateOf(false) }
+    var showAnswerSheet by remember { mutableStateOf(false) }
     var showSubmitConfirm by remember { mutableStateOf(false) }
     var showExitConfirm by remember { mutableStateOf(false) }
     var showRetryConfirm by remember { mutableStateOf(false) }
@@ -157,6 +181,7 @@ fun QuizScreen(
     var showNoteDiscardConfirm by remember { mutableStateOf(false) }
     var noteRefresh by remember { mutableIntStateOf(0) }
     var autoNextCancelToken by remember(quiz.sessionToken) { mutableIntStateOf(0) }
+    var eliminatedByQuestion by remember(quiz.sessionToken) { mutableStateOf<Map<Long, Set<String>>>(emptyMap()) }
     val isSubmitting = submittingToken == quiz.sessionToken
     var isLeaving by remember { mutableStateOf(false) }
 
@@ -251,7 +276,8 @@ fun QuizScreen(
                         pagerState.settledPage == indexAtCommit &&
                         !quiz.reciting &&
                         noteDialogFor == null &&
-                        !showSettings
+                        !showSettings &&
+                        !showAnswerSheet
                     ) {
                         viewModel.goToQuestion(indexAtCommit + 1)
                     }
@@ -277,6 +303,8 @@ fun QuizScreen(
             quiz = quiz,
             viewModel = viewModel,
             hasNote = currentHasNote,
+            eyeCarePaper = eyeCarePaper,
+            onToggleEyeCarePaper = onToggleEyeCarePaper,
             onBack = { handleBack() },
             onToggleBookmark = viewModel::toggleCurrentBookmark,
             onOpenNote = { noteDialogFor = quiz.currentQuestion?.questionId },
@@ -376,6 +404,16 @@ fun QuizScreen(
                 viewModel = viewModel,
                 fontScale = fontScale.factor,
                 noteRefresh = noteRefresh,
+                eliminatedKeys = eliminatedByQuestion[question.questionId].orEmpty(),
+                followUpCoordinator = followUpCoordinator,
+                onSelectOption = { optionKey ->
+                    eliminatedByQuestion = clearEliminatedOption(eliminatedByQuestion, question.questionId, optionKey)
+                    viewModel.selectAnswer(question.questionId, optionKey)
+                },
+                onToggleEliminate = { optionKey ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    eliminatedByQuestion = toggleEliminatedOption(eliminatedByQuestion, question.questionId, optionKey)
+                },
                 onOpenNote = { noteDialogFor = question.questionId },
                 onNoteSaved = {
                     autoNextCancelToken++
@@ -424,8 +462,8 @@ fun QuizScreen(
                     if (quiz.mode == PracticeMode.EXAM) {
                         OutlinedActionButton(
                             text = "答题卡 已答 ${quiz.answeredCount}/${questions.size}",
-                            onClick = onAnswerSheet,
-                            modifier = Modifier.weight(1f),
+                            onClick = { showAnswerSheet = true },
+                            modifier = Modifier.weight(1f).testTag("quiz-answer-sheet-button"),
                         )
                         PrimaryActionButton(
                             text = "交卷",
@@ -488,8 +526,9 @@ fun QuizScreen(
                                 .heightIn(min = 44.dp)
                                 .clip(CircleShape)
                                 .background(palette.surfaceContainer)
-                                .clickable(onClick = onAnswerSheet)
+                                .clickable { showAnswerSheet = true }
                                 .padding(horizontal = 10.dp)
+                                .testTag("quiz-answer-sheet-button")
                                 .semantics {
                                     contentDescription = "答题卡，已做 ${quiz.committedIds.size}/${questions.size}"
                                     role = Role.Button
@@ -536,6 +575,17 @@ fun QuizScreen(
         }
     }
 
+    if (showAnswerSheet) {
+        QuizAnswerSheetModal(
+            quiz = quiz,
+            outcomeProvider = viewModel::outcomeFor,
+            isSubmitting = isSubmitting,
+            onSelectQuestion = { index -> viewModel.goToQuestion(index) },
+            onSubmitExam = { showSubmitConfirm = true },
+            onDismiss = { showAnswerSheet = false },
+        )
+    }
+
     if (showSettings) {
         ModalBottomSheet(
             onDismissRequest = { showSettings = false },
@@ -547,6 +597,8 @@ fun QuizScreen(
                 autoNext = autoNext,
                 autoNextDelayMs = autoNextDelayMs,
                 shuffleOptions = shuffleOptions,
+                eyeCarePaper = eyeCarePaper,
+                onToggleEyeCarePaper = onToggleEyeCarePaper,
                 onEditQuestion = { questionId ->
                     showSettings = false
                     onEditQuestion(questionId)
@@ -568,7 +620,10 @@ fun QuizScreen(
     if (showRetryConfirm) {
         LintiConfirmationSheet("重练本题？", "将清除本题本次作答与提交状态，历史作答记录不会删除。", "重练",
             onConfirm = {
-                quiz.currentQuestion?.questionId?.let { viewModel.retryQuestion(it) }
+                quiz.currentQuestion?.questionId?.let { id ->
+                    eliminatedByQuestion = clearEliminatedForQuestion(eliminatedByQuestion, id)
+                    viewModel.retryQuestion(id)
+                }
                 showRetryConfirm = false
             }, onDismiss = { showRetryConfirm = false })
     }
@@ -592,47 +647,33 @@ fun QuizScreen(
 
     if (noteDialogFor != null) {
         val targetId = noteDialogFor ?: return
-        AlertDialog(
-            onDismissRequest = { requestCloseNote() },
-            title = { Text("本题笔记") },
-            text = {
-                OutlinedTextField(
-                    value = noteText,
-                    onValueChange = { noteText = it },
-                    minLines = 4,
-                    maxLines = 8,
-                    modifier = Modifier.fillMaxWidth(),
-                )
+        QuizNoteSheet(
+            text = noteText,
+            originalText = noteOriginal,
+            onTextChange = { noteText = it },
+            onSave = {
+                scope.launch {
+                    viewModel.saveNote(targetId, noteText)
+                    noteRefresh++
+                    noteDialogFor = null
+                }
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        viewModel.saveNote(targetId, noteText)
-                        noteRefresh++
-                        noteDialogFor = null
-                    }
-                }) { Text("保存") }
-            },
-            dismissButton = {
-                TextButton(onClick = { requestCloseNote() }) { Text("取消") }
-            },
+            onRequestClose = { requestCloseNote() },
         )
     }
 
     if (showNoteDiscardConfirm) {
-        AlertDialog(
-            onDismissRequest = { showNoteDiscardConfirm = false },
-            title = { Text("放弃笔记修改？") },
-            text = { Text("编辑的内容尚未保存，放弃后将丢失。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    showNoteDiscardConfirm = false
-                    noteDialogFor = null
-                }) { Text("放弃") }
+        LintiConfirmationSheet(
+            title = "放弃笔记修改？",
+            message = "编辑的内容尚未保存，放弃后将丢失。",
+            confirmLabel = "放弃",
+            danger = true,
+            dismissLabel = "继续编辑",
+            onConfirm = {
+                showNoteDiscardConfirm = false
+                noteDialogFor = null
             },
-            dismissButton = {
-                TextButton(onClick = { showNoteDiscardConfirm = false }) { Text("继续编辑") }
-            },
+            onDismiss = { showNoteDiscardConfirm = false },
         )
     }
 }
@@ -667,6 +708,8 @@ private fun QuizHeader(
     quiz: QuizUiState,
     viewModel: LintiViewModel,
     hasNote: Boolean,
+    eyeCarePaper: Boolean,
+    onToggleEyeCarePaper: (() -> Unit)?,
     onBack: () -> Unit,
     onToggleBookmark: () -> Unit,
     onOpenNote: () -> Unit,
@@ -726,6 +769,27 @@ private fun QuizHeader(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        if (onToggleEyeCarePaper != null) {
+            IconButton(
+                onClick = onToggleEyeCarePaper,
+                modifier = Modifier.testTag("quiz-eye-care-toggle"),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(if (eyeCarePaper) palette.primarySoft else Color.Transparent),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoStories,
+                        contentDescription = if (eyeCarePaper) "关闭护眼纸张" else "开启护眼纸张",
+                        tint = if (eyeCarePaper) palette.primary else palette.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
         IconButton(onClick = onToggleBookmark) {
             Icon(
                 imageVector = if (quiz.currentBookmarked) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
@@ -769,6 +833,10 @@ private fun QuizQuestionPage(
     viewModel: LintiViewModel,
     fontScale: Float,
     noteRefresh: Int,
+    eliminatedKeys: Set<String>,
+    followUpCoordinator: AiFollowUpCoordinator?,
+    onSelectOption: (String) -> Unit,
+    onToggleEliminate: (String) -> Unit,
     onOpenNote: () -> Unit,
     onNoteSaved: () -> Unit,
     allCommitted: Boolean,
@@ -781,6 +849,7 @@ private fun QuizQuestionPage(
 ) {
     val palette = LocalLintiPalette.current
     val reveal = quiz.revealed(question.questionId)
+    val canEliminate = !reveal && !(quiz.reciting && quiz.canSwitchRecite)
     val currentAnswer = quiz.answers[question.questionId].orEmpty()
     val essayShown = question.type == QuestionType.ESSAY &&
         (question.questionId in quiz.essayRevealedIds ||
@@ -827,6 +896,7 @@ private fun QuizQuestionPage(
         when (question.type) {
             QuestionType.SINGLE, QuestionType.MULTI -> {
                 question.options.forEach { option ->
+                    val optionKey = normalizeEliminationKey(option.label)
                     QuizChoiceRow(
                         badge = option.label,
                         text = option.text,
@@ -835,7 +905,11 @@ private fun QuizQuestionPage(
                         reveal = reveal,
                         correct = option.label.uppercase() in AnswerNormalizer.lettersIn(question.correctAnswer),
                         fontScale = fontScale,
-                        onClick = { viewModel.selectAnswer(question.questionId, option.label) },
+                        onClick = { onSelectOption(option.label) },
+                        eliminated = optionKey in eliminatedKeys,
+                        canEliminate = canEliminate,
+                        onToggleEliminate = { onToggleEliminate(option.label) },
+                        shakeOnWrong = quiz.mode != PracticeMode.EXAM,
                     )
                 }
                 if (quiz.mode == PracticeMode.EXAM && !reveal && viewModel.needsConfirm(question.questionId)) {
@@ -857,7 +931,11 @@ private fun QuizQuestionPage(
                     reveal = reveal,
                     correct = correctIsTrue,
                     fontScale = fontScale,
-                    onClick = { viewModel.selectAnswer(question.questionId, "true") },
+                    onClick = { onSelectOption("true") },
+                    eliminated = "true" in eliminatedKeys,
+                    canEliminate = canEliminate,
+                    onToggleEliminate = { onToggleEliminate("true") },
+                    shakeOnWrong = quiz.mode != PracticeMode.EXAM,
                 )
                 QuizChoiceRow(
                     badge = "B",
@@ -866,7 +944,11 @@ private fun QuizQuestionPage(
                     reveal = reveal,
                     correct = !correctIsTrue,
                     fontScale = fontScale,
-                    onClick = { viewModel.selectAnswer(question.questionId, "false") },
+                    onClick = { onSelectOption("false") },
+                    eliminated = "false" in eliminatedKeys,
+                    canEliminate = canEliminate,
+                    onToggleEliminate = { onToggleEliminate("false") },
+                    shakeOnWrong = quiz.mode != PracticeMode.EXAM,
                 )
             }
 
@@ -928,6 +1010,7 @@ private fun QuizQuestionPage(
                         questionId = question.questionId,
                         viewModel = viewModel,
                         onSavedToNote = onNoteSaved,
+                        followUpCoordinator = followUpCoordinator,
                     )
                 }
             }
@@ -981,6 +1064,7 @@ internal fun EssayAnswerContent(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun QuizChoiceRow(
     badge: String,
@@ -991,12 +1075,162 @@ internal fun QuizChoiceRow(
     correct: Boolean,
     fontScale: Float,
     onClick: () -> Unit,
+    eliminated: Boolean = false,
+    canEliminate: Boolean = false,
+    onToggleEliminate: (() -> Unit)? = null,
+    shakeOnWrong: Boolean = false,
 ) {
-    LintiChoiceCard(
-        label = badge, text = text, selected = selected, multiSelect = multiSelect,
-        reveal = reveal, correct = correct,
-        textStyle = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale), onClick = onClick,
+    if (!canEliminate && !eliminated && !shakeOnWrong) {
+        LintiChoiceCard(
+            label = badge, text = text, selected = selected, multiSelect = multiSelect,
+            reveal = reveal, correct = correct,
+            textStyle = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale), onClick = onClick,
+        )
+        return
+    }
+    val palette = LocalLintiPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) LintiMotion.PressScale else 1f,
+        animationSpec = tween(LintiMotion.PressMillis),
+        label = "quiz choice press",
     )
+    val isEliminatedVisual = eliminated && !reveal
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (isEliminatedVisual) 0.48f else 1f,
+        animationSpec = tween(LintiMotion.TransitionMillis),
+        label = "quiz choice alpha",
+    )
+    val isWrongRevealed = reveal && selected && !correct
+    var wasWrongRevealed by remember { mutableStateOf(isWrongRevealed) }
+    val shakeOffset = remember { Animatable(0f) }
+    LaunchedEffect(isWrongRevealed, shakeOnWrong) {
+        if (shakeOnWrong && isWrongRevealed && !wasWrongRevealed) {
+            for (target in listOf(7f, -6f, 4f, -2f, 0f)) {
+                shakeOffset.animateTo(target, tween(45))
+            }
+        } else if (!isWrongRevealed) {
+            shakeOffset.snapTo(0f)
+        }
+        wasWrongRevealed = isWrongRevealed
+    }
+
+    val highlighted = selected || (reveal && correct)
+    val targetBg = when {
+        reveal && correct -> palette.successSoft
+        reveal && selected -> palette.errorSoft
+        selected -> palette.primarySoft
+        isEliminatedVisual -> palette.surfaceContainer.copy(alpha = 0.7f)
+        else -> palette.surface
+    }
+    val targetBorder = when {
+        reveal && correct -> palette.success.copy(alpha = 0.7f)
+        reveal && selected -> palette.error.copy(alpha = 0.7f)
+        selected -> palette.primary.copy(alpha = 0.75f)
+        else -> palette.line.copy(alpha = 0.7f)
+    }
+    val targetInk = when {
+        reveal && correct -> palette.success
+        reveal && selected -> palette.error
+        selected -> palette.primary
+        else -> palette.textSecondary
+    }
+    val bg by animateColorAsState(targetBg, tween(LintiMotion.TransitionMillis), label = "quiz choice bg")
+    val border by animateColorAsState(targetBorder, tween(LintiMotion.TransitionMillis), label = "quiz choice border")
+    val ink by animateColorAsState(targetInk, tween(LintiMotion.TransitionMillis), label = "quiz choice ink")
+    val badgeBg by animateColorAsState(
+        if (highlighted) targetInk else palette.surfaceContainer,
+        tween(LintiMotion.TransitionMillis),
+        label = "quiz badge bg",
+    )
+    val badgeText by animateColorAsState(
+        if (highlighted) palette.surfaceLowest else targetInk,
+        tween(LintiMotion.TransitionMillis),
+        label = "quiz badge text",
+    )
+    val description = buildString {
+        append(badge); append("，"); append(text)
+        if (reveal && correct) append("，正确选项") else if (reveal && selected) append("，错误选项")
+        if (selected) append("，已选")
+        if (isEliminatedVisual) append("，已排除")
+    }
+    val baseStyle = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale)
+    val displayTextStyle = if (isEliminatedVisual) {
+        baseStyle.copy(textDecoration = TextDecoration.LineThrough)
+    } else {
+        baseStyle
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { translationX = shakeOffset.value }
+            .scale(scale)
+            .heightIn(min = 58.dp)
+            .clip(RoundedCornerShape(15.dp))
+            .background(bg)
+            .border(width = if (highlighted) 1.5.dp else 1.dp, color = border, shape = RoundedCornerShape(15.dp)),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .combinedClickable(
+                    interactionSource = interaction,
+                    indication = ripple(),
+                    onClick = onClick,
+                    onLongClick = if (canEliminate && onToggleEliminate != null) onToggleEliminate else null,
+                )
+                .semantics(mergeDescendants = true) {
+                    contentDescription = description
+                    role = if (multiSelect) Role.Checkbox else Role.RadioButton
+                    this.selected = selected
+                }
+                .alpha(contentAlpha)
+                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = if (canEliminate && onToggleEliminate != null) 4.dp else 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                Modifier.size(32.dp).clip(CircleShape).background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(badge, style = MaterialTheme.typography.labelLarge, color = badgeText)
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = text,
+                modifier = Modifier.weight(1f),
+                style = displayTextStyle,
+                color = if (isEliminatedVisual) palette.textSecondary else palette.textPrimary,
+            )
+            if (highlighted) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    if (reveal && selected && !correct) Icons.Outlined.Close else Icons.Outlined.Check,
+                    contentDescription = null,
+                    tint = ink,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+        if (canEliminate && onToggleEliminate != null) {
+            IconButton(
+                onClick = onToggleEliminate,
+                modifier = Modifier
+                    .padding(end = 4.dp)
+                    .size(36.dp)
+                    .testTag("quiz-eliminate-$badge"),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.RemoveCircleOutline,
+                    contentDescription = if (eliminated) "取消排除选项 $badge" else "排除选项 $badge",
+                    tint = if (eliminated) palette.primary else palette.textTertiary.copy(alpha = 0.65f),
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
 }
 
 // Kotlin 2.0 lint 误报：value 已在 producer 内赋值（含 collect 回调）
@@ -1153,6 +1387,8 @@ private fun QuizSettingsSheet(
     autoNext: Boolean,
     autoNextDelayMs: Long,
     shuffleOptions: Boolean,
+    eyeCarePaper: Boolean,
+    onToggleEyeCarePaper: (() -> Unit)?,
     onEditQuestion: (Long) -> Unit,
     onRetry: () -> Unit,
     onToggleFlag: () -> Unit,
@@ -1212,6 +1448,19 @@ private fun QuizSettingsSheet(
                 checked = quiz.currentFlagged,
                 onCheckedChange = { onToggleFlag() },
             )
+        }
+        if (onToggleEyeCarePaper != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("护眼纸张", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = eyeCarePaper,
+                    onCheckedChange = { onToggleEyeCarePaper() },
+                    modifier = Modifier.testTag("quiz-setting-eye-care"),
+                )
+            }
         }
         if (!isExam) {
             Row(

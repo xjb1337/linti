@@ -1,51 +1,99 @@
 package com.xjb.linti.ui.components
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.NoteAdd
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.explanation.AiExplanationRecord
+import com.xjb.linti.data.explanation.AiFollowUpRole
 import com.xjb.linti.ui.AiExplanationRequestState
+import com.xjb.linti.ui.AiFollowUpCoordinator
+import com.xjb.linti.ui.AiFollowUpMessage
+import com.xjb.linti.ui.AiFollowUpPreset
+import com.xjb.linti.ui.AiFollowUpThreadState
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.launch
 
 val LocalAiExplanationSettings = staticCompositionLocalOf<() -> Unit> { {} }
 
+/** 可选全局注入的多轮追问协调器，供 Wave 2 在顶层挂载 viewModel 级持久化实例。 */
+val LocalAiFollowUpCoordinator = staticCompositionLocalOf<AiFollowUpCoordinator?> { null }
+
 @Composable
 fun AiExplanationSection(
     questionId: Long,
     viewModel: LintiViewModel,
     onSavedToNote: () -> Unit = {},
+    followUpCoordinator: AiFollowUpCoordinator? = null,
 ) {
     val record by remember(viewModel, questionId) { viewModel.observeAiExplanation(questionId) }
         .collectAsStateWithLifecycle(initialValue = null)
     val requests by viewModel.aiExplanationRequests.collectAsStateWithLifecycle()
     val openSettings = LocalAiExplanationSettings.current
     val scope = rememberCoroutineScope()
+    val coordinator = followUpCoordinator ?: LocalAiFollowUpCoordinator.current
+    val followUpThreads = coordinator?.threads?.collectAsStateWithLifecycle()?.value
+    val followUpState = followUpThreads?.get(questionId) ?: AiFollowUpThreadState()
+    val baseExplanation = record?.explanation?.content
+
     AiExplanationContent(
         record = record,
         request = requests[questionId] ?: AiExplanationRequestState(),
         onGenerate = { viewModel.requestAiExplanation(questionId, openSettings) },
-        onDelete = { viewModel.deleteAiExplanation(questionId) },
+        onDelete = {
+            coordinator?.clear(questionId)
+            viewModel.deleteAiExplanation(questionId)
+        },
         onAppendToNote = record?.let { current ->
             {
                 scope.launch {
@@ -55,9 +103,48 @@ fun AiExplanationSection(
                 }
             }
         },
+        followUpState = if (coordinator != null) followUpState else null,
+        onFollowUpPreset = coordinator?.let { active ->
+            { preset ->
+                active.sendPreset(
+                    questionId = questionId,
+                    preset = preset,
+                    baseExplanation = baseExplanation,
+                    onOpenSettings = openSettings,
+                )
+            }
+        },
+        onFollowUpSend = coordinator?.let { active ->
+            { prompt ->
+                active.sendFollowUp(
+                    questionId = questionId,
+                    prompt = prompt,
+                    baseExplanation = baseExplanation,
+                    onOpenSettings = openSettings,
+                )
+            }
+        },
+        onFollowUpRetry = coordinator?.let { active ->
+            {
+                active.retry(
+                    questionId = questionId,
+                    baseExplanation = baseExplanation,
+                    onOpenSettings = openSettings,
+                )
+            }
+        },
+        onSaveFollowUpToNote = { content ->
+            scope.launch {
+                if (viewModel.appendAiExplanationToNote(questionId, content)) {
+                    onSavedToNote()
+                }
+            }
+        },
+        onClearFollowUp = coordinator?.let { active -> { active.clear(questionId) } },
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AiExplanationContent(
     record: AiExplanationRecord?,
@@ -65,15 +152,29 @@ fun AiExplanationContent(
     onGenerate: () -> Unit,
     onDelete: () -> Unit,
     onAppendToNote: (() -> Unit)? = null,
+    followUpState: AiFollowUpThreadState? = null,
+    onFollowUpPreset: ((AiFollowUpPreset) -> Unit)? = null,
+    onFollowUpSend: ((String) -> Unit)? = null,
+    onFollowUpRetry: (() -> Unit)? = null,
+    onSaveFollowUpToNote: ((String) -> Unit)? = null,
+    onClearFollowUp: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     if (record == null && !request.loading && request.error == null) {
         OutlinedActionButton(text = "AI 解析", onClick = onGenerate, modifier = Modifier.testTag("ai-explanation-generate"))
         return
     }
+    val followUpEnabled = record != null && onFollowUpSend != null
     LintiCard(modifier = Modifier.fillMaxWidth().testTag("ai-explanation-card"), borderColor = palette.primarySoft) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.aiAccent,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(Modifier.width(6.dp))
                 Text("AI 解析", style = MaterialTheme.typography.titleSmall, color = palette.primary)
                 if (record != null) {
                     Spacer(Modifier.width(8.dp))
@@ -97,7 +198,14 @@ fun AiExplanationContent(
                     Text("正在生成", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
                 }
             }
-            request.error?.let { Text(it.message, color = palette.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.testTag("ai-explanation-error")) }
+            request.error?.let {
+                Text(
+                    it.message,
+                    color = palette.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("ai-explanation-error"),
+                )
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 TextButton(onClick = onGenerate, enabled = !request.loading, modifier = Modifier.testTag("ai-explanation-generate")) {
                     Text(if (record == null) "AI 解析" else "重新生成")
@@ -111,7 +219,296 @@ fun AiExplanationContent(
                         Text("存入笔记")
                     }
                 }
-                if (record != null) TextButton(onClick = onDelete, enabled = !request.loading, modifier = Modifier.testTag("ai-explanation-delete")) { Text("删除") }
+                if (record != null) {
+                    TextButton(onClick = onDelete, enabled = !request.loading, modifier = Modifier.testTag("ai-explanation-delete")) {
+                        Text("删除")
+                    }
+                }
+            }
+
+            if (followUpEnabled) {
+                val thread = followUpState ?: AiFollowUpThreadState()
+                ThinDivider()
+                AiFollowUpPanel(
+                    state = thread,
+                    disabled = request.loading || thread.loading,
+                    onPreset = { preset ->
+                        if (onFollowUpPreset != null) {
+                            onFollowUpPreset(preset)
+                        } else {
+                            onFollowUpSend(preset.prompt)
+                        }
+                    },
+                    onSend = onFollowUpSend,
+                    onRetry = onFollowUpRetry,
+                    onSaveToNote = onSaveFollowUpToNote,
+                    onClear = onClearFollowUp,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AiFollowUpPanel(
+    state: AiFollowUpThreadState,
+    disabled: Boolean,
+    onPreset: (AiFollowUpPreset) -> Unit,
+    onSend: (String) -> Unit,
+    onRetry: (() -> Unit)?,
+    onSaveToNote: ((String) -> Unit)?,
+    onClear: (() -> Unit)?,
+) {
+    val palette = LocalLintiPalette.current
+    var draft by rememberSaveable { mutableStateOf("") }
+
+    fun submitDraft() {
+        val text = draft.trim()
+        if (text.isEmpty() || disabled) return
+        onSend(text)
+        draft = ""
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("ai-followup-panel"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            FlowRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AiFollowUpPreset.entries.forEach { preset ->
+                    Surface(
+                        shape = CircleShape,
+                        color = palette.aiSoft,
+                        border = BorderStroke(1.dp, palette.aiAccent.copy(alpha = 0.25f)),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(enabled = !disabled) { onPreset(preset) }
+                            .testTag("ai-followup-preset-${preset.name}"),
+                    ) {
+                        Text(
+                            text = preset.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = if (disabled) palette.textTertiary else palette.aiAccent,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
+                }
+            }
+            if (state.messages.isNotEmpty() && !state.loading && onClear != null) {
+                TextButton(
+                    onClick = onClear,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("ai-followup-clear"),
+                ) {
+                    Text("清空", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                }
+            }
+        }
+
+        if (state.messages.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                state.messages.forEach { message ->
+                    AiFollowUpBubble(
+                        message = message,
+                        onSaveToNote = if (message.role == AiFollowUpRole.ASSISTANT) onSaveToNote else null,
+                    )
+                }
+            }
+        }
+
+        if (state.loading) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.testTag("ai-followup-loading"),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = palette.aiAccent,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text("正在思考…", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+            }
+        }
+
+        state.error?.let { error ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.errorSoft)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = error.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.error,
+                    modifier = Modifier.weight(1f).testTag("ai-followup-error"),
+                )
+                if (state.canRetry && onRetry != null) {
+                    TextButton(
+                        onClick = onRetry,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        modifier = Modifier.testTag("ai-followup-retry"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text("重试", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("ai-followup-input"),
+                placeholder = {
+                    Text(
+                        "继续追问这道题…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textTertiary,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodySmall.copy(color = palette.textPrimary),
+                maxLines = 3,
+                enabled = !disabled,
+                shape = RoundedCornerShape(14.dp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(onSend = { submitDraft() }),
+                colors = TextFieldDefaults.colors(
+                    focusedIndicatorColor = palette.aiAccent,
+                    unfocusedIndicatorColor = palette.line,
+                    focusedContainerColor = palette.surface,
+                    unfocusedContainerColor = palette.surfaceContainer,
+                    cursorColor = palette.aiAccent,
+                ),
+            )
+            val canSend = !disabled && draft.isNotBlank()
+            IconButton(
+                onClick = ::submitDraft,
+                enabled = canSend,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(if (canSend) palette.primary else palette.surfaceContainer)
+                    .testTag("ai-followup-send"),
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.Send,
+                    contentDescription = "发送追问",
+                    tint = if (canSend) palette.onPrimary else palette.textTertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiFollowUpBubble(
+    message: AiFollowUpMessage,
+    onSaveToNote: ((String) -> Unit)?,
+) {
+    val palette = LocalLintiPalette.current
+    val isUser = message.role == AiFollowUpRole.USER
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+    ) {
+        if (isUser) {
+            Box(
+                modifier = Modifier
+                    .widthIn(max = 260.dp)
+                    .clip(RoundedCornerShape(topStart = 14.dp, topEnd = 4.dp, bottomStart = 14.dp, bottomEnd = 14.dp))
+                    .background(palette.primarySoft)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("ai-followup-user-${message.id}"),
+            ) {
+                Text(
+                    text = message.presetLabel ?: message.content,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.primary,
+                    fontWeight = if (message.presetLabel != null) FontWeight.Medium else FontWeight.Normal,
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth(0.94f)
+                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 14.dp))
+                    .background(palette.surfaceContainer)
+                    .border(
+                        width = 1.dp,
+                        color = palette.line.copy(alpha = 0.7f),
+                        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 14.dp),
+                    )
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .testTag("ai-followup-assistant-${message.id}"),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                SelectionContainer {
+                    LintiMarkdownText(
+                        markdown = message.content,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textPrimary,
+                    )
+                }
+                if (onSaveToNote != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 32.dp)
+                                .clip(CircleShape)
+                                .background(palette.surface)
+                                .border(1.dp, palette.line.copy(alpha = 0.7f), CircleShape)
+                                .clickable { onSaveToNote(message.content) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("ai-followup-save-note-${message.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.NoteAdd,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "存入笔记",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primary,
+                            )
+                        }
+                    }
+                }
             }
         }
     }

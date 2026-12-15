@@ -80,8 +80,28 @@ fun explanationConfig(settings: SettingsStore): AiExplanationConfig {
     return AiExplanationConfig(configuredBase, key, model, snapshot.provider.name, snapshot.aiExplanationReasoningEffort)
 }
 
+enum class AiFollowUpRole(val apiValue: String) {
+    USER("user"),
+    ASSISTANT("assistant"),
+}
+
+data class AiFollowUpTurn(
+    val role: AiFollowUpRole,
+    val content: String,
+)
+
 interface AiExplanationClient {
     suspend fun explain(question: Question, config: AiExplanationConfig): String
+
+    suspend fun askFollowUp(
+        question: Question,
+        baseExplanation: String?,
+        history: List<AiFollowUpTurn>,
+        userQuestion: String,
+        config: AiExplanationConfig,
+    ): String {
+        throw AiExplanationException(AiExplanationError.SERVER)
+    }
 }
 
 // 官方 DeepSeek 要求显式 thinking 开关：关闭时配 temperature，开启时配 reasoning_effort；
@@ -106,19 +126,54 @@ class OpenAiExplanationClient(
     private val client = httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
     override suspend fun explain(question: Question, config: AiExplanationConfig): String = withContext(Dispatchers.IO) {
+        val questionJson = buildQuestionJson(question)
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
+            .put(JSONObject().put("role", "user").put("content", questionJson.toString()))
+        executeChatCompletion(messages, config)
+    }
+
+    override suspend fun askFollowUp(
+        question: Question,
+        baseExplanation: String?,
+        history: List<AiFollowUpTurn>,
+        userQuestion: String,
+        config: AiExplanationConfig,
+    ): String = withContext(Dispatchers.IO) {
+        val trimmedQuestion = userQuestion.trim()
+        if (trimmedQuestion.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
+        val contextJson = buildQuestionJson(question).apply {
+            val cleanBase = baseExplanation?.trim().orEmpty()
+            if (cleanBase.isNotEmpty()) put("aiExplanation", cleanBase)
+        }
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "system").put("content", FOLLOW_UP_SYSTEM_PROMPT))
+            .put(JSONObject().put("role", "user").put("content", "题目上下文：${contextJson}"))
+        history.forEach { turn ->
+            val content = turn.content.trim()
+            if (content.isNotEmpty()) {
+                messages.put(JSONObject().put("role", turn.role.apiValue).put("content", content))
+            }
+        }
+        messages.put(JSONObject().put("role", AiFollowUpRole.USER.apiValue).put("content", trimmedQuestion))
+        executeChatCompletion(messages, config)
+    }
+
+    private fun buildQuestionJson(question: Question): JSONObject = JSONObject()
+        .put("type", question.type.label)
+        .put("stem", question.stem)
+        .put("options", JSONArray().apply {
+            question.options.forEach { put(JSONObject().put("label", it.label).put("text", it.text)) }
+        })
+        .put("answer", question.answer)
+        .put("explanation", question.explanation)
+
+    private suspend fun executeChatCompletion(messages: JSONArray, config: AiExplanationConfig): String {
         val url = config.endpoint.toHttpUrlOrNull()
         if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() ||
             url.query != null || url.fragment != null) throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
         if (config.apiKey.isBlank()) throw AiExplanationException(AiExplanationError.NOT_CONFIGURED)
         if (config.apiKey.any { it.code !in 33..126 }) throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
-        val questionJson = JSONObject()
-            .put("type", question.type.label)
-            .put("stem", question.stem)
-            .put("options", JSONArray().apply {
-                question.options.forEach { put(JSONObject().put("label", it.label).put("text", it.text)) }
-            })
-            .put("answer", question.answer)
-            .put("explanation", question.explanation)
         val body = JSONObject()
             .put("model", config.model)
             .apply {
@@ -129,15 +184,13 @@ class OpenAiExplanationClient(
                     put("temperature", 0.1)
                 }
             }
-            .put("messages", JSONArray()
-                .put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
-                .put(JSONObject().put("role", "user").put("content", questionJson.toString())))
+            .put("messages", messages)
         val request = Request.Builder().url(url)
             .header("Authorization", "Bearer ${config.apiKey}")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         try {
-            client.executeCancellable(request) { response ->
+            return client.executeCancellable(request) { response ->
                 if (response.code == 401 || response.code == 403) throw AiExplanationException(AiExplanationError.UNAUTHORIZED)
                 if (!response.isSuccessful) throw AiExplanationException(AiExplanationError.SERVER)
                 val responseBody = response.body?.string().orEmpty()
@@ -159,5 +212,6 @@ class OpenAiExplanationClient(
 
     private companion object {
         const val SYSTEM_PROMPT = "请依据给定的标准答案解释本题，不要更改答案。说明正确答案为什么成立；有选项时说明其他选项为什么不对，没有选项时解释关键知识点。使用中文作答，控制在 3–6 句，可以使用选项内容。"
+        const val FOLLOW_UP_SYSTEM_PROMPT = "你是刷题解析助手。请依据给定的题目、标准答案与已有解析，围绕学生的追问直接作答，不要更改标准答案。使用简洁清晰的中文回答，可用短列表或记忆口诀帮助理解。"
     }
 }
