@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -37,12 +39,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xjb.linti.data.prefs.QuizPreferences
 import com.xjb.linti.domain.AppearanceMode
 import com.xjb.linti.domain.ColorTheme
 import com.xjb.linti.domain.FontScale
@@ -53,18 +56,57 @@ import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiGroupRow
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.SettingSwitchRow
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiCorners
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.eyeCarePalette
 import com.xjb.linti.ui.theme.palette
+import com.xjb.linti.ui.theme.resolveLintiPalette
+import kotlinx.coroutines.flow.MutableStateFlow
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun AppearanceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
+fun AppearanceSettingsScreen(
+    viewModel: LintiViewModel,
+    onBack: () -> Unit,
+    eyeCarePaper: Boolean = false,
+    onEyeCarePaperChange: ((Boolean) -> Unit)? = null,
+) {
     val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
     val colorTheme by viewModel.colorTheme.collectAsStateWithLifecycle()
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
     var showAppearance by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val fallbackPrefs = remember(context, onEyeCarePaperChange) {
+        if (onEyeCarePaperChange == null) QuizPreferences(context) else null
+    }
+    val fallbackFlow = remember(fallbackPrefs) { fallbackPrefs?.eyeCarePaperMode ?: MutableStateFlow(false) }
+    val fallbackEyeCarePaper by fallbackFlow.collectAsStateWithLifecycle()
+    val effectiveEyeCarePaper = if (onEyeCarePaperChange != null) eyeCarePaper else fallbackEyeCarePaper
+    val handleEyeCarePaperChange: (Boolean) -> Unit = { enabled ->
+        if (onEyeCarePaperChange != null) {
+            onEyeCarePaperChange(enabled)
+        } else {
+            fallbackPrefs?.setEyeCarePaperMode(enabled)
+        }
+    }
+
+    val systemDark = isSystemInDarkTheme()
+    val isDark = when (appearanceMode) {
+        AppearanceMode.SYSTEM -> systemDark
+        AppearanceMode.LIGHT -> false
+        AppearanceMode.DARK -> true
+    }
+    val previewPalette = resolveLintiPalette(
+        appearanceMode = appearanceMode,
+        colorTheme = colorTheme,
+        eyeCarePaper = effectiveEyeCarePaper,
+        systemDark = systemDark,
+    )
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("外观", pageListState, onBack = onBack) {
@@ -77,10 +119,15 @@ fun AppearanceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                 LintiPageHeader(title = "外观", onBack = onBack)
             }
             item {
-                AppearancePreviewCard(fontScale = fontScale)
+                CompositionLocalProvider(LocalLintiPalette provides previewPalette) {
+                    AppearancePreviewCard(
+                        fontScale = fontScale,
+                        paperActive = !isDark && effectiveEyeCarePaper,
+                    )
+                }
             }
             item {
-                LintiCard(shapeRadius = 20.dp) {
+                LintiCard(shapeRadius = LintiCorners.group) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         LintiGroupRow(
                             title = "显示模式",
@@ -92,6 +139,14 @@ fun AppearanceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                             },
                         )
                         ThinDivider()
+                        SettingSwitchRow(
+                            title = "护眼纸张模式",
+                            subtitle = if (isDark) "深色模式下暂不生效" else "暖调纸感",
+                            checked = effectiveEyeCarePaper,
+                            onCheckedChange = handleEyeCarePaperChange,
+                            modifier = Modifier.testTag("appearance-eye-care-switch"),
+                        )
+                        ThinDivider()
                         Text(
                             text = "配色",
                             style = MaterialTheme.typography.labelMedium,
@@ -99,6 +154,8 @@ fun AppearanceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                         )
                         ThemeSwatches(
                             selected = colorTheme,
+                            dark = isDark,
+                            eyeCarePaper = effectiveEyeCarePaper,
                             onSelect = viewModel::setColorTheme,
                         )
                         ThinDivider()
@@ -150,17 +207,24 @@ fun AppearanceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun AppearancePreviewCard(fontScale: FontScale) {
+private fun AppearancePreviewCard(
+    fontScale: FontScale,
+    paperActive: Boolean,
+) {
     val palette = LocalLintiPalette.current
     LintiCard(
         modifier = Modifier.fillMaxWidth().testTag("appearance-preview-card"),
         containerColor = palette.surface,
-        borderColor = palette.line.copy(alpha = 0.7f),
-        shapeRadius = 18.dp,
+        borderColor = palette.line.copy(alpha = 0.85f),
+        shapeRadius = LintiCorners.card,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StatusPill("实时预览", color = palette.primary, background = palette.primaryPale)
+                StatusPill(
+                    text = if (paperActive) "护眼纸张" else "实时预览",
+                    color = palette.primary,
+                    background = palette.primaryPale,
+                )
                 Spacer(Modifier.width(6.dp))
                 Text(
                     text = "单选题",
@@ -199,17 +263,18 @@ private fun PreviewOptionRow(
     fontScale: Float,
 ) {
     val palette = LocalLintiPalette.current
+    val shape = RoundedCornerShape(12.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(11.dp))
+            .clip(shape)
             .background(if (selected) palette.successSoft else palette.surfaceContainer)
             .border(
-                width = 1.dp,
-                color = if (selected) palette.success.copy(alpha = 0.65f) else palette.line.copy(alpha = 0.65f),
-                shape = RoundedCornerShape(11.dp),
+                width = LintiBorders.hairline,
+                color = if (selected) palette.success.copy(alpha = 0.7f) else palette.line.copy(alpha = 0.8f),
+                shape = shape,
             )
-            .padding(horizontal = 10.dp, vertical = 7.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -249,9 +314,10 @@ private fun PreviewOptionRow(
 @Composable
 private fun ThemeSwatches(
     selected: ColorTheme,
+    dark: Boolean,
+    eyeCarePaper: Boolean,
     onSelect: (ColorTheme) -> Unit,
 ) {
-    val dark = LocalLintiPalette.current.background.luminance() < 0.5f
     // Older installs may have stored dynamic color; the static default is their visual fallback.
     val themes = ColorTheme.entries.filter { it != ColorTheme.DYNAMIC }
     val shownSelection = if (selected == ColorTheme.DYNAMIC) ColorTheme.DEFAULT else selected
@@ -259,10 +325,14 @@ private fun ThemeSwatches(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         themes.forEach { theme ->
-            val palette = theme.palette(dark)
+            val swatchPalette = when {
+                dark -> theme.palette(dark = true)
+                eyeCarePaper -> theme.eyeCarePalette()
+                else -> theme.palette(dark = false)
+            }
             Column(
                 modifier = Modifier
                     .width(54.dp)
@@ -275,27 +345,27 @@ private fun ThemeSwatches(
                     modifier = Modifier
                         .size(42.dp)
                         .clip(RoundedCornerShape(13.dp))
-                        .background(palette.background)
+                        .background(swatchPalette.background)
                         .border(
-                            width = if (shownSelection == theme) 2.dp else 1.dp,
-                            color = if (shownSelection == theme) palette.primary else palette.line,
+                            width = if (shownSelection == theme) LintiBorders.focus else LintiBorders.hairline,
+                            color = if (shownSelection == theme) swatchPalette.primary else swatchPalette.line,
                             shape = RoundedCornerShape(13.dp),
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Box(
-                        modifier = Modifier.size(22.dp).clip(CircleShape).background(palette.primary),
+                        modifier = Modifier.size(22.dp).clip(CircleShape).background(swatchPalette.primary),
                     )
                     if (shownSelection == theme) {
                         Icon(
                             Icons.Outlined.Check,
                             contentDescription = null,
-                            tint = palette.onPrimary,
+                            tint = swatchPalette.onPrimary,
                             modifier = Modifier.size(15.dp),
                         )
                     }
                 }
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(4.dp))
                 Text(
                     text = theme.label,
                     style = MaterialTheme.typography.labelSmall,

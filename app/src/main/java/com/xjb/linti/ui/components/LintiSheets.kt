@@ -1,9 +1,8 @@
 package com.xjb.linti.ui.components
 
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,7 +11,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -27,39 +30,106 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.xjb.linti.ui.theme.LintiCorners
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LintiSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
+    val palette = LocalLintiPalette.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = LocalLintiPalette.current.surface,
-        contentColor = LocalLintiPalette.current.textPrimary,
+        shape = RoundedCornerShape(topStart = LintiCorners.sheet, topEnd = LintiCorners.sheet),
+        containerColor = palette.surface,
+        contentColor = palette.textPrimary,
+        scrimColor = Color.Black.copy(alpha = 0.34f),
+        dragHandle = {
+            Box(
+                Modifier
+                    .padding(top = 10.dp, bottom = 6.dp)
+                    .size(width = 36.dp, height = 4.dp)
+                    .clip(CircleShape)
+                    .background(palette.line),
+            )
+        },
     ) {
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 26.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = onDismiss) { Icon(Icons.Outlined.Close, contentDescription = "关闭") }
+                IconButton(onClick = onDismiss) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(palette.surfaceContainer),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Outlined.Close,
+                            contentDescription = "关闭",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             content()
         }
     }
 }
 
 @Composable
-fun <T> LintiChoiceSheet(title: String, values: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit, onDismiss: () -> Unit) {
+fun <T> LintiChoiceSheet(
+    title: String,
+    values: List<T>,
+    selected: T,
+    label: (T) -> String,
+    onSelect: (T) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
     LintiSheet(title, onDismiss) {
-        LintiCard(shapeRadius = 20.dp, containerColor = LocalLintiPalette.current.background) {
+        LintiCard(shapeRadius = LintiCorners.group, containerColor = palette.background) {
             Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                values.forEach { value ->
-                    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).selectable(selected = value == selected, role = Role.RadioButton, onClick = { onSelect(value); onDismiss() }).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(label(value), Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-                        if (value == selected) Icon(Icons.Outlined.Check, contentDescription = "已选择", tint = LocalLintiPalette.current.primary, modifier = Modifier.size(22.dp))
+                values.forEachIndexed { index, value ->
+                    val isSelected = value == selected
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .selectable(
+                                selected = isSelected,
+                                role = Role.RadioButton,
+                                onClick = { onSelect(value); onDismiss() },
+                            )
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = label(value),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) palette.primary else palette.textPrimary,
+                        )
+                        if (isSelected) {
+                            Icon(
+                                Icons.Outlined.Check,
+                                contentDescription = "已选择",
+                                tint = palette.primary,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                    }
+                    if (index != values.lastIndex) {
+                        ThinDivider()
                     }
                 }
             }
@@ -68,14 +138,37 @@ fun <T> LintiChoiceSheet(title: String, values: List<T>, selected: T, label: (T)
 }
 
 @Composable
-fun LintiConfirmationSheet(title: String, message: String?, confirmLabel: String, onConfirm: () -> Unit, onDismiss: () -> Unit,
-    danger: Boolean = false, confirmEnabled: Boolean = true, dismissLabel: String = "取消") {
+fun LintiConfirmationSheet(
+    title: String,
+    message: String?,
+    confirmLabel: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+    danger: Boolean = false,
+    confirmEnabled: Boolean = true,
+    dismissLabel: String = "取消",
+) {
+    val palette = LocalLintiPalette.current
     LintiSheet(title, onDismiss) {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            if (!message.isNullOrBlank()) Text(message, style = MaterialTheme.typography.bodyMedium, color = LocalLintiPalette.current.textSecondary)
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (!message.isNullOrBlank()) {
+                Text(message, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+                Spacer(Modifier.height(4.dp))
+            }
             if (danger) {
-                Button(onClick = onConfirm, enabled = confirmEnabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = LocalLintiPalette.current.error, contentColor = LocalLintiPalette.current.onPrimary)) { Text(confirmLabel) }
+                Button(
+                    onClick = onConfirm,
+                    enabled = confirmEnabled,
+                    shape = CircleShape,
+                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.error,
+                        contentColor = palette.onPrimary,
+                    ),
+                ) {
+                    Text(confirmLabel, style = MaterialTheme.typography.labelLarge)
+                }
             } else {
                 PrimaryActionButton(confirmLabel, onConfirm, Modifier.fillMaxWidth(), enabled = confirmEnabled)
             }

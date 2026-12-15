@@ -15,13 +15,22 @@ object LintiSpacing {
 object LintiCorners {
     val extraSmall = 6.dp
     val small = 10.dp
-    val card = 14.dp
+    val card = 18.dp
+    val utilityCard = 18.dp
     val group = 20.dp
-    val sheet = 28.dp
+    val sheet = 26.dp
+    val pill = 999.dp
+}
+
+object LintiBorders {
+    val hairline = 1.dp
+    val selected = 1.5.dp
+    val focus = 2.dp
 }
 
 object LintiMotion {
     const val PressScale = 0.97f
+    const val ButtonPressScale = 0.96f
     const val PressMillis = 90
     const val TransitionMillis = 200
 }

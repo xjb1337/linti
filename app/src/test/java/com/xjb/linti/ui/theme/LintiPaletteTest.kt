@@ -2,7 +2,10 @@ package com.xjb.linti.ui.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import com.xjb.linti.domain.AppearanceMode
+import com.xjb.linti.domain.ColorTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,7 +26,7 @@ class LintiPaletteTest {
 
     @Test
     fun `all static themes provide readable text and status colors`() {
-        palettes.forEach { (name, palette) ->
+        (palettes + ("护眼纸张" to EyeCarePaperPalette)).forEach { (name, palette) ->
             assertContrast(name, "正文/背景", palette.textPrimary, palette.background)
             assertContrast(name, "正文/卡片", palette.textPrimary, palette.surface)
             assertContrast(name, "次要文字/背景", palette.textSecondary, palette.background)
@@ -40,10 +43,23 @@ class LintiPaletteTest {
     }
 
     @Test
-    fun `mist and slate text remains readable on gradients and cards`() {
-        listOf("浅色" to DefaultLightPalette, "深色" to DefaultDarkPalette).forEach { (name, p) ->
-            listOf(p.backgroundTop, p.background, p.backgroundBottom, p.surface, p.surfaceLowest,
-                p.surfaceLow, p.surfaceContainer, p.surfaceHigh, p.surfaceHighest).forEach { background ->
+    fun `mist slate and paper text remains readable on gradients and cards`() {
+        listOf(
+            "浅色" to DefaultLightPalette,
+            "深色" to DefaultDarkPalette,
+            "护眼纸张" to EyeCarePaperPalette,
+        ).forEach { (name, p) ->
+            listOf(
+                p.backgroundTop,
+                p.background,
+                p.backgroundBottom,
+                p.surface,
+                p.surfaceLowest,
+                p.surfaceLow,
+                p.surfaceContainer,
+                p.surfaceHigh,
+                p.surfaceHighest,
+            ).forEach { background ->
                 assertContrast(name, "主文字", p.textPrimary, background)
                 assertContrast(name, "次级文字", p.textSecondary, background)
                 assertTrue("$name 三级文字对比度不足", contrastRatio(p.textTertiary, background) >= 3.0)
@@ -71,6 +87,71 @@ class LintiPaletteTest {
     fun `static themes use distinct accent colors`() {
         val accents = palettes.map { it.second.primary }
         assertEquals(accents.size, accents.toSet().size)
+    }
+
+    @Test
+    fun `resolveLintiPalette applies eye care paper only in light mode and preserves theme accents`() {
+        // Light mode + eye care paper -> warm parchment surfaces
+        val defaultPaper = resolveLintiPalette(
+            appearanceMode = AppearanceMode.LIGHT,
+            colorTheme = ColorTheme.DEFAULT,
+            eyeCarePaper = true,
+            systemDark = false,
+        )
+        assertEquals(EyeCarePaperPalette, defaultPaper)
+
+        // System light + eye care paper -> warm parchment surfaces
+        val systemLightPaper = resolveLintiPalette(
+            appearanceMode = AppearanceMode.SYSTEM,
+            colorTheme = ColorTheme.DEFAULT,
+            eyeCarePaper = true,
+            systemDark = false,
+        )
+        assertEquals(EyeCarePaperPalette, systemLightPaper)
+
+        // Dark mode overrides eye care paper
+        val darkWithPaper = resolveLintiPalette(
+            appearanceMode = AppearanceMode.DARK,
+            colorTheme = ColorTheme.DEFAULT,
+            eyeCarePaper = true,
+            systemDark = false,
+        )
+        assertEquals(ColorTheme.DEFAULT.palette(dark = true), darkWithPaper)
+
+        // System dark overrides eye care paper
+        val systemDarkWithPaper = resolveLintiPalette(
+            appearanceMode = AppearanceMode.SYSTEM,
+            colorTheme = ColorTheme.JADE,
+            eyeCarePaper = true,
+            systemDark = true,
+        )
+        assertEquals(ColorTheme.JADE.palette(dark = true), systemDarkWithPaper)
+
+        // Eye care disabled uses standard crisp light palette
+        val standardLight = resolveLintiPalette(
+            appearanceMode = AppearanceMode.LIGHT,
+            colorTheme = ColorTheme.DEFAULT,
+            eyeCarePaper = false,
+            systemDark = false,
+        )
+        assertEquals(DefaultLightPalette, standardLight)
+        assertNotEquals(EyeCarePaperPalette.background, standardLight.background)
+
+        // All non-default themes in eye-care paper mode keep warm paper canvas & readable contrast
+        ColorTheme.entries.forEach { theme ->
+            val paper = resolveLintiPalette(
+                appearanceMode = AppearanceMode.LIGHT,
+                colorTheme = theme,
+                eyeCarePaper = true,
+                systemDark = false,
+            )
+            assertEquals(EyeCarePaperPalette.background, paper.background)
+            assertEquals(EyeCarePaperPalette.surface, paper.surface)
+            assertEquals(EyeCarePaperPalette.textPrimary, paper.textPrimary)
+            assertContrast("护眼-${theme.name}", "主色/浅底", paper.primary, paper.primaryPale)
+            assertContrast("护眼-${theme.name}", "主色/柔和底", paper.primary, paper.primarySoft)
+            assertContrast("护眼-${theme.name}", "主色按钮", paper.onPrimary, paper.primary)
+        }
     }
 
     private fun assertContrast(name: String, pair: String, foreground: Color, background: Color) {

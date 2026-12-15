@@ -5,7 +5,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,11 +25,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,9 +39,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
-import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
+import com.xjb.linti.ui.theme.LocalLintiPalette
 
 /** The expanded header is part of the list; a compact title appears as it leaves the viewport. */
 @Composable
@@ -50,11 +53,20 @@ fun LintiCollapsingPage(
     actions: @Composable RowScope.() -> Unit = {},
     content: @Composable () -> Unit,
 ) {
+    val palette = LocalLintiPalette.current
     val collapsed by remember(state) { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 90 } }
     Box(Modifier.fillMaxSize()) {
         CompositionLocalProvider(LocalLintiHeaderScroll provides null) { content() }
-        AnimatedVisibility(visible = collapsed, enter = fadeIn(tween(LintiMotion.TransitionMillis)), exit = fadeOut(tween(LintiMotion.TransitionMillis)), modifier = Modifier.align(Alignment.TopCenter)) {
-            LintiCompactHeader(title, onBack, modifier = Modifier.background(LocalLintiPalette.current.surface), actions = actions)
+        AnimatedVisibility(
+            visible = collapsed,
+            enter = fadeIn(tween(LintiMotion.TransitionMillis)),
+            exit = fadeOut(tween(LintiMotion.TransitionMillis)),
+            modifier = Modifier.align(Alignment.TopCenter),
+        ) {
+            Column(Modifier.fillMaxWidth().background(palette.surface.copy(alpha = 0.96f))) {
+                LintiCompactHeader(title, onBack, actions = actions)
+                Box(Modifier.fillMaxWidth().height(LintiBorders.hairline).background(palette.line.copy(alpha = 0.8f)))
+            }
         }
     }
 }
@@ -68,18 +80,41 @@ internal fun LintiCompactHeader(
     titleColor: Color = Color.Unspecified,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
+    val palette = LocalLintiPalette.current
     var leftWidth by remember { mutableIntStateOf(0) }
     var rightWidth by remember { mutableIntStateOf(0) }
     val inset = with(LocalDensity.current) { maxOf(leftWidth, rightWidth).toDp() }
-    Box(modifier.fillMaxWidth().height(56.dp)) {
-        Text(title, Modifier.align(Alignment.Center).padding(horizontal = inset), textAlign = TextAlign.Center,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium,
-            color = if (titleColor == Color.Unspecified) LocalLintiPalette.current.textPrimary else titleColor)
-        Row(Modifier.align(Alignment.CenterStart).onSizeChanged { leftWidth = it.width }, verticalAlignment = Alignment.CenterVertically) {
-            if (onBack != null) IconButton(onClick = onBack, modifier = Modifier.size(48.dp).clip(CircleShape).background(LocalLintiPalette.current.background)) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = LocalLintiPalette.current.textPrimary)
+    Box(modifier.fillMaxWidth().height(54.dp)) {
+        Text(
+            text = title,
+            modifier = Modifier.align(Alignment.Center).padding(horizontal = inset),
+            textAlign = TextAlign.Center,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = MaterialTheme.typography.titleMedium,
+            color = if (titleColor == Color.Unspecified) palette.textPrimary else titleColor,
+        )
+        Row(
+            Modifier.align(Alignment.CenterStart).padding(start = 4.dp).onSizeChanged { leftWidth = it.width },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onBack != null) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(palette.surfaceLow)
+                        .border(LintiBorders.hairline, palette.line.copy(alpha = 0.7f), CircleShape),
+                ) {
+                    Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = palette.textPrimary)
+                }
             }
         }
-        Row(Modifier.align(Alignment.CenterEnd).onSizeChanged { rightWidth = it.width }, verticalAlignment = Alignment.CenterVertically, content = actions)
+        Row(
+            Modifier.align(Alignment.CenterEnd).padding(end = 4.dp).onSizeChanged { rightWidth = it.width },
+            verticalAlignment = Alignment.CenterVertically,
+            content = actions,
+        )
     }
 }

@@ -38,12 +38,21 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 @Composable
-fun LintiChoiceCard(label: String, text: String, selected: Boolean, multiSelect: Boolean, reveal: Boolean,
-    correct: Boolean, textStyle: TextStyle = MaterialTheme.typography.bodyLarge, onClick: () -> Unit) {
+fun LintiChoiceCard(
+    label: String,
+    text: String,
+    selected: Boolean,
+    multiSelect: Boolean,
+    reveal: Boolean,
+    correct: Boolean,
+    textStyle: TextStyle = MaterialTheme.typography.bodyLarge,
+    onClick: () -> Unit,
+) {
     val p = LocalLintiPalette.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -60,10 +69,10 @@ fun LintiChoiceCard(label: String, text: String, selected: Boolean, multiSelect:
         else -> p.surface
     }
     val targetBorder = when {
-        reveal && correct -> p.success.copy(alpha = 0.7f)
-        reveal && selected -> p.error.copy(alpha = 0.7f)
-        selected -> p.primary.copy(alpha = 0.75f)
-        else -> p.line.copy(alpha = 0.7f)
+        reveal && correct -> p.success.copy(alpha = 0.8f)
+        reveal && selected -> p.error.copy(alpha = 0.8f)
+        selected -> p.primary.copy(alpha = 0.85f)
+        else -> p.line.copy(alpha = 0.85f)
     }
     val ink = when {
         reveal && correct -> p.success
@@ -80,6 +89,7 @@ fun LintiChoiceCard(label: String, text: String, selected: Boolean, multiSelect:
         if (reveal && correct) append("，正确选项") else if (reveal && selected) append("，错误选项")
         if (selected) append("，已选")
     }
+    val shape = RoundedCornerShape(16.dp)
     // selectable 自带合并语义（role/selected/点击），描述用非合并 semantics 叠加到同一节点，
     // 避免再引入第二个合并边界产生重复无障碍焦点
     val choice = if (multiSelect) {
@@ -104,12 +114,16 @@ fun LintiChoiceCard(label: String, text: String, selected: Boolean, multiSelect:
             .fillMaxWidth()
             .scale(scale)
             .heightIn(min = 58.dp)
-            .clip(RoundedCornerShape(15.dp))
+            .clip(shape)
             .background(bg)
-            .border(width = if (highlighted) 1.5.dp else 1.dp, color = border, shape = RoundedCornerShape(15.dp))
+            .border(
+                width = if (highlighted) LintiBorders.selected else LintiBorders.hairline,
+                color = border,
+                shape = shape,
+            )
             .then(choice)
             .semantics { contentDescription = description }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 15.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(

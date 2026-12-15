@@ -59,6 +59,12 @@ class QuizPreferences(context: Context) {
     private val _colorTheme = MutableStateFlow(readColorTheme())
     val colorTheme: StateFlow<ColorTheme> = _colorTheme
 
+    private val _eyeCarePaperMode = MutableStateFlow(prefs.getBoolean(KEY_EYE_CARE_PAPER_MODE, false))
+    val eyeCarePaperMode: StateFlow<Boolean> = _eyeCarePaperMode
+
+    private val _activeBankId = MutableStateFlow(readActiveBankId())
+    val activeBankId: StateFlow<Long?> = _activeBankId
+
     private val _autoCheckUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true))
     val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates
 
@@ -91,6 +97,23 @@ class QuizPreferences(context: Context) {
     fun setColorTheme(value: ColorTheme) {
         prefs.edit().putString(KEY_COLOR_THEME, value.name).apply()
         _colorTheme.value = value
+    }
+
+    fun setEyeCarePaperMode(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_EYE_CARE_PAPER_MODE, enabled).apply()
+        _eyeCarePaperMode.value = enabled
+    }
+
+    fun setActiveBankId(bankId: Long?) {
+        require(bankId == null || bankId > 0L)
+        val editor = prefs.edit()
+        if (bankId == null) {
+            editor.remove(KEY_ACTIVE_BANK_ID)
+        } else {
+            editor.putLong(KEY_ACTIVE_BANK_ID, bankId)
+        }
+        editor.apply()
+        _activeBankId.value = bankId
     }
 
     fun setAutoCheckUpdates(value: Boolean) {
@@ -131,6 +154,11 @@ class QuizPreferences(context: Context) {
         ColorTheme.entries.firstOrNull { it.name == prefs.getString(KEY_COLOR_THEME, null) }
             ?: ColorTheme.DEFAULT
 
+    private fun readActiveBankId(): Long? {
+        if (!prefs.contains(KEY_ACTIVE_BANK_ID)) return null
+        return prefs.getLong(KEY_ACTIVE_BANK_ID, NO_ACTIVE_BANK_ID).takeIf { it > 0L }
+    }
+
     companion object {
         const val DEFAULT_AUTO_NEXT_DELAY_MS = 600L
         val AUTO_NEXT_DELAY_OPTIONS = listOf(600L, 1200L, 2000L)
@@ -147,6 +175,9 @@ class QuizPreferences(context: Context) {
         private const val KEY_FONT_SCALE = "fontScale"
         private const val KEY_APPEARANCE_MODE = "appearanceMode"
         private const val KEY_COLOR_THEME = "colorTheme"
+        private const val KEY_EYE_CARE_PAPER_MODE = "eye_care_paper_mode"
+        private const val KEY_ACTIVE_BANK_ID = "active_bank_id"
+        private const val NO_ACTIVE_BANK_ID = -1L
         private const val KEY_AUTO_CHECK_UPDATES = "autoCheckUpdates"
         private const val KEY_LEGACY_READING_MODE = "readingMode"
     }
