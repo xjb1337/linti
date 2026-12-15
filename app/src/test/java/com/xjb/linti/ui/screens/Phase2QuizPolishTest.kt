@@ -97,12 +97,13 @@ class Phase2QuizPolishTest {
             override suspend fun explain(question: Question, config: AiExplanationConfig): String =
                 "### 核心结论\n- **要点一**：虚构分析内容"
         }
-        fixture.viewModel.viewModelScope.cancel()
-        fixture.viewModel = LintiViewModel(
-            app,
-            fixture.container,
-            clock = QuizClock { 1_000_000L },
-            aiExplanationRepository = AiExplanationRepository(fixture.db, FakeExplanationSettings(), fakeClient),
+        fixture.replaceViewModel(
+            LintiViewModel(
+                app,
+                fixture.container,
+                clock = QuizClock { 1_000_000L },
+                aiExplanationRepository = AiExplanationRepository(fixture.db, FakeExplanationSettings(), fakeClient),
+            ),
         )
         fixture.startPractice()
 

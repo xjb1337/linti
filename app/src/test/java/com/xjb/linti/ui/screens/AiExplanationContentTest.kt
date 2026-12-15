@@ -62,7 +62,7 @@ class AiExplanationContentTest {
 
     @Before fun setup() = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
-        fixture = QuizToggleTestFixture(); fixture.setup()
+        fixture = QuizToggleTestFixture(); fixture.setup(createViewModel = false)
         val app = ApplicationProvider.getApplicationContext<Application>()
         fixture.viewModel = LintiViewModel(app, fixture.container,
             aiExplanationRepository = AiExplanationRepository(fixture.db, settings, fake))
@@ -173,8 +173,10 @@ class AiExplanationContentTest {
             settings.baseUrl = server.url("/v1").toString().trimEnd('/')
             val client = OpenAiExplanationClient(OkHttpClient.Builder()
                 .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager).build())
-            fixture.viewModel = LintiViewModel(ApplicationProvider.getApplicationContext<Application>(), fixture.container,
-                aiExplanationRepository = AiExplanationRepository(fixture.db, settings, client))
+            fixture.replaceViewModel(
+                LintiViewModel(ApplicationProvider.getApplicationContext<Application>(), fixture.container,
+                    aiExplanationRepository = AiExplanationRepository(fixture.db, settings, client)),
+            )
             compose.setContent {
                 if (rendering) LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
                     Surface(Modifier.fillMaxSize()) { AiExplanationSection(1, fixture.viewModel) }

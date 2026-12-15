@@ -28,9 +28,14 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 // Kotlin 2.0 lint 误报：value 已在 producer 内赋值（含 collect 回调）
 @SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
-internal fun QuestionExplanationDetail(questionId: Long, viewModel: LintiViewModel, onDismiss: () -> Unit) {
-    val question by produceState<Question?>(initialValue = null, questionId) {
-        value = viewModel.loadQuestionForExplanation(questionId)
+internal fun QuestionExplanationDetail(
+    questionId: Long,
+    viewModel: LintiViewModel,
+    initialQuestion: Question? = null,
+    onDismiss: () -> Unit,
+) {
+    val question by produceState<Question?>(initialValue = initialQuestion, questionId, viewModel) {
+        value = viewModel.loadQuestionForExplanation(questionId) ?: value
     }
     LintiSheet(title = "题目详情", onDismiss = onDismiss) {
         val item = question

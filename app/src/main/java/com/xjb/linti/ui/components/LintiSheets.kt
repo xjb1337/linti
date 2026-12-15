@@ -27,6 +27,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,8 +43,10 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 @Composable
 fun LintiSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     val palette = LocalLintiPalette.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         shape = RoundedCornerShape(topStart = LintiCorners.sheet, topEnd = LintiCorners.sheet),
         containerColor = palette.surface,
         contentColor = palette.textPrimary,

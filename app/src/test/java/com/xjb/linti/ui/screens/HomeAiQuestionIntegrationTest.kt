@@ -50,8 +50,11 @@ import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -82,8 +85,19 @@ class HomeAiQuestionIntegrationTest {
     @After fun close() {
         compose.runOnIdle { rendering = false }
         compose.waitForIdle()
+        runBlocking { withTimeoutOrNull(3_000) { viewModel.examDrafts.first { it != null } } }
         viewModel.viewModelScope.cancel()
+        viewModel.viewModelScope.coroutineContext[Job]?.let { job ->
+            val waiter = Thread { runBlocking { job.join() } }
+            waiter.start()
+            waiter.join(5_000)
+        }
         container.appScope.cancel()
+        container.appScope.coroutineContext[Job]?.let { job ->
+            val waiter = Thread { runBlocking { job.join() } }
+            waiter.start()
+            waiter.join(5_000)
+        }
         db.close()
     }
 
@@ -118,8 +132,19 @@ class HomeAiQuestionIntegrationTest {
         }
     }
     private fun enterFromHome() {
-        waitText("AI 出题")
-        compose.onNodeWithText("AI 出题").performClick()
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText("AI 出题").fetchSemanticsNodes().isNotEmpty() ||
+                run {
+                    if (compose.onAllNodesWithTag("home-list").fetchSemanticsNodes().isNotEmpty()) {
+                        runCatching { compose.onNodeWithTag("home-list").performScrollToNode(hasText("AI 出题")) }
+                    }
+                    compose.onAllNodesWithText("AI 出题").fetchSemanticsNodes().isNotEmpty()
+                }
+        }
+        compose.onNodeWithText("AI 出题").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("ai-destination").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithTag("ai-destination").assertExists()
     }
     private fun approveAll(expected: Int, existingQuestions: Int = 0) {
@@ -266,8 +291,9 @@ class HomeAiQuestionIntegrationTest {
             container.repository.saveQuestion(Question(bankId = id, stem = "虚构参考题", sourceFileName = "虚构"))
             id
         }
-        show(); enterFromHome()
+        show()
         compose.waitUntil(10_000) { viewModel.banks.value.isNotEmpty() }
+        enterFromHome()
         compose.onNodeWithTag("ai-destination").performClick()
         compose.onNodeWithText("虚构已有题库").performSemanticsAction(SemanticsActions.OnClick)
         compose.onNodeWithText("参考已有题目").performClick()

@@ -21,7 +21,9 @@ import com.xjb.linti.ui.LintiViewModel
 import kotlinx.coroutines.cancel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal class QuizToggleTestFixture {
     private val app = ApplicationProvider.getApplicationContext<Application>()
@@ -29,7 +31,7 @@ internal class QuizToggleTestFixture {
     val container = AppContainer(app, db)
     lateinit var viewModel: LintiViewModel
 
-    suspend fun setup() {
+    suspend fun setup(createViewModel: Boolean = true) {
         db.questionBankDao().insert(QuestionBankEntity(id = 1, name = "虚构题库", createdAt = 1, updatedAt = 1))
         (1L..3L).forEach { id ->
             db.questionDao().insert(QuestionEntity(
@@ -40,7 +42,26 @@ internal class QuizToggleTestFixture {
         }
         container.quizPreferences.setAutoCheckUpdates(false)
         container.quizPreferences.setAutoNextOnCorrect(false)
-        viewModel = LintiViewModel(app, container, QuizClock { 1_000_000L })
+        if (createViewModel) {
+            viewModel = LintiViewModel(app, container, QuizClock { 1_000_000L })
+        }
+    }
+
+    fun replaceViewModel(newViewModel: LintiViewModel) {
+        drainAndCancelViewModel()
+        viewModel = newViewModel
+    }
+
+    private fun drainAndCancelViewModel() {
+        if (::viewModel.isInitialized) {
+            runBlocking { withTimeoutOrNull(3_000) { viewModel.examDrafts.first { it != null } } }
+            viewModel.viewModelScope.cancel()
+            viewModel.viewModelScope.coroutineContext[Job]?.let { job ->
+                val waiter = Thread { runBlocking { job.join() } }
+                waiter.start()
+                waiter.join(5_000)
+            }
+        }
     }
 
     suspend fun startPractice(mode: PracticeMode = PracticeMode.SEQUENCE) {
@@ -74,9 +95,12 @@ internal class QuizToggleTestFixture {
     }
 
     fun close() {
-        if (::viewModel.isInitialized) {
-            viewModel.viewModelScope.cancel()
-            viewModel.viewModelScope.coroutineContext[Job]?.let { job -> val waiter = Thread { runBlocking { job.join() } }; waiter.start(); waiter.join(5_000) }
+        drainAndCancelViewModel()
+        container.appScope.cancel()
+        container.appScope.coroutineContext[Job]?.let { job ->
+            val waiter = Thread { runBlocking { job.join() } }
+            waiter.start()
+            waiter.join(5_000)
         }
         db.close()
     }

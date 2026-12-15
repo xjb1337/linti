@@ -436,7 +436,14 @@ private fun ExamPaperQuestionPage(
             AiExplanationSection(question.questionId, viewModel)
         }
     }
-    if (showLatest) QuestionExplanationDetail(question.questionId, viewModel) { showLatest = false }
+    if (showLatest) {
+        QuestionExplanationDetail(
+            questionId = question.questionId,
+            viewModel = viewModel,
+            onDismiss = { showLatest = false },
+            initialQuestion = current.second,
+        )
+    }
 }
 
 @Composable

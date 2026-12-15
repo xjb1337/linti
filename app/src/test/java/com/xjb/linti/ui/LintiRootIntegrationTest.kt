@@ -41,7 +41,9 @@ import com.xjb.linti.ui.theme.LocalEyeCarePaper
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -85,6 +87,7 @@ class LintiRootIntegrationTest {
             compose.runOnIdle { rendering = false }
             compose.waitForIdle()
         }
+        runBlocking { withTimeoutOrNull(3_000) { viewModel.examDrafts.first { it != null } } }
         viewModel.viewModelScope.cancel()
         viewModel.viewModelScope.coroutineContext[Job]?.let { job ->
             val waiter = Thread { runBlocking { job.join() } }

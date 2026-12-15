@@ -35,8 +35,11 @@ import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.theme.LintiTheme
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -83,8 +86,19 @@ class Phase4StatsGoalUiTest {
     fun close() {
         compose.runOnIdle { rendering = false }
         compose.waitForIdle()
+        runBlocking { withTimeoutOrNull(3_000) { viewModel.examDrafts.first { it != null } } }
         viewModel.viewModelScope.cancel()
+        viewModel.viewModelScope.coroutineContext[Job]?.let { job ->
+            val waiter = Thread { runBlocking { job.join() } }
+            waiter.start()
+            waiter.join(5_000)
+        }
         container.appScope.cancel()
+        container.appScope.coroutineContext[Job]?.let { job ->
+            val waiter = Thread { runBlocking { job.join() } }
+            waiter.start()
+            waiter.join(5_000)
+        }
         db.close()
         app.getSharedPreferences("linti_quiz_prefs", Context.MODE_PRIVATE).edit().clear().commit()
     }
@@ -216,10 +230,16 @@ class Phase4StatsGoalUiTest {
             }
         }
 
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("近 14 天暂无作答记录").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("学习趋势").assertIsDisplayed()
         compose.onNodeWithText("近 14 天暂无作答记录").assertIsDisplayed()
         compose.onNodeWithTag("stats-range-30").performClick()
         compose.onNodeWithTag("stats-range-30").assertIsSelected()
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("近 30 天暂无作答记录").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("近 30 天暂无作答记录").assertIsDisplayed()
     }
 

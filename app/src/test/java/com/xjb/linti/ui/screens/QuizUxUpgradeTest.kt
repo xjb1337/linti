@@ -67,7 +67,7 @@ class QuizUxUpgradeTest {
     @Before
     fun setup() = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
-        fixture = QuizToggleTestFixture().also { it.setup() }
+        fixture = QuizToggleTestFixture().also { it.setup(createViewModel = false) }
         fixture.container.quizPreferences.setShufflePracticeOptions(false)
         fixture.container.quizPreferences.setAutoNextOnCorrect(false)
         val fakeClient = object : AiExplanationClient {
@@ -83,7 +83,6 @@ class QuizUxUpgradeTest {
             ): String = "追问回复（第 ${history.size / 2 + 1} 轮）：$userQuestion"
         }
         aiRepo = AiExplanationRepository(fixture.db, FakeExplanationSettings(), fakeClient)
-        fixture.viewModel.viewModelScope.cancel()
         fixture.viewModel = LintiViewModel(
             ApplicationProvider.getApplicationContext(),
             fixture.container,
