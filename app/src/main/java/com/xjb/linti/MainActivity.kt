@@ -23,9 +23,11 @@ class MainActivity : ComponentActivity() {
             val app = application as LintiApp
             val appearanceMode by app.container.quizPreferences.appearanceMode.collectAsStateWithLifecycle()
             val colorTheme by app.container.quizPreferences.colorTheme.collectAsStateWithLifecycle()
+            val eyeCarePaperMode by app.container.quizPreferences.eyeCarePaperMode.collectAsStateWithLifecycle()
             LintiTheme(
                 appearanceMode = appearanceMode,
                 colorTheme = colorTheme,
+                eyeCarePaper = eyeCarePaperMode,
             ) {
                 LintiPageBackground {
                     LintiRoot(viewModel)

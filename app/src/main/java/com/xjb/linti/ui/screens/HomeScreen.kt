@@ -3,9 +3,6 @@ package com.xjb.linti.ui.screens
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,18 +63,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -95,6 +87,7 @@ import com.xjb.linti.ui.components.DailyGoalSummaryRow
 import com.xjb.linti.ui.components.FeatureTile
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiConfirmationSheet
+import com.xjb.linti.ui.components.LintiProgressRing
 import com.xjb.linti.ui.components.LintiSheet
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
@@ -104,6 +97,7 @@ import com.xjb.linti.ui.components.StudyFeature
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 internal fun resolveActiveBank(
@@ -279,7 +273,7 @@ fun HomeScreen(
             restartBankId = bank.id
             return
         }
-        scope.launch {
+        scope.launch(Dispatchers.Main.immediate) {
             val result = viewModel.startSequenceQuiz(bank.id)
             if (result.started) onQuiz()
             else viewModel.showMessage(result.message ?: "无法开始练习")
@@ -291,7 +285,7 @@ fun HomeScreen(
             viewModel.showMessage("当前题库暂无题目")
             return
         }
-        scope.launch {
+        scope.launch(Dispatchers.Main.immediate) {
             val count = bank.questionCount.coerceIn(1, 20)
             val result = viewModel.startTopicQuiz(
                 bankIds = setOf(bank.id),
@@ -433,7 +427,7 @@ fun HomeScreen(
                     onDismissResume = viewModel::dismissLastPractice,
                     onPrimaryAction = {
                         if (resumeForActiveBank != null) {
-                            scope.launch {
+                            scope.launch(Dispatchers.Main.immediate) {
                                 val result = viewModel.resumeLastPractice()
                                 if (result.started) onQuiz()
                                 else viewModel.showMessage(result.message ?: "无法继续练习")
@@ -830,10 +824,14 @@ private fun ActiveBankHeroCard(
                     }
                 }
                 Spacer(Modifier.width(12.dp))
-                StudyProgressRing(
+                LintiProgressRing(
                     progress = progress,
-                    completed = completed,
-                    size = 64.dp,
+                    centerText = "${(progress * 100).toInt()}%",
+                    size = 72.dp,
+                    strokeWidth = 6.dp,
+                    progressColor = if (completed) palette.success else palette.primary,
+                    progressDescription = "当前题库进度 ${(progress * 100).toInt()}%",
+                    modifier = Modifier.testTag("home-progress-ring"),
                 )
             }
 
@@ -857,60 +855,6 @@ private fun ActiveBankHeroCard(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun StudyProgressRing(
-    progress: Float,
-    completed: Boolean,
-    size: Dp,
-) {
-    val palette = LocalLintiPalette.current
-    val animated by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(420),
-        label = "bank-progress-ring",
-    )
-    val arcColor = if (completed) palette.success else palette.primary
-    Box(
-        modifier = Modifier.size(size),
-        contentAlignment = Alignment.Center,
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = 6.dp.toPx()
-            val inset = strokePx / 2f
-            val arcSize = Size(
-                (this.size.width - strokePx).coerceAtLeast(1f),
-                (this.size.height - strokePx).coerceAtLeast(1f),
-            )
-            drawArc(
-                color = palette.surfaceHigh,
-                startAngle = 0f,
-                sweepAngle = 360f,
-                useCenter = false,
-                topLeft = Offset(inset, inset),
-                size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
-            if (animated > 0f) {
-                drawArc(
-                    color = arcColor,
-                    startAngle = -90f,
-                    sweepAngle = 360f * animated,
-                    useCenter = false,
-                    topLeft = Offset(inset, inset),
-                    size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
-                )
-            }
-        }
-        Text(
-            text = "${(progress * 100).toInt()}%",
-            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-            fontWeight = FontWeight.SemiBold,
-            color = if (completed) palette.success else palette.textPrimary,
-        )
     }
 }
 

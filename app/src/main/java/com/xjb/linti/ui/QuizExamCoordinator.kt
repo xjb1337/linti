@@ -401,6 +401,31 @@ internal class QuizExamCoordinator(
         return QuizStartResult(true)
     }
 
+    suspend fun startFilteredBankQuiz(
+        bankId: Long,
+        questionIds: List<Long>,
+    ): QuizStartResult {
+        val orderedIds = questionIds.distinct()
+        if (orderedIds.isEmpty()) return QuizStartResult(false, "当前筛选没有可练题")
+        val byId = repository.getQuestionsByIds(orderedIds).associateBy { it.id }
+        val questions = orderedIds.mapNotNull { id ->
+            byId[id]?.takeIf { it.bankId == bankId }
+        }
+        if (questions.isEmpty()) return QuizStartResult(false, "当前筛选没有可练题")
+        val bankName = repository.getBank(bankId)?.name?.let { "$it · 筛选练习" } ?: "筛选练习"
+        val quizQuestions = buildPracticeQuestions(questions)
+        startQuiz(
+            bankId = bankId,
+            bankName = bankName,
+            mode = PracticeMode.TOPIC,
+            questions = quizQuestions,
+            config = ExamConfig(passScore = 0.0),
+            bookmarkedIds = repository.getFavoriteIdsForBank(bankId),
+            attemptStats = attemptStatsFor(quizQuestions),
+        )
+        return QuizStartResult(true)
+    }
+
     suspend fun examSetupData(bankId: Long): ExamSetupData {
         val questions = repository.getQuestions(bankId)
         val available = ExamEligibility.availableCounts(questions)

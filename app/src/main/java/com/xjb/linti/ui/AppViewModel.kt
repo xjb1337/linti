@@ -201,11 +201,18 @@ class LintiViewModel(
     val examHistoryDetail: StateFlow<ExamHistoryDetailState> = quizExam.examHistoryDetail
     val examPaperReview: StateFlow<ExamPaperReviewState> = quizExam.examPaperReview
 
+    val aiFollowUpCoordinator: AiFollowUpCoordinator = AiFollowUpCoordinator(
+        scope = viewModelScope,
+        repository = aiExplanationRepository,
+    )
+
     val updateState: StateFlow<UpdateUiState> = updateCoordinator.state
 
     val fontScale: StateFlow<FontScale> = container.quizPreferences.fontScale
     val appearanceMode: StateFlow<AppearanceMode> = container.quizPreferences.appearanceMode
     val colorTheme: StateFlow<ColorTheme> = container.quizPreferences.colorTheme
+    val eyeCarePaperMode: StateFlow<Boolean> = container.quizPreferences.eyeCarePaperMode
+    val activeBankId: StateFlow<Long?> = container.quizPreferences.activeBankId
     val autoNextOnCorrect: StateFlow<Boolean> = container.quizPreferences.autoNextOnCorrect
     val autoNextDelayMs: StateFlow<Long> = container.quizPreferences.autoNextDelayMs
     val shufflePracticeOptions: StateFlow<Boolean> = container.quizPreferences.shufflePracticeOptions
@@ -225,6 +232,8 @@ class LintiViewModel(
     fun setFontScale(value: FontScale) = container.quizPreferences.setFontScale(value)
     fun setAppearanceMode(value: AppearanceMode) = container.quizPreferences.setAppearanceMode(value)
     fun setColorTheme(value: ColorTheme) = container.quizPreferences.setColorTheme(value)
+    fun setEyeCarePaperMode(enabled: Boolean) = container.quizPreferences.setEyeCarePaperMode(enabled)
+    fun setActiveBankId(bankId: Long?) = container.quizPreferences.setActiveBankId(bankId)
     fun setAutoNextOnCorrect(value: Boolean) = container.quizPreferences.setAutoNextOnCorrect(value)
     fun setAutoNextDelayMs(value: Long) = container.quizPreferences.setAutoNextDelayMs(value)
     fun setShufflePracticeOptions(value: Boolean) = container.quizPreferences.setShufflePracticeOptions(value)
@@ -248,12 +257,16 @@ class LintiViewModel(
     fun openPendingPdf() = importOcr.openPendingPdf()
     fun dismissPendingPdf() = importOcr.dismissPendingPdf()
     fun startImport(uri: Uri, kind: DocumentKind, method: ImportMethod) = importOcr.startImport(uri, kind, method)
+    fun startPasteImport(rawText: String, method: ImportMethod) = importOcr.startPasteImport(rawText, method)
     suspend fun openImportJobForReview(jobId: Long): Boolean = importOcr.openImportJobForReview(jobId)
     fun deleteImportJob(jobId: Long) = importOcr.deleteImportJob(jobId)
     suspend fun importFromUri(uri: Uri, kind: DocumentKind?, method: ImportMethod): Boolean =
         importOcr.importFromUri(uri, kind, method)
     suspend fun startManualEntry(): Boolean = importOcr.startManualEntry()
     fun updateImportDraft(index: Int, draft: DraftQuestion) = importOcr.updateImportDraft(index, draft)
+    fun batchDeleteDrafts(indices: Set<Int>) = importOcr.batchDeleteDrafts(indices)
+    fun batchChangeDraftType(indices: Set<Int>, type: QuestionType) = importOcr.batchChangeDraftType(indices, type)
+    suspend fun questionStemsForBank(bankId: Long): List<String> = importOcr.questionStemsForBank(bankId)
     fun confirmAllValidImportDrafts(): Int = importOcr.confirmAllValidImportDrafts()
     fun resolveSplitConflict(index: Int, useExternalAnswer: Boolean) = importOcr.resolveSplitConflict(index, useExternalAnswer)
     fun updateImportTargetBank(bankId: Long?) = importOcr.updateImportTargetBank(bankId)
@@ -334,6 +347,8 @@ class LintiViewModel(
     ): QuizStartResult = quizExam.startWeakPointQuiz(bankId, type, tag, maxCount)
     suspend fun startSingleQuestionQuiz(questionId: Long, mode: PracticeMode = PracticeMode.FAVORITE): QuizStartResult =
         quizExam.startSingleQuestionQuiz(questionId, mode)
+    suspend fun startFilteredBankQuiz(bankId: Long, questionIds: List<Long>): QuizStartResult =
+        quizExam.startFilteredBankQuiz(bankId, questionIds)
     suspend fun examSetupData(bankId: Long): ExamSetupData = quizExam.examSetupData(bankId)
     suspend fun startExam(bankId: Long, config: ExamConfig): QuizStartResult = quizExam.startExam(bankId, config)
     suspend fun resumeExam(bankId: Long): QuizStartResult = quizExam.resumeExam(bankId)
@@ -430,6 +445,9 @@ class LintiViewModel(
     suspend fun deleteBank(bankId: Long) {
         quizExam.clearIfBank(bankId)
         repository.deleteBank(bankId)
+        if (container.quizPreferences.activeBankId.value == bankId) {
+            container.quizPreferences.setActiveBankId(null)
+        }
         if (_questionCollection.value?.bankId == bankId) _questionCollection.value = null
         _message.value = "题库已删除"
     }
@@ -441,12 +459,47 @@ class LintiViewModel(
 
     fun chaptersForBank(bankId: Long) = repository.observeChapters(bankId)
     fun questionsForBank(bankId: Long) = repository.observableQuestionsByBank(bankId)
+    fun observeBankQuestionSummaries(bankId: Long) = repository.observeBankQuestionSummaries(bankId)
     suspend fun getChapters(bankId: Long) = repository.getChapters(bankId)
     suspend fun createChapter(bankId: Long, name: String) = repository.createChapter(bankId, name)
     suspend fun renameChapter(chapterId: Long, name: String) = repository.renameChapter(chapterId, name)
     suspend fun deleteChapter(chapterId: Long) = repository.deleteChapter(chapterId)
     suspend fun moveChapter(chapterId: Long, direction: Int) = repository.moveChapter(chapterId, direction)
     suspend fun moveQuestions(bankId: Long, ids: Set<Long>, chapterId: Long?) = repository.moveQuestions(bankId, ids, chapterId)
+
+    fun deleteQuestionsBatch(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                repository.deleteQuestions(ids)
+                _message.value = "已删除 ${ids.size} 道题目"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("AppViewModel", "deleteQuestionsBatch failed", error)
+                _message.value = "删除题目失败：${error.message ?: "请重试"}"
+            }
+        }
+    }
+
+    fun moveQuestionsToChapterBatch(ids: Set<Long>, chapterId: Long?) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                repository.moveQuestionsToChapter(ids, chapterId, clock.nowMillis())
+                _message.value = if (chapterId == null) {
+                    "已将 ${ids.size} 道题目设为未归类"
+                } else {
+                    "已归类 ${ids.size} 道题目"
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("AppViewModel", "moveQuestionsToChapterBatch failed", error)
+                _message.value = "归类题目失败：${error.message ?: "请重试"}"
+            }
+        }
+    }
 
     suspend fun questionForEdit(questionId: Long): Question? = withContext(Dispatchers.IO) {
         repository.getQuestion(questionId)

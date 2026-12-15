@@ -18,7 +18,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,15 +40,18 @@ import com.xjb.linti.ui.nav.LintiBottomBar
 import com.xjb.linti.ui.nav.Routes
 import com.xjb.linti.ui.components.UpdateDialog
 import com.xjb.linti.ui.components.LocalAiExplanationSettings
+import com.xjb.linti.ui.components.LocalAiFollowUpCoordinator
 import com.xjb.linti.ui.screens.AboutSettingsScreen
 import com.xjb.linti.ui.screens.AiQuestionScreen
 import com.xjb.linti.ui.screens.AiServiceSettingsScreen
 import com.xjb.linti.ui.screens.AnswerSheetScreen
 import com.xjb.linti.ui.screens.AppearanceSettingsScreen
+import com.xjb.linti.ui.screens.BankDetailBatchSection
 import com.xjb.linti.ui.screens.ChapterScreen
 import com.xjb.linti.ui.screens.DataSettingsScreen
 import com.xjb.linti.ui.screens.OcrSettingsScreen
 import com.xjb.linti.ui.screens.PastPapersScreen
+import com.xjb.linti.ui.screens.PasteImportScreen
 import com.xjb.linti.ui.screens.BankHomeScreen
 import com.xjb.linti.ui.screens.BanksScreen
 import com.xjb.linti.ui.screens.ExamHistoryDetailScreen
@@ -78,6 +84,8 @@ fun LintiRoot(viewModel: LintiViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val message by viewModel.message.collectAsStateWithLifecycle()
     val pendingExamNavigation by viewModel.pendingExamNavigation.collectAsStateWithLifecycle()
+    val activeBankId by viewModel.activeBankId.collectAsStateWithLifecycle()
+    val eyeCarePaperMode by viewModel.eyeCarePaperMode.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = currentRoute in Routes.topLevel
@@ -137,7 +145,10 @@ fun LintiRoot(viewModel: LintiViewModel) {
             }
         },
     ) { innerPadding ->
-        CompositionLocalProvider(LocalAiExplanationSettings provides { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } }) {
+        CompositionLocalProvider(
+            LocalAiExplanationSettings provides { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
+            LocalAiFollowUpCoordinator provides viewModel.aiFollowUpCoordinator,
+        ) {
         NavHost(
             navController = navController,
             startDestination = Routes.Home,
@@ -166,6 +177,16 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onOpenAiSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
                     onFlashcards = { navController.navigate(Routes.flashcards(null)) },
                     onStats = { navController.navigate(Routes.SettingsStats) },
+                    activeBankId = activeBankId,
+                    onSelectActiveBank = viewModel::setActiveBankId,
+                    onPasteImport = { navController.navigate(Routes.PasteImport) },
+                    onChapters = { navController.navigate(Routes.chapters(it)) },
+                    onTopicPractice = { navController.navigate(Routes.topicSetup(it)) },
+                    onRecite = { navController.navigate(Routes.recite(it)) },
+                    onFavorites = { navController.navigate(Routes.favorites(it)) },
+                    onNotes = { navController.navigate(Routes.notes(it)) },
+                    onPastPapers = { navController.navigate(Routes.pastPapers(it)) },
+                    onExamHistory = { navController.navigate(Routes.ExamHistory) },
                 )
             }
             page(Routes.Banks) {
@@ -174,6 +195,15 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onOpenBank = { navController.navigate(Routes.bank(it)) },
                     onQuiz = { navController.navigate(Routes.Quiz) },
                     onOpenImport = { navController.navigateTopLevel(Routes.Home) },
+                    onReview = { navController.navigate(Routes.Review) },
+                    onSplitImport = { navController.navigate(Routes.SplitImport) },
+                    onImageOcr = { navController.navigate(Routes.ImageOcr) },
+                    onPdfOcr = { navController.navigate(Routes.PdfOcr) },
+                    onPasteImport = { navController.navigate(Routes.PasteImport) },
+                    onAiQuestions = { navController.navigate(Routes.AiQuestionsHome) },
+                    onOpenAiSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
+                    activeBankId = activeBankId,
+                    onSelectActiveBank = viewModel::setActiveBankId,
                 )
             }
             page(Routes.Practice) {
@@ -206,7 +236,12 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 )
             }
             page(Routes.SettingsAppearance) {
-                AppearanceSettingsScreen(viewModel, onBack = { navController.popBackStack() })
+                AppearanceSettingsScreen(
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() },
+                    eyeCarePaper = eyeCarePaperMode,
+                    onEyeCarePaperChange = viewModel::setEyeCarePaperMode,
+                )
             }
             page(Routes.SettingsStudy) {
                 StudySettingsScreen(viewModel, onBack = { navController.popBackStack() })
@@ -232,6 +267,30 @@ fun LintiRoot(viewModel: LintiViewModel) {
                             popUpTo(Routes.Review) { inclusive = true }
                         }
                     },
+                    loadExistingStems = viewModel::questionStemsForBank,
+                    onBatchDeleteDrafts = viewModel::batchDeleteDrafts,
+                    onBatchChangeDraftType = viewModel::batchChangeDraftType,
+                )
+            }
+            page(Routes.PasteImport) {
+                val settings by viewModel.settings.collectAsStateWithLifecycle()
+                val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
+                LaunchedEffect(viewModel) {
+                    viewModel.importNavigation.collect { target ->
+                        if (target == ImportNavigationTarget.REVIEW) {
+                            navController.navigate(Routes.Review) {
+                                popUpTo(Routes.PasteImport) { inclusive = true }
+                                launchSingleTop = true
+                            }
+                        }
+                    }
+                }
+                PasteImportScreen(
+                    onBack = { navController.popBackStack() },
+                    onStartPasteImport = viewModel::startPasteImport,
+                    hasApiKey = settings.hasApiKey,
+                    onOpenAiSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
+                    isImporting = importProgress.isImporting,
                 )
             }
             page(Routes.SplitImport) {
@@ -274,6 +333,11 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 arguments = listOf(navArgument("bankId") { type = NavType.LongType }),
             ) { entry ->
                 val bankId = entry.arguments?.getLong("bankId") ?: return@page
+                val summariesFlow = remember(viewModel, bankId) { viewModel.observeBankQuestionSummaries(bankId) }
+                val chaptersFlow = remember(viewModel, bankId) { viewModel.chaptersForBank(bankId) }
+                val questionSummaries by summariesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                val chapters by chaptersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                val bankScope = rememberCoroutineScope()
                 BankHomeScreen(
                     viewModel = viewModel,
                     bankId = bankId,
@@ -292,6 +356,31 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onSearch = { navController.navigate(Routes.search(bankId)) },
                     onFlashcards = { navController.navigate(Routes.flashcards(bankId)) },
                     onRecite = { navController.navigate(Routes.recite(bankId)) },
+                    batchSectionSlot = {
+                        BankDetailBatchSection(
+                            questions = questionSummaries,
+                            chapters = chapters,
+                            onPracticeFiltered = { ids ->
+                                bankScope.launch(Dispatchers.Main.immediate) {
+                                    val result = viewModel.startFilteredBankQuiz(bankId, ids)
+                                    if (result.started) {
+                                        navController.navigate(Routes.Quiz)
+                                    } else {
+                                        viewModel.showMessage(result.message ?: "当前筛选没有可练题")
+                                    }
+                                }
+                            },
+                            onMoveToChapter = { ids, chapterId ->
+                                viewModel.moveQuestionsToChapterBatch(ids, chapterId)
+                            },
+                            onDeleteQuestions = { ids ->
+                                viewModel.deleteQuestionsBatch(ids)
+                            },
+                            onQuestionClick = { questionId ->
+                                navController.navigate(Routes.questionEdit(questionId))
+                            },
+                        )
+                    },
                 )
             }
             page(route = Routes.QuestionAddPattern, arguments = listOf(navArgument("bankId") { type = NavType.LongType })) { entry ->
@@ -414,6 +503,9 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onEditQuestion = { questionId ->
                         navController.navigate(Routes.questionEdit(questionId))
                     },
+                    eyeCarePaper = eyeCarePaperMode,
+                    onToggleEyeCarePaper = { viewModel.setEyeCarePaperMode(!eyeCarePaperMode) },
+                    followUpCoordinator = viewModel.aiFollowUpCoordinator,
                 )
             }
             page(Routes.AnswerSheet) {

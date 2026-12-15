@@ -664,7 +664,7 @@ fun ImportReviewScreen(
                                 !ocrBlocked &&
                                 (state.targetBankId != null || state.newBankName.isNotBlank()),
                             onClick = {
-                                scope.launch {
+                                scope.launch(Dispatchers.Main.immediate) {
                                     when (val result = viewModel.confirmImport()) {
                                         is ConfirmImportResult.Success -> {
                                             onImported(result.value.bankId)
