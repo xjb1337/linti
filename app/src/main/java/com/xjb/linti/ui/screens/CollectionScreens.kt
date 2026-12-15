@@ -1,28 +1,34 @@
 package com.xjb.linti.ui.screens
 
-import com.xjb.linti.ui.components.QuestionImages
-import com.xjb.linti.ui.theme.LocalLintiPalette
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.EditNote
-import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -31,19 +37,30 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.Question
+import com.xjb.linti.domain.QuestionOrigin
+import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
@@ -51,11 +68,95 @@ import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.LintiSearchField
 import com.xjb.linti.ui.components.OutlinedActionButton
+import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.formatDateTime
+import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+internal object SearchHistoryStore {
+    private const val MAX_ITEMS = 8
+    val queries = mutableStateListOf<String>()
+
+    fun record(raw: String) {
+        val term = raw.trim()
+        if (term.isEmpty()) return
+        queries.removeAll { it.equals(term, ignoreCase = true) }
+        queries.add(0, term)
+        while (queries.size > MAX_ITEMS) {
+            queries.removeAt(queries.lastIndex)
+        }
+    }
+
+    fun clear() {
+        queries.clear()
+    }
+}
+
+internal fun buildHighlightedText(
+    text: String,
+    query: String,
+    highlightColor: Color,
+    highlightBackground: Color,
+): AnnotatedString {
+    val terms = query.trim()
+        .split(Regex("\\s+"))
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .distinctBy { it.lowercase() }
+        .sortedByDescending { it.length }
+    if (text.isEmpty() || terms.isEmpty()) return AnnotatedString(text)
+
+    val ranges = mutableListOf<IntRange>()
+    for (term in terms) {
+        var startIndex = 0
+        while (startIndex < text.length) {
+            val found = text.indexOf(term, startIndex = startIndex, ignoreCase = true)
+            if (found < 0) break
+            ranges.add(found until (found + term.length))
+            startIndex = found + term.length
+        }
+    }
+    if (ranges.isEmpty()) return AnnotatedString(text)
+
+    ranges.sortWith(compareBy<IntRange> { it.first }.thenBy { it.last })
+    val merged = mutableListOf<IntRange>()
+    for (range in ranges) {
+        val last = merged.lastOrNull()
+        if (last == null || range.first > last.last + 1) {
+            merged.add(range)
+        } else if (range.last > last.last) {
+            merged[merged.lastIndex] = last.first..range.last
+        }
+    }
+
+    val style = SpanStyle(
+        color = highlightColor,
+        fontWeight = FontWeight.SemiBold,
+        background = highlightBackground,
+    )
+    return buildAnnotatedString {
+        append(text)
+        for (range in merged) {
+            addStyle(style = style, start = range.first, end = range.last + 1)
+        }
+    }
+}
+
+internal fun filterSearchQuestions(
+    questions: List<Question>,
+    selectedType: QuestionType?,
+    wrongOnly: Boolean,
+    favoriteOnly: Boolean,
+    wrongIds: Set<Long>,
+    favoriteIds: Set<Long>,
+): List<Question> = questions.filter { q ->
+    (selectedType == null || q.type == selectedType) &&
+        (!wrongOnly || q.id in wrongIds) &&
+        (!favoriteOnly || q.id in favoriteIds)
+}
 
 @Composable
 fun FavoritesScreen(
@@ -82,8 +183,8 @@ fun FavoritesScreen(
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("收藏", pageListState, onBack = onBack) {
         LazyColumn(
-        state = pageListState,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            state = pageListState,
+            contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
                 bottom = 24.dp,
@@ -223,8 +324,8 @@ fun NotesScreen(
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("笔记", pageListState, onBack = onBack) {
         LazyColumn(
-        state = pageListState,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            state = pageListState,
+            contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
                 bottom = 24.dp,
@@ -319,6 +420,7 @@ fun NotesScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SearchScreen(
     viewModel: LintiViewModel,
@@ -328,21 +430,47 @@ fun SearchScreen(
 ) {
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val collection by viewModel.questionCollection.collectAsStateWithLifecycle()
+    val wrongQuestions by viewModel.wrongQuestions.collectAsStateWithLifecycle()
+    val favoriteQuestions by viewModel.favoriteQuestions.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
-    var query by remember { mutableStateOf("") }
+    val palette = LocalLintiPalette.current
+
+    var query by rememberSaveable { mutableStateOf("") }
+    var selectedTypeName by rememberSaveable { mutableStateOf<String?>(null) }
+    var wrongOnly by rememberSaveable { mutableStateOf(false) }
+    var favoriteOnly by rememberSaveable { mutableStateOf(false) }
+
+    val selectedType = selectedTypeName?.let { name -> QuestionType.entries.firstOrNull { it.name == name } }
     val bankName = banks.firstOrNull { it.id == bankId }?.name
-    val results = collection?.questions.orEmpty()
+    val wrongIds = remember(wrongQuestions) { wrongQuestions.map { it.wrongItem.questionId }.toSet() }
+    val favoriteIds = remember(favoriteQuestions) { favoriteQuestions.map { it.questionId }.toSet() }
+    val rawResults = collection?.questions.orEmpty()
+    val results = remember(rawResults, selectedType, wrongOnly, favoriteOnly, wrongIds, favoriteIds) {
+        filterSearchQuestions(
+            questions = rawResults,
+            selectedType = selectedType,
+            wrongOnly = wrongOnly,
+            favoriteOnly = favoriteOnly,
+            wrongIds = wrongIds,
+            favoriteIds = favoriteIds,
+        )
+    }
+    val hasActiveFilter = selectedType != null || wrongOnly || favoriteOnly
 
     LaunchedEffect(bankId, query) {
-        if (query.isNotBlank()) delay(220)
+        if (query.isNotBlank()) {
+            delay(220)
+            SearchHistoryStore.record(query)
+        }
         viewModel.searchQuestionCollection(bankId, query)
     }
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("搜索题目", pageListState, onBack = onBack) {
         LazyColumn(
-        state = pageListState,
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            state = pageListState,
+            modifier = Modifier.testTag("search-list"),
+            contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
                 bottom = 24.dp,
@@ -355,7 +483,11 @@ fun SearchScreen(
                     subtitle = bankName ?: "全部题库",
                     onBack = onBack,
                     actions = {
-                        StatusPill("${results.size} 条结果", color = LocalLintiPalette.current.primary, background = LocalLintiPalette.current.primaryPale)
+                        StatusPill(
+                            text = "${results.size} 条结果",
+                            color = palette.primary,
+                            background = palette.primaryPale,
+                        )
                     },
                 )
             }
@@ -364,7 +496,125 @@ fun SearchScreen(
                     query = query,
                     onQueryChange = { query = it },
                     placeholder = "搜索题干、答案、解析或知识点",
+                    modifier = Modifier.testTag("search-input"),
                 )
+            }
+            item(key = "search-filters") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("search-filter-row"),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SearchFilterCapsule(
+                        label = "仅看错题",
+                        selected = wrongOnly,
+                        accent = palette.error,
+                        accentSoft = palette.errorSoft,
+                        onClick = { wrongOnly = !wrongOnly },
+                        modifier = Modifier.testTag("search-filter-wrong"),
+                    )
+                    SearchFilterCapsule(
+                        label = "仅看收藏",
+                        selected = favoriteOnly,
+                        accent = palette.warning,
+                        accentSoft = palette.warningSoft,
+                        onClick = { favoriteOnly = !favoriteOnly },
+                        modifier = Modifier.testTag("search-filter-favorite"),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(18.dp)
+                            .background(palette.line),
+                    )
+                    SearchFilterCapsule(
+                        label = "全部题型",
+                        selected = selectedType == null,
+                        accent = palette.primary,
+                        accentSoft = palette.primarySoft,
+                        onClick = { selectedTypeName = null },
+                        modifier = Modifier.testTag("search-filter-type-all"),
+                    )
+                    QuestionType.entries.forEach { type ->
+                        SearchFilterCapsule(
+                            label = type.label,
+                            selected = selectedType == type,
+                            accent = palette.primary,
+                            accentSoft = palette.primarySoft,
+                            onClick = {
+                                selectedTypeName = if (selectedType == type) null else type.name
+                            },
+                            modifier = Modifier.testTag("search-filter-type-${type.name}"),
+                        )
+                    }
+                }
+            }
+            if (query.isBlank() && SearchHistoryStore.queries.isNotEmpty()) {
+                item(key = "search-recent-history") {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("search-recent-section"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "最近搜索",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = palette.textSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "清空",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textSecondary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(role = Role.Button) { SearchHistoryStore.clear() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("search-recent-clear"),
+                            )
+                        }
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SearchHistoryStore.queries.forEach { term ->
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 36.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.surface)
+                                        .border(1.dp, palette.line.copy(alpha = 0.7f), CircleShape)
+                                        .clickable(role = Role.Button) { query = term }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                                        .testTag("search-recent-pill-$term"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.History,
+                                        contentDescription = null,
+                                        tint = palette.textTertiary,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = term,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if (collection?.loading == true) {
                 item {
@@ -377,17 +627,29 @@ fun SearchScreen(
             }
             if (results.isEmpty() && collection?.loading != true) {
                 item {
-                    LintiCard(containerColor = LocalLintiPalette.current.background) {
+                    LintiCard(containerColor = palette.background) {
                         EmptyState(
                             title = "没有找到匹配题目",
                             action = {
-                                if (query.isBlank()) {
-                                    OutlinedActionButton(text = "返回", onClick = onBack)
-                                } else {
-                                    OutlinedActionButton(
-                                        text = "清空搜索",
-                                        onClick = { query = "" },
-                                    )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    if (hasActiveFilter) {
+                                        OutlinedActionButton(
+                                            text = "重置筛选",
+                                            onClick = {
+                                                selectedTypeName = null
+                                                wrongOnly = false
+                                                favoriteOnly = false
+                                            },
+                                        )
+                                    }
+                                    if (query.isNotBlank()) {
+                                        OutlinedActionButton(
+                                            text = "清空搜索",
+                                            onClick = { query = "" },
+                                        )
+                                    } else if (!hasActiveFilter) {
+                                        OutlinedActionButton(text = "返回", onClick = onBack)
+                                    }
                                 }
                             },
                         )
@@ -396,13 +658,17 @@ fun SearchScreen(
             } else {
                 item {
                     SectionHeader(
-                        title = if (query.isBlank()) "全部题目" else "搜索结果",
+                        title = if (query.isBlank() && !hasActiveFilter) "全部题目" else "匹配题目",
                     )
                 }
                 items(results, key = { "search-${it.id}" }) { question ->
                     SearchResultRow(
                         question = question,
+                        query = query,
+                        isWrong = question.id in wrongIds,
+                        isFavorite = question.id in favoriteIds,
                         onClick = {
+                            if (query.isNotBlank()) SearchHistoryStore.record(query)
                             scope.launch {
                                 val result = viewModel.startSingleQuestionQuiz(
                                     question.id,
@@ -420,34 +686,98 @@ fun SearchScreen(
 }
 
 @Composable
+private fun SearchFilterCapsule(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    accentSoft: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    Box(
+        modifier = modifier
+            .heightIn(min = 36.dp)
+            .clip(CircleShape)
+            .background(if (selected) accentSoft else palette.surface)
+            .border(
+                width = 1.dp,
+                color = if (selected) accent.copy(alpha = 0.45f) else palette.line.copy(alpha = 0.7f),
+                shape = CircleShape,
+            )
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) accent else palette.textSecondary,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
 private fun SearchResultRow(
     question: Question,
+    query: String,
+    isWrong: Boolean,
+    isFavorite: Boolean,
     onClick: () -> Unit,
 ) {
-    LintiCard(shapeRadius = 15.dp, onClick = onClick) {
+    val palette = LocalLintiPalette.current
+    val highlightColor = palette.primary
+    val highlightBg = palette.primarySoft
+    val stemHighlighted = remember(question.stem, query, highlightColor, highlightBg) {
+        buildHighlightedText(question.stem, query, highlightColor, highlightBg)
+    }
+    val answerText = remember(question.type, question.answer) {
+        "答案：" + AnswerNormalizer.displayAnswer(question.type, question.answer)
+    }
+    val answerHighlighted = remember(answerText, query, highlightColor, highlightBg) {
+        buildHighlightedText(answerText, query, highlightColor, highlightBg)
+    }
+    val optionsText = remember(question.options) {
+        question.options.joinToString(" / ") { "${it.label}.${it.text}" }
+    }
+    val optionsHighlighted = remember(optionsText, query, highlightColor, highlightBg) {
+        buildHighlightedText(optionsText, query, highlightColor, highlightBg)
+    }
+
+    LintiCard(shapeRadius = 16.dp, onClick = onClick) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = question.sourceNumber.ifBlank { "—" },
                     style = MaterialTheme.typography.labelMedium,
-                    color = LocalLintiPalette.current.textSecondary,
+                    color = palette.textSecondary,
                 )
                 Spacer(Modifier.width(7.dp))
-                StatusPill(question.type.label, color = LocalLintiPalette.current.primary, background = LocalLintiPalette.current.primaryPale)
-                if (question.origin == com.xjb.linti.domain.QuestionOrigin.AI_GENERATED) {
+                StatusPill(question.type.label, color = palette.primary, background = palette.primaryPale)
+                if (isWrong) {
                     Spacer(Modifier.width(6.dp))
-                    StatusPill("AI 出题", color = LocalLintiPalette.current.aiAccent, background = LocalLintiPalette.current.aiSoft)
+                    StatusPill("错题", color = palette.error, background = palette.errorSoft)
+                }
+                if (isFavorite) {
+                    Spacer(Modifier.width(6.dp))
+                    StatusPill("收藏", color = palette.warning, background = palette.warningSoft)
+                }
+                if (question.origin == QuestionOrigin.AI_GENERATED) {
+                    Spacer(Modifier.width(6.dp))
+                    StatusPill("AI 出题", color = palette.aiAccent, background = palette.aiSoft)
                 }
                 Spacer(Modifier.weight(1f))
                 if (question.needsReview) {
-                    StatusPill("待核对", color = LocalLintiPalette.current.warning, background = LocalLintiPalette.current.warningSoft)
+                    StatusPill("待核对", color = palette.warning, background = palette.warningSoft)
                 }
             }
             Spacer(Modifier.height(7.dp))
             Text(
-                text = question.stem,
+                text = stemHighlighted,
                 style = MaterialTheme.typography.bodyMedium,
-                color = LocalLintiPalette.current.textPrimary,
+                color = palette.textPrimary,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -455,9 +785,9 @@ private fun SearchResultRow(
             if (question.options.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = question.options.joinToString(" / ") { "${it.label}.${it.text}" },
+                    text = optionsHighlighted,
                     style = MaterialTheme.typography.labelSmall,
-                    color = LocalLintiPalette.current.textSecondary,
+                    color = palette.textSecondary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -465,16 +795,22 @@ private fun SearchResultRow(
             Spacer(Modifier.height(7.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = "答案：" + AnswerNormalizer.displayAnswer(question.type, question.answer),
+                    text = answerHighlighted,
                     style = MaterialTheme.typography.labelMedium,
-                    color = LocalLintiPalette.current.primary,
+                    color = palette.primary,
                     modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 question.knowledgePoint?.takeIf { it.isNotBlank() }?.let { knowledgePoint ->
+                    val kpHighlighted = remember(knowledgePoint, query, highlightColor, highlightBg) {
+                        buildHighlightedText(knowledgePoint, query, highlightColor, highlightBg)
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = knowledgePoint,
+                        text = kpHighlighted,
                         style = MaterialTheme.typography.labelSmall,
-                        color = LocalLintiPalette.current.textSecondary,
+                        color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -482,7 +818,7 @@ private fun SearchResultRow(
                 Icon(
                     Icons.Outlined.ChevronRight,
                     contentDescription = null,
-                    tint = LocalLintiPalette.current.textSecondary,
+                    tint = palette.textSecondary,
                     modifier = Modifier.size(17.dp),
                 )
             }

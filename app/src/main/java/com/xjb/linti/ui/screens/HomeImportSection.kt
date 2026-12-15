@@ -1,5 +1,8 @@
 package com.xjb.linti.ui.screens
 
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -27,12 +30,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.TextSnippet
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -74,6 +80,53 @@ import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.formatDateTime
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
+internal val ALL_UPLOAD_MIME_TYPES = arrayOf(
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "text/plain",
+    "text/csv",
+    "image/*",
+)
+
+internal fun mimeTypesForDocumentKind(kind: DocumentKind): Array<String> = when (kind) {
+    DocumentKind.PDF -> arrayOf("application/pdf")
+    DocumentKind.DOCX -> arrayOf(
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/msword",
+    )
+    DocumentKind.XLSX -> arrayOf(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "application/vnd.ms-excel",
+        "text/csv",
+        "text/comma-separated-values",
+    )
+    DocumentKind.CSV -> arrayOf("text/csv", "text/comma-separated-values", "text/plain")
+    DocumentKind.TXT -> arrayOf("text/plain")
+    DocumentKind.IMAGE, DocumentKind.CAMERA -> arrayOf("image/*")
+}
+
+internal fun resolveDocumentKind(
+    context: Context,
+    uri: Uri,
+    requested: DocumentKind,
+): DocumentKind {
+    if (requested == DocumentKind.CAMERA) return requested
+    val displayName = runCatching {
+        context.contentResolver.query(
+            uri,
+            arrayOf(OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null,
+        )?.use { cursor ->
+            val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+        }
+    }.getOrNull()
+    return displayName?.let(DocumentKind::fromFileName) ?: requested
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HomeImportCard(
@@ -92,194 +145,300 @@ internal fun HomeImportCard(
     onOpenOcrSource: (OcrImportSource) -> Unit,
     onCancelActiveImport: () -> Unit,
     onClearImportError: () -> Unit,
+    onPasteImport: () -> Unit = {},
+    onAiQuestions: (() -> Unit)? = null,
+    onImportSharePackage: (() -> Unit)? = null,
+    shareBusy: Boolean = false,
+    showCardWrapper: Boolean = true,
+    title: String? = "导题中心",
+) {
+    val content: @Composable () -> Unit = {
+        UnifiedImportPanelContent(
+            method = method,
+            onMethodChange = onMethodChange,
+            importTilesPerRow = importTilesPerRow,
+            hasApiKey = hasApiKey,
+            importProgress = importProgress,
+            onOpenCamera = onOpenCamera,
+            onOpenAnyDocument = onOpenAnyDocument,
+            onPasteImport = onPasteImport,
+            onOpenSplitImport = onOpenSplitImport,
+            onAiQuestions = onAiQuestions,
+            onManualEntry = onManualEntry,
+            onOpenDocumentKind = onOpenDocumentKind,
+            onOpenImages = onOpenImages,
+            onImportSharePackage = onImportSharePackage,
+            shareBusy = shareBusy,
+            onOpenAiSettings = onOpenAiSettings,
+            onOpenOcrSource = onOpenOcrSource,
+            onCancelActiveImport = onCancelActiveImport,
+            onClearImportError = onClearImportError,
+            title = title,
+        )
+    }
+    if (showCardWrapper) {
+        LintiCard(shapeRadius = 20.dp) { content() }
+    } else {
+        content()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UnifiedImportPanelContent(
+    method: ImportMethod,
+    onMethodChange: (ImportMethod) -> Unit,
+    importTilesPerRow: Int,
+    hasApiKey: Boolean,
+    importProgress: ImportProgressUiState,
+    onOpenCamera: () -> Unit,
+    onOpenAnyDocument: () -> Unit,
+    onPasteImport: () -> Unit,
+    onOpenSplitImport: () -> Unit,
+    onAiQuestions: (() -> Unit)?,
+    onManualEntry: () -> Unit,
+    onOpenDocumentKind: (DocumentKind) -> Unit,
+    onOpenImages: () -> Unit,
+    onImportSharePackage: (() -> Unit)?,
+    shareBusy: Boolean,
+    onOpenAiSettings: () -> Unit,
+    onOpenOcrSource: (OcrImportSource) -> Unit,
+    onCancelActiveImport: () -> Unit,
+    onClearImportError: () -> Unit,
+    title: String?,
 ) {
     val palette = LocalLintiPalette.current
     var showFormatPills by rememberSaveable { mutableStateOf(false) }
+    val columns = importTilesPerRow.coerceIn(2, 3)
 
-    LintiCard(shapeRadius = 20.dp) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            SectionHeader(title = "导入与录入")
-            RecognitionSegment(
-                method = method,
-                onMethodChange = onMethodChange,
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (!title.isNullOrBlank()) {
+            SectionHeader(title = title)
+        }
+        RecognitionSegment(
+            method = method,
+            onMethodChange = onMethodChange,
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            maxItemsInEachRow = columns,
+        ) {
+            FeatureTile(
+                icon = Icons.Outlined.PhotoCamera,
+                label = "拍照导题",
+                onClick = onOpenCamera,
+                modifier = Modifier.weight(1f),
+                iconColor = palette.primary,
+                iconBackground = palette.primaryPale,
             )
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                maxItemsInEachRow = importTilesPerRow,
-            ) {
+            FeatureTile(
+                icon = Icons.Outlined.UploadFile,
+                label = "上传文件",
+                onClick = onOpenAnyDocument,
+                modifier = Modifier.weight(1f),
+                iconColor = palette.primary,
+                iconBackground = palette.primaryPale,
+            )
+            FeatureTile(
+                icon = Icons.Outlined.ContentPaste,
+                label = "粘贴导题",
+                onClick = onPasteImport,
+                modifier = Modifier.weight(1f),
+                iconColor = palette.primary,
+                iconBackground = palette.primarySoft,
+            )
+            FeatureTile(
+                icon = Icons.AutoMirrored.Outlined.CallSplit,
+                label = "分文件导入",
+                onClick = onOpenSplitImport,
+                modifier = Modifier.weight(1f),
+                iconColor = palette.aiAccent,
+                iconBackground = palette.aiSoft,
+            )
+            if (onAiQuestions != null) {
                 FeatureTile(
-                    icon = Icons.Outlined.PhotoCamera,
-                    label = "拍照导题",
-                    onClick = onOpenCamera,
-                    modifier = Modifier.weight(1f),
-                    iconColor = palette.primary,
-                    iconBackground = palette.primaryPale,
-                )
-                FeatureTile(
-                    icon = Icons.Outlined.UploadFile,
-                    label = "上传题库",
-                    onClick = onOpenAnyDocument,
-                    modifier = Modifier.weight(1f),
-                    iconColor = palette.primary,
-                    iconBackground = palette.primaryPale,
-                )
-                FeatureTile(
-                    icon = Icons.AutoMirrored.Outlined.CallSplit,
-                    label = "分文件导入",
-                    onClick = onOpenSplitImport,
+                    icon = Icons.Outlined.AutoAwesome,
+                    label = "AI 出题",
+                    onClick = onAiQuestions,
                     modifier = Modifier.weight(1f),
                     iconColor = palette.aiAccent,
                     iconBackground = palette.aiSoft,
                 )
-                FeatureTile(
-                    icon = Icons.Outlined.Edit,
-                    label = "手动录入",
-                    onClick = onManualEntry,
-                    modifier = Modifier.weight(1f),
-                    iconColor = palette.success,
-                    iconBackground = palette.successSoft,
-                )
             }
-            ThinDivider()
+            FeatureTile(
+                icon = Icons.Outlined.Edit,
+                label = "手动录入",
+                onClick = onManualEntry,
+                modifier = Modifier.weight(1f),
+                iconColor = palette.success,
+                iconBackground = palette.successSoft,
+            )
+        }
+        ThinDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .clickable(role = Role.Button) { showFormatPills = !showFormatPills }
+                .padding(horizontal = 4.dp, vertical = 4.dp)
+                .testTag("toggle-format-pills"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "按指定格式选择",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textSecondary,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = if (showFormatPills) "收起" else "PDF · Word · Excel · 图片",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = if (showFormatPills) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                contentDescription = if (showFormatPills) "收起格式选择" else "展开格式选择",
+                tint = palette.textSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        AnimatedVisibility(
+            visible = showFormatPills,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FormatQuickPill(Icons.Outlined.PictureAsPdf, "PDF") { onOpenDocumentKind(DocumentKind.PDF) }
+                FormatQuickPill(Icons.Outlined.Description, "Word") { onOpenDocumentKind(DocumentKind.DOCX) }
+                FormatQuickPill(Icons.Outlined.TableChart, "Excel") { onOpenDocumentKind(DocumentKind.XLSX) }
+                FormatQuickPill(Icons.AutoMirrored.Outlined.TextSnippet, "TXT") { onOpenDocumentKind(DocumentKind.TXT) }
+                FormatQuickPill(Icons.Outlined.TableChart, "CSV") { onOpenDocumentKind(DocumentKind.CSV) }
+                FormatQuickPill(Icons.Outlined.Image, "图片", onClick = onOpenImages)
+                if (onImportSharePackage != null) {
+                    FormatQuickPill(
+                        icon = Icons.Outlined.FileDownload,
+                        label = if (shareBusy) "导入中…" else "分享包",
+                        enabled = !shareBusy,
+                        onClick = onImportSharePackage,
+                    )
+                }
+            }
+        }
+        if (method == ImportMethod.AI_ONLY && !hasApiKey) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button) { showFormatPills = !showFormatPills }
-                    .padding(horizontal = 4.dp, vertical = 4.dp)
-                    .testTag("toggle-format-pills"),
+                    .background(palette.warningSoft)
+                    .clickable(onClick = onOpenAiSettings)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "按指定格式选择",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.textSecondary,
+                    text = "未配置 AI 服务",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.warning,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = if (showFormatPills) "收起" else "PDF · Word · Excel · 图片",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = if (showFormatPills) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                    contentDescription = if (showFormatPills) "收起格式选择" else "展开格式选择",
-                    tint = palette.textSecondary,
-                    modifier = Modifier.size(18.dp),
+                    text = "去设置",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.primary,
+                    fontWeight = FontWeight.SemiBold,
                 )
             }
-            AnimatedVisibility(
-                visible = showFormatPills,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically(),
-            ) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    FormatQuickPill(Icons.Outlined.PictureAsPdf, "PDF") { onOpenDocumentKind(DocumentKind.PDF) }
-                    FormatQuickPill(Icons.Outlined.Description, "Word") { onOpenDocumentKind(DocumentKind.DOCX) }
-                    FormatQuickPill(Icons.Outlined.TableChart, "Excel") { onOpenDocumentKind(DocumentKind.XLSX) }
-                    FormatQuickPill(Icons.AutoMirrored.Outlined.TextSnippet, "TXT") { onOpenDocumentKind(DocumentKind.TXT) }
-                    FormatQuickPill(Icons.Outlined.TableChart, "CSV") { onOpenDocumentKind(DocumentKind.CSV) }
-                    FormatQuickPill(Icons.Outlined.Image, "图片", onClick = onOpenImages)
+        }
+        ImportProgressStatusBlock(
+            importProgress = importProgress,
+            onOpenOcrSource = onOpenOcrSource,
+            onCancelActiveImport = onCancelActiveImport,
+            onOpenAiSettings = onOpenAiSettings,
+            onClearImportError = onClearImportError,
+        )
+    }
+}
+
+@Composable
+internal fun ImportProgressStatusBlock(
+    importProgress: ImportProgressUiState,
+    onOpenOcrSource: (OcrImportSource) -> Unit,
+    onCancelActiveImport: () -> Unit,
+    onOpenAiSettings: () -> Unit,
+    onClearImportError: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    if (importProgress.isImporting) {
+        val activeOcrSource = importProgress.activeOcrSource
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.primaryPale)
+                .let { mod ->
+                    if (activeOcrSource != null) {
+                        mod.clickable { onOpenOcrSource(activeOcrSource) }
+                    } else {
+                        mod
+                    }
                 }
-            }
-            if (method == ImportMethod.AI_ONLY && !hasApiKey) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.warningSoft)
-                        .clickable(onClick = onOpenAiSettings)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = palette.primary,
+            )
+            Column(Modifier.weight(1f)) {
+                if (importProgress.fileName.isNotBlank()) {
                     Text(
-                        text = "未配置 AI 服务，需先填写 API Key",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.warning,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Text(
-                        text = "去设置",
+                        text = if (importProgress.isBackgrounded) {
+                            "后台导入中 · ${importProgress.fileName}"
+                        } else {
+                            importProgress.fileName
+                        },
                         style = MaterialTheme.typography.labelMedium,
-                        color = palette.primary,
-                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Text(
+                    text = importProgress.progressText.ifBlank { "正在导入题目…" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.primary,
+                )
             }
-            if (importProgress.isImporting) {
-                val activeOcrSource = importProgress.activeOcrSource
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.primaryPale)
-                        .let { mod ->
-                            if (activeOcrSource != null) {
-                                mod.clickable { onOpenOcrSource(activeOcrSource) }
-                            } else {
-                                mod
-                            }
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = palette.primary,
-                    )
-                    Column(Modifier.weight(1f)) {
-                        if (importProgress.fileName.isNotBlank()) {
-                            Text(
-                                text = if (importProgress.isBackgrounded) {
-                                    "后台导入中 · ${importProgress.fileName}"
-                                } else {
-                                    importProgress.fileName
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text(
-                            text = importProgress.progressText.ifBlank { "正在导入题目…" },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.primary,
-                        )
-                    }
-                    TextButton(onClick = onCancelActiveImport) {
-                        Text("取消", color = palette.textSecondary)
+            TextButton(onClick = onCancelActiveImport) {
+                Text("取消", color = palette.textSecondary)
+            }
+        }
+    } else if (importProgress.error != null) {
+        val errorMsg = importProgress.error.orEmpty()
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            WarningNote(message = errorMsg)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                if ("AI" in errorMsg || "Key" in errorMsg || "认证" in errorMsg) {
+                    TextButton(onClick = onOpenAiSettings) {
+                        Text("前往 AI 设置")
                     }
                 }
-            } else if (importProgress.error != null) {
-                val errorMsg = importProgress.error.orEmpty()
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    WarningNote(message = errorMsg)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End,
-                    ) {
-                        if ("AI" in errorMsg || "Key" in errorMsg || "认证" in errorMsg) {
-                            TextButton(onClick = onOpenAiSettings) {
-                                Text("前往 AI 设置")
-                            }
-                        }
-                        TextButton(onClick = onClearImportError) {
-                            Text("知道了", color = palette.textSecondary)
-                        }
-                    }
+                TextButton(onClick = onClearImportError) {
+                    Text("知道了", color = palette.textSecondary)
                 }
             }
         }
@@ -301,7 +460,7 @@ private fun RecognitionSegment(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         RecognitionOption(
-            text = "本地直接识别",
+            text = "本地识别",
             selected = method == ImportMethod.LOCAL_ONLY,
             modifier = Modifier.weight(1f),
             onClick = { onMethodChange(ImportMethod.LOCAL_ONLY) },
@@ -325,7 +484,7 @@ private fun RecognitionOption(
     val palette = LocalLintiPalette.current
     Box(
         modifier = modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 38.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(if (selected) palette.surface else Color.Transparent)
             .border(
@@ -350,21 +509,22 @@ private fun RecognitionOption(
 private fun FormatQuickPill(
     icon: ImageVector,
     label: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
     Row(
         modifier = Modifier
-            .heightIn(min = 48.dp)
+            .heightIn(min = 40.dp)
             .clip(CircleShape)
             .background(palette.surfaceContainer)
             .border(1.dp, palette.line.copy(alpha = 0.65f), CircleShape)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(14.dp))
+        Icon(icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(15.dp))
         Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textPrimary, maxLines = 1)
     }
 }
@@ -375,22 +535,23 @@ internal fun RecentImportCard(
     onClick: () -> Unit,
     onDelete: (() -> Unit)? = null,
 ) {
+    val palette = LocalLintiPalette.current
     val kindColor = when (job.kind) {
-        "pdf" -> LocalLintiPalette.current.error to LocalLintiPalette.current.errorSoft
-        "docx" -> LocalLintiPalette.current.primary to LocalLintiPalette.current.primaryPale
-        "xlsx", "csv" -> LocalLintiPalette.current.success to LocalLintiPalette.current.successSoft
-        "image", "camera" -> LocalLintiPalette.current.aiAccent to LocalLintiPalette.current.aiSoft
-        else -> LocalLintiPalette.current.textSecondary to LocalLintiPalette.current.background
+        "pdf" -> palette.error to palette.errorSoft
+        "docx" -> palette.primary to palette.primaryPale
+        "xlsx", "csv" -> palette.success to palette.successSoft
+        "image", "camera" -> palette.aiAccent to palette.aiSoft
+        else -> palette.textSecondary to palette.background
     }
     val statusColor = when (job.status) {
-        ImportStatus.REVIEW -> LocalLintiPalette.current.warning
-        ImportStatus.CONFIRMED -> LocalLintiPalette.current.success
-        ImportStatus.FAILED -> LocalLintiPalette.current.error
+        ImportStatus.REVIEW -> palette.warning
+        ImportStatus.CONFIRMED -> palette.success
+        ImportStatus.FAILED -> palette.error
     }
     val statusBackground = when (job.status) {
-        ImportStatus.REVIEW -> LocalLintiPalette.current.warningSoft
-        ImportStatus.CONFIRMED -> LocalLintiPalette.current.successSoft
-        ImportStatus.FAILED -> LocalLintiPalette.current.errorSoft
+        ImportStatus.REVIEW -> palette.warningSoft
+        ImportStatus.CONFIRMED -> palette.successSoft
+        ImportStatus.FAILED -> palette.errorSoft
     }
     LintiCard(shapeRadius = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -425,7 +586,7 @@ internal fun RecentImportCard(
                     Text(
                         text = job.fileName,
                         style = MaterialTheme.typography.titleMedium,
-                        color = LocalLintiPalette.current.textPrimary,
+                        color = palette.textPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -442,21 +603,21 @@ internal fun RecentImportCard(
                         Text(
                             text = "${job.method.label} · ${formatDateTime(job.createdAt)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = LocalLintiPalette.current.textSecondary,
+                            color = palette.textSecondary,
                         )
                     }
-                    Spacer(Modifier.height(7.dp))
+                    Spacer(Modifier.height(6.dp))
                     Text(
                         text = "识别 ${job.recognizedCount} · 待确认 ${job.pendingCount} · 失败 ${job.failedCount}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = LocalLintiPalette.current.textSecondary,
+                        color = palette.textSecondary,
                     )
                     if (job.status == ImportStatus.FAILED && job.warnings.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = job.warnings.first(),
                             style = MaterialTheme.typography.labelSmall,
-                            color = LocalLintiPalette.current.error,
+                            color = palette.error,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -466,7 +627,7 @@ internal fun RecentImportCard(
                     Icon(
                         Icons.Outlined.ChevronRight,
                         contentDescription = null,
-                        tint = LocalLintiPalette.current.textSecondary,
+                        tint = palette.textSecondary,
                         modifier = Modifier.size(19.dp),
                     )
                 }

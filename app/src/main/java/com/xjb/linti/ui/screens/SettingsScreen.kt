@@ -2,6 +2,7 @@ package com.xjb.linti.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -9,17 +10,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,10 +34,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.BuildConfig
@@ -47,7 +50,6 @@ import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiMenuRow
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.SectionHeader
-import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.nav.Routes
@@ -75,48 +77,65 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
             state = pageListState,
             modifier = Modifier.testTag("settings-list"),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
                 LintiPageHeader(title = "我的")
             }
             item {
                 LintiCard(
-                    containerColor = palette.primaryPale,
-                    borderColor = palette.primary.copy(alpha = 0.25f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings-stats-card"),
+                    containerColor = palette.surface,
+                    borderColor = palette.line.copy(alpha = 0.75f),
                     shapeRadius = 20.dp,
                     onClick = { onNavigate(Routes.SettingsStats) },
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Outlined.QueryStats,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(19.dp),
+                            )
+                            Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "学习概览",
+                                text = "学习数据看板",
                                 style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
                                 color = palette.textPrimary,
                                 modifier = Modifier.weight(1f),
                             )
-                            StatusPill(
-                                text = "连续 ${summary?.streakDays ?: 0} 天",
-                                color = palette.primary,
-                                background = palette.primarySoft,
+                            Icon(
+                                Icons.Outlined.ChevronRight,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(18.dp),
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ProfileStatCell(
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            DashboardStatCell(
                                 value = "${summary?.totalAnswered ?: 0}",
                                 label = "累计答题",
                                 color = palette.primary,
                                 modifier = Modifier.weight(1f),
                             )
-                            ProfileStatCell(
+                            StatVerticalDivider()
+                            DashboardStatCell(
                                 value = summary?.accuracy?.let(::formatPercent) ?: "0%",
                                 label = "正确率",
                                 color = palette.success,
                                 modifier = Modifier.weight(1f),
                             )
-                            ProfileStatCell(
-                                value = "${banks.size}",
-                                label = "题库数",
+                            StatVerticalDivider()
+                            DashboardStatCell(
+                                value = "${summary?.streakDays ?: 0} 天",
+                                label = "连续天数",
                                 color = palette.textPrimary,
                                 modifier = Modifier.weight(1f),
                             )
@@ -126,16 +145,9 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SectionHeader(title = "学习与外观")
+                    SectionHeader(title = "偏好设置")
                     LintiCard(shapeRadius = 20.dp) {
                         Column {
-                            LintiMenuRow(
-                                icon = Icons.Outlined.QueryStats,
-                                title = "学习统计",
-                                subtitle = "${summary?.totalAnswered ?: 0} 次答题 · 正确率 ${summary?.accuracy?.let(::formatPercent) ?: "0%"}",
-                                onClick = { onNavigate(Routes.SettingsStats) },
-                            )
-                            ThinDivider()
                             LintiMenuRow(
                                 icon = Icons.Outlined.Palette,
                                 title = "外观",
@@ -199,21 +211,22 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                     }
                 }
             }
-            item {
-                Text(
-                    text = "密钥本机加密存储，识别与生成仅走 HTTPS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textTertiary,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                )
-            }
         }
     }
 }
 
 @Composable
-private fun ProfileStatCell(
+private fun StatVerticalDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(30.dp)
+            .background(LocalLintiPalette.current.line.copy(alpha = 0.7f)),
+    )
+}
+
+@Composable
+private fun DashboardStatCell(
     value: String,
     label: String,
     color: Color,
@@ -221,15 +234,13 @@ private fun ProfileStatCell(
 ) {
     val palette = LocalLintiPalette.current
     Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(13.dp))
-            .background(palette.surface.copy(alpha = 0.72f))
-            .padding(vertical = 10.dp, horizontal = 6.dp),
+        modifier = modifier.padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(
             text = value,
             style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.SemiBold,
             color = color,
         )
         Spacer(Modifier.height(2.dp))

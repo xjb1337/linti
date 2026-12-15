@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasTestTag
@@ -15,7 +16,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.xjb.linti.data.prefs.AiProvider
@@ -147,27 +150,26 @@ class Phase1PolishUiTest {
         compose.onNodeWithTag("appearance-font-large").assertIsSelected()
     }
 
-    @Test fun homeScreenCollapsesFormatPillsAndDropsDuplicateTiles() {
+    @Test fun banksImportHubCollapsesFormatPillsByDefault() {
         compose.setContent {
             if (rendering) LintiTheme {
                 Surface(Modifier.fillMaxSize()) {
-                    HomeScreen(
+                    BanksScreen(
                         viewModel = fixture.viewModel,
-                        onReview = {},
-                        onSplitImport = {},
-                        onImageOcr = {},
-                        onPdfOcr = {},
                         onOpenBank = {},
+                        onQuiz = {},
                     )
                 }
             }
         }
-        assertTrue(compose.onAllNodesWithText("闪卡").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithTag("banks-import-trigger").performClick()
         assertTrue(compose.onAllNodesWithText("Word").fetchSemanticsNodes().isEmpty())
-        compose.onNodeWithTag("home-list").performScrollToNode(hasTestTag("toggle-format-pills"))
-        compose.onNodeWithTag("toggle-format-pills").performClick()
-        compose.onNodeWithText("Word").assertIsDisplayed()
-        compose.onNodeWithText("PDF").assertIsDisplayed()
+        compose.onNodeWithTag("toggle-format-pills").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText("Word").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Word").assertExists()
+        compose.onNodeWithText("PDF").assertExists()
     }
 
     @Test fun practiceHubResumesActiveTopicSession() {

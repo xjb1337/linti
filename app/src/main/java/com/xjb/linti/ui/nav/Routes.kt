@@ -7,6 +7,7 @@ object Routes {
     const val Settings = "settings"
 
     const val Review = "review"
+    const val PasteImport = "paste_import"
     const val SplitImport = "split_import"
     const val ImageOcr = "image_ocr"
     const val PdfOcr = "pdf_ocr"
@@ -61,5 +62,5 @@ object Routes {
     fun search(bankId: Long?) = "search/${bankId ?: -1L}"
     fun questionEdit(questionId: Long) = "question_edit/$questionId"
 
-    val topLevel = setOf(Home, Banks, Practice, Settings)
+    val topLevel = setOf(Home, Banks, Settings)
 }
