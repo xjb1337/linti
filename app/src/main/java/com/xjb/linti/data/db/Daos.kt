@@ -113,8 +113,23 @@ interface PastPaperDao {
     @Query("SELECT * FROM past_paper_items WHERE paper_id = :paperId ORDER BY position, question_id") fun observeItems(paperId: Long): Flow<List<PastPaperItemEntity>>
     @Query("SELECT * FROM past_paper_items ORDER BY paper_id, position, question_id") suspend fun getAllItems(): List<PastPaperItemEntity>
     @Query("SELECT DISTINCT paper_id FROM past_paper_items WHERE question_id = :questionId") suspend fun paperIdsForQuestion(questionId: Long): List<Long>
+    @Query("SELECT DISTINCT paper_id FROM past_paper_items WHERE question_id IN (:questionIds)") suspend fun paperIdsForQuestions(questionIds: List<Long>): List<Long>
     @Query("DELETE FROM past_paper_items WHERE paper_id = :paperId AND question_id = :questionId") suspend fun deleteItem(paperId: Long, questionId: Long)
 }
+
+data class BankQuestionSummaryRow(
+    val id: Long,
+    val bankId: Long,
+    val sourceNumber: String,
+    val type: String,
+    val stem: String,
+    val chapterId: Long?,
+    val chapterName: String?,
+    val needsReview: Boolean,
+    val isAnswered: Boolean,
+    val isWrongPending: Boolean,
+    val isFavorite: Boolean,
+)
 
 @Dao
 interface QuestionDao {
@@ -185,6 +200,56 @@ interface QuestionDao {
 
     @Query("DELETE FROM questions WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM questions WHERE id IN (:ids)")
+    suspend fun deleteByIds(ids: List<Long>)
+
+    @Query("SELECT stem FROM questions WHERE bank_id = :bankId ORDER BY id ASC")
+    suspend fun stemsByBank(bankId: Long): List<String>
+
+    @Query(
+        """
+        SELECT
+            q.id AS id,
+            q.bank_id AS bankId,
+            q.source_number AS sourceNumber,
+            q.type AS type,
+            q.stem AS stem,
+            q.chapter_id AS chapterId,
+            c.name AS chapterName,
+            q.needs_review AS needsReview,
+            EXISTS(SELECT 1 FROM question_attempts a WHERE a.question_id = q.id) AS isAnswered,
+            EXISTS(SELECT 1 FROM wrong_items w WHERE w.question_id = q.id AND w.pending_review = 1) AS isWrongPending,
+            EXISTS(SELECT 1 FROM favorites f WHERE f.question_id = q.id) AS isFavorite
+        FROM questions q
+        LEFT JOIN chapters c ON c.id = q.chapter_id
+        WHERE q.bank_id = :bankId
+        ORDER BY q.id ASC
+        """,
+    )
+    suspend fun getBankQuestionSummaries(bankId: Long): List<BankQuestionSummaryRow>
+
+    @Query(
+        """
+        SELECT
+            q.id AS id,
+            q.bank_id AS bankId,
+            q.source_number AS sourceNumber,
+            q.type AS type,
+            q.stem AS stem,
+            q.chapter_id AS chapterId,
+            c.name AS chapterName,
+            q.needs_review AS needsReview,
+            EXISTS(SELECT 1 FROM question_attempts a WHERE a.question_id = q.id) AS isAnswered,
+            EXISTS(SELECT 1 FROM wrong_items w WHERE w.question_id = q.id AND w.pending_review = 1) AS isWrongPending,
+            EXISTS(SELECT 1 FROM favorites f WHERE f.question_id = q.id) AS isFavorite
+        FROM questions q
+        LEFT JOIN chapters c ON c.id = q.chapter_id
+        WHERE q.bank_id = :bankId
+        ORDER BY q.id ASC
+        """,
+    )
+    fun observeBankQuestionSummaries(bankId: Long): Flow<List<BankQuestionSummaryRow>>
 
     @Query("DELETE FROM questions WHERE bank_id = :bankId")
     suspend fun deleteByBank(bankId: Long)

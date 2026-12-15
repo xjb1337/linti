@@ -1,29 +1,42 @@
 package com.xjb.linti.ui.screens
 
-import com.xjb.linti.ui.theme.LocalLintiPalette
+import android.annotation.SuppressLint
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -34,6 +47,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -42,40 +56,49 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import android.annotation.SuppressLint
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xjb.linti.data.images.ImageBitmaps
 import com.xjb.linti.data.import.ConfirmImportResult
 import com.xjb.linti.data.import.SplitDraftProblem
-import com.xjb.linti.data.images.ImageBitmaps
 import com.xjb.linti.domain.DraftQuestion
-import com.xjb.linti.ui.findActivity
-import com.xjb.linti.ui.LintiViewModel
+import com.xjb.linti.domain.DuplicateDetectionResult
+import com.xjb.linti.domain.DuplicateMatch
+import com.xjb.linti.domain.DuplicateReason
+import com.xjb.linti.domain.ImportMethod
+import com.xjb.linti.domain.QuestionDeduplicator
+import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.ui.ImportUiState
+import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.OcrImportSource
+import com.xjb.linti.ui.adaptDraftToType
+import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiChoiceSheet
+import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.LocalImageDecodeContext
-import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.MetricItem
 import com.xjb.linti.ui.components.MetricStrip
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
+import com.xjb.linti.ui.components.QuestionDraftEditor
+import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
-import com.xjb.linti.ui.components.QuestionDraftEditor
-import com.xjb.linti.ui.components.QuestionImages
+import com.xjb.linti.ui.findActivity
+import com.xjb.linti.ui.theme.LocalLintiPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -84,17 +107,106 @@ fun ImportReviewScreen(
     viewModel: LintiViewModel,
     onBack: () -> Unit,
     onImported: (Long) -> Unit,
+    loadExistingStems: (suspend (Long) -> List<String>)? = null,
+    onBatchDeleteDrafts: ((Set<Int>) -> Unit)? = null,
+    onBatchChangeDraftType: ((Set<Int>, QuestionType) -> Unit)? = null,
 ) {
     val state by viewModel.importState.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val palette = LocalLintiPalette.current
+
     var expandedConfirmed by remember(state.jobId, state.fileName) {
         mutableStateOf<Set<Int>>(emptySet())
     }
     var confirmedExpanded by remember(state.jobId, state.fileName) { mutableStateOf(true) }
-    // OCR 导入：查看草稿对应原文/原图/原页
     var viewingSourceIndex by remember(state.jobId, state.fileName) { mutableStateOf<Int?>(null) }
+
+    // 批量管理状态
+    var batchMode by remember(state.jobId, state.fileName) { mutableStateOf(false) }
+    var selectedIndices by remember(state.jobId, state.fileName) { mutableStateOf<Set<Int>>(emptySet()) }
+    var showBatchTypeSheet by remember { mutableStateOf(false) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    // 当调用方尚未接入 coordinator 批量删除回调时的轻量兜底隐藏集
+    var fallbackExcludedIndices by remember(state.jobId, state.fileName) { mutableStateOf<Set<Int>>(emptySet()) }
+
+    LaunchedEffect(state.drafts.size) {
+        val validRange = state.drafts.indices
+        selectedIndices = selectedIndices.filterTo(HashSet()) { it in validRange }
+        expandedConfirmed = expandedConfirmed.filterTo(HashSet()) { it in validRange }
+        fallbackExcludedIndices = fallbackExcludedIndices.filterTo(HashSet()) { it in validRange }
+        if (state.drafts.isEmpty()) {
+            batchMode = false
+        }
+    }
+
+    // 加载目标题库已有题干：优先使用外部轻量查询回调，否则直接复用已有 questionsForBank Flow
+    val targetBankId = state.targetBankId
+    val existingStems by produceState<List<String>>(
+        initialValue = emptyList(),
+        key1 = targetBankId,
+        key2 = loadExistingStems,
+    ) {
+        if (targetBankId == null) {
+            value = emptyList()
+        } else if (loadExistingStems != null) {
+            value = withContext(Dispatchers.IO) {
+                runCatching { loadExistingStems(targetBankId) }.getOrDefault(emptyList())
+            }
+        } else {
+            viewModel.questionsForBank(targetBankId)
+                .map { questions -> questions.map { it.stem } }
+                .collect { stems -> value = stems }
+        }
+    }
+
+    val duplicateResult = remember(state.drafts, existingStems, fallbackExcludedIndices) {
+        if (fallbackExcludedIndices.isEmpty()) {
+            QuestionDeduplicator.findDuplicates(state.drafts, existingStems)
+        } else {
+            val keptOriginalIndices = state.drafts.indices.filter { it !in fallbackExcludedIndices }
+            val filteredDrafts = keptOriginalIndices.map { state.drafts[it] }
+            val raw = QuestionDeduplicator.findDuplicates(filteredDrafts, existingStems)
+            DuplicateDetectionResult(
+                matches = raw.matches.entries.associate { (filteredIdx, match) ->
+                    val origIdx = keptOriginalIndices[filteredIdx]
+                    val origMatchedIdx = match.matchedIndex?.let { keptOriginalIndices[it] }
+                    origIdx to match.copy(draftIndex = origIdx, matchedIndex = origMatchedIdx)
+                },
+            )
+        }
+    }
+
+    fun performBatchDelete(indices: Set<Int>) {
+        val valid = indices.filterTo(HashSet()) { it in state.drafts.indices && it !in fallbackExcludedIndices }
+        if (valid.isEmpty()) return
+        selectedIndices = selectedIndices - valid
+        expandedConfirmed = emptySet()
+        if (onBatchDeleteDrafts != null) {
+            onBatchDeleteDrafts(valid)
+            viewModel.showMessage("已移除 ${valid.size} 道题目")
+        } else {
+            fallbackExcludedIndices = fallbackExcludedIndices + valid
+            viewModel.showMessage("已跳过 ${valid.size} 道题目")
+        }
+    }
+
+    fun performBatchChangeType(indices: Set<Int>, targetType: QuestionType) {
+        val valid = indices.filterTo(HashSet()) { it in state.drafts.indices && it !in fallbackExcludedIndices }
+        if (valid.isEmpty()) return
+        if (onBatchChangeDraftType != null) {
+            onBatchChangeDraftType(valid, targetType)
+        } else {
+            valid.forEach { idx ->
+                val current = state.drafts[idx]
+                if (current.type != targetType) {
+                    viewModel.updateImportDraft(idx, adaptDraftToType(current, targetType))
+                }
+            }
+        }
+        viewModel.showMessage("已将 ${valid.size} 题修改为${targetType.label}")
+    }
 
     // 返回首页时保留待校对草稿和 OCR 对照文件，便于稍后继续。
     DisposableEffect(Unit) {
@@ -103,7 +215,11 @@ fun ImportReviewScreen(
         }
     }
 
-    if (state.drafts.isEmpty()) {
+    val visibleIndices = remember(state.drafts.size, fallbackExcludedIndices) {
+        state.drafts.indices.filter { it !in fallbackExcludedIndices }
+    }
+
+    if (visibleIndices.isEmpty()) {
         Column(modifier = Modifier.fillMaxSize()) {
             LintiPageHeader(
                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -113,7 +229,7 @@ fun ImportReviewScreen(
             )
             LintiCard(
                 modifier = Modifier.padding(20.dp),
-                containerColor = LocalLintiPalette.current.primaryPale,
+                containerColor = palette.primaryPale,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     EmptyState(
@@ -146,6 +262,15 @@ fun ImportReviewScreen(
         return
     }
 
+    val confirmed = visibleIndices.mapNotNull { index ->
+        val draft = state.drafts[index]
+        if (!draft.needsReview) index to draft else null
+    }
+    val pending = visibleIndices.mapNotNull { index ->
+        val draft = state.drafts[index]
+        if (draft.needsReview) index to draft else null
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -161,36 +286,90 @@ fun ImportReviewScreen(
             },
             onBack = onBack,
             actions = {
-                val ocrSource = state.ocrSource
-                StatusPill(
-                    text = when {
-                        state.isSplitFile -> "分文件匹配"
-                        ocrSource != null -> ocrSource.label
-                        state.method == com.xjb.linti.domain.ImportMethod.AI_ONLY -> "AI 识别"
-                        else -> "本地优先"
-                    },
-                    color = if (state.isSplitFile ||
-                        ocrSource != null ||
-                        state.method != com.xjb.linti.domain.ImportMethod.AI_ONLY
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (batchMode) palette.primary else palette.surface)
+                            .clickable {
+                                batchMode = !batchMode
+                                if (!batchMode) selectedIndices = emptySet()
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("review-batch-toggle"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        LocalLintiPalette.current.primary
-                    } else {
-                        LocalLintiPalette.current.aiAccent
-                    },
-                    background = if (state.isSplitFile ||
-                        ocrSource != null ||
-                        state.method != com.xjb.linti.domain.ImportMethod.AI_ONLY
-                    ) {
-                        LocalLintiPalette.current.primaryPale
-                    } else {
-                        LocalLintiPalette.current.aiSoft
-                    },
-                )
+                        Icon(
+                            imageVector = Icons.Outlined.Checklist,
+                            contentDescription = null,
+                            tint = if (batchMode) palette.onPrimary else palette.textPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = if (batchMode) "完成" else "批量管理",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (batchMode) palette.onPrimary else palette.textPrimary,
+                        )
+                    }
+                    val ocrSource = state.ocrSource
+                    StatusPill(
+                        text = when {
+                            state.isSplitFile -> "分文件匹配"
+                            ocrSource != null -> ocrSource.label
+                            state.method == ImportMethod.AI_ONLY -> "AI 识别"
+                            else -> "本地优先"
+                        },
+                        color = if (state.isSplitFile ||
+                            ocrSource != null ||
+                            state.method != ImportMethod.AI_ONLY
+                        ) {
+                            palette.primary
+                        } else {
+                            palette.aiAccent
+                        },
+                        background = if (state.isSplitFile ||
+                            ocrSource != null ||
+                            state.method != ImportMethod.AI_ONLY
+                        ) {
+                            palette.primaryPale
+                        } else {
+                            palette.aiSoft
+                        },
+                    )
+                }
             },
         )
+
+        if (batchMode) {
+            BatchSelectionStrip(
+                selectedCount = selectedIndices.size,
+                totalCount = visibleIndices.size,
+                pendingCount = pending.size,
+                allSelected = selectedIndices.size == visibleIndices.size && visibleIndices.isNotEmpty(),
+                onToggleSelectAll = {
+                    selectedIndices = if (selectedIndices.size == visibleIndices.size) {
+                        emptySet()
+                    } else {
+                        visibleIndices.toSet()
+                    }
+                },
+                onSelectPendingOnly = {
+                    selectedIndices = pending.mapTo(HashSet()) { it.first }
+                },
+                onCancel = {
+                    batchMode = false
+                    selectedIndices = emptySet()
+                },
+            )
+        }
+
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
                 bottom = 20.dp,
@@ -200,20 +379,30 @@ fun ImportReviewScreen(
             item {
                 MetricStrip(
                     items = listOf(
-                        MetricItem(state.recognizedCount.toString(), "识别"),
+                        MetricItem(visibleIndices.size.toString(), "识别"),
                         MetricItem(
-                            state.confirmedCount.toString(),
+                            confirmed.size.toString(),
                             "已确认",
-                            LocalLintiPalette.current.success,
+                            palette.success,
                         ),
                         MetricItem(
-                            state.pendingCount.toString(),
+                            pending.size.toString(),
                             "待确认",
-                            LocalLintiPalette.current.warning,
+                            palette.warning,
                         ),
                         MetricItem(state.failedCount.toString(), "失败"),
                     ),
                 )
+            }
+            if (duplicateResult.hasDuplicates) {
+                item {
+                    DuplicateAlertBanner(
+                        result = duplicateResult,
+                        onSkipDuplicates = {
+                            performBatchDelete(duplicateResult.duplicateIndices)
+                        },
+                    )
+                }
             }
             if (state.warnings.isNotEmpty()) {
                 item {
@@ -226,13 +415,6 @@ fun ImportReviewScreen(
                 item {
                     WarningNote(message = state.error.orEmpty())
                 }
-            }
-
-            val confirmed = state.drafts.mapIndexedNotNull { index, draft ->
-                if (!draft.needsReview) index to draft else null
-            }
-            val pending = state.drafts.mapIndexedNotNull { index, draft ->
-                if (draft.needsReview) index to draft else null
             }
 
             if (confirmed.isNotEmpty()) {
@@ -248,13 +430,11 @@ fun ImportReviewScreen(
                             modifier = Modifier.weight(1f),
                         )
                         TextButton(
-                            onClick = {
-                                confirmedExpanded = !confirmedExpanded
-                            },
+                            onClick = { confirmedExpanded = !confirmedExpanded },
                         ) {
                             Text(
                                 if (confirmedExpanded) "收起" else "展开",
-                                color = LocalLintiPalette.current.textSecondary,
+                                color = palette.textSecondary,
                             )
                         }
                     }
@@ -263,10 +443,21 @@ fun ImportReviewScreen(
                     items(confirmed, key = { "confirmed-${it.first}" }) { pair ->
                         val index = pair.first
                         val draft = state.drafts[index]
-                        val expanded = index in expandedConfirmed
+                        val expanded = !batchMode && index in expandedConfirmed
+                        val dupMatch = duplicateResult.matches[index]
                         ConfirmedDraftRow(
                             draft = draft,
                             expanded = expanded,
+                            duplicateMatch = dupMatch,
+                            batchMode = batchMode,
+                            selected = index in selectedIndices,
+                            onSelectToggle = {
+                                selectedIndices = if (index in selectedIndices) {
+                                    selectedIndices - index
+                                } else {
+                                    selectedIndices + index
+                                }
+                            },
                             onToggle = {
                                 expandedConfirmed = if (expanded) {
                                     expandedConfirmed - index
@@ -305,46 +496,69 @@ fun ImportReviewScreen(
                             title = "待确认 ${pending.size} 题",
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(
-                            onClick = {
-                                val count = viewModel.confirmAllValidImportDrafts()
-                                val remaining = viewModel.importState.value.pendingCount
-                                viewModel.showMessage(
-                                    when {
-                                        count > 0 && remaining == 0 -> "已确认全部 $count 道题"
-                                        count > 0 -> "已确认 $count 题，仍有 $remaining 题需补充或修正"
-                                        else -> "待确认题目缺少答案或存在格式问题，请逐条完善后再确认"
-                                    },
-                                )
-                            },
-                        ) {
-                            Text("全部确认")
+                        if (!batchMode) {
+                            TextButton(
+                                onClick = {
+                                    val count = viewModel.confirmAllValidImportDrafts()
+                                    val remaining = viewModel.importState.value.pendingCount
+                                    viewModel.showMessage(
+                                        when {
+                                            count > 0 && remaining == 0 -> "已确认全部 $count 道题"
+                                            count > 0 -> "已确认 $count 题，仍有 $remaining 题需补充或修正"
+                                            else -> "待确认题目缺少答案或存在格式问题，请逐条完善后再确认"
+                                        },
+                                    )
+                                },
+                            ) {
+                                Text("全部确认")
+                            }
                         }
                     }
                 }
                 items(pending, key = { "pending-${it.first}" }) { pair ->
                     val index = pair.first
-                    QuestionDraftEditor(
-                        draft = state.drafts[index],
-                        index = index,
-                        onChange = { viewModel.updateImportDraft(index, it) },
-                    )
-                    if (state.ocrSource != null) {
-                        OcrSourceRow(
-                            source = state.ocrSource ?: return@items,
-                            page = state.sourcePages[index],
-                            snippet = state.drafts[index].rawSnippet,
-                            hasOriginal = state.hasOcrOriginal(index),
-                            onView = { viewingSourceIndex = index },
+                    val draft = state.drafts[index]
+                    val dupMatch = duplicateResult.matches[index]
+                    if (batchMode) {
+                        BatchDraftSelectRow(
+                            index = index,
+                            draft = draft,
+                            duplicateMatch = dupMatch,
+                            selected = index in selectedIndices,
+                            onSelectToggle = {
+                                selectedIndices = if (index in selectedIndices) {
+                                    selectedIndices - index
+                                } else {
+                                    selectedIndices + index
+                                }
+                            },
                         )
-                    }
-                    val problem = state.splitProblems[index]
-                    if (problem is SplitDraftProblem.Conflict) {
-                        SplitConflictActions(
-                            problem = problem,
-                            onUseExternal = { viewModel.resolveSplitConflict(index, useExternalAnswer = true) },
-                            onKeepInline = { viewModel.resolveSplitConflict(index, useExternalAnswer = false) },
+                    } else {
+                        if (dupMatch != null) {
+                            DuplicateDraftTagRow(match = dupMatch)
+                        }
+                        QuestionDraftEditor(
+                            draft = draft,
+                            index = index,
+                            onChange = { viewModel.updateImportDraft(index, it) },
                         )
+                        if (state.ocrSource != null) {
+                            OcrSourceRow(
+                                source = state.ocrSource ?: return@items,
+                                page = state.sourcePages[index],
+                                snippet = draft.rawSnippet,
+                                hasOriginal = state.hasOcrOriginal(index),
+                                onView = { viewingSourceIndex = index },
+                            )
+                        }
+                        val problem = state.splitProblems[index]
+                        if (problem is SplitDraftProblem.Conflict) {
+                            SplitConflictActions(
+                                problem = problem,
+                                onUseExternal = { viewModel.resolveSplitConflict(index, useExternalAnswer = true) },
+                                onKeepInline = { viewModel.resolveSplitConflict(index, useExternalAnswer = false) },
+                            )
+                        }
                     }
                 }
             }
@@ -358,60 +572,145 @@ fun ImportReviewScreen(
                     onNewBankNameChange = viewModel::updateImportNewBankName,
                 )
             }
-
         }
 
-        Surface(
-            color = LocalLintiPalette.current.surface,
-            shadowElevation = 8.dp,
-        ) {
-            Column {
-                ThinDivider()
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Button(
-                        onClick = onBack,
-                        modifier = Modifier.height(48.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = LocalLintiPalette.current.background,
-                            contentColor = LocalLintiPalette.current.textPrimary,
-                        ),
+        if (batchMode) {
+            Surface(
+                color = palette.surface,
+                shadowElevation = 8.dp,
+            ) {
+                Column {
+                    ThinDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("返回修改")
+                        OutlinedActionButton(
+                            text = "修改题型",
+                            icon = Icons.Outlined.SwapHoriz,
+                            enabled = selectedIndices.isNotEmpty(),
+                            onClick = { showBatchTypeSheet = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("review-batch-type-btn"),
+                        )
+                        Button(
+                            onClick = { showBatchDeleteConfirm = true },
+                            enabled = selectedIndices.isNotEmpty(),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("review-batch-delete-btn"),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.error,
+                                contentColor = palette.onPrimary,
+                            ),
+                        ) {
+                            Icon(
+                                Icons.Outlined.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (selectedIndices.isEmpty()) "删除所选" else "删除 (${selectedIndices.size})",
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                            )
+                        }
                     }
-                    val ocrBlocked = state.saveBlocked
-                    PrimaryActionButton(
-                        text = when {
-                            state.isConfirming -> "正在入库…"
-                            ocrBlocked -> "先处理 ${state.blockingDraftCount} 道题"
-                            state.targetBankId != null -> "追加 ${state.drafts.size} 题"
-                            else -> "创建并入库 ${state.drafts.size} 题"
-                        },
-                        modifier = Modifier.weight(1f),
-                        enabled = !state.isConfirming &&
-                            state.drafts.isNotEmpty() &&
-                            !ocrBlocked &&
-                            (state.targetBankId != null || state.newBankName.isNotBlank()),
-                        onClick = {
-                            scope.launch {
-                                when (val result = viewModel.confirmImport()) {
-                                    is ConfirmImportResult.Success -> {
-                                        onImported(result.value.bankId)
+                }
+            }
+        } else {
+            Surface(
+                color = palette.surface,
+                shadowElevation = 8.dp,
+            ) {
+                Column {
+                    ThinDivider()
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = onBack,
+                            modifier = Modifier.height(48.dp),
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.background,
+                                contentColor = palette.textPrimary,
+                            ),
+                        ) {
+                            Text("返回修改")
+                        }
+                        val ocrBlocked = state.saveBlocked
+                        PrimaryActionButton(
+                            text = when {
+                                state.isConfirming -> "正在入库…"
+                                ocrBlocked -> "先处理 ${state.blockingDraftCount} 道题"
+                                state.targetBankId != null -> "追加 ${visibleIndices.size} 题"
+                                else -> "创建并入库 ${visibleIndices.size} 题"
+                            },
+                            modifier = Modifier.weight(1f),
+                            enabled = !state.isConfirming &&
+                                visibleIndices.isNotEmpty() &&
+                                !ocrBlocked &&
+                                (state.targetBankId != null || state.newBankName.isNotBlank()),
+                            onClick = {
+                                scope.launch {
+                                    when (val result = viewModel.confirmImport()) {
+                                        is ConfirmImportResult.Success -> {
+                                            onImported(result.value.bankId)
+                                        }
+                                        is ConfirmImportResult.Failure -> Unit
                                     }
-                                    is ConfirmImportResult.Failure -> Unit
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showBatchTypeSheet) {
+        val currentSelectedType = selectedIndices
+            .mapNotNull { state.drafts.getOrNull(it)?.type }
+            .distinct()
+            .singleOrNull() ?: QuestionType.SINGLE
+        LintiChoiceSheet(
+            title = "批量修改题型（已选 ${selectedIndices.size} 题）",
+            values = QuestionType.entries,
+            selected = currentSelectedType,
+            label = { it.label },
+            onSelect = { newType ->
+                performBatchChangeType(selectedIndices, newType)
+                showBatchTypeSheet = false
+            },
+            onDismiss = { showBatchTypeSheet = false },
+        )
+    }
+
+    if (showBatchDeleteConfirm) {
+        LintiConfirmationSheet(
+            title = "删除所选 ${selectedIndices.size} 道题目？",
+            message = "将从本次待入库草稿中移除这些题目。",
+            confirmLabel = "确认删除",
+            danger = true,
+            onConfirm = {
+                val toDelete = selectedIndices
+                showBatchDeleteConfirm = false
+                performBatchDelete(toDelete)
+            },
+            onDismiss = { showBatchDeleteConfirm = false },
+        )
     }
 
     viewingSourceIndex?.let { index ->
@@ -423,13 +722,196 @@ fun ImportReviewScreen(
     }
 }
 
+@Composable
+private fun DuplicateAlertBanner(
+    result: DuplicateDetectionResult,
+    onSkipDuplicates: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    val detailParts = buildList {
+        if (result.existingInBankCount > 0) add("题库已有 ${result.existingInBankCount} 道")
+        if (result.inBatchCount > 0) add("批次重复 ${result.inBatchCount} 道")
+    }
+    LintiCard(
+        shapeRadius = 14.dp,
+        containerColor = palette.warningSoft,
+        borderColor = palette.warning.copy(alpha = 0.35f),
+        modifier = Modifier.testTag("review-duplicate-banner"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = null,
+                tint = palette.warning,
+                modifier = Modifier.size(20.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "发现 ${result.duplicateCount} 道重复题",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = palette.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (detailParts.isNotEmpty()) {
+                    Text(
+                        text = detailParts.joinToString(" · "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.warning,
+                    )
+                }
+            }
+            TextButton(
+                onClick = onSkipDuplicates,
+                modifier = Modifier.testTag("review-skip-duplicates-btn"),
+            ) {
+                Text(
+                    text = "跳过重复题",
+                    color = palette.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuplicateDraftTagRow(match: DuplicateMatch) {
+    val palette = LocalLintiPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        StatusPill(
+            text = "重复题",
+            color = palette.error,
+            background = palette.errorSoft,
+        )
+        Text(
+            text = match.reason.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.textSecondary,
+        )
+    }
+}
+
+@Composable
+private fun BatchSelectionStrip(
+    selectedCount: Int,
+    totalCount: Int,
+    pendingCount: Int,
+    allSelected: Boolean,
+    onToggleSelectAll: () -> Unit,
+    onSelectPendingOnly: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = "已选 $selectedCount/$totalCount",
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            color = palette.textPrimary,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(
+            onClick = onToggleSelectAll,
+            modifier = Modifier.testTag("review-batch-select-all"),
+        ) {
+            Text(if (allSelected) "取消全选" else "全选")
+        }
+        if (pendingCount > 0) {
+            TextButton(
+                onClick = onSelectPendingOnly,
+                modifier = Modifier.testTag("review-batch-select-pending"),
+            ) {
+                Text("仅选待核对")
+            }
+        }
+        TextButton(
+            onClick = onCancel,
+            modifier = Modifier.testTag("review-batch-cancel"),
+        ) {
+            Text("取消", color = palette.textSecondary)
+        }
+    }
+}
+
+@Composable
+private fun BatchDraftSelectRow(
+    index: Int,
+    draft: DraftQuestion,
+    duplicateMatch: DuplicateMatch?,
+    selected: Boolean,
+    onSelectToggle: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    LintiCard(
+        shapeRadius = 12.dp,
+        containerColor = if (selected) palette.primaryPale else palette.surface,
+        borderColor = if (selected) palette.primary.copy(alpha = 0.45f) else palette.line.copy(alpha = 0.65f),
+        onClick = onSelectToggle,
+        modifier = Modifier.testTag("review-batch-item-$index"),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Checkbox(
+                checked = selected,
+                onCheckedChange = { onSelectToggle() },
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = draft.stem.ifBlank { "（空题干）" },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${draft.type.label} · 答案 ${draft.answer.ifBlank { "—" }}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                    )
+                    if (draft.needsReview) {
+                        StatusPill("待核对", color = palette.warning, background = palette.warningSoft)
+                    } else {
+                        StatusPill("已确认", color = palette.success, background = palette.successSoft)
+                    }
+                    if (duplicateMatch != null) {
+                        StatusPill("重复题", color = palette.error, background = palette.errorSoft)
+                    }
+                }
+            }
+        }
+    }
+}
+
 // 分文件冲突的逐题解决：明确选择采用答案文件的值还是保留题内答案
 @Composable
 private fun SplitConflictActions(
     problem: SplitDraftProblem.Conflict,
     onUseExternal: () -> Unit,
     onKeepInline: () -> Unit,
-) {    LintiCard(
+) {
+    LintiCard(
         shapeRadius = 12.dp,
         containerColor = LocalLintiPalette.current.warningSoft,
     ) {
@@ -460,24 +942,38 @@ private fun SplitConflictActions(
 private fun ConfirmedDraftRow(
     draft: DraftQuestion,
     expanded: Boolean,
+    duplicateMatch: DuplicateMatch?,
+    batchMode: Boolean,
+    selected: Boolean,
+    onSelectToggle: () -> Unit,
     onToggle: () -> Unit,
-) {    LintiCard(
+) {
+    val palette = LocalLintiPalette.current
+    LintiCard(
         shapeRadius = 12.dp,
-        containerColor = LocalLintiPalette.current.surface,
-        onClick = onToggle,
+        containerColor = if (batchMode && selected) palette.primaryPale else palette.surface,
+        borderColor = if (batchMode && selected) palette.primary.copy(alpha = 0.45f) else palette.line.copy(alpha = 0.65f),
+        onClick = if (batchMode) onSelectToggle else onToggle,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = draft.sourceNumber.ifBlank { "—" },
-                style = MaterialTheme.typography.labelMedium,
-                color = LocalLintiPalette.current.textSecondary,
-            )
-            Spacer(Modifier.width(8.dp))
+            if (batchMode) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onSelectToggle() },
+                )
+            } else {
+                Text(
+                    text = draft.sourceNumber.ifBlank { "—" },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary,
+                )
+                Spacer(Modifier.width(8.dp))
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = draft.stem.ifBlank { "（空题干）" },
                     style = MaterialTheme.typography.bodySmall,
-                    color = LocalLintiPalette.current.textPrimary,
+                    color = palette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -485,25 +981,34 @@ private fun ConfirmedDraftRow(
                 Text(
                     text = "${draft.type.label} · 答案 ${draft.answer.ifBlank { "—" }}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = LocalLintiPalette.current.textSecondary,
+                    color = palette.textSecondary,
                 )
             }
-            StatusPill("已确认", color = LocalLintiPalette.current.success, background = LocalLintiPalette.current.successSoft)
-            Spacer(Modifier.width(3.dp))
-            Icon(
-                imageVector = if (expanded) {
-                    Icons.Outlined.ExpandLess
-                } else {
-                    Icons.Outlined.ExpandMore
-                },
-                contentDescription = if (expanded) "收起" else "展开",
-                tint = LocalLintiPalette.current.textSecondary,
-                modifier = Modifier.size(19.dp),
-            )
+            if (duplicateMatch != null) {
+                StatusPill(
+                    text = "重复题",
+                    color = palette.error,
+                    background = palette.errorSoft,
+                )
+                Spacer(Modifier.width(4.dp))
+            }
+            StatusPill("已确认", color = palette.success, background = palette.successSoft)
+            if (!batchMode) {
+                Spacer(Modifier.width(3.dp))
+                Icon(
+                    imageVector = if (expanded) {
+                        Icons.Outlined.ExpandLess
+                    } else {
+                        Icons.Outlined.ExpandMore
+                    },
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
         }
     }
 }
-
 
 @Composable
 private fun TargetBankSection(
@@ -615,7 +1120,7 @@ private fun OcrSourceRow(
 @SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
 private fun OcrSourceViewer(
-    state: com.xjb.linti.ui.ImportUiState,
+    state: ImportUiState,
     index: Int,
     onDismiss: () -> Unit,
 ) {
@@ -671,12 +1176,12 @@ private fun OcrSourceViewer(
                         }
                     }
                     OcrImportSource.PDF -> state.pdfPreviewPath?.let { path ->
-                        page?.let { page ->
+                        page?.let { pageNum ->
                             val decodeContext = LocalImageDecodeContext.current
-                            var loading by remember(path, page) { mutableStateOf(true) }
-                            val bitmap by produceState<android.graphics.Bitmap?>(null, path, page) {
+                            var loading by remember(path, pageNum) { mutableStateOf(true) }
+                            val bitmap by produceState<android.graphics.Bitmap?>(null, path, pageNum) {
                                 value = withContext(decodeContext) {
-                                    com.xjb.linti.data.ocr.OcrSourcePageRenderer.renderPage(path, page - 1)
+                                    com.xjb.linti.data.ocr.OcrSourcePageRenderer.renderPage(path, pageNum - 1)
                                 }
                                 loading = false
                             }

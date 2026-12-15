@@ -26,6 +26,7 @@ import com.xjb.linti.data.backup.BackupPayload
 import com.xjb.linti.data.db.AttemptStatRow
 import com.xjb.linti.data.db.AttemptSeed
 import com.xjb.linti.data.db.ChapterEntity
+import com.xjb.linti.data.db.BankQuestionSummaryRow
 import com.xjb.linti.data.db.BankStatsRow
 import com.xjb.linti.data.db.FlashcardReviewEntity
 import com.xjb.linti.data.db.FavoriteEntity
@@ -83,6 +84,7 @@ import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionBank
 import com.xjb.linti.domain.QuestionOutcome
+import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuizQuestion
 import com.xjb.linti.domain.DailyStudyPoint
 import com.xjb.linti.domain.QuestionTypeStat
@@ -147,6 +149,20 @@ data class StudyStatsData(
     val trend30Days: List<DailyStudyPoint>,
     val typeStats: List<QuestionTypeStat>,
     val weakTags: List<WeakTagStat>,
+)
+
+data class BankQuestionSummary(
+    val id: Long,
+    val bankId: Long,
+    val sourceNumber: String,
+    val type: QuestionType,
+    val stem: String,
+    val chapterId: Long?,
+    val chapterName: String?,
+    val needsReview: Boolean,
+    val isAnswered: Boolean,
+    val isWrongPending: Boolean,
+    val isFavorite: Boolean,
 )
 
 class LintiRepository(
@@ -373,6 +389,73 @@ class LintiRepository(
         }
         cleanImages()
     }
+
+    suspend fun deleteQuestions(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        database.withTransaction {
+            val idList = ids.toList()
+            val affectedPapers = idList.chunked(SQL_IN_CHUNK_SIZE)
+                .flatMap { pastPaperDao.paperIdsForQuestions(it) }
+                .distinct()
+            val affectedBanks = idList.chunked(SQL_IN_CHUNK_SIZE)
+                .flatMap { questionDao.getByIds(it) }
+                .map { it.bankId }
+                .distinct()
+            idList.chunked(SQL_IN_CHUNK_SIZE).forEach { chunk ->
+                questionDao.deleteByIds(chunk)
+            }
+            affectedPapers.forEach { renumberPastPaper(it) }
+            val now = System.currentTimeMillis()
+            affectedBanks.forEach { bankDao.touch(it, now) }
+        }
+        cleanImages()
+    }
+
+    suspend fun questionStemsForBank(bankId: Long): List<String> =
+        questionDao.stemsByBank(bankId)
+
+    suspend fun moveQuestionsToChapter(
+        ids: Set<Long>,
+        chapterId: Long?,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        if (ids.isEmpty()) return
+        database.withTransaction {
+            val idList = ids.toList()
+            val rows = idList.chunked(SQL_IN_CHUNK_SIZE).flatMap { questionDao.getByIds(it) }
+            require(rows.size == ids.size) { "部分题目不存在" }
+            val bankIds = rows.map { it.bankId }.distinct()
+            require(bankIds.size == 1) { "批量归类仅支持同一题库内的题目" }
+            val bankId = bankIds.single()
+            validateChapter(bankId, chapterId)
+            idList.chunked(SQL_IN_CHUNK_SIZE).forEach { chunk ->
+                questionDao.moveToChapter(chunk, bankId, chapterId, now)
+            }
+            bankDao.touch(bankId, now)
+        }
+    }
+
+    private fun BankQuestionSummaryRow.toSummary() = BankQuestionSummary(
+        id = id,
+        bankId = bankId,
+        sourceNumber = sourceNumber,
+        type = questionTypeFromStorage(type),
+        stem = stem,
+        chapterId = chapterId,
+        chapterName = chapterName,
+        needsReview = needsReview,
+        isAnswered = isAnswered,
+        isWrongPending = isWrongPending,
+        isFavorite = isFavorite,
+    )
+
+    suspend fun bankQuestionSummaries(bankId: Long): List<BankQuestionSummary> =
+        questionDao.getBankQuestionSummaries(bankId).map { it.toSummary() }
+
+    fun observeBankQuestionSummaries(bankId: Long): Flow<List<BankQuestionSummary>> =
+        questionDao.observeBankQuestionSummaries(bankId)
+            .map { rows -> rows.map { it.toSummary() } }
+            .flowOn(Dispatchers.IO)
 
     private suspend fun validateChapter(bankId: Long, chapterId: Long?) {
         if (chapterId != null) {

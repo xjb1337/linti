@@ -1,0 +1,451 @@
+package com.xjb.linti.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.xjb.linti.domain.ImportMethod
+import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiFilterChip
+import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.LintiSheet
+import com.xjb.linti.ui.components.PrimaryActionButton
+import com.xjb.linti.ui.components.StatusPill
+import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LocalLintiPalette
+
+data class PasteTemplateExample(
+    val title: String,
+    val badge: String,
+    val content: String,
+)
+
+object PasteImportTemplates {
+    val examples: List<PasteTemplateExample> = listOf(
+        PasteTemplateExample(
+            title = "单选题",
+            badge = "单选",
+            content = """
+                1. 下列关于 HTTP 状态码的说法中，表示「未找到资源」的是？
+                A. 200
+                B. 302
+                C. 404
+                D. 500
+                答案：C
+                解析：404 Not Found 表示服务器找不到请求的资源。
+            """.trimIndent(),
+        ),
+        PasteTemplateExample(
+            title = "多选题",
+            badge = "多选",
+            content = """
+                2. （多选题）以下哪些属于面向对象编程的基本特征？
+                A. 封装
+                B. 继承
+                C. 多态
+                D. 汇编
+                答案：ABC
+                解析：面向对象三大基本特征为封装、继承与多态。
+            """.trimIndent(),
+        ),
+        PasteTemplateExample(
+            title = "判断题",
+            badge = "判断",
+            content = """
+                3. （判断题）TCP 协议提供面向连接的、可靠的数据传输服务。
+                答案：正确
+                解析：TCP 通过三次握手建立连接，并提供确认与重传机制。
+            """.trimIndent(),
+        ),
+        PasteTemplateExample(
+            title = "填空题",
+            badge = "填空",
+            content = """
+                4. （填空题）我国宪法规定的根本政治制度是______。
+                答案：人民代表大会制度
+                解析：人民代表大会制度是我国的根本政治制度。
+            """.trimIndent(),
+        ),
+    )
+
+    val fullSampleText: String = examples.joinToString("\n\n") { it.content }
+}
+
+private val QUESTION_START_LINE_REGEX = Regex(
+    """^\s*(?:第\s*[0-9０-９]+\s*题|[(\[（【]\s*[0-9０-９]+\s*[)\]）】]|[0-9０-９]+\s*[.、)）:：])\s*\S+""",
+)
+
+fun estimateQuestionCount(rawText: String): Int {
+    if (rawText.isBlank()) return 0
+    return rawText.lineSequence().count { line ->
+        QUESTION_START_LINE_REGEX.containsMatchIn(line)
+    }
+}
+
+@Composable
+fun PasteImportScreen(
+    onBack: () -> Unit,
+    onStartPasteImport: (String, ImportMethod) -> Unit,
+    hasApiKey: Boolean,
+    onOpenAiSettings: () -> Unit,
+    isImporting: Boolean = false,
+) {
+    val palette = LocalLintiPalette.current
+    val clipboard = LocalClipboardManager.current
+    var rawText by rememberSaveable { mutableStateOf("") }
+    var method by rememberSaveable { mutableStateOf(ImportMethod.LOCAL_ONLY) }
+    var showTemplates by remember { mutableStateOf(false) }
+    var clipboardNotice by remember { mutableStateOf<String?>(null) }
+
+    val charCount = rawText.length
+    val estimatedCount = remember(rawText) { estimateQuestionCount(rawText) }
+    val aiUnavailable = method == ImportMethod.AI_ONLY && !hasApiKey
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+    ) {
+        LintiPageHeader(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            title = "文本粘贴导题",
+            onBack = onBack,
+            actions = {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HeaderActionPill(
+                        label = "粘贴剪贴板",
+                        icon = Icons.Outlined.ContentPaste,
+                        highlighted = true,
+                        modifier = Modifier.testTag("paste-clipboard-btn"),
+                        onClick = {
+                            val clipText = clipboard.getText()?.text.orEmpty()
+                            if (clipText.isBlank()) {
+                                clipboardNotice = "剪贴板为空"
+                            } else {
+                                rawText = clipText
+                                clipboardNotice = null
+                            }
+                        },
+                    )
+                    HeaderActionPill(
+                        label = "格式模板",
+                        icon = Icons.Outlined.Description,
+                        highlighted = false,
+                        modifier = Modifier.testTag("paste-template-btn"),
+                        onClick = { showTemplates = true },
+                    )
+                }
+            },
+        )
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LintiFilterChip(
+                    selected = method == ImportMethod.LOCAL_ONLY,
+                    onClick = { method = ImportMethod.LOCAL_ONLY },
+                    label = "本地解析",
+                    modifier = Modifier.testTag("paste-method-local"),
+                )
+                LintiFilterChip(
+                    selected = method == ImportMethod.AI_ONLY,
+                    onClick = { method = ImportMethod.AI_ONLY },
+                    label = "AI 解析",
+                    modifier = Modifier.testTag("paste-method-ai"),
+                )
+                Spacer(Modifier.weight(1f))
+                if (rawText.isNotEmpty()) {
+                    TextButton(
+                        onClick = {
+                            rawText = ""
+                            clipboardNotice = null
+                        },
+                        enabled = !isImporting,
+                        modifier = Modifier.testTag("paste-clear-btn"),
+                    ) {
+                        Icon(
+                            Icons.Outlined.Clear,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = palette.textSecondary,
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Text("清空", color = palette.textSecondary)
+                    }
+                }
+            }
+
+            if (aiUnavailable) {
+                LintiCard(
+                    shapeRadius = 12.dp,
+                    containerColor = palette.aiSoft,
+                    borderColor = palette.aiAccent.copy(alpha = 0.28f),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.AutoAwesome,
+                            contentDescription = null,
+                            tint = palette.aiAccent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "尚未配置 AI Key",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onOpenAiSettings,
+                            modifier = Modifier.testTag("paste-open-ai-settings-btn"),
+                        ) {
+                            Text("去配置", color = palette.aiAccent)
+                        }
+                    }
+                }
+            } else if (clipboardNotice != null) {
+                Text(
+                    text = clipboardNotice.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.warning,
+                )
+            }
+
+            OutlinedTextField(
+                value = rawText,
+                onValueChange = {
+                    rawText = it
+                    if (clipboardNotice != null) clipboardNotice = null
+                },
+                enabled = !isImporting,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("paste-input"),
+                placeholder = {
+                    Text(
+                        text = "1. 题干内容…\nA. 选项一\nB. 选项二\n答案：A\n解析：可选",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textTertiary,
+                    )
+                },
+                textStyle = MaterialTheme.typography.bodyMedium,
+                shape = RoundedCornerShape(16.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = palette.surface,
+                    unfocusedContainerColor = palette.surface,
+                    focusedBorderColor = palette.primary,
+                    unfocusedBorderColor = palette.line,
+                    cursorColor = palette.primary,
+                ),
+            )
+            Spacer(Modifier.height(4.dp))
+        }
+
+        Surface(
+            color = palette.surface,
+            shadowElevation = 8.dp,
+        ) {
+            Column {
+                ThinDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "$charCount 字",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = palette.textSecondary,
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Text(
+                            text = if (estimatedCount > 0) "预估约 $estimatedCount 题" else "待识别题号",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = if (estimatedCount > 0) palette.primary else palette.textTertiary,
+                            fontWeight = if (estimatedCount > 0) FontWeight.Medium else FontWeight.Normal,
+                            modifier = Modifier.testTag("paste-estimate-label"),
+                        )
+                        Spacer(Modifier.weight(1f))
+                        Icon(
+                            imageVector = if (method == ImportMethod.AI_ONLY) Icons.Outlined.AutoAwesome else Icons.Outlined.Tune,
+                            contentDescription = null,
+                            tint = if (method == ImportMethod.AI_ONLY) palette.aiAccent else palette.textSecondary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (method == ImportMethod.AI_ONLY) "AI 解析" else "本地规则",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (method == ImportMethod.AI_ONLY) palette.aiAccent else palette.textSecondary,
+                        )
+                    }
+                    PrimaryActionButton(
+                        text = if (isImporting) "正在解析…" else "开始解析",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("paste-submit-btn"),
+                        enabled = !isImporting && rawText.isNotBlank() && !aiUnavailable,
+                        onClick = { onStartPasteImport(rawText, method) },
+                    )
+                }
+            }
+        }
+    }
+
+    if (showTemplates) {
+        LintiSheet(
+            title = "标准格式模板",
+            onDismiss = { showTemplates = false },
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    PasteImportTemplates.examples.forEach { example ->
+                        LintiCard(
+                            shapeRadius = 14.dp,
+                            containerColor = palette.background,
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = example.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = palette.textPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    StatusPill(
+                                        text = example.badge,
+                                        color = palette.primary,
+                                        background = palette.primarySoft,
+                                    )
+                                }
+                                Text(
+                                    text = example.content,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = palette.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+                PrimaryActionButton(
+                    text = "填入示例体验",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("paste-fill-sample-btn"),
+                    onClick = {
+                        rawText = PasteImportTemplates.fullSampleText
+                        clipboardNotice = null
+                        showTemplates = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeaderActionPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    highlighted: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    Row(
+        modifier = modifier
+            .clip(CircleShape)
+            .background(if (highlighted) palette.primarySoft else palette.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (highlighted) palette.primary else palette.textPrimary,
+            modifier = Modifier.size(15.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (highlighted) palette.primary else palette.textPrimary,
+            maxLines = 1,
+        )
+    }
+}

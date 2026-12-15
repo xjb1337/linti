@@ -36,6 +36,7 @@ import com.xjb.linti.data.ocr.OcrPageData
 import com.xjb.linti.data.ocr.OcrRecognitionMode
 import com.xjb.linti.data.ocr.OcrUploadNaming
 import com.xjb.linti.data.prefs.SettingsSnapshot
+import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.ImportJob
 import com.xjb.linti.domain.ImportMethod
@@ -165,6 +166,147 @@ internal class ImportOcrCoordinator(
             }
         }
     }
+
+    fun startPasteImport(rawText: String, method: ImportMethod) {
+        if (rawText.isBlank()) {
+            onMessage("请先输入或粘贴题目内容")
+            return
+        }
+        if (activeImportJob?.isCompleted == false ||
+            _importProgress.value.awaitingPdfDecision ||
+            _importProgress.value.activeOcrSource != null
+        ) {
+            return
+        }
+        activeImportJob = scope.launch {
+            try {
+                importFromText(rawText, method, navigateOnSuccess = true)
+            } catch (cancelled: CancellationException) {
+                _importProgress.value = ImportProgressUiState()
+                throw cancelled
+            } finally {
+                if (activeImportJob === coroutineContext[Job]) {
+                    activeImportJob = null
+                }
+            }
+        }
+    }
+
+    suspend fun importFromText(
+        rawText: String,
+        method: ImportMethod,
+        navigateOnSuccess: Boolean = false,
+    ): Boolean {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) {
+            onMessage("请先输入或粘贴题目内容")
+            return false
+        }
+        val preserveBackground = _importProgress.value.isImporting && _importProgress.value.isBackgrounded
+        if (!preserveBackground) {
+            _importProgress.value = ImportProgressUiState(
+                isImporting = true,
+                isBackgrounded = false,
+                fileName = PASTE_IMPORT_LABEL,
+                progressText = "正在解析粘贴文本…",
+                method = method,
+                kind = DocumentKind.TXT,
+            )
+        } else {
+            _importProgress.update {
+                it.copy(
+                    isImporting = true,
+                    fileName = PASTE_IMPORT_LABEL,
+                    progressText = "正在解析粘贴文本…",
+                    method = method,
+                    kind = DocumentKind.TXT,
+                    error = null,
+                )
+            }
+        }
+        var emptyReason: String? = null
+        var recognizedCount = 0
+        var builtState: ImportUiState? = null
+        return try {
+            withContext(Dispatchers.IO) {
+                val run = trimmed.toByteArray(Charsets.UTF_8).inputStream().use { input ->
+                    container.importPipeline.run(
+                        input = input,
+                        fileName = PASTE_IMPORT_FILE_NAME,
+                        method = method,
+                        kindOverride = DocumentKind.TXT,
+                    ) { progress ->
+                        _importProgress.update { state -> state.copy(progressText = progress) }
+                    }
+                }
+                val banks = repository.getBanks()
+                val now = System.currentTimeMillis()
+                val job = ImportJob(
+                    fileName = PASTE_IMPORT_LABEL,
+                    mimeType = "text/plain",
+                    kind = DocumentKind.TXT.storageValue,
+                    method = run.method,
+                    status = if (run.questions.isEmpty()) ImportStatus.FAILED else ImportStatus.REVIEW,
+                    recognizedCount = run.recognizedCount,
+                    confirmedCount = run.confirmedCount,
+                    pendingCount = run.pendingCount,
+                    failedCount = run.failedCount,
+                    createdAt = now,
+                    warnings = run.warnings,
+                )
+                emptyReason = if (run.questions.isEmpty()) {
+                    run.warnings.firstOrNull() ?: "未能从文本中识别出题目，请检查格式或切换 AI 解析"
+                } else {
+                    null
+                }
+                recognizedCount = run.questions.size
+                if (emptyReason == null) {
+                    val reviewState = ImportUiState(
+                        fileName = PASTE_IMPORT_LABEL,
+                        method = run.method,
+                        kind = DocumentKind.TXT,
+                        drafts = run.questions,
+                        warnings = run.warnings,
+                        failedCount = run.failedCount,
+                        targetBankId = banks.firstOrNull()?.id,
+                        newBankName = if (banks.isEmpty()) "粘贴导入题库" else "",
+                    )
+                    val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
+                    builtState = reviewState.copy(jobId = jobId)
+                } else {
+                    repository.insertImportJob(job)
+                }
+            }
+            if (emptyReason != null) {
+                _importProgress.value = ImportProgressUiState(error = emptyReason)
+                onMessage(emptyReason!!)
+                false
+            } else {
+                val wasBackgrounded = _importProgress.value.isBackgrounded
+                _importProgress.value = ImportProgressUiState()
+                if (!wasBackgrounded && builtState != null) {
+                    clearImport()
+                    _importState.value = requireNotNull(builtState)
+                    if (navigateOnSuccess) _importNavigation.trySend(ImportNavigationTarget.REVIEW)
+                } else if (wasBackgrounded) {
+                    onMessage("「$PASTE_IMPORT_LABEL」解析完成（共 $recognizedCount 题），可在「最近导入」中继续校对")
+                }
+                true
+            }
+        } catch (error: CancellationException) {
+            _importProgress.value = ImportProgressUiState()
+            throw error
+        } catch (error: Exception) {
+            Log.w(TAG, "importFromText failed", error)
+            val message = "解析失败：${error.message ?: "未知错误"}"
+            _importProgress.value = ImportProgressUiState(error = message)
+            onMessage(message)
+            false
+        }
+    }
+
+    suspend fun questionStemsForBank(bankId: Long): List<String> =
+        repository.questionStemsForBank(bankId)
 
     fun openPendingPdf() {
         if (!_importProgress.value.awaitingPdfDecision) return
@@ -428,6 +570,65 @@ internal class ImportOcrCoordinator(
                 drafts = state.drafts.toMutableList().also { it[index] = result.draft },
                 splitProblems = if (result.resolved) state.splitProblems - index else state.splitProblems,
             )
+        }
+        schedulePersistReviewDraft()
+    }
+
+    fun batchDeleteDrafts(indices: Set<Int>) {
+        if (indices.isEmpty()) return
+        var removedImages: List<QuestionImage> = emptyList()
+        var shouldReleaseImmediately = false
+        var emptyJobIdToDelete: Long? = null
+        _importState.update { state ->
+            val validIndices = indices.filterTo(HashSet()) { it in state.drafts.indices }
+            if (validIndices.isEmpty()) return@update state
+            val keptEntries = state.drafts.withIndex().filter { it.index !in validIndices }
+            val removedDrafts = state.drafts.filterIndexed { index, _ -> index in validIndices }
+            removedImages = removedDrafts.flatMap { it.images }
+            shouldReleaseImmediately = state.jobId == null
+            val indexRemap = keptEntries.withIndex().associate { (newIndex, entry) -> entry.index to newIndex }
+            val newDrafts = keptEntries.map { it.value }
+            val newSplitProblems = state.splitProblems.mapNotNull { (oldIdx, problem) ->
+                indexRemap[oldIdx]?.let { newIdx -> newIdx to problem }
+            }.toMap()
+            val newSourcePages = state.sourcePages.mapNotNull { (oldIdx, page) ->
+                indexRemap[oldIdx]?.let { newIdx -> newIdx to page }
+            }.toMap()
+            if (newDrafts.isEmpty()) {
+                emptyJobIdToDelete = state.jobId
+            }
+            state.copy(
+                jobId = if (newDrafts.isEmpty()) null else state.jobId,
+                drafts = newDrafts,
+                splitProblems = newSplitProblems,
+                sourcePages = newSourcePages,
+                error = null,
+            )
+        }
+        if (shouldReleaseImmediately && removedImages.isNotEmpty()) {
+            releaseQuestionImages(removedImages)
+        }
+        emptyJobIdToDelete?.let { deleteImportJob(it) } ?: schedulePersistReviewDraft()
+    }
+
+    fun batchChangeDraftType(indices: Set<Int>, type: QuestionType) {
+        if (indices.isEmpty()) return
+        _importState.update { state ->
+            val validIndices = indices.filterTo(HashSet()) { it in state.drafts.indices }
+            if (validIndices.isEmpty()) return@update state
+            val updatedProblems = state.splitProblems.toMutableMap()
+            val updatedDrafts = state.drafts.mapIndexed { index, draft ->
+                if (index !in validIndices || draft.type == type) return@mapIndexed draft
+                val adapted = adaptDraftToType(draft, type)
+                if (state.isSplitFile || state.requiresValidAnswers) {
+                    val result = SplitDraftResolver.afterEdit(adapted, draft, updatedProblems[index])
+                    if (result.resolved) updatedProblems.remove(index)
+                    result.draft
+                } else {
+                    adapted
+                }
+            }
+            state.copy(drafts = updatedDrafts, splitProblems = updatedProblems)
         }
         schedulePersistReviewDraft()
     }
@@ -1992,6 +2193,37 @@ internal class ImportOcrCoordinator(
 
     private companion object {
         const val MAX_BATCH_IMAGES = 20
+        const val PASTE_IMPORT_LABEL = "文本粘贴导入"
+        const val PASTE_IMPORT_FILE_NAME = "paste_import.txt"
         const val TAG = "ImportOcrCoordinator"
     }
+}
+
+internal fun adaptDraftToType(draft: DraftQuestion, targetType: QuestionType): DraftQuestion {
+    if (draft.type == targetType) return draft
+    val nextOptions = when (targetType) {
+        QuestionType.SINGLE, QuestionType.MULTI -> draft.options.ifEmpty {
+            listOf(
+                QuestionOption("A", ""),
+                QuestionOption("B", ""),
+                QuestionOption("C", ""),
+                QuestionOption("D", ""),
+            )
+        }
+        QuestionType.JUDGE, QuestionType.FILL, QuestionType.ESSAY -> emptyList()
+    }
+    val nextAnswer = when (targetType) {
+        QuestionType.SINGLE -> AnswerNormalizer.normalizeLetters(draft.answer).take(1)
+        QuestionType.MULTI -> AnswerNormalizer.normalizeLetters(draft.answer)
+        QuestionType.JUDGE -> AnswerNormalizer.normalizeJudge(draft.answer).orEmpty()
+        QuestionType.FILL, QuestionType.ESSAY -> draft.answer.trim()
+    }
+    val nextAccepted = if (targetType == QuestionType.FILL) draft.acceptedAnswers else emptyList()
+    return draft.copy(
+        type = targetType,
+        explicitType = targetType,
+        options = nextOptions,
+        answer = nextAnswer,
+        acceptedAnswers = nextAccepted,
+    )
 }
