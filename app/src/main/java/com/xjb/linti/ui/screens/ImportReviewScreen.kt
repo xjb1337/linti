@@ -143,21 +143,20 @@ fun ImportReviewScreen(
 
     // 加载目标题库已有题干：优先使用外部轻量查询回调，否则直接复用已有 questionsForBank Flow
     val targetBankId = state.targetBankId
-    val existingStems by produceState<List<String>>(
-        initialValue = emptyList(),
-        key1 = targetBankId,
-        key2 = loadExistingStems,
-    ) {
+    var existingStems by remember(targetBankId, loadExistingStems) {
+        mutableStateOf<List<String>>(emptyList())
+    }
+    LaunchedEffect(targetBankId, loadExistingStems) {
         if (targetBankId == null) {
-            value = emptyList()
+            existingStems = emptyList()
         } else if (loadExistingStems != null) {
-            value = withContext(Dispatchers.IO) {
+            existingStems = withContext(Dispatchers.IO) {
                 runCatching { loadExistingStems(targetBankId) }.getOrDefault(emptyList())
             }
         } else {
             viewModel.questionsForBank(targetBankId)
                 .map { questions -> questions.map { it.stem } }
-                .collect { stems -> value = stems }
+                .collect { stems -> existingStems = stems }
         }
     }
 

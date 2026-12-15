@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 底部硬壳书封轮廓 -->
+    <path
+        android:pathData="M27.5,43.5 L27.5,67.5 C27.5,69.5 29.1,71 31.1,71 L49.5,71 C51.6,71 53.2,72.4 54,73.5 C54.8,72.4 56.4,71 58.5,71 L76.9,71 C78.9,71 80.5,69.5 80.5,67.5 L80.5,43.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.2" />
+
+    <!-- 左书页与右书页翻开轮廓 -->
+    <path
+        android:pathData="M31.5,66.5 L31.5,40.8 C31.5,39.2 32.8,38 34.4,38.1 C42.4,38.5 49.2,40.4 54,43.6 C58.8,40.4 65.6,38.5 73.6,38.1 C75.2,38 76.5,39.2 76.5,40.8 L76.5,66.5 C68.8,65.5 60.4,66.4 54,69.5 C47.6,66.4 39.2,65.5 31.5,66.5 Z"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.2" />
+
+    <!-- 书脊中缝 -->
+    <path
+        android:pathData="M54,43.6 L54,69.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.8" />
+
+    <!-- 右上角书签带 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M67.2,36.2 L72.8,36.2 C73.4,36.2 73.8,36.6 73.8,37.2 L73.8,46.8 L70,44.4 L66.2,46.8 L66.2,37.2 C66.2,36.6 66.6,36.2 67.2,36.2 Z" />
+
+    <!-- 右页醒目对勾 -->
+    <path
+        android:pathData="M59.8,56.2 L64.1,60.4 L72.4,51.6"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.6" />
+</vector>
