@@ -3,6 +3,7 @@ package com.xjb.linti.ui.screens
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Log
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -112,7 +113,7 @@ internal fun resolveDocumentKind(
     requested: DocumentKind,
 ): DocumentKind {
     if (requested == DocumentKind.CAMERA) return requested
-    val displayName = runCatching {
+    val displayName = try {
         context.contentResolver.query(
             uri,
             arrayOf(OpenableColumns.DISPLAY_NAME),
@@ -123,7 +124,10 @@ internal fun resolveDocumentKind(
             val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
         }
-    }.getOrNull()
+    } catch (e: Exception) {
+        Log.w("HomeImportSection", "Failed to query display name for $uri", e)
+        null
+    }
     return displayName?.let(DocumentKind::fromFileName) ?: requested
 }
 
@@ -149,38 +153,28 @@ internal fun HomeImportCard(
     onAiQuestions: (() -> Unit)? = null,
     onImportSharePackage: (() -> Unit)? = null,
     shareBusy: Boolean = false,
-    showCardWrapper: Boolean = true,
-    title: String? = "导题中心",
 ) {
-    val content: @Composable () -> Unit = {
-        UnifiedImportPanelContent(
-            method = method,
-            onMethodChange = onMethodChange,
-            importTilesPerRow = importTilesPerRow,
-            hasApiKey = hasApiKey,
-            importProgress = importProgress,
-            onOpenCamera = onOpenCamera,
-            onOpenAnyDocument = onOpenAnyDocument,
-            onPasteImport = onPasteImport,
-            onOpenSplitImport = onOpenSplitImport,
-            onAiQuestions = onAiQuestions,
-            onManualEntry = onManualEntry,
-            onOpenDocumentKind = onOpenDocumentKind,
-            onOpenImages = onOpenImages,
-            onImportSharePackage = onImportSharePackage,
-            shareBusy = shareBusy,
-            onOpenAiSettings = onOpenAiSettings,
-            onOpenOcrSource = onOpenOcrSource,
-            onCancelActiveImport = onCancelActiveImport,
-            onClearImportError = onClearImportError,
-            title = title,
-        )
-    }
-    if (showCardWrapper) {
-        LintiCard(shapeRadius = 20.dp) { content() }
-    } else {
-        content()
-    }
+    UnifiedImportPanelContent(
+        method = method,
+        onMethodChange = onMethodChange,
+        importTilesPerRow = importTilesPerRow,
+        hasApiKey = hasApiKey,
+        importProgress = importProgress,
+        onOpenCamera = onOpenCamera,
+        onOpenAnyDocument = onOpenAnyDocument,
+        onPasteImport = onPasteImport,
+        onOpenSplitImport = onOpenSplitImport,
+        onAiQuestions = onAiQuestions,
+        onManualEntry = onManualEntry,
+        onOpenDocumentKind = onOpenDocumentKind,
+        onOpenImages = onOpenImages,
+        onImportSharePackage = onImportSharePackage,
+        shareBusy = shareBusy,
+        onOpenAiSettings = onOpenAiSettings,
+        onOpenOcrSource = onOpenOcrSource,
+        onCancelActiveImport = onCancelActiveImport,
+        onClearImportError = onClearImportError,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -205,16 +199,12 @@ private fun UnifiedImportPanelContent(
     onOpenOcrSource: (OcrImportSource) -> Unit,
     onCancelActiveImport: () -> Unit,
     onClearImportError: () -> Unit,
-    title: String?,
 ) {
     val palette = LocalLintiPalette.current
     var showFormatPills by rememberSaveable { mutableStateOf(false) }
-    val columns = importTilesPerRow.coerceIn(2, 3)
+    val columns = importTilesPerRow
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        if (!title.isNullOrBlank()) {
-            SectionHeader(title = title)
-        }
         RecognitionSegment(
             method = method,
             onMethodChange = onMethodChange,

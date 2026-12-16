@@ -715,33 +715,6 @@ class SplitFileMatcherTest {
     }
 
     @Test
-    fun `split mode does not flag legal number gaps but normal mode does`() {
-        val text = """
-            1. 跳号验收的虚构题干一是否完整？
-            A. 甲
-            B. 乙
-            2. 跳号验收的虚构题干二是否完整？
-            A. 甲
-            B. 乙
-            4. 跳号验收的虚构题干四是否完整？
-            A. 甲
-            B. 乙
-        """.trimIndent()
-
-        val split = LocalQuestionParser().parse(
-            text,
-            SplitParseOptions(
-                sequentialAnswerFallback = false,
-                allowNumberGaps = true,
-            ),
-        )
-        val normal = LocalQuestionParser().parse(text)
-
-        assertTrue(split.questions.none { it.reviewReasons.any { reason -> reason.contains("跳到") } })
-        assertTrue(normal.questions.any { it.reviewReasons.any { reason -> reason.contains("跳到") } })
-    }
-
-    @Test
     fun `split mode never steals next question after inline answer ending with letter line`() {
         // 反例：第 1 题题内答案后紧接「2. A 型血…」开头的新题
         val text = """

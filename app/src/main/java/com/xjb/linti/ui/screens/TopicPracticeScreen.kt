@@ -99,8 +99,7 @@ fun TopicPracticeSetupScreen(
         chapters = setup.chapters,
         initialBankId = initialBankId,
         onBack = onBack,
-        onStart = { _, _, _ -> },
-        onStartFiltered = { bankIds, types, count, chapterIds ->
+        onStart = { bankIds, types, count, chapterIds ->
             scope.launch {
                 val result = viewModel.startTopicQuiz(bankIds, types, count, chapterIds = chapterIds)
                 if (result.started) onQuiz()
@@ -117,10 +116,9 @@ fun TopicPracticeSetupContent(
     questions: List<Question>,
     initialBankId: Long?,
     onBack: () -> Unit,
-    onStart: (bankIds: Set<Long>, types: Set<QuestionType>, count: Int) -> Unit,
+    onStart: (bankIds: Set<Long>, types: Set<QuestionType>, count: Int, chapterIds: Set<Long?>?) -> Unit,
     modifier: Modifier = Modifier,
     chapters: List<Chapter> = emptyList(),
-    onStartFiltered: ((Set<Long>, Set<QuestionType>, Int, Set<Long?>?) -> Unit)? = null,
 ) {
     val defaultBankIds = remember(banks, questions, initialBankId) {
         if (initialBankId != null) {
@@ -295,8 +293,7 @@ fun TopicPracticeSetupContent(
                         if (availableCount <= 0) return@PrimaryActionButton
                         val types = selectedTypes
                             .filterTo(linkedSetOf()) { (countsByType[it] ?: 0) > 0 }
-                        if (onStartFiltered != null) onStartFiltered(selectedBankIds, types, count, chapterFilter)
-                        else onStart(selectedBankIds, types, count)
+                        onStart(selectedBankIds, types, count, chapterFilter)
                     },
                     enabled = availableCount > 0 && selectedCount != null,
                     modifier = Modifier

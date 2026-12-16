@@ -495,7 +495,6 @@ private fun Counter(
     max: Int,
     step: Int,
     modifier: Modifier = Modifier,
-    displayValue: String = value.toString(),
     onChange: (Int) -> Unit,
 ) {
     Row(
@@ -517,7 +516,7 @@ private fun Counter(
             )
         }
         Text(
-            text = displayValue + suffix,
+            text = "$value$suffix",
             style = MaterialTheme.typography.labelMedium,
             color = LocalLintiPalette.current.textPrimary,
             textAlign = TextAlign.Center,

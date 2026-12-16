@@ -253,7 +253,7 @@ internal fun parseInlineMarkdown(
                 }
             }
 
-            text[index] == '*' && !text.startsWith("**", index) -> {
+            text[index] == '*' -> {
                 val end = text.indexOf('*', index + 1)
                 if (end > index + 1) {
                     withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {

@@ -117,47 +117,20 @@ class DeepSeekOcrClientTest {
     @Test
     fun `image upload keeps filename and mime type`() {
         val image = File.createTempFile("ocr_test_", ".jpg")
-        image.writeBytes(ByteArray(128) { it.toByte() })
+        image.writeBytes(
+            byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()) + ByteArray(64) { it.toByte() },
+        )
         try {
             enqueueSuccess(successJson(listOf(Triple(0, "图片文字", "stop"))))
             recognize(knownPageCount = 1, fileName = "photo.jpg", file = image)
 
-            val body = server.takeRequest().body.readUtf8()
+            val raw = server.takeRequest().body.readByteString()
+            val body = raw.utf8()
             assertTrue(body.contains("filename=\"photo.jpg\""))
             assertTrue(body.contains("Content-Type: image/jpeg"))
+            assertTrue(raw.indexOf(okio.ByteString.of(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())) >= 0)
         } finally {
             image.delete()
-        }
-    }
-
-    @Test
-    fun `jpeg upload copy keeps file header filename and mime consistent`() {
-        // PNG 输入经 VM 编码后得到 JPEG 内容 + .jpg 文件名；此处验证边界一致性：
-        // 文件名 .jpg → MIME image/jpeg → 内容头 FF D8 FF 原样上传
-        val jpeg = File.createTempFile("ocr_test_", ".jpg")
-        jpeg.writeBytes(
-            byteArrayOf(
-                0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(),
-                0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
-            ) + ByteArray(64) { it.toByte() },
-        )
-        try {
-            enqueueSuccess(successJson(listOf(Triple(0, "图片文字", "stop"))))
-            recognize(knownPageCount = 1, fileName = "screenshot.jpg", file = jpeg)
-
-            val body = server.takeRequest().body.readUtf8()
-            assertTrue("文件名必须是 .jpg", body.contains("filename=\"screenshot.jpg\""))
-            assertTrue("MIME 必须是 image/jpeg", body.contains("Content-Type: image/jpeg"))
-            assertTrue(
-                "不得出现 png 命名或 image/png MIME",
-                !body.contains("filename=\"screenshot.png\"") && !body.contains("image/png"),
-            )
-            // multipart 正文以 ISO-8859-1/字节流传输，JPEG 文件头可回读
-            val bytes = jpeg.readBytes()
-            val header = bytes.take(3).joinToString("") { "%02X".format(it) }
-            assertEquals("FFD8FF", header)
-        } finally {
-            jpeg.delete()
         }
     }
 

@@ -233,7 +233,7 @@ class BankBatchRepositoryTest {
                 roundStartedAt = 0L,
             ),
         )
-        container.repository.markWrongCorrected(qMastered, 130L)
+        container.repository.markWrongCorrectedWithPrevious(qMastered, 130L)
 
         val summaries = container.repository.bankQuestionSummaries(bankId)
         assertEquals(3, summaries.size)

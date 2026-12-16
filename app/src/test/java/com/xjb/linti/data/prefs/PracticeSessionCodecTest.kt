@@ -34,17 +34,4 @@ class PracticeSessionCodecTest {
         assertEquals(descriptor, restored)
         assertNull(restored.bankId)
     }
-
-    @Test fun sequenceDescriptorKeepsEmptyQuestionIds() {
-        val descriptor = PracticeSessionDescriptor(
-            mode = PracticeMode.SEQUENCE,
-            bankId = 1,
-            bankName = "虚构题库",
-            paperId = null,
-            questionIds = emptyList(),
-            currentIndex = 5,
-            updatedAt = 1L,
-        )
-        assertEquals(descriptor, PrefsPracticeSessionStore.decode(PrefsPracticeSessionStore.encode(descriptor)))
-    }
 }

@@ -34,7 +34,6 @@ enum class OcrFailureKind {
     NETWORK,
     SERVER,
     BAD_REQUEST,
-    UNSUPPORTED,
     REDIRECT,
     PROTOCOL,
     TRUNCATED,

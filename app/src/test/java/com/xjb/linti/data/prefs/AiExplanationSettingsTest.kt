@@ -21,7 +21,6 @@ class AiExplanationSettingsTest {
     }
 
     @Test fun defaultsToHighAndEachChoiceSurvivesNewStoreAndOtherSettingsChanges() {
-        assertEquals(AiExplanationReasoningEffort.HIGH, SettingsSnapshot().aiExplanationReasoningEffort)
         val store = SecureSettingsStore(context)
         assertEquals(AiExplanationReasoningEffort.HIGH, store.snapshot().aiExplanationReasoningEffort)
         for (effort in AiExplanationReasoningEffort.entries) {
@@ -30,7 +29,7 @@ class AiExplanationSettingsTest {
             assertEquals(effort, SecureSettingsStore(context).snapshot().aiExplanationReasoningEffort)
         }
         store.saveAiConfiguration(AiProvider.DEEPSEEK, "fictional-key", "https://example.invalid/v1", "")
-        store.setLocalFirst(false)
+        store.setCallAiOnlyWhenLocalFails(false)
         assertEquals(AiExplanationReasoningEffort.HIGH, SecureSettingsStore(context).snapshot().aiExplanationReasoningEffort)
     }
 }

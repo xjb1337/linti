@@ -51,10 +51,9 @@ class TopicPracticeIsolationTest {
 
     @Test
     fun `topic attempts record stats and wrong items without touching sequence progress`() = runBlocking {
-        repository.saveSequenceProgress(
+        repository.saveSequencePosition(
             bankId = bankId,
             currentIndex = 4,
-            answeredCount = 3,
             now = 200,
         )
         val before = repository.getSequenceProgress(bankId)

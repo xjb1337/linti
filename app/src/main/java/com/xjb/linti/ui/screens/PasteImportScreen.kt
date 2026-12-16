@@ -316,13 +316,13 @@ fun PasteImportScreen(
                     ) {
                         Text(
                             text = "$charCount 字",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            style = MaterialTheme.typography.labelMedium,
                             color = palette.textSecondary,
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
                             text = if (estimatedCount > 0) "预估约 $estimatedCount 题" else "待识别题号",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            style = MaterialTheme.typography.labelMedium,
                             color = if (estimatedCount > 0) palette.primary else palette.textTertiary,
                             fontWeight = if (estimatedCount > 0) FontWeight.Medium else FontWeight.Normal,
                             modifier = Modifier.testTag("paste-estimate-label"),

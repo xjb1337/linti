@@ -10,13 +10,10 @@ import com.xjb.linti.data.explanation.*
 import com.xjb.linti.data.repo.LintiRepository
 import com.xjb.linti.data.repo.PracticeCommit
 import com.xjb.linti.domain.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
-import okhttp3.mockwebserver.MockResponse
-import okhttp3.mockwebserver.MockWebServer
-import okhttp3.mockwebserver.SocketPolicy
-import okhttp3.tls.HandshakeCertificates
-import okhttp3.tls.HeldCertificate
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.*
@@ -24,7 +21,6 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
-import java.util.concurrent.TimeUnit
 import kotlin.random.Random
 
 @RunWith(AndroidJUnit4::class)
@@ -39,11 +35,23 @@ class AiQuestionRepositoryTest {
     private val settings = FakeExplanationSettings()
     private val valid = AiDraftFields("SINGLE", "虚构题干", listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙")), "A", "虚构解析")
     private var results = listOf(valid)
+    private var failReason: AiExplanationError? = null
+    private var noMaterialResults = false
+    private var waiting: CompletableDeferred<Unit>? = null
+    private var started = CompletableDeferred<Unit>()
     private var calls = 0
     private var sourceSeen: AiQuestionSource? = null
     private val fake = object : AiQuestionClient {
         override suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields> {
-            calls++; sourceSeen = source; return results
+            calls++; sourceSeen = source
+            started.complete(Unit)
+            waiting?.await()
+            failReason?.let { throw AiExplanationException(it) }
+            return results
+        }
+        override suspend fun generateMaterial(batch: MaterialBatch, config: AiExplanationConfig): List<AiDraftFields> {
+            failReason?.let { throw AiExplanationException(it) }
+            return if (noMaterialResults) emptyList() else listOf(valid.copy(material = true, materialText = batch.text, sourceExcerpt = batch.text))
         }
     }
     private fun open() {
@@ -52,7 +60,8 @@ class AiQuestionRepositoryTest {
     }
     @Before fun setup() = runBlocking { context.deleteDatabase(dbName); open(); bank = repo.createBank("虚构题库") }
     @After fun close() { db.close(); context.deleteDatabase(dbName) }
-    private suspend fun generate() = ai.generate(bank, "虚构主题", emptyList(), QuestionType.SINGLE, results.size)
+    private suspend fun generate(count: Int = results.size) =
+        ai.generate(AiQuestionTarget.Existing(bank), "虚构主题", emptyList(), mapOf(QuestionType.SINGLE to count))
 
     @Test fun generatedDraftsShuffleOnlyAfterValidationAndKeepCorrectTextOnApproval() = runBlocking {
         var draws = 0
@@ -112,13 +121,17 @@ class AiQuestionRepositoryTest {
         assertTrue(db.aiQuestionDraftDao().getByBank(bank).isEmpty())
     }
 
-    @Test fun wrongResultCountWritesNothingAndWrongTypeNeedsCorrection() = runBlocking {
+    @Test fun wrongResultCountAndClientFailureWriteNothingAndWrongTypeNeedsCorrection() = runBlocking {
+        failReason = AiExplanationError.UNAUTHORIZED
+        assertTrue(runCatching { generate(1) }.isFailure)
+        assertTrue(db.aiQuestionDraftDao().getByBank(bank).isEmpty())
+        failReason = null
         results = emptyList()
-        val error = runCatching { ai.generate(bank, "虚构主题", emptyList(), QuestionType.SINGLE, 1) }.exceptionOrNull()
+        val error = runCatching { generate(1) }.exceptionOrNull()
         assertEquals(AiExplanationError.RESPONSE, (error as AiExplanationException).reason)
         assertTrue(db.aiQuestionDraftDao().getByBank(bank).isEmpty())
         results = listOf(valid.copy(type = "MULTI", answer = "AB"))
-        ai.generate(bank, "虚构主题", emptyList(), QuestionType.SINGLE, 1)
+        generate(1)
         val draft = db.aiQuestionDraftDao().getByBank(bank).single().toDraft()
         assertTrue(draft.problems.any { it.contains("不一致") })
         assertEquals(results.single().copy(expectedType = "SINGLE"), draft.fields)
@@ -130,12 +143,13 @@ class AiQuestionRepositoryTest {
         val first = repo.saveQuestion(Question(bankId = bank, stem = "虚构参照一", sourceFileName = "虚构"))
         val second = repo.saveQuestion(Question(bankId = bank, stem = "虚构参照二", sourceFileName = "虚构"))
         val foreign = repo.saveQuestion(Question(bankId = other, stem = "外题库", sourceFileName = "虚构"))
+        val oneSingle = mapOf(QuestionType.SINGLE to 1)
         assertEquals(0, calls)
-        assertTrue(runCatching { ai.generate(bank, null, listOf(first, foreign), QuestionType.SINGLE, 1) }.isFailure)
-        assertTrue(runCatching { ai.generate(bank, "主题", listOf(first), QuestionType.SINGLE, 1) }.isFailure)
-        assertTrue(runCatching { ai.generate(bank, null, emptyList(), QuestionType.SINGLE, 1) }.isFailure)
+        assertTrue(runCatching { ai.generate(AiQuestionTarget.Existing(bank), null, listOf(first, foreign), oneSingle) }.isFailure)
+        assertTrue(runCatching { ai.generate(AiQuestionTarget.Existing(bank), "主题", listOf(first), oneSingle) }.isFailure)
+        assertTrue(runCatching { ai.generate(AiQuestionTarget.Existing(bank), null, emptyList(), oneSingle) }.isFailure)
         assertEquals(0, calls)
-        ai.generate(bank, null, listOf(second, first), QuestionType.SINGLE, 1)
+        ai.generate(AiQuestionTarget.Existing(bank), null, listOf(second, first), oneSingle)
         assertEquals(1, calls)
         assertEquals(listOf(second, first), (sourceSeen as AiQuestionSource.References).questions.map { it.id })
     }
@@ -164,25 +178,70 @@ class AiQuestionRepositoryTest {
         }
     }
 
-    @Test fun networkFailuresNeverInsertDrafts() = runBlocking {
-        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").addSubjectAlternativeName("127.0.0.1").build()
-        val tls = HandshakeCertificates.Builder().heldCertificate(cert).build()
-        val trust = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
-        val server = MockWebServer().apply { useHttps(tls.sslSocketFactory(), false); start() }
-        try {
-            settings.baseUrl = server.url("/v1").toString().trimEnd('/')
-            ai = AiQuestionRepository(db, settings, OpenAiQuestionClient(OkHttpClient.Builder()
-                .sslSocketFactory(trust.sslSocketFactory(), trust.trustManager)
-                .readTimeout(200, TimeUnit.MILLISECONDS).callTimeout(1, TimeUnit.SECONDS).build()))
-            val responses = listOf(MockResponse().setResponseCode(401), MockResponse().setResponseCode(403),
-                MockResponse().setResponseCode(500), MockResponse().setBody("坏 JSON"),
-                MockResponse().setBody("""{"choices":[{"message":{"content":"坏 JSON"}}]}"""),
-                MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
-            responses.forEach { response ->
-                server.enqueue(response)
-                assertTrue(runCatching { generate() }.isFailure)
-                assertTrue(db.aiQuestionDraftDao().getByBank(bank).isEmpty())
-            }
-        } finally { server.shutdown() }
+    @Test fun newBankTransactionRollsBackAndFailuresOrCancelNeverCreateBank() = runBlocking {
+        val initialBanks = db.questionBankDao().getAll().size
+        val oneSingle = mapOf(QuestionType.SINGLE to 1)
+        val failingRandom = object : Random() { override fun nextBits(bitCount: Int): Int = error("虚构写入失败") }
+        val aiWithBadRandom = AiQuestionRepository(db, settings, fake, failingRandom)
+        assertTrue(runCatching { aiWithBadRandom.generate(AiQuestionTarget.New("虚构新库"), "虚构主题", emptyList(), oneSingle) }.isFailure)
+        assertEquals(initialBanks, db.questionBankDao().getAll().size)
+
+        failReason = AiExplanationError.RESPONSE
+        assertTrue(runCatching { ai.generate(AiQuestionTarget.New("虚构新库"), "虚构主题", emptyList(), oneSingle) }.isFailure)
+        val batch = MaterialBatch(1, "虚构材料", oneSingle)
+        assertTrue(runCatching { ai.generateMaterialBatch(AiQuestionTarget.New("虚构新库"), batch) }.isFailure)
+        failReason = null; noMaterialResults = true
+        assertTrue(runCatching { ai.generateMaterialBatch(AiQuestionTarget.New("虚构新库"), batch) }.isFailure)
+        assertEquals(initialBanks, db.questionBankDao().getAll().size)
+
+        noMaterialResults = false
+        started = CompletableDeferred()
+        assertTrue(runCatching { ai.generate(AiQuestionTarget.New("虚构新库"), null, listOf(1), oneSingle) }.isFailure)
+        assertFalse(started.isCompleted)
+        assertEquals(initialBanks, db.questionBankDao().getAll().size)
+
+        waiting = CompletableDeferred()
+        val job = async { ai.generate(AiQuestionTarget.New("虚构新库"), "虚构主题", emptyList(), oneSingle) }
+        started.await()
+        job.cancelAndJoin()
+        waiting = null
+        assertEquals(initialBanks, db.questionBankDao().getAll().size)
+    }
+
+    @Test fun mixedCountsGenerationSavesAndApprovesMultipleTypes() = runBlocking {
+        val mixedClient = object : AiQuestionClient {
+            override suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields> =
+                error("混合题型不应走单题型接口")
+
+            override suspend fun generate(source: AiQuestionSource, counts: Map<QuestionType, Int>, config: AiExplanationConfig): List<AiDraftFields> = listOf(
+                AiDraftFields("SINGLE", "单选测试", listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙")), "A", "单选解析"),
+                AiDraftFields("MULTI", "多选测试", listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙"), QuestionOption("C", "丙")), "AB", "多选解析"),
+                AiDraftFields("JUDGE", "判断测试", emptyList(), "false", "判断解析"),
+                AiDraftFields("FILL", "协议端口为____。", emptyList(), "443", "填空解析", acceptedAnswers = listOf(listOf("443"))),
+                AiDraftFields("ESSAY", "简述要点。", emptyList(), "要点一与要点二", "问答解析"),
+            )
+        }
+        ai = AiQuestionRepository(db, settings, mixedClient) { 456L }
+        ai.generate(
+            target = AiQuestionTarget.Existing(bank),
+            topic = "综合测试",
+            referenceIds = emptyList(),
+            counts = mapOf(
+                QuestionType.SINGLE to 1,
+                QuestionType.MULTI to 1,
+                QuestionType.JUDGE to 1,
+                QuestionType.FILL to 1,
+                QuestionType.ESSAY to 1,
+            ),
+        )
+        val saved = db.aiQuestionDraftDao().getByBank(bank).map { it.toDraft() }
+        assertEquals(5, saved.size)
+        assertTrue(saved.all { it.problems.isEmpty() })
+        ai.approveAll(saved.map { it.id })
+        val approved = repo.getQuestions(bank)
+        assertEquals(
+            setOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE, QuestionType.FILL, QuestionType.ESSAY),
+            approved.map { it.type }.toSet(),
+        )
     }
 }

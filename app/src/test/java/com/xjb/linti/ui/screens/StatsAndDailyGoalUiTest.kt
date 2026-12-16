@@ -27,7 +27,6 @@ import com.xjb.linti.data.db.LintiDatabase
 import com.xjb.linti.data.db.QuestionAttemptEntity
 import com.xjb.linti.data.db.QuestionBankEntity
 import com.xjb.linti.data.db.QuestionEntity
-import com.xjb.linti.data.prefs.QuizPreferences
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuizClock
@@ -52,7 +51,7 @@ import org.robolectric.annotation.Config
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], qualifiers = "zh-rCN-w360dp-h780dp-xxhdpi", application = Application::class)
-class Phase4StatsGoalUiTest {
+class StatsAndDailyGoalUiTest {
     @get:Rule
     val compose = createComposeRule()
 
@@ -176,25 +175,6 @@ class Phase4StatsGoalUiTest {
     }
 
     @Test
-    fun dailyStudyGoalPreferencesDefaultPersistAndValidate() {
-        val prefs = QuizPreferences(app)
-        assertEquals(30, prefs.dailyStudyGoal.value)
-
-        listOf<Int?>(null, 20, 30, 50, 100).forEach { goal ->
-            prefs.setDailyStudyGoal(goal)
-            assertEquals(goal, prefs.dailyStudyGoal.value)
-            assertEquals(goal, QuizPreferences(app).dailyStudyGoal.value)
-        }
-
-        assertTrue(runCatching { prefs.setDailyStudyGoal(45) }.isFailure)
-        app.getSharedPreferences("linti_quiz_prefs", Context.MODE_PRIVATE)
-            .edit()
-            .putInt("daily_study_goal", 45)
-            .commit()
-        assertEquals(30, QuizPreferences(app).dailyStudyGoal.value)
-    }
-
-    @Test
     fun studySettingsScreenPersistsDailyGoalSelection() {
         compose.setContent {
             if (rendering) {
@@ -205,11 +185,7 @@ class Phase4StatsGoalUiTest {
                 }
             }
         }
-
-        compose.onNodeWithText("每日刷题目标").assertIsDisplayed()
-        compose.onNodeWithTag("daily-goal-30").assertIsSelected()
-
-        compose.onNodeWithTag("daily-goal-50").performClick()
+        compose.onNodeWithTag("daily-goal-50").performScrollTo().performClick()
         compose.onNodeWithTag("daily-goal-50").assertIsSelected()
         assertEquals(50, container.quizPreferences.dailyStudyGoal.value)
 
@@ -219,32 +195,7 @@ class Phase4StatsGoalUiTest {
     }
 
     @Test
-    fun statsScreenEmptyStateRendersAndTogglesRangeWithoutCrash() {
-        compose.setContent {
-            if (rendering) {
-                LintiTheme {
-                    Surface(Modifier.fillMaxSize()) {
-                        StatsScreen(viewModel = viewModel, onBack = {})
-                    }
-                }
-            }
-        }
-
-        compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("近 14 天暂无作答记录").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("学习趋势").assertIsDisplayed()
-        compose.onNodeWithText("近 14 天暂无作答记录").assertIsDisplayed()
-        compose.onNodeWithTag("stats-range-30").performClick()
-        compose.onNodeWithTag("stats-range-30").assertIsSelected()
-        compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("近 30 天暂无作答记录").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithText("近 30 天暂无作答记录").assertIsDisplayed()
-    }
-
-    @Test
-    fun statsScreenFiltersBankAndLaunchesWeakPointTopicQuizzes() = runBlocking {
+    fun statsScreenTogglesRangeFiltersBankAndLaunchesWeakPointQuizzes() = runBlocking {
         seedStatsData()
         var quizNavigated = 0
 
@@ -265,6 +216,9 @@ class Phase4StatsGoalUiTest {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("心血管").fetchSemanticsNodes().isNotEmpty()
         }
+
+        compose.onNodeWithTag("stats-range-30").performClick()
+        compose.onNodeWithTag("stats-range-30").assertIsSelected()
 
         compose.onNodeWithTag("stats-list").performScrollToNode(hasTestTag("stats-weak-tag-心血管"))
         compose.onNodeWithTag("stats-weak-tag-心血管").assertIsDisplayed()
@@ -302,39 +256,21 @@ class Phase4StatsGoalUiTest {
     }
 
     @Test
-    fun homeAndPracticeShowDailyGoalProgressReachedAndHideWhenDisabled() = runBlocking {
+    fun homeShowsDailyGoalProgressReachedAndHidesWhenDisabled() = runBlocking {
         seedStatsData()
         container.quizPreferences.setDailyStudyGoal(20)
-        var screen by mutableStateOf("home")
 
         compose.setContent {
             if (rendering) {
                 LintiTheme {
                     Surface(Modifier.fillMaxSize()) {
-                        if (screen == "home") {
-                            HomeScreen(
-                                viewModel = viewModel,
-                                onReview = {},
-                                onSplitImport = {},
-                                onImageOcr = {},
-                                onPdfOcr = {},
-                                onOpenBank = {},
-                            )
-                        } else {
-                            PracticeHubScreen(
-                                viewModel = viewModel,
-                                onOpenBank = {},
-                                onOpenHome = {},
-                                onQuiz = {},
-                                onExamSetup = {},
-                                onTopicPractice = {},
-                                onExamHistory = {},
-                                onWrongBook = {},
-                                onFavorites = {},
-                                onFlashcards = {},
-                                onRecite = {},
-                            )
-                        }
+                        HomeScreen(
+                            viewModel = viewModel,
+                            onReview = {},
+                            onImageOcr = {},
+                            onPdfOcr = {},
+                            onOpenBank = {},
+                        )
                     }
                 }
             }
@@ -362,14 +298,6 @@ class Phase4StatsGoalUiTest {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("20 / 20 题").fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithText("已达标").assertIsDisplayed()
-
-        // 切换到练习页同步验证每日目标进度展示
-        compose.runOnIdle { screen = "practice" }
-        compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("20 / 20 题").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithTag("practice-daily-goal").assertIsDisplayed()
         compose.onNodeWithText("已达标").assertIsDisplayed()
 
         // 关闭每日目标后，入口隐藏

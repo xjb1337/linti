@@ -1,12 +1,12 @@
 package com.xjb.linti.ui
 
-import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
 import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -44,7 +44,6 @@ import com.xjb.linti.ui.components.LocalAiFollowUpCoordinator
 import com.xjb.linti.ui.screens.AboutSettingsScreen
 import com.xjb.linti.ui.screens.AiQuestionScreen
 import com.xjb.linti.ui.screens.AiServiceSettingsScreen
-import com.xjb.linti.ui.screens.AnswerSheetScreen
 import com.xjb.linti.ui.screens.AppearanceSettingsScreen
 import com.xjb.linti.ui.screens.BankDetailBatchSection
 import com.xjb.linti.ui.screens.ChapterScreen
@@ -65,7 +64,6 @@ import com.xjb.linti.ui.screens.ImageOcrScreen
 import com.xjb.linti.ui.screens.ImportReviewScreen
 import com.xjb.linti.ui.screens.NotesScreen
 import com.xjb.linti.ui.screens.PdfOcrScreen
-import com.xjb.linti.ui.screens.PracticeHubScreen
 import com.xjb.linti.ui.screens.QuestionEditScreen
 import com.xjb.linti.ui.screens.QuizScreen
 import com.xjb.linti.ui.screens.ReciteScreen
@@ -121,7 +119,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
 
     LaunchedEffect(pendingExamNavigation, currentRoute) {
         val token = pendingExamNavigation ?: return@LaunchedEffect
-        if (navController.currentDestination?.route in setOf(Routes.Quiz, Routes.AnswerSheet) &&
+        if (navController.currentDestination?.route == Routes.Quiz &&
             viewModel.consumeExamNavigation(token)
         ) {
             navController.navigate(Routes.Result) {
@@ -158,13 +156,13 @@ fun LintiRoot(viewModel: LintiViewModel) {
             popExitTransition = { ExitTransition.None },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .consumeWindowInsets(innerPadding),
         ) {
             page(Routes.Home) {
                 HomeScreen(
                     viewModel = viewModel,
                     onReview = { navController.navigate(Routes.Review) },
-                    onSplitImport = { navController.navigate(Routes.SplitImport) },
                     onImageOcr = { navController.navigate(Routes.ImageOcr) },
                     onPdfOcr = { navController.navigate(Routes.PdfOcr) },
                     onOpenBank = { navController.navigate(Routes.bank(it)) },
@@ -194,7 +192,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     viewModel = viewModel,
                     onOpenBank = { navController.navigate(Routes.bank(it)) },
                     onQuiz = { navController.navigate(Routes.Quiz) },
-                    onOpenImport = { navController.navigateTopLevel(Routes.Home) },
                     onReview = { navController.navigate(Routes.Review) },
                     onSplitImport = { navController.navigate(Routes.SplitImport) },
                     onImageOcr = { navController.navigate(Routes.ImageOcr) },
@@ -204,22 +201,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onOpenAiSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
                     activeBankId = activeBankId,
                     onSelectActiveBank = viewModel::setActiveBankId,
-                )
-            }
-            page(Routes.Practice) {
-                PracticeHubScreen(
-                    viewModel = viewModel,
-                    onOpenBank = { navController.navigate(Routes.bank(it)) },
-                    onOpenHome = { navController.navigateTopLevel(Routes.Home) },
-                    onQuiz = { navController.navigate(Routes.Quiz) },
-                    onExamSetup = { navController.navigate(Routes.examSetup(it)) },
-                    onTopicPractice = { navController.navigate(Routes.topicSetup(null)) },
-                    onExamHistory = { navController.navigate(Routes.ExamHistory) },
-                    onWrongBook = { navController.navigate(Routes.wrongBook(null)) },
-                    onFavorites = { navController.navigate(Routes.favorites(null)) },
-                    onFlashcards = { navController.navigate(Routes.flashcards(null)) },
-                    onRecite = { navController.navigate(Routes.recite(null)) },
-                    onStats = { navController.navigate(Routes.SettingsStats) },
                 )
             }
             page(Routes.Settings) {
@@ -239,8 +220,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 AppearanceSettingsScreen(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
-                    eyeCarePaper = eyeCarePaperMode,
-                    onEyeCarePaperChange = viewModel::setEyeCarePaperMode,
                 )
             }
             page(Routes.SettingsStudy) {
@@ -267,9 +246,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                             popUpTo(Routes.Review) { inclusive = true }
                         }
                     },
-                    loadExistingStems = viewModel::questionStemsForBank,
-                    onBatchDeleteDrafts = viewModel::batchDeleteDrafts,
-                    onBatchChangeDraftType = viewModel::batchChangeDraftType,
                 )
             }
             page(Routes.PasteImport) {
@@ -422,7 +398,11 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     viewModel = viewModel,
                     bankId = bankId,
                     onBack = { navController.popBackStack() },
-                    onQuiz = { navController.navigate(Routes.Quiz) },
+                    onQuiz = {
+                        navController.navigate(Routes.Quiz) {
+                            popUpTo(Routes.ExamSetupPattern) { inclusive = true }
+                        }
+                    },
                 )
             }
             page(
@@ -494,7 +474,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 QuizScreen(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
-                    onAnswerSheet = { navController.navigate(Routes.AnswerSheet) },
                     onWrongBook = { bankId ->
                         navController.navigate(Routes.wrongBook(bankId)) {
                             popUpTo(Routes.Home)
@@ -505,13 +484,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     },
                     eyeCarePaper = eyeCarePaperMode,
                     onToggleEyeCarePaper = { viewModel.setEyeCarePaperMode(!eyeCarePaperMode) },
-                    followUpCoordinator = viewModel.aiFollowUpCoordinator,
-                )
-            }
-            page(Routes.AnswerSheet) {
-                AnswerSheetScreen(
-                    viewModel = viewModel,
-                    onBack = { navController.popBackStack() },
                 )
             }
             page(Routes.Result) {
@@ -523,11 +495,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     },
                     onOpenBank = { bankId ->
                         navController.navigate(Routes.bank(bankId)) {
-                            popUpTo(Routes.Home)
-                        }
-                    },
-                    onWrongBook = { bankId ->
-                        navController.navigate(Routes.wrongBook(bankId)) {
                             popUpTo(Routes.Home)
                         }
                     },

@@ -137,8 +137,6 @@ class OpenAiCompatibleAiClient(
         while (true) {
             try {
                 return requestChunk(chunk)
-            } catch (cancelled: CancellationException) {
-                throw cancelled
             } catch (error: ChunkRequestException) {
                 if (!error.retryable || attempt >= maxRetriesPerChunk) {
                     throw error
@@ -223,8 +221,6 @@ class OpenAiCompatibleAiClient(
                 }
                 parseResponse(body)
             }
-        } catch (e: ChunkRequestException) {
-            throw e
         } catch (e: InterruptedIOException) {
             throw ChunkRequestException("AI 请求超时（超过 90 秒），请检查网络或缩小文件后重试", retryable = true)
         } catch (e: IOException) {
@@ -361,7 +357,7 @@ class OpenAiCompatibleAiClient(
     }
 
     private fun redactKey(value: String): String =
-        if (apiKey.isNotEmpty()) value.replace(apiKey, "[已隐藏]") else value
+        value.replace(apiKey, "[已隐藏]")
 
     private fun parseType(rawType: String, rawAnswer: String): QuestionType {
         val normalized = rawType.uppercase()

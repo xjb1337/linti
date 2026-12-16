@@ -233,38 +233,6 @@ class HomeAiQuestionIntegrationTest {
         file.delete()
     }
 
-    @Test fun pdfTextExtractionUsesFileNameForNewBank() {
-        PDFBoxResourceLoader.init(app)
-        val dir = File(app.cacheDir, "camera").apply { mkdirs() }
-        val file = File(dir, "虚构复习资料.pdf")
-        PDDocument().use { document ->
-            val page = PDPage()
-            document.addPage(page)
-            PDPageContentStream(document, page).use { stream ->
-                stream.beginText()
-                stream.setFont(PDType1Font.HELVETICA, 12f)
-                stream.newLineAtOffset(50f, 700f)
-                stream.showText("Fictional plants need light and water.")
-                stream.endText()
-            }
-            document.save(file)
-        }
-        val uri = documentUri(file)
-        show(uri); enterFromHome()
-        compose.onNodeWithText("从材料出题").performScrollTo().performClick()
-        compose.onNodeWithText("选择文件").performClick()
-        waitText("Fictional plants")
-        compose.onNodeWithTag("ai-bank-name").assertTextContains("虚构复习资料.pdf")
-        compose.onNodeWithTag("material-generate").performScrollTo().performClick()
-        compose.onNodeWithText("确认生成").performSemanticsAction(SemanticsActions.OnClick)
-        waitDb { db.questionBankDao().getAll().size == 1 && db.aiQuestionDraftDao().getByBank(db.questionBankDao().getAll().single().id).size == 5 }
-        waitText("待校对 (5)")
-        compose.onNodeWithText("待校对 (5)").performClick()
-        approveAll(5)
-        assertEquals("虚构复习资料.pdf", runBlocking { db.questionBankDao().getAll().single().name })
-        file.delete()
-    }
-
     @Test fun failureAndCancellationAndExitLeaveNoBank() {
         show(); enterFromHome()
         compose.onNodeWithContentDescription("返回").performClick()

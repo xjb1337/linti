@@ -43,6 +43,7 @@ import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.AiExplanationSection
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.theme.LocalLintiPalette
@@ -191,53 +192,6 @@ internal fun FlashcardStudyContent(
     loading: Boolean,
     nextDueText: String?,
     showAnswer: Boolean,
-    rememberedDays: Int,
-    saving: Boolean,
-    onBack: () -> Unit,
-    onModeChange: (Boolean) -> Unit,
-    onToggleAnswer: () -> Unit,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
-    onReview: (Boolean) -> Unit,
-    answerExtra: @Composable (Question) -> Unit = {},
-) {
-    FlashcardStudyContent(
-        questions = questions,
-        index = index,
-        dueCount = dueCount,
-        all = all,
-        loading = loading,
-        nextDueText = nextDueText,
-        showAnswer = showAnswer,
-        fuzzyDays = 1,
-        rememberedDays = rememberedDays,
-        saving = saving,
-        banks = emptyList(),
-        selectedBankId = null,
-        onBankFilterChange = {},
-        canUndo = false,
-        onUndo = {},
-        fontScale = FontScale.STANDARD,
-        onBack = onBack,
-        onModeChange = onModeChange,
-        onToggleAnswer = onToggleAnswer,
-        onPrevious = onPrevious,
-        onNext = onNext,
-        onReview = onReview,
-        onRate = null,
-        answerExtra = answerExtra,
-    )
-}
-
-@Composable
-internal fun FlashcardStudyContent(
-    questions: List<Question>,
-    index: Int,
-    dueCount: Int,
-    all: Boolean,
-    loading: Boolean,
-    nextDueText: String?,
-    showAnswer: Boolean,
     fuzzyDays: Int,
     rememberedDays: Int,
     saving: Boolean,
@@ -252,12 +206,12 @@ internal fun FlashcardStudyContent(
     onToggleAnswer: () -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
-    onReview: ((Boolean) -> Unit)? = null,
     onRate: ((FlashcardRating) -> Unit)? = null,
     answerExtra: @Composable (Question) -> Unit = {},
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LintiPageHeader(
+            modifier = Modifier.padding(horizontal = 16.dp),
             title = "试题闪卡",
             subtitle = if (questions.isEmpty()) null else "${index + 1} / ${questions.size}",
             onBack = onBack,
@@ -268,20 +222,20 @@ internal fun FlashcardStudyContent(
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                FilterChip(
+                LintiFilterChip(
                     selected = selectedBankId == null,
                     onClick = { onBankFilterChange(null) },
-                    label = { Text("全部题库") },
+                    label = "全部题库",
                     enabled = !saving,
                     modifier = Modifier.testTag("flashcard-bank-all"),
                 )
                 banks.forEach { bank ->
-                    FilterChip(
+                    LintiFilterChip(
                         selected = selectedBankId == bank.id,
                         onClick = { onBankFilterChange(bank.id) },
-                        label = { Text(bank.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        label = bank.name,
                         enabled = !saving,
                         modifier = Modifier.testTag("flashcard-bank-${bank.id}"),
                     )
@@ -295,16 +249,16 @@ internal fun FlashcardStudyContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            FilterChip(
+            LintiFilterChip(
                 selected = !all,
                 onClick = { onModeChange(false) },
-                label = { Text("待复习 $dueCount") },
+                label = "待复习 $dueCount",
                 enabled = !saving,
             )
-            FilterChip(
+            LintiFilterChip(
                 selected = all,
                 onClick = { onModeChange(true) },
-                label = { Text("全部") },
+                label = "全部",
                 enabled = !saving,
             )
             Spacer(Modifier.weight(1f))
@@ -338,7 +292,6 @@ internal fun FlashcardStudyContent(
                 onNext = onNext,
                 showNavigation = all,
                 rememberedDays = rememberedDays,
-                onReview = onReview,
                 reviewing = saving,
                 modifier = Modifier.weight(1f),
                 answerExtra = answerExtra,

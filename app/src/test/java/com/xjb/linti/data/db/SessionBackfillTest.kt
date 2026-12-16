@@ -129,6 +129,13 @@ class SessionBackfillTest {
 
         assertEquals(1, counts.size)
         assertEquals(10L to 2, counts.single())
+
+        val excludingDeleted = SessionBackfill.recomputeSequenceCounts(
+            progressRows = progress,
+            attempts = attempts,
+            existingQuestionIds = setOf(1L, 2L, 4L),
+        )
+        assertEquals(10L to 1, excludingDeleted.single())
     }
 
     @Test

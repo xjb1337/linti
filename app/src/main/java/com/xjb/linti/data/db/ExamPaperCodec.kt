@@ -113,10 +113,7 @@ object ExamPaperCodec {
             check(session.mode == SessionBackfill.EXAM && session.status == SessionBackfill.COMPLETED) {
                 "原卷快照只能属于已交卷模考"
             }
-            val questions = decode(paper, bySession.getValue(paper.sessionId))
-            questions.forEachIndexed { index, question ->
-                check(question.index == index) { "原卷题序不一致" }
-            }
+            decode(paper, bySession.getValue(paper.sessionId))
         }
     }
 

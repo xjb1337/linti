@@ -45,6 +45,6 @@ object ExamEligibility {
         return token in setOf(
             "错误", "错", "×", "x", "f", "false", "否", "不正确",
             "正确", "对", "√", "t", "true", "是",
-        ) && AnswerNormalizer.normalizeJudge(token) != null
+        )
     }
 }

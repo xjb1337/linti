@@ -430,10 +430,8 @@ class LocalQuestionParser : QuestionParser {
         val ambiguousBooleanLetter = normalizedRaw in setOf("T", "F") && optionCount >= 2
         if (judgeAnswer != null && !ambiguousBooleanLetter) return QuestionType.JUDGE
         if (letters.length >= 2) return QuestionType.MULTI
-        if (optionCount >= 2 && letters.length == 1) return QuestionType.SINGLE
         if (optionCount >= 2) return QuestionType.SINGLE
         if (hasBlanks) return QuestionType.FILL
-        if (judgeAnswer != null) return QuestionType.JUDGE
         return QuestionType.SINGLE
     }
 

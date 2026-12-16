@@ -180,7 +180,6 @@ object AnswerFileParser {
             if (duplicated.isNotEmpty()) return HeaderLookup.Ambiguous(duplicated)
             val numberColumn = numberColumns.firstOrNull() ?: return@forEachIndexed
             val answerColumn = answerColumns.firstOrNull() ?: return@forEachIndexed
-            if (answerColumn == numberColumn) return@forEachIndexed
             return HeaderLookup.Found(
                 GridHeader(
                     rowIndex = index,

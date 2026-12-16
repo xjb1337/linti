@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -330,11 +331,13 @@ fun ImageOcrScreen(
                     .padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val compactPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
                 OutlinedActionButton(
                     text = "旋转",
                     icon = Icons.AutoMirrored.Outlined.RotateRight,
                     modifier = Modifier.weight(1f),
                     enabled = rotatedPreview != null && !state.isRunning,
+                    contentPadding = compactPadding,
                     onClick = viewModel::rotateCurrentImageOcr,
                 )
                 OutlinedActionButton(
@@ -342,6 +345,7 @@ fun ImageOcrScreen(
                     icon = Icons.Outlined.CropFree,
                     modifier = Modifier.weight(1f),
                     enabled = rotatedPreview != null && !state.isRunning,
+                    contentPadding = compactPadding,
                     onClick = viewModel::resetCurrentImageOcrCrop,
                 )
                 OutlinedActionButton(
@@ -349,6 +353,7 @@ fun ImageOcrScreen(
                     icon = Icons.Outlined.Image,
                     modifier = Modifier.weight(1f),
                     enabled = !state.isRunning,
+                    contentPadding = compactPadding,
                     onClick = { replaceImageLauncher.launch(arrayOf("image/*")) },
                 )
                 OutlinedActionButton(
@@ -356,6 +361,7 @@ fun ImageOcrScreen(
                     icon = Icons.Outlined.AddAPhoto,
                     modifier = Modifier.weight(1f),
                     enabled = !state.isRunning,
+                    contentPadding = compactPadding,
                     onClick = { launchCamera(append = false) },
                 )
             }

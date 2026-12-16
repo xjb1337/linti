@@ -26,21 +26,46 @@ class AiQuestionContentTest {
     private val valid = AiDraftFields("SINGLE", "虚构题干：哪项是甲？", listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙")), "A", "虚构解析")
     @Test fun formOnlyCallsGenerateWhenTappedAndShowsSettingsError() {
         var topic by mutableStateOf("")
+        var counts by mutableStateOf(mapOf(
+            QuestionType.SINGLE to 1,
+            QuestionType.MULTI to 0,
+            QuestionType.JUDGE to 0,
+            QuestionType.FILL to 0,
+            QuestionType.ESSAY to 0,
+        ))
         var calls = 0
         var settings = 0
         compose.setContent { LintiTheme { Surface(Modifier.fillMaxSize()) {
-            AiQuestionFormContent(true, topic, emptySet(), QuestionType.SINGLE, 1, emptyList(), false, AiExplanationError.NOT_CONFIGURED,
-                {}, { topic = it }, {}, {}, {}, { settings++ }, { calls++ })
+            AiQuestionFormContent(
+                topicMode = true,
+                topic = topic,
+                selected = emptySet(),
+                counts = counts,
+                questions = emptyList(),
+                loading = false,
+                error = AiExplanationError.NOT_CONFIGURED,
+                onTopicMode = {},
+                onTopic = { topic = it },
+                onSelected = {},
+                onCount = { type, value -> counts = counts + (type to value) },
+                onApplyCounts = { counts = it },
+                onSettings = { settings++ },
+                onGenerate = { calls++ },
+            )
         } } }
         assertEquals(0, calls)
         compose.onNodeWithTag("ai-generate").performScrollTo().assertIsNotEnabled()
-        compose.onAllNodesWithText("知识点 / 主题").assertCountEquals(2)
-        compose.onAllNodes(hasSetTextAction()).onFirst().performTextInput("虚构植物")
+        compose.onNodeWithTag("ai-topic").performScrollTo().performTextInput("虚构植物")
+        compose.onNodeWithTag("ai-count-plus-MULTI").performScrollTo().performClick()
+        compose.onNodeWithTag("ai-count-plus-JUDGE").performScrollTo().performClick()
+        assertEquals(1, counts[QuestionType.MULTI])
+        assertEquals(1, counts[QuestionType.JUDGE])
+        compose.onNodeWithTag("ai-preset-all5").performScrollTo().performClick()
+        assertEquals(QuestionType.entries.associateWith { 1 }, counts)
         compose.onNodeWithText("前往设置").performScrollTo().performClick()
         assertEquals(1, settings); assertEquals(0, calls)
         compose.onNodeWithTag("ai-generate").performScrollTo().assertIsEnabled().performClick()
         assertEquals(1, calls)
-        compose.onNodeWithText("填空").assertDoesNotExist()
     }
     @Test fun reviewBlocksProblemDraftAndOffersEditAndBatch() {
         var edited = 0L; var approved = 0L; var batches = 0
@@ -55,15 +80,9 @@ class AiQuestionContentTest {
         compose.onAllNodesWithText("通过")[0].performScrollTo().performClick(); assertEquals(1L, approved)
         compose.onNodeWithText("通过全部可入库题目").performScrollTo().performClick(); assertEquals(1, batches)
     }
-    @Test fun aiLabelAppearsOnQuestionAndAiQuestionCannotBeSelectedForPaper() {
+    @Test fun aiLabelAppearsOnReciteCard() {
         val question = Question(id = 1, stem = "虚构生成题", origin = QuestionOrigin.AI_GENERATED)
         compose.setContent { LintiTheme { Surface(Modifier.fillMaxSize()) { ReciteCard(question) } } }
         compose.onNodeWithText("AI 出题").assertExists()
-    }
-    @Test fun paperSelectionExcludesAiQuestions() {
-        val questions = listOf(Question(id = 1, stem = "虚构导入题"), Question(id = 2, stem = "虚构生成题", origin = QuestionOrigin.AI_GENERATED))
-        compose.setContent { LintiTheme { Surface(Modifier.fillMaxSize()) { PastPaperQuestionSelectionContent(questions, {}, {}) } } }
-        compose.onNodeWithText("虚构导入题").assertExists()
-        compose.onNodeWithText("虚构生成题").assertDoesNotExist()
     }
 }

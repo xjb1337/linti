@@ -1,7 +1,6 @@
 package com.xjb.linti.data.import
 
 import org.w3c.dom.Element
-import org.w3c.dom.Node
 import java.io.InputStream
 
 // XLSX 首个工作表的行列读取：题目提取与分文件答案导入共用。
@@ -138,15 +137,11 @@ object XlsxWorksheetReader {
         return nodes.item(0).textContent
     }
 
-    private fun collectAllText(node: Node): String {
+    private fun collectAllText(node: Element): String {
         val text = StringBuilder()
-        val textNodes = (node as? Element)?.getElementsByTagNameNS("*", "t")
-        if (textNodes != null) {
-            for (index in 0 until textNodes.length) {
-                text.append(textNodes.item(index).textContent.orEmpty())
-            }
-        } else {
-            text.append(node.textContent.orEmpty())
+        val textNodes = node.getElementsByTagNameNS("*", "t")
+        for (index in 0 until textNodes.length) {
+            text.append(textNodes.item(index).textContent.orEmpty())
         }
         return text.toString()
     }

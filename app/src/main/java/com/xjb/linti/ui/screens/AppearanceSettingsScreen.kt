@@ -39,13 +39,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.xjb.linti.data.prefs.QuizPreferences
 import com.xjb.linti.domain.AppearanceMode
 import com.xjb.linti.domain.ColorTheme
 import com.xjb.linti.domain.FontScale
@@ -65,35 +63,19 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.eyeCarePalette
 import com.xjb.linti.ui.theme.palette
 import com.xjb.linti.ui.theme.resolveLintiPalette
-import kotlinx.coroutines.flow.MutableStateFlow
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppearanceSettingsScreen(
     viewModel: LintiViewModel,
     onBack: () -> Unit,
-    eyeCarePaper: Boolean = false,
-    onEyeCarePaperChange: ((Boolean) -> Unit)? = null,
 ) {
     val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
     val colorTheme by viewModel.colorTheme.collectAsStateWithLifecycle()
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
+    val effectiveEyeCarePaper by viewModel.eyeCarePaperMode.collectAsStateWithLifecycle()
+    val handleEyeCarePaperChange: (Boolean) -> Unit = viewModel::setEyeCarePaperMode
     var showAppearance by remember { mutableStateOf(false) }
-
-    val context = LocalContext.current
-    val fallbackPrefs = remember(context, onEyeCarePaperChange) {
-        if (onEyeCarePaperChange == null) QuizPreferences(context) else null
-    }
-    val fallbackFlow = remember(fallbackPrefs) { fallbackPrefs?.eyeCarePaperMode ?: MutableStateFlow(false) }
-    val fallbackEyeCarePaper by fallbackFlow.collectAsStateWithLifecycle()
-    val effectiveEyeCarePaper = if (onEyeCarePaperChange != null) eyeCarePaper else fallbackEyeCarePaper
-    val handleEyeCarePaperChange: (Boolean) -> Unit = { enabled ->
-        if (onEyeCarePaperChange != null) {
-            onEyeCarePaperChange(enabled)
-        } else {
-            fallbackPrefs?.setEyeCarePaperMode(enabled)
-        }
-    }
 
     val systemDark = isSystemInDarkTheme()
     val isDark = when (appearanceMode) {

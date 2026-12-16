@@ -63,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -78,7 +79,6 @@ import com.xjb.linti.ui.theme.LintiCorners
 import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
 import com.xjb.linti.ui.theme.LocalLintiPalette
-import com.xjb.linti.ui.theme.withTabularNumbers
 
 @Composable
 fun LintiPageHeader(
@@ -106,17 +106,16 @@ fun LintiPageHeader(
                         IconButton(
                             onClick = onBack,
                             modifier = Modifier
-                                .size(48.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
-                                .background(palette.surface)
-                                .border(LintiBorders.hairline, palette.line.copy(alpha = 0.8f), CircleShape),
+                                .background(palette.surface),
                         ) {
                             Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = palette.textPrimary)
                         }
                         Spacer(Modifier.weight(1f))
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically, content = actions)
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -202,16 +201,17 @@ fun SectionHeader(
 fun LintiCard(
     modifier: Modifier = Modifier,
     containerColor: Color = LocalLintiPalette.current.surface,
-    borderColor: Color = LocalLintiPalette.current.line.copy(alpha = 0.85f),
+    borderColor: Color = Color.Unspecified,
     shapeRadius: Dp = LintiCorners.card,
     onClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    val palette = LocalLintiPalette.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        if (pressed && onClick != null) LintiMotion.PressScale else 1f,
-        tween(LintiMotion.PressMillis),
+        if (pressed) LintiMotion.PressScale else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
         label = "card press",
     )
     val clickModifier = if (onClick != null) {
@@ -220,6 +220,16 @@ fun LintiCard(
         Modifier
     }
     val shape = RoundedCornerShape(shapeRadius)
+    val resolvedBorder = when {
+        borderColor == Color.Transparent -> null
+        borderColor != Color.Unspecified -> BorderStroke(LintiBorders.hairline, borderColor)
+        containerColor == palette.heroContainer -> if (palette.background.luminance() < 0.25f) {
+            BorderStroke(LintiBorders.hairline, palette.line.copy(alpha = 0.7f))
+        } else {
+            null
+        }
+        else -> BorderStroke(LintiBorders.hairline, palette.line.copy(alpha = 0.42f))
+    }
     Surface(
         modifier = modifier
             .scale(scale)
@@ -227,11 +237,11 @@ fun LintiCard(
             .then(clickModifier),
         color = containerColor,
         shape = shape,
-        border = BorderStroke(LintiBorders.hairline, borderColor),
+        border = resolvedBorder,
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
-        Box(Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Box(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
             content()
         }
     }
@@ -247,7 +257,7 @@ fun StatusPill(
     Text(
         text = text,
         color = color,
-        style = MaterialTheme.typography.labelSmall.withTabularNumbers(),
+        style = MaterialTheme.typography.labelSmall,
         fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         modifier = modifier
@@ -281,7 +291,7 @@ fun MetricStrip(
                 ) {
                     Text(
                         text = item.value,
-                        style = MaterialTheme.typography.titleLarge.withTabularNumbers(),
+                        style = MaterialTheme.typography.titleLarge,
                         color = if (item.valueColor == Color.Unspecified) {
                             palette.textPrimary
                         } else {
@@ -322,13 +332,13 @@ fun PrimaryActionButton(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         if (pressed) LintiMotion.ButtonPressScale else 1f,
-        tween(LintiMotion.PressMillis),
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
         label = "button press",
     )
     Button(
         onClick = onClick,
         interactionSource = interaction,
-        modifier = modifier.scale(scale).heightIn(min = 48.dp),
+        modifier = modifier.scale(scale).heightIn(min = 50.dp),
         enabled = enabled,
         shape = CircleShape,
         elevation = ButtonDefaults.buttonElevation(
@@ -373,19 +383,19 @@ fun OutlinedActionButton(
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
         if (pressed) LintiMotion.ButtonPressScale else 1f,
-        tween(LintiMotion.PressMillis),
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
         label = "button press",
     )
     OutlinedButton(
         onClick = onClick,
         interactionSource = interaction,
-        modifier = modifier.scale(scale).heightIn(min = 48.dp),
+        modifier = modifier.scale(scale).heightIn(min = 50.dp),
         enabled = enabled,
         shape = CircleShape,
-        border = BorderStroke(LintiBorders.hairline, if (enabled) palette.line else palette.line.copy(alpha = 0.5f)),
+        border = BorderStroke(LintiBorders.hairline, if (enabled) palette.line.copy(alpha = 0.7f) else palette.line.copy(alpha = 0.35f)),
         contentPadding = contentPadding,
         colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = palette.surfaceLow,
+            containerColor = palette.surfaceContainer.copy(alpha = 0.65f),
             contentColor = palette.textPrimary,
             disabledContainerColor = palette.surfaceContainer,
             disabledContentColor = palette.textTertiary,
@@ -442,10 +452,9 @@ fun FeatureTile(
         Box(Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier
-                    .size(42.dp)
-                    .clip(RoundedCornerShape(13.dp))
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .background(iconBackground)
-                    .border(LintiBorders.hairline, iconColor.copy(alpha = 0.12f), RoundedCornerShape(13.dp))
                     .align(Alignment.Center),
                 contentAlignment = Alignment.Center,
             ) {
@@ -454,7 +463,7 @@ fun FeatureTile(
             if (badge != null) {
                 Text(
                     text = badge,
-                    style = MaterialTheme.typography.labelSmall.withTabularNumbers(),
+                    style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = badgeColor,
                     maxLines = 1,
@@ -527,7 +536,7 @@ fun SimpleProgressBar(
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(LintiMotion.TransitionMillis),
+        animationSpec = tween(LintiMotion.EmphasisMillis, easing = LintiMotion.EaseOut),
         label = "progress",
     )
     val semanticsModifier = if (progressDescription != null) {
@@ -565,12 +574,13 @@ fun LintiProgressRing(
     strokeWidth: Dp = 7.dp,
     trackColor: Color = LocalLintiPalette.current.surfaceHigh,
     progressColor: Color = LocalLintiPalette.current.primary,
+    centerTextColor: Color = LocalLintiPalette.current.textPrimary,
+    centerSubtextColor: Color = LocalLintiPalette.current.textSecondary,
     progressDescription: String? = null,
 ) {
-    val palette = LocalLintiPalette.current
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(LintiMotion.TransitionMillis),
+        animationSpec = tween(LintiMotion.EmphasisMillis, easing = LintiMotion.EaseOut),
         label = "progress ring",
     )
     val semanticsModifier = if (progressDescription != null) {
@@ -617,17 +627,17 @@ fun LintiProgressRing(
         ) {
             Text(
                 text = centerText,
-                style = MaterialTheme.typography.titleMedium.withTabularNumbers(),
-                fontWeight = FontWeight.SemiBold,
-                color = palette.textPrimary,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = centerTextColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             if (centerSubtext != null) {
                 Text(
                     text = centerSubtext,
-                    style = MaterialTheme.typography.labelSmall.withTabularNumbers(),
-                    color = palette.textSecondary,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = centerSubtextColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -690,7 +700,7 @@ fun ThinDivider(modifier: Modifier = Modifier) {
         modifier
             .fillMaxWidth()
             .height(LintiBorders.hairline)
-            .background(LocalLintiPalette.current.line.copy(alpha = 0.8f)),
+            .background(LocalLintiPalette.current.line.copy(alpha = 0.6f)),
     )
 }
 
@@ -763,31 +773,36 @@ fun LintiFilterChip(
     onClick: () -> Unit,
     label: String,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val selectedBg = if (isDark) palette.primarySoft else palette.heroContainer
+    val selectedFg = if (isDark) palette.primary else palette.onHeroContainer
     FilterChip(
         selected = selected,
         onClick = onClick,
-        modifier = modifier.heightIn(min = 48.dp),
+        enabled = enabled,
+        modifier = modifier.heightIn(min = 44.dp),
         shape = CircleShape,
-        label = { Text(label, maxLines = 1) },
+        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge) },
         leadingIcon = if (selected) {
             { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
         } else null,
         border = FilterChipDefaults.filterChipBorder(
-            enabled = true,
+            enabled = enabled,
             selected = selected,
-            borderColor = palette.line,
-            selectedBorderColor = palette.primary,
+            borderColor = palette.line.copy(alpha = 0.45f),
+            selectedBorderColor = Color.Transparent,
             borderWidth = LintiBorders.hairline,
-            selectedBorderWidth = LintiBorders.hairline,
+            selectedBorderWidth = 0.dp,
         ),
         colors = FilterChipDefaults.filterChipColors(
-            containerColor = palette.surfaceLow,
-            labelColor = palette.textPrimary,
-            selectedContainerColor = palette.primary,
-            selectedLabelColor = palette.onPrimary,
-            selectedLeadingIconColor = palette.onPrimary,
+            containerColor = palette.surface,
+            labelColor = palette.textSecondary,
+            selectedContainerColor = selectedBg,
+            selectedLabelColor = selectedFg,
+            selectedLeadingIconColor = selectedFg,
         ),
     )
 }

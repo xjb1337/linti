@@ -84,7 +84,7 @@ object ImportReviewCodec {
         ImportReviewSnapshot(
             fileName = root.optString("fileName", ""),
             method = ImportMethod.fromStorage(root.optString("method")),
-            kind = kindStorage?.let { s -> DocumentKind.entries.firstOrNull { it.storageValue == s } },
+            kind = DocumentKind.fromStorage(kindStorage),
             drafts = drafts,
             warnings = warnings,
             failedCount = root.optInt("failedCount", 0),
@@ -137,7 +137,6 @@ object ImportReviewCodec {
 
     private fun decodeDraft(obj: JSONObject): DraftQuestion {
         val explicitTypeStr = obj.optString("explicitType", "").takeIf { it.isNotBlank() && !obj.isNull("explicitType") }
-        val optionsJson = obj.optJSONArray("options")?.toString() ?: "[]"
         val reasonsArray = obj.optJSONArray("reviewReasons")
         val reasons = buildList {
             if (reasonsArray != null) {
@@ -150,10 +149,10 @@ object ImportReviewCodec {
         val images = JsonCodec.decodeImages(obj.optJSONArray("images"))
         return DraftQuestion(
             sourceNumber = obj.optString("sourceNumber", ""),
-            type = runCatching { QuestionType.valueOf(obj.optString("type")) }.getOrDefault(QuestionType.SINGLE),
-            explicitType = explicitTypeStr?.let { runCatching { QuestionType.valueOf(it) }.getOrNull() },
+            type = QuestionType.entries.firstOrNull { it.name == obj.optString("type") } ?: QuestionType.SINGLE,
+            explicitType = explicitTypeStr?.let { name -> QuestionType.entries.firstOrNull { it.name == name } },
             stem = obj.optString("stem", ""),
-            options = decodeOptionsRaw(optionsJson),
+            options = decodeOptionsRaw(obj.optJSONArray("options")),
             answer = obj.optString("answer", ""),
             explanation = obj.optString("explanation", ""),
             tags = obj.optString("tags", "").takeIf { it.isNotBlank() && !obj.isNull("tags") },
@@ -169,15 +168,15 @@ object ImportReviewCodec {
     }
 
     // 保留空文本选项（手动或半成品编辑中可能出现未填完的选项）
-    private fun decodeOptionsRaw(json: String): List<QuestionOption> = runCatching {
-        val array = JSONArray(json)
-        buildList {
+    private fun decodeOptionsRaw(array: JSONArray?): List<QuestionOption> {
+        if (array == null) return emptyList()
+        return buildList {
             for (i in 0 until array.length()) {
                 val item = array.optJSONObject(i) ?: continue
                 add(QuestionOption(item.optString("label"), item.optString("text")))
             }
         }
-    }.getOrDefault(emptyList())
+    }
 
     private fun encodeSplitProblems(map: Map<Int, SplitDraftProblem>): JSONObject = JSONObject().apply {
         map.forEach { (index, problem) ->

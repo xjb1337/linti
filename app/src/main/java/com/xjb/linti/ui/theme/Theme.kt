@@ -1,10 +1,9 @@
 package com.xjb.linti.ui.theme
 
-import android.content.Context
-import android.content.ContextWrapper
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
+import com.xjb.linti.ui.findActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -68,21 +67,20 @@ fun ColorTheme.palette(dark: Boolean): LintiPalette {
 }
 
 fun ColorTheme.eyeCarePalette(): LintiPalette {
-    if (this == ColorTheme.DEFAULT || this == ColorTheme.DYNAMIC) {
-        return EyeCarePaperPalette
-    }
     val accentSource = when (this) {
+        ColorTheme.DEFAULT, ColorTheme.DYNAMIC -> return EyeCarePaperPalette
         ColorTheme.JADE -> JadeLightPalette
         ColorTheme.INDIGO -> IndigoLightPalette
         ColorTheme.ROSE -> RoseLightPalette
         ColorTheme.AMBER -> AmberLightPalette
-        ColorTheme.DEFAULT, ColorTheme.DYNAMIC -> EyeCarePaperPalette
     }
     return EyeCarePaperPalette.copy(
         primary = accentSource.primary,
         onPrimary = accentSource.onPrimary,
         primarySoft = lerp(EyeCarePaperPalette.surface, accentSource.primarySoft, 0.55f),
         primaryPale = lerp(EyeCarePaperPalette.surfaceLowest, accentSource.primaryPale, 0.55f),
+        heroContainer = lerp(EyeCarePaperPalette.heroContainer, accentSource.heroContainer, 0.45f),
+        heroAccent = accentSource.heroAccent,
     )
 }
 
@@ -103,8 +101,6 @@ fun resolveLintiPalette(
         else -> colorTheme.palette(dark = false)
     }
 }
-
-fun TextStyle.withTabularNumbers(): TextStyle = copy(fontFeatureSettings = "tnum")
 
 private fun colorSchemeFor(palette: LintiPalette, night: Boolean): ColorScheme {
     val base = if (night) darkColorScheme() else lightColorScheme()
@@ -149,20 +145,28 @@ private fun colorSchemeFor(palette: LintiPalette, night: Boolean): ColorScheme {
 }
 
 private val LintiTypography = Typography(
+    displaySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Bold,
+        fontSize = 36.sp,
+        lineHeight = 40.sp,
+        letterSpacing = (-1.0).sp,
+        fontFeatureSettings = "tnum",
+    ),
     headlineLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 28.sp,
-        lineHeight = 34.sp,
-        letterSpacing = (-0.4).sp,
+        fontWeight = FontWeight.Bold,
+        fontSize = 29.sp,
+        lineHeight = 35.sp,
+        letterSpacing = (-0.65).sp,
         fontFeatureSettings = "tnum",
     ),
     headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Bold,
         fontSize = 22.sp,
         lineHeight = 29.sp,
-        letterSpacing = (-0.3).sp,
+        letterSpacing = (-0.4).sp,
         fontFeatureSettings = "tnum",
     ),
     titleLarge = TextStyle(
@@ -170,14 +174,14 @@ private val LintiTypography = Typography(
         fontWeight = FontWeight.SemiBold,
         fontSize = 19.sp,
         lineHeight = 26.sp,
-        letterSpacing = (-0.25).sp,
+        letterSpacing = (-0.3).sp,
         fontFeatureSettings = "tnum",
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
-        lineHeight = 23.sp,
+        lineHeight = 22.sp,
         letterSpacing = (-0.2).sp,
         fontFeatureSettings = "tnum",
     ),
@@ -185,22 +189,22 @@ private val LintiTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
-        lineHeight = 24.sp,
-        letterSpacing = (-0.2).sp,
+        lineHeight = 25.sp,
+        letterSpacing = (-0.15).sp,
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
         lineHeight = 22.sp,
-        letterSpacing = (-0.15).sp,
+        letterSpacing = (-0.1).sp,
     ),
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.sp,
-        lineHeight = 18.sp,
-        letterSpacing = (-0.08).sp,
+        fontSize = 13.sp,
+        lineHeight = 19.sp,
+        letterSpacing = (-0.05).sp,
     ),
     labelLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -213,14 +217,14 @@ private val LintiTypography = Typography(
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
+        fontSize = 13.sp,
+        lineHeight = 17.sp,
         letterSpacing = (-0.1).sp,
         fontFeatureSettings = "tnum",
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Normal,
+        fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
         fontFeatureSettings = "tnum",
@@ -228,21 +232,12 @@ private val LintiTypography = Typography(
 )
 
 private val LintiShapes = Shapes(
-    extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(14.dp),
-    large = RoundedCornerShape(18.dp),
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp),
 )
-
-private fun Context.componentActivity(): ComponentActivity? {
-    var current: Context? = this
-    while (current != null) {
-        if (current is ComponentActivity) return current
-        current = (current as? ContextWrapper)?.baseContext
-    }
-    return null
-}
 
 @Composable
 fun LintiTheme(
@@ -259,15 +254,14 @@ fun LintiTheme(
         AppearanceMode.DARK -> true
     }
     val activePaper = !dark && eyeCarePaper
-    val palette = resolveLintiPalette(
-        appearanceMode = appearanceMode,
-        colorTheme = colorTheme,
-        eyeCarePaper = eyeCarePaper,
-        systemDark = systemDark,
-    )
+    val palette = when {
+        dark -> colorTheme.palette(dark = true)
+        eyeCarePaper -> colorTheme.eyeCarePalette()
+        else -> colorTheme.palette(dark = false)
+    }
     val scheme = colorSchemeFor(palette, dark)
     DisposableEffect(appearanceMode, colorTheme, activePaper, dark) {
-        val activity = context.componentActivity()
+        val activity = context.findActivity() as? ComponentActivity
         if (activity != null) {
             val style = if (dark) {
                 SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)

@@ -187,7 +187,7 @@ class AuditRegressionTest {
                 override suspend fun generateMaterial(batch: MaterialBatch, config: AiExplanationConfig) = emptyList<AiDraftFields>()
             }
             val aiRepo = AiQuestionRepository(db, FakeExplanationSettings(), fakeClient, now = { currentTime })
-            aiRepo.generate(AiQuestionTarget.Existing(bankId), "主题", emptyList(), QuestionType.SINGLE, 1)
+            aiRepo.generate(AiQuestionTarget.Existing(bankId), "主题", emptyList(), mapOf(QuestionType.SINGLE to 1))
             val draftId = db.aiQuestionDraftDao().getByBank(bankId).single().id
 
             currentTime = 9_999L

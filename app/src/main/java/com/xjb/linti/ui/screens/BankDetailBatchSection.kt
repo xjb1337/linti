@@ -1,5 +1,6 @@
 package com.xjb.linti.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -98,6 +99,10 @@ fun BankDetailBatchSection(
     var activeFilter by remember { mutableStateOf(BankQuestionFilter.ALL) }
     var batchMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    BackHandler(enabled = batchMode) {
+        batchMode = false
+        selectedIds = emptySet()
+    }
     var visibleLimit by remember(activeFilter) { mutableIntStateOf(DEFAULT_VISIBLE_PAGE_SIZE) }
     var showMoveSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -193,7 +198,7 @@ fun BankDetailBatchSection(
                     ) {
                         Text(
                             text = "已选 ${selectedIds.size}/${filtered.size}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            style = MaterialTheme.typography.labelMedium,
                             color = palette.textPrimary,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.weight(1f),
@@ -236,6 +241,8 @@ fun BankDetailBatchSection(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.error,
                                 contentColor = palette.onPrimary,
+                                disabledContainerColor = palette.surfaceContainer,
+                                disabledContentColor = palette.textTertiary,
                             ),
                         ) {
                             Icon(
@@ -261,7 +268,7 @@ fun BankDetailBatchSection(
             ) {
                 Text(
                     text = "${activeFilter.label} · ${filtered.size} 题",
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelMedium,
                     color = palette.textSecondary,
                     modifier = Modifier.weight(1f),
                 )

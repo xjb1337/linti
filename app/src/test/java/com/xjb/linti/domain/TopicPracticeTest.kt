@@ -147,22 +147,22 @@ class TopicPracticeTest {
     }
 
     @Test
-    fun `topic mode keeps ordinary practice commit and grading behavior`() {
-        val config = ExamConfig()
-        val questionId = 1L
-        val selected = QuizSession.select(
-            state = AnswerState(),
-            questionId = questionId,
-            type = QuestionType.SINGLE,
-            rawAnswer = "A",
-            mode = PracticeMode.TOPIC,
-            config = config,
+    fun `chapter filters counts uncategorized and multi-bank behavior`() {
+        val questions = listOf(
+            question(1, 1, QuestionType.SINGLE).copy(chapterId = 11),
+            question(2, 1, QuestionType.MULTI).copy(chapterId = 11),
+            question(3, 1, QuestionType.SINGLE).copy(chapterId = 12),
+            question(4, 1, QuestionType.MULTI).copy(chapterId = null),
+            question(5, 2, QuestionType.SINGLE).copy(chapterId = null),
+            question(6, 1, QuestionType.SINGLE, needsReview = true).copy(chapterId = 11),
         )
-
-        assertTrue(QuizSession.commitsEnabled(PracticeMode.TOPIC, config))
-        assertTrue(questionId in selected.committedIds)
-        assertTrue(QuizSession.isRevealed(selected, questionId, PracticeMode.TOPIC, config))
-        assertTrue(QuizSession.needsConfirm(QuestionType.MULTI, PracticeMode.TOPIC, config))
+        assertEquals(listOf(2L), TopicPractice.eligibleQuestions(questions, setOf(1), setOf(QuestionType.MULTI), setOf(11)).map { it.id })
+        assertEquals(1, TopicPractice.countsByType(questions, setOf(1), setOf(11)).getValue(QuestionType.SINGLE))
+        assertEquals(1, TopicPractice.countsByType(questions, setOf(1), setOf(11)).getValue(QuestionType.MULTI))
+        assertEquals(listOf(2L, 4L), TopicPractice.eligibleQuestions(questions, setOf(1), setOf(QuestionType.MULTI), setOf(11, null)).map { it.id })
+        assertEquals(listOf(4L), TopicPractice.eligibleQuestions(questions, setOf(1), QuestionType.entries.toSet(), setOf(null)).map { it.id })
+        assertEquals(0, TopicPractice.eligibleQuestions(questions, setOf(1), QuestionType.entries.toSet(), emptySet()).size)
+        assertEquals(listOf(1L, 3L, 5L), TopicPractice.eligibleQuestions(questions, setOf(1, 2), setOf(QuestionType.SINGLE), emptySet()).map { it.id })
     }
 
     private fun assertCounts(

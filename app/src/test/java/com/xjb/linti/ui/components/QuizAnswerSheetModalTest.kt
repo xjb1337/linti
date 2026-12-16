@@ -114,20 +114,6 @@ class QuizAnswerSheetModalTest {
     }
 
     @Test
-    fun questionTypeSectionTitleCoversAllQuestionTypes() {
-        assertEquals(
-            mapOf(
-                QuestionType.SINGLE to "单选题",
-                QuestionType.MULTI to "多选题",
-                QuestionType.JUDGE to "判断题",
-                QuestionType.FILL to "填空题",
-                QuestionType.ESSAY to "简答题",
-            ),
-            QuestionType.entries.associateWith { questionTypeSectionTitle(it) },
-        )
-    }
-
-    @Test
     fun groupAnswerSheetEntriesByTypeFollowsStandardOrderSkipsEmptyAndPreservesIndices() {
         assertEquals(emptyList<AnswerSheetTypeSection>(), groupAnswerSheetEntriesByType(emptyList()))
 

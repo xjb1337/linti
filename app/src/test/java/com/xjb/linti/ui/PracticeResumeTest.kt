@@ -15,6 +15,7 @@ import com.xjb.linti.domain.QuizClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -62,14 +63,22 @@ class PracticeResumeTest {
         viewModel = LintiViewModel(app, container, QuizClock { now })
     }
 
+    private val createdViewModels = mutableListOf<LintiViewModel>()
+
     @After fun close() {
-        viewModel.viewModelScope.cancel()
-        viewModel.viewModelScope.coroutineContext[Job]?.let { job -> val waiter = Thread { runBlocking { job.join() } }; waiter.start(); waiter.join(5_000) }
+        (listOf(viewModel) + createdViewModels).forEach { vm ->
+            runBlocking { kotlinx.coroutines.withTimeoutOrNull(3_000) { vm.examDrafts.first { it != null } } }
+            vm.viewModelScope.cancel()
+            vm.viewModelScope.coroutineContext[Job]?.let { job -> val waiter = Thread { runBlocking { job.join() } }; waiter.start(); waiter.join(5_000) }
+        }
+        container.appScope.cancel()
+        container.appScope.coroutineContext[Job]?.let { job -> val waiter = Thread { runBlocking { job.join() } }; waiter.start(); waiter.join(5_000) }
         db.close()
         Dispatchers.resetMain()
     }
 
-    private fun recreatedViewModel(): LintiViewModel = LintiViewModel(app, container, QuizClock { now })
+    private fun recreatedViewModel(): LintiViewModel =
+        LintiViewModel(app, container, QuizClock { now }).also { createdViewModels += it }
 
     @Test fun topicSessionSurvivesProcessRecreationWithSameQuestionsAndIndex() = runBlocking {
         assertTrue(viewModel.startTopicQuiz(setOf(1L), setOf(QuestionType.MULTI), 3).started)

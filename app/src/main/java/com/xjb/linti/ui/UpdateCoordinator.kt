@@ -49,7 +49,6 @@ internal class UpdateCoordinator(
             try {
                 when (val result = updateClient.check(BuildConfig.VERSION_NAME)) {
                     is UpdateCheck.Available -> {
-                        verifiedFile = null
                         _state.update {
                             it.copy(
                                 checking = false,

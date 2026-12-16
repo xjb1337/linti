@@ -83,8 +83,6 @@ class AiExplanationRepository(
                     if (e is InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK,
                 ),
             )
-        } catch (_: Exception) {
-            Result.failure(AiExplanationException(AiExplanationError.SERVER))
         }
     }
 

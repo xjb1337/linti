@@ -139,7 +139,7 @@ class TopicSetupContentTest {
                         questions = questions,
                         initialBankId = initialBankId,
                         onBack = {},
-                        onStart = onStart,
+                        onStart = { bankIds, types, count, _ -> onStart(bankIds, types, count) },
                     )
                 }
             }

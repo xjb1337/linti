@@ -109,9 +109,6 @@ object ImageOcrBitmaps {
             val cropBottom = kotlin.math.ceil(sourceRect.bottom.toDouble()).toInt().coerceIn(cropTop + 1, decoded.height)
             val cropWidth = cropRight - cropLeft
             val cropHeight = cropBottom - cropTop
-            if (cropWidth <= 0 || cropHeight <= 0) {
-                throw OcrException(OcrFailureKind.BAD_REQUEST, "裁切区域无效，请重新调整后上传")
-            }
             val cropped = if (orientMatrix.isIdentity &&
                 ImageCropMath.isFullImage(displayCrop, displayWidth, displayHeight)
             ) {
@@ -143,17 +140,6 @@ object ImageOcrBitmaps {
     fun readExifOrientation(path: String): Int = runCatching {
         ExifInterface(path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
     }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-
-    fun exifRotationDegrees(orientation: Int): Int = when (orientation) {
-        ExifInterface.ORIENTATION_ROTATE_90,
-        ExifInterface.ORIENTATION_TRANSPOSE,
-        -> 90
-        ExifInterface.ORIENTATION_ROTATE_180 -> 180
-        ExifInterface.ORIENTATION_ROTATE_270,
-        ExifInterface.ORIENTATION_TRANSVERSE,
-        -> 270
-        else -> 0
-    }
 
     /** EXIF 扶正矩阵（含翻转）；变换顺序按 orientation 常量的标准定义。 */
     fun applyExifTransform(matrix: Matrix, orientation: Int) {

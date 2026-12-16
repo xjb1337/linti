@@ -31,12 +31,10 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
     private val drafts = database.aiQuestionDraftDao()
     fun observe(bankId: Long) = drafts.observeByBank(bankId).map { list -> list.map { it.toDraft() } }
 
-    suspend fun generate(bankId: Long, topic: String?, referenceIds: List<Long>, type: QuestionType, count: Int) {
-        generate(AiQuestionTarget.Existing(bankId), topic, referenceIds, type, count)
-    }
-
-    suspend fun generate(target: AiQuestionTarget, topic: String?, referenceIds: List<Long>, type: QuestionType, count: Int): Long {
-        require(type in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE) && count in 1..10)
+    suspend fun generate(target: AiQuestionTarget, topic: String?, referenceIds: List<Long>, counts: Map<QuestionType, Int>): Long {
+        val active = counts.filterValues { it > 0 }
+        val total = active.values.sum()
+        require(active.isNotEmpty() && active.values.all { it in 1..10 } && total in 1..20)
         require((!topic.isNullOrBlank()) xor referenceIds.isNotEmpty())
         require(referenceIds.size <= 5 && referenceIds.distinct().size == referenceIds.size)
         if (target is AiQuestionTarget.Existing) require(database.questionBankDao().getById(target.bankId) != null)
@@ -46,9 +44,18 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
             require(selected.size == referenceIds.size && selected.values.all { it.bankId == bankId })
             AiQuestionSource.References(referenceIds.map { selected.getValue(it).toDomain() })
         }
-        val fields = client.generate(source, type, count, explanationConfig(settings))
-        if (fields.size != count) throw AiExplanationException(AiExplanationError.RESPONSE)
-        return saveDrafts(target, fields.map { it.copy(expectedType = type.name) })
+        val config = explanationConfig(settings)
+        val fields = if (active.size == 1 && active.keys.single() in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE)) {
+            val (onlyType, onlyCount) = active.entries.single()
+            val singleFields = client.generate(source, onlyType, onlyCount, config)
+            if (singleFields.size != onlyCount) throw AiExplanationException(AiExplanationError.RESPONSE)
+            singleFields.map { it.copy(expectedType = onlyType.name) }
+        } else {
+            val mixedFields = client.generate(source, active, config)
+            if (mixedFields.isEmpty()) throw AiExplanationException(AiExplanationError.RESPONSE)
+            mixedFields
+        }
+        return saveDrafts(target, fields)
     }
 
     fun materialConfig() = explanationConfig(settings)

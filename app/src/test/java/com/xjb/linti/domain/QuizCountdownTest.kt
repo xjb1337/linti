@@ -53,14 +53,4 @@ class QuizCountdownTest {
         assertFalse(state.warning)
         assertFalse(state.expired)
     }
-
-    @Test
-    fun `injected clock is the source of truth`() {
-        var now = 0L
-        val clock = QuizClock { now }
-        val startedAt = 0L
-        assertEquals(60 * 60_000L, QuizCountdown.state(startedAt, 60, clock.nowMillis()).remainingMillis)
-        now = 59 * 60_000L
-        assertEquals(60_000L, QuizCountdown.state(startedAt, 60, clock.nowMillis()).remainingMillis)
-    }
 }

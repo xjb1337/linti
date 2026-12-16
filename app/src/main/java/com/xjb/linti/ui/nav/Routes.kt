@@ -3,7 +3,6 @@ package com.xjb.linti.ui.nav
 object Routes {
     const val Home = "home"
     const val Banks = "banks"
-    const val Practice = "practice"
     const val Settings = "settings"
 
     const val Review = "review"
@@ -12,7 +11,6 @@ object Routes {
     const val ImageOcr = "image_ocr"
     const val PdfOcr = "pdf_ocr"
     const val Quiz = "quiz"
-    const val AnswerSheet = "answer_sheet"
     const val Result = "result"
     const val ExamHistory = "exam_history"
 

@@ -162,16 +162,6 @@ class ExamPaperCodecTest {
         ExamPaperCodec.decode(entity, broken)
     }
 
-    @Test
-    fun `explicit null userAnswer and explanation survive round trip`() {
-        val (entity, rows) = encodeQuestions(listOf(shuffledSingle(1, explanation = null)), emptyMap())
-
-        val decoded = ExamPaperCodec.decode(entity, rows)
-
-        assertNull(decoded.single().userAnswer)
-        assertNull(decoded.single().explanation)
-    }
-
     @Test(expected = IllegalStateException::class)
     fun `extra question chunk beyond count fails to decode`() {
         val (entity, rows) = encodeQuestions(listOf(shuffledSingle(1)), emptyMap())

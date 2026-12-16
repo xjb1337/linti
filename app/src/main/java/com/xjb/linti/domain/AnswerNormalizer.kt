@@ -26,8 +26,8 @@ object AnswerNormalizer {
         return when {
             value in setOf("错误", "错", "×", "x", "f", "false", "否", "不正确") -> "false"
             value in setOf("正确", "对", "√", "t", "true", "是") -> "true"
-            value.contains("不正确") || value.contains("错误") || value == "错" -> "false"
-            value.contains("正确") || value == "对" -> "true"
+            value.contains("不正确") || value.contains("错误") -> "false"
+            value.contains("正确") -> "true"
             else -> null
         }
     }

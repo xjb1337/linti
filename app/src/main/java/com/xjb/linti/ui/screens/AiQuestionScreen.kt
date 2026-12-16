@@ -1,33 +1,40 @@
 package com.xjb.linti.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,38 +46,109 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.xjb.linti.data.aigeneration.MaterialBatch
-import com.xjb.linti.data.aigeneration.MaterialChunks
 import com.xjb.linti.data.aigeneration.AiDraftFields
 import com.xjb.linti.data.aigeneration.AiDraftValidator
 import com.xjb.linti.data.aigeneration.AiQuestionDraft
 import com.xjb.linti.data.aigeneration.AiQuestionTarget
 import com.xjb.linti.data.explanation.AiExplanationError
 import com.xjb.linti.data.explanation.AiExplanationException
+import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.ui.LintiViewModel
-import com.xjb.linti.ui.MaterialFileResult
 import com.xjb.linti.ui.components.LintiCard
-import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.LintiChoiceSheet
+import com.xjb.linti.ui.components.LintiFilterChip
+import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
+import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
+import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LocalLintiPalette
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import java.time.LocalDate
+
+internal const val AI_QUESTION_MAX_PER_TYPE = 10
+internal const val AI_QUESTION_MAX_TOTAL = 20
+
+internal fun defaultAiQuestionCounts(): Map<QuestionType, Int> =
+    QuestionType.entries.associateWith { if (it == QuestionType.SINGLE) 5 else 0 }
+
+private data class AiCountPreset(
+    val id: String,
+    val label: String,
+    val counts: Map<QuestionType, Int>,
+)
+
+private val AI_COUNT_PRESETS = listOf(
+    AiCountPreset(
+        id = "single5",
+        label = "单选 5",
+        counts = mapOf(
+            QuestionType.SINGLE to 5,
+            QuestionType.MULTI to 0,
+            QuestionType.JUDGE to 0,
+            QuestionType.FILL to 0,
+            QuestionType.ESSAY to 0,
+        ),
+    ),
+    AiCountPreset(
+        id = "objective5",
+        label = "单+多+判",
+        counts = mapOf(
+            QuestionType.SINGLE to 2,
+            QuestionType.MULTI to 2,
+            QuestionType.JUDGE to 1,
+            QuestionType.FILL to 0,
+            QuestionType.ESSAY to 0,
+        ),
+    ),
+    AiCountPreset(
+        id = "all5",
+        label = "全题型 5",
+        counts = mapOf(
+            QuestionType.SINGLE to 1,
+            QuestionType.MULTI to 1,
+            QuestionType.JUDGE to 1,
+            QuestionType.FILL to 1,
+            QuestionType.ESSAY to 1,
+        ),
+    ),
+)
+
+private val AiCountsSaver: Saver<Map<QuestionType, Int>, List<Int>> = Saver(
+    save = { map -> QuestionType.entries.map { map[it] ?: 0 } },
+    restore = { list -> QuestionType.entries.mapIndexed { idx, type -> type to (list.getOrNull(idx) ?: 0) }.toMap() },
+)
+
+internal fun formatQuestionCountsSummary(counts: Map<QuestionType, Int>): String =
+    QuestionType.entries.mapNotNull { type ->
+        val n = counts[type] ?: 0
+        if (n > 0) "${type.label} $n" else null
+    }.joinToString(" · ")
 
 @Composable
 fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Unit, onSettings: () -> Unit) {
@@ -90,8 +168,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     var materialMode by rememberSaveable { mutableStateOf(false) }
     var topic by rememberSaveable { mutableStateOf("") }
     var selected by remember { mutableStateOf(setOf<Long>()) }
-    var type by rememberSaveable { mutableStateOf(QuestionType.SINGLE) }
-    var count by rememberSaveable { mutableIntStateOf(5) }
+    var counts by rememberSaveable(stateSaver = AiCountsSaver) { mutableStateOf(defaultAiQuestionCounts()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<AiExplanationError?>(null) }
     var errorDetail by remember { mutableStateOf<String?>(null) }
@@ -107,25 +184,35 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     DisposableEffect(Unit) { onDispose { viewModel.clearMaterialFile() } }
     val goBack = { if (editing != null) editing = null else if (review) review = false else if (materialMode) materialMode = false else { scope.cancel(); onBack() } }
     BackHandler { goBack() }
+
+    val destinationCard: @Composable () -> Unit = {
+        AiDestinationContent(
+            bankName = selectedBankId?.let { id -> banks.firstOrNull { it.id == id }?.name ?: "题库" } ?: "新建题库",
+            isNew = selectedBankId == null,
+            newName = if (newBankId == null) editedName ?: defaultName else createdName,
+            editable = bankId == null && newBankId == null,
+            locked = bankId != null,
+            enabled = !loading && !materialState.loading.value,
+            onName = { editedName = it },
+            banks = banks.map { it.id to it.name },
+            selectedBankId = selectedBankId,
+            onSelect = { id -> selectedBankId = id; selected = emptySet(); if (id == null) topicMode = true },
+        )
+    }
+
     Column(Modifier.fillMaxSize().imePadding()) {
-        LintiPageHeader(modifier = Modifier.padding(horizontal = 16.dp), title = if (editing != null) "编辑草稿" else if (review) "待校对" else "AI 出题", onBack = goBack,
-            actions = { if (editing == null) TextButton(onClick = { review = !review }) {
-                Text(if (review) "出题" else "待校对 (${drafts.size})")
-            } })
-        if (editing == null && !review) {
-            AiDestinationContent(
-                bankName = selectedBankId?.let { id -> banks.firstOrNull { it.id == id }?.name ?: "题库" } ?: "新建题库",
-                isNew = selectedBankId == null,
-                newName = if (newBankId == null) editedName ?: defaultName else createdName,
-                editable = bankId == null && newBankId == null,
-                locked = bankId != null,
-                enabled = !loading && !materialState.loading.value,
-                onName = { editedName = it },
-                banks = banks.map { it.id to it.name },
-                selectedBankId = selectedBankId,
-                onSelect = { id -> selectedBankId = id; selected = emptySet(); if (id == null) topicMode = true },
-            )
-        }
+        LintiPageHeader(
+            modifier = Modifier.padding(horizontal = 16.dp),
+            title = if (editing != null) "编辑草稿" else if (review) "待校对" else "AI 出题",
+            onBack = goBack,
+            actions = {
+                if (editing == null) {
+                    TextButton(onClick = { review = !review }) {
+                        Text(if (review) "出题" else "待校对 (${drafts.size})")
+                    }
+                }
+            },
+        )
         when {
             editing != null -> {
                 val targetEditing = editing!!
@@ -140,39 +227,75 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                     }
                 })
             }
-            review -> AiDraftListContent(drafts, onEdit = { editing = it }, onApprove = { draft ->
-                scope.launch {
-                    try {
-                        repository.approve(draft.id)
-                    } catch (_: IllegalArgumentException) {
-                        viewModel.showMessage("请先修正草稿问题")
+            review -> AiDraftListContent(
+                drafts = drafts,
+                onEdit = { editing = it },
+                onApprove = { draft ->
+                    scope.launch {
+                        try {
+                            repository.approve(draft.id)
+                        } catch (_: IllegalArgumentException) {
+                            viewModel.showMessage("请先修正草稿问题")
+                        }
                     }
-                }
-            }, onDiscard = { draft -> scope.launch { repository.discard(draft.id) } }, onApproveAll = {
-                scope.launch {
-                    try {
-                        repository.approveAll(drafts.filter { it.problems.isEmpty() }.map { it.id })
-                    } catch (_: IllegalArgumentException) {
-                        viewModel.showMessage("通过失败，请重试")
+                },
+                onDiscard = { draft -> scope.launch { repository.discard(draft.id) } },
+                onApproveAll = {
+                    scope.launch {
+                        try {
+                            repository.approveAll(drafts.filter { it.problems.isEmpty() }.map { it.id })
+                        } catch (_: IllegalArgumentException) {
+                            viewModel.showMessage("通过失败，请重试")
+                        }
                     }
-                }
-            })
-            materialMode -> MaterialQuestionScreen(viewModel, materialState, scope, onSettings, onOtherBasis = { materialMode = false },
+                },
+            )
+            materialMode -> MaterialQuestionScreen(
+                viewModel = viewModel,
+                state = materialState,
+                scope = scope,
+                onSettings = onSettings,
+                onOtherBasis = { materialMode = false },
                 onGenerateBatch = { batch, config ->
                     val target = destination()
                     val id = repository.generateMaterialBatch(target, batch, config)
                     rememberCreated(target, id)
-                }, canReference = canReference, onOpenReview = { review = true })
-            else -> AiQuestionFormContent(topicMode, topic, selected, type, count, questions, loading || materialState.loading.value, error,
-                onTopicMode = { topicMode = it }, onTopic = { topic = it }, onSelected = { selected = it },
-                onType = { type = it }, onCount = { count = it }, onSettings = onSettings, onGenerate = {
+                },
+                canReference = canReference,
+                onOpenReview = { review = true },
+                destinationSlot = destinationCard,
+            )
+            else -> AiQuestionFormContent(
+                topicMode = topicMode,
+                topic = topic,
+                selected = selected,
+                counts = counts,
+                questions = questions,
+                loading = loading || materialState.loading.value,
+                error = error,
+                onTopicMode = { topicMode = it },
+                onTopic = { topic = it },
+                onSelected = { selected = it },
+                onCount = { type, value ->
+                    val currentTotal = counts.values.sum()
+                    val currentValue = counts[type] ?: 0
+                    val maxAllowed = minOf(AI_QUESTION_MAX_PER_TYPE, AI_QUESTION_MAX_TOTAL - (currentTotal - currentValue))
+                    counts = counts + (type to value.coerceIn(0, maxAllowed))
+                },
+                onApplyCounts = { preset -> counts = preset },
+                onSettings = onSettings,
+                onGenerate = {
                     if (!loading) {
                         val target = destination()
                         loading = true; error = null; errorDetail = null
                         scope.launch {
                             try {
-                                val id = repository.generate(target, if (topicMode) topic else null,
-                                    if (topicMode) emptyList() else selected.toList(), type, count)
+                                val id = repository.generate(
+                                    target = target,
+                                    topic = if (topicMode) topic else null,
+                                    referenceIds = if (topicMode) emptyList() else selected.toList(),
+                                    counts = counts,
+                                )
                                 rememberCreated(target, id)
                                 review = true
                             } catch (e: CancellationException) {
@@ -191,8 +314,13 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                             } finally { loading = false }
                         }
                     }
-                }, onMaterial = { materialMode = true }, canReference = canReference,
-                referenceLabel = if (bankId == null) "参考已有题目" else "参照题目", errorDetail = errorDetail)
+                },
+                onMaterial = { materialMode = true },
+                canReference = canReference,
+                referenceLabel = if (bankId == null) "参考已有题目" else "参照题目",
+                errorDetail = errorDetail,
+                destinationSlot = destinationCard,
+            )
         }
     }
 }
@@ -206,21 +334,71 @@ internal fun defaultAiBankName(topic: String, material: String, fileName: String
 }
 
 @Composable
-internal fun AiDestinationContent(bankName: String, isNew: Boolean, newName: String, editable: Boolean, locked: Boolean,
-    enabled: Boolean, onName: (String) -> Unit, banks: List<Pair<Long, String>>, selectedBankId: Long?, onSelect: (Long?) -> Unit) {
+internal fun AiDestinationContent(
+    bankName: String,
+    isNew: Boolean,
+    newName: String,
+    editable: Boolean,
+    locked: Boolean,
+    enabled: Boolean,
+    onName: (String) -> Unit,
+    banks: List<Pair<Long, String>>,
+    selectedBankId: Long?,
+    onSelect: (Long?) -> Unit,
+) {
+    val palette = LocalLintiPalette.current
     var showSheet by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("存到", style = MaterialTheme.typography.titleMedium)
-            if (locked) Text(bankName, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            else OutlinedActionButton(bankName, onClick = { showSheet = true }, modifier = Modifier.weight(1f).testTag("ai-destination"), enabled = enabled, icon = Icons.Outlined.ExpandMore)
+    LintiCard(shapeRadius = 18.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text("存到", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                if (locked) {
+                    Text(
+                        text = bankName,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else {
+                    OutlinedActionButton(
+                        text = bankName,
+                        onClick = { showSheet = true },
+                        modifier = Modifier.weight(1f).testTag("ai-destination"),
+                        enabled = enabled,
+                        icon = Icons.Outlined.ExpandMore,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    )
+                }
+            }
+            if (isNew) {
+                OutlinedTextField(
+                    value = newName,
+                    onValueChange = onName,
+                    modifier = Modifier.fillMaxWidth().testTag("ai-bank-name"),
+                    enabled = editable && enabled,
+                    label = { Text("题库名称") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                )
+            }
         }
-        if (isNew) OutlinedTextField(newName, onName, Modifier.fillMaxWidth().testTag("ai-bank-name"), enabled = editable && enabled,
-            label = { Text("题库名称") }, singleLine = true)
     }
-    if (showSheet) LintiChoiceSheet("存到", listOf(null) + banks.map { it.first }, selectedBankId,
-        label = { id -> if (id == null) "新建题库" else banks.firstOrNull { it.first == id }?.second ?: "题库" },
-        onSelect = onSelect, onDismiss = { showSheet = false })
+    if (showSheet) {
+        LintiChoiceSheet(
+            title = "存到",
+            values = listOf(null) + banks.map { it.first },
+            selected = selectedBankId,
+            label = { id -> if (id == null) "新建题库" else banks.firstOrNull { it.first == id }?.second ?: "题库" },
+            onSelect = onSelect,
+            onDismiss = { showSheet = false },
+        )
+    }
 }
 
 internal fun aiErrorDetail(error: AiExplanationError): String = when (error) {
@@ -236,18 +414,201 @@ internal fun aiErrorDetail(error: AiExplanationError): String = when (error) {
 }
 
 @Composable
+internal fun AiQuestionCountsGrid(
+    counts: Map<QuestionType, Int>,
+    maxPerType: Int,
+    maxTotal: Int,
+    loading: Boolean,
+    onCount: (QuestionType, Int) -> Unit,
+) {
+    val totalCount = counts.values.sum()
+    val rows = remember { QuestionType.entries.chunked(2) }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        rows.forEach { rowTypes ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                rowTypes.forEach { type ->
+                    val value = counts[type] ?: 0
+                    AiQuestionCountCell(
+                        type = type,
+                        count = value,
+                        canDecrement = !loading && value > 0,
+                        canIncrement = !loading && value < maxPerType && totalCount < maxTotal,
+                        onDecrement = { onCount(type, value - 1) },
+                        onIncrement = { onCount(type, value + 1) },
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (rowTypes.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiQuestionCountCell(
+    type: QuestionType,
+    count: Int,
+    canDecrement: Boolean,
+    canIncrement: Boolean,
+    onDecrement: () -> Unit,
+    onIncrement: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    val active = count > 0
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(if (active) palette.primarySoft.copy(alpha = 0.72f) else palette.surfaceContainer)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = type.label,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (active) palette.textPrimary else palette.textSecondary,
+            maxLines = 1,
+            modifier = Modifier.weight(1f),
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            AiStepperButton(
+                enabled = canDecrement,
+                onClick = onDecrement,
+                description = "减少${type.label}",
+                tag = "ai-count-minus-${type.name}",
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Remove,
+                    contentDescription = null,
+                    tint = if (canDecrement) palette.textPrimary else palette.textTertiary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+            Text(
+                text = "$count",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (active) palette.primary else palette.textTertiary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .widthIn(min = 22.dp)
+                    .testTag("ai-count-value-${type.name}"),
+            )
+            AiStepperButton(
+                enabled = canIncrement,
+                onClick = onIncrement,
+                description = "增加${type.label}",
+                tag = "ai-count-plus-${type.name}",
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Add,
+                    contentDescription = null,
+                    tint = if (canIncrement) palette.primary else palette.textTertiary,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiStepperButton(
+    enabled: Boolean,
+    onClick: () -> Unit,
+    description: String,
+    tag: String,
+    content: @Composable () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(9.dp)
+    Box(
+        modifier = Modifier
+            .size(28.dp)
+            .clip(shape)
+            .background(if (enabled) palette.surface else palette.surface.copy(alpha = 0.4f))
+            .clickable(enabled = enabled, role = Role.Button) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .semantics { contentDescription = description }
+            .testTag(tag),
+        contentAlignment = Alignment.Center,
+    ) {
+        content()
+    }
+}
+
+@Composable
+internal fun AiPresetPill(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val selectedBg = if (isDark) palette.primarySoft else palette.heroContainer
+    val selectedFg = if (isDark) palette.primary else palette.onHeroContainer
+    val shape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(if (selected) selectedBg else palette.surfaceContainer)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 13.dp, vertical = 7.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = if (selected) selectedFg else palette.textSecondary,
+            maxLines = 1,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 internal fun AiQuestionFormContent(
-    topicMode: Boolean, topic: String, selected: Set<Long>, type: QuestionType, count: Int,
-    questions: List<Question>, loading: Boolean, error: AiExplanationError?,
-    onTopicMode: (Boolean) -> Unit, onTopic: (String) -> Unit, onSelected: (Set<Long>) -> Unit,
-    onType: (QuestionType) -> Unit, onCount: (Int) -> Unit, onSettings: () -> Unit, onGenerate: () -> Unit,
+    topicMode: Boolean,
+    topic: String,
+    selected: Set<Long>,
+    counts: Map<QuestionType, Int>,
+    questions: List<Question>,
+    loading: Boolean,
+    error: AiExplanationError?,
+    onTopicMode: (Boolean) -> Unit,
+    onTopic: (String) -> Unit,
+    onSelected: (Set<Long>) -> Unit,
+    onCount: (QuestionType, Int) -> Unit,
+    onApplyCounts: (Map<QuestionType, Int>) -> Unit,
+    onSettings: () -> Unit,
+    onGenerate: () -> Unit,
     onMaterial: (() -> Unit)? = null,
     canReference: Boolean = true,
     referenceLabel: String = "参照题目",
     errorDetail: String? = null,
+    destinationSlot: (@Composable () -> Unit)? = null,
 ) {
+    val palette = LocalLintiPalette.current
     var search by remember { mutableStateOf("") }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
+    val totalCount = counts.values.sum()
+    val countsSummary = remember(counts) { formatQuestionCountsSummary(counts) }
+
     LaunchedEffect(loading) {
         elapsedSeconds = 0
         while (loading) {
@@ -255,130 +616,315 @@ internal fun AiQuestionFormContent(
             elapsedSeconds++
         }
     }
-    LazyColumn(Modifier.fillMaxSize().testTag("ai-form"), contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { Text("出题依据", style = MaterialTheme.typography.titleMedium) }
-        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(selected = topicMode, onClick = { onTopicMode(true) }, label = { Text("知识点 / 主题") })
-            if (canReference) FilterChip(selected = !topicMode, onClick = { onTopicMode(false) }, label = { Text(referenceLabel) })
-        } }
-        if (onMaterial != null) item { OutlinedButton(onClick = onMaterial) { Text("从材料出题") } }
-        if (topicMode) item {
-            OutlinedTextField(value = topic, onValueChange = onTopic, modifier = Modifier.fillMaxWidth().testTag("ai-topic"), label = { Text("知识点 / 主题") }, minLines = 2)
-        } else {
-            item { OutlinedTextField(value = search, onValueChange = { search = it }, modifier = Modifier.fillMaxWidth(), label = { Text("搜索题目") }, singleLine = true) }
-            item { Text("已选 ${selected.size} / 5", style = MaterialTheme.typography.bodyMedium) }
-            items(questions.filter { search.isBlank() || it.stem.contains(search, ignoreCase = true) }, key = { it.id }) { question ->
-                val checked = question.id in selected
-                val enabled = checked || selected.size < 5
-                val toggle = { onSelected(if (checked) selected - question.id else selected + question.id) }
-                Row(Modifier.fillMaxWidth().clickable(enabled = enabled) { toggle() }, verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = checked, enabled = enabled, onCheckedChange = { toggle() })
-                    Text(question.stem, modifier = Modifier.weight(1f).padding(8.dp), maxLines = 3)
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("ai-form"),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 84.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item(key = "ai-form-body") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                destinationSlot?.invoke()
+                LintiCard(shapeRadius = 18.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("出题依据", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AiPresetPill(
+                                label = "知识点 / 主题",
+                                selected = topicMode,
+                                enabled = !loading,
+                                onClick = { onTopicMode(true) },
+                            )
+                            if (canReference) {
+                                AiPresetPill(
+                                    label = referenceLabel,
+                                    selected = !topicMode,
+                                    enabled = !loading,
+                                    onClick = { onTopicMode(false) },
+                                )
+                            }
+                            if (onMaterial != null) {
+                                AiPresetPill(
+                                    label = "从材料出题",
+                                    selected = false,
+                                    enabled = !loading,
+                                    onClick = onMaterial,
+                                )
+                            }
+                        }
+                        if (topicMode) {
+                            OutlinedTextField(
+                                value = topic,
+                                onValueChange = onTopic,
+                                modifier = Modifier.fillMaxWidth().testTag("ai-topic"),
+                                enabled = !loading,
+                                label = { Text("知识点 / 主题") },
+                                placeholder = { Text("例如：HTTP 与 TCP 核心考点") },
+                                minLines = 1,
+                                maxLines = 4,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = search,
+                                onValueChange = { search = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !loading,
+                                label = { Text("搜索题目") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "已选 ${selected.size} / 5",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selected.isNotEmpty()) palette.primary else palette.textSecondary,
+                                )
+                                if (selected.isNotEmpty()) {
+                                    TextButton(onClick = { onSelected(emptySet()) }, enabled = !loading) {
+                                        Text("清空")
+                                    }
+                                }
+                            }
+                            val filtered = remember(questions, search) {
+                                questions.filter { search.isBlank() || it.stem.contains(search, ignoreCase = true) }
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 260.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                filtered.take(80).forEach { question ->
+                                    val checked = question.id in selected
+                                    val enabled = !loading && (checked || selected.size < 5)
+                                    val toggle = { onSelected(if (checked) selected - question.id else selected + question.id) }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(if (checked) palette.primaryPale else palette.background)
+                                            .border(
+                                                1.dp,
+                                                if (checked) palette.primary.copy(alpha = 0.35f) else palette.line.copy(alpha = 0.65f),
+                                                RoundedCornerShape(12.dp),
+                                            )
+                                            .clickable(enabled = enabled) { toggle() }
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Checkbox(checked = checked, enabled = enabled, onCheckedChange = { toggle() })
+                                        Text(
+                                            text = question.stem,
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = palette.textPrimary,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                LintiCard(shapeRadius = 18.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "题型与数量",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.textPrimary,
+                            )
+                            StatusPill(
+                                text = "共 $totalCount / $AI_QUESTION_MAX_TOTAL 题",
+                                color = if (totalCount > 0) palette.primary else palette.warning,
+                                background = if (totalCount > 0) palette.primaryPale else palette.warningSoft,
+                            )
+                        }
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AI_COUNT_PRESETS.forEach { preset ->
+                                val isMatched = QuestionType.entries.all { (counts[it] ?: 0) == (preset.counts[it] ?: 0) }
+                                AiPresetPill(
+                                    label = preset.label,
+                                    selected = isMatched,
+                                    enabled = !loading,
+                                    onClick = { onApplyCounts(preset.counts) },
+                                    modifier = Modifier.testTag("ai-preset-${preset.id}"),
+                                )
+                            }
+                        }
+                        AiQuestionCountsGrid(
+                            counts = counts,
+                            maxPerType = AI_QUESTION_MAX_PER_TYPE,
+                            maxTotal = AI_QUESTION_MAX_TOTAL,
+                            loading = loading,
+                            onCount = onCount,
+                        )
+                    }
+                }
+                val canSubmit = !loading && totalCount in 1..AI_QUESTION_MAX_TOTAL &&
+                    if (topicMode) topic.isNotBlank() else selected.size in 1..5
+                PrimaryActionButton(
+                    text = when {
+                        loading -> "生成中…"
+                        totalCount <= 0 -> "请选择至少 1 题"
+                        else -> "生成 $totalCount 题"
+                    },
+                    icon = if (loading) null else Icons.Outlined.AutoAwesome,
+                    enabled = canSubmit,
+                    onClick = onGenerate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ai-generate"),
+                )
+                if (loading) {
+                    LintiCard(
+                        containerColor = palette.primaryPale,
+                        borderColor = palette.primary.copy(alpha = 0.25f),
+                        shapeRadius = 16.dp,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "正在生成 $totalCount 题（$countsSummary）· ${elapsedSeconds}s…",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = palette.primary,
+                                )
+                                Text(
+                                    text = "思考强度较高时约需 10–30 秒，请勿关闭页面",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+                if (error != null || !errorDetail.isNullOrBlank()) {
+                    LintiCard(
+                        containerColor = palette.errorSoft,
+                        borderColor = palette.error.copy(alpha = 0.25f),
+                        shapeRadius = 16.dp,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            if (error != null) {
+                                Text(
+                                    text = if (error == AiExplanationError.RESPONSE) "返回格式错误" else error.message,
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                            }
+                            val detail = errorDetail ?: error?.let(::aiErrorDetail)
+                            if (!detail.isNullOrBlank()) {
+                                Text(
+                                    text = detail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary,
+                                )
+                            }
+                            if (error?.needsSettings == true || error == AiExplanationError.UNAUTHORIZED) {
+                                TextButton(onClick = onSettings) { Text("前往设置") }
+                            }
+                        }
+                    }
                 }
             }
         }
-        item { Text("题型", style = MaterialTheme.typography.titleMedium) }
-        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE).forEach { option ->
-                FilterChip(selected = type == option, onClick = { onType(option) }, label = { Text(option.label) })
-            }
-        } }
-        item { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("数量", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            OutlinedButton(enabled = count > 1, onClick = { onCount(count - 1) }) { Text("−") }
-            Text("$count", style = MaterialTheme.typography.titleMedium)
-            OutlinedButton(enabled = count < 10, onClick = { onCount(count + 1) }) { Text("+") }
-        } }
-        if (loading) item {
-            LintiCard(
-                containerColor = LocalLintiPalette.current.primaryPale,
-                borderColor = LocalLintiPalette.current.primary.copy(alpha = 0.25f),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "正在调用 AI 生成 $count 道${type.label}（已用时 ${elapsedSeconds}s）…",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = LocalLintiPalette.current.primary,
-                        )
-                        Text(
-                            text = "思考强度较高时约需 10–30 秒，请勿关闭页面",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LocalLintiPalette.current.textSecondary,
-                        )
-                    }
-                }
-            }
-        }
-        if (error != null || !errorDetail.isNullOrBlank()) item {
-            LintiCard(
-                containerColor = LocalLintiPalette.current.errorSoft,
-                borderColor = LocalLintiPalette.current.error.copy(alpha = 0.25f),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (error != null) {
-                        Text(
-                            text = if (error == AiExplanationError.RESPONSE) "返回格式错误" else error.message,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                    }
-                    val detail = errorDetail ?: error?.let(::aiErrorDetail)
-                    if (!detail.isNullOrBlank()) {
-                        Text(
-                            text = detail,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LocalLintiPalette.current.textSecondary,
-                        )
-                    }
-                    if (error?.needsSettings == true || error == AiExplanationError.UNAUTHORIZED) {
-                        TextButton(onClick = onSettings) { Text("前往设置") }
-                    }
-                }
-            }
-        }
-        item { Button(onClick = onGenerate, enabled = !loading && if (topicMode) topic.isNotBlank() else selected.size in 1..5,
-            modifier = Modifier.fillMaxWidth().testTag("ai-generate")) {
-            if (loading) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)) }
-            Text(if (loading) "生成中…" else "生成")
-        } }
     }
 }
 
 @Composable
-internal fun AiDraftListContent(drafts: List<AiQuestionDraft>, onEdit: (AiQuestionDraft) -> Unit,
-    onApprove: (AiQuestionDraft) -> Unit, onDiscard: (AiQuestionDraft) -> Unit, onApproveAll: () -> Unit) {
-    LazyColumn(Modifier.fillMaxSize().testTag("ai-review"), contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        item { Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("待校对 ${drafts.size} 题", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            TextButton(enabled = drafts.any { it.problems.isEmpty() }, onClick = onApproveAll) { Text("通过全部可入库题目") }
-        } }
-        if (drafts.isEmpty()) item { Text("暂无待校对题目", color = LocalLintiPalette.current.textSecondary) }
+internal fun AiDraftListContent(
+    drafts: List<AiQuestionDraft>,
+    onEdit: (AiQuestionDraft) -> Unit,
+    onApprove: (AiQuestionDraft) -> Unit,
+    onDiscard: (AiQuestionDraft) -> Unit,
+    onApproveAll: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("ai-review"),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("待校对 ${drafts.size} 题", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(enabled = drafts.any { it.problems.isEmpty() }, onClick = onApproveAll) { Text("通过全部可入库题目") }
+            }
+        }
+        if (drafts.isEmpty()) {
+            item { Text("暂无待校对题目", color = palette.textSecondary) }
+        }
         items(drafts, key = { it.id }) { draft ->
-            LintiCard {
+            val typeLabel = QuestionType.entries.firstOrNull { it.name == draft.fields.type }?.label ?: "题型待修正"
+            LintiCard(shapeRadius = 18.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(QuestionType.entries.firstOrNull { it.name == draft.fields.type }?.label ?: "题型待修正", modifier = Modifier.weight(1f))
-                        StatusPill(if (draft.problems.isEmpty()) "可通过" else "待修正", color = if (draft.problems.isEmpty()) LocalLintiPalette.current.success else LocalLintiPalette.current.warning,
-                            background = if (draft.problems.isEmpty()) LocalLintiPalette.current.successSoft else LocalLintiPalette.current.warningSoft)
-                    }
-                    Text(draft.fields.stem.ifBlank { "（题干为空）" }, style = MaterialTheme.typography.bodyLarge)
-                    draft.fields.options.forEach { option ->
-                        Text("${option.label}. ${option.text}", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    val displayAnswer = if (draft.fields.type == QuestionType.JUDGE.name) {
-                        com.xjb.linti.domain.AnswerNormalizer.displayAnswer(QuestionType.JUDGE, draft.fields.answer)
-                    } else draft.fields.answer
-                    Text("答案：" + displayAnswer.ifBlank { "—" }, style = MaterialTheme.typography.bodyMedium)
-                    if (draft.fields.explanation.isNotBlank()) Text("解析：${draft.fields.explanation}", style = MaterialTheme.typography.bodySmall)
-                    if (draft.fields.material) Text("出处：${draft.fields.sourceExcerpt.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
-                    if (draft.problems.isNotEmpty()) Text(draft.problems.joinToString("；"), color = LocalLintiPalette.current.warning, style = MaterialTheme.typography.bodySmall)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { onEdit(draft) }) { Text("编辑") }
-                        TextButton(onClick = { onDiscard(draft) }) { Text("丢弃") }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        StatusPill(
+                            text = typeLabel,
+                            color = palette.primary,
+                            background = palette.primaryPale,
+                        )
                         Spacer(Modifier.weight(1f))
-                        Button(enabled = draft.problems.isEmpty(), onClick = { onApprove(draft) }) { Text("通过") }
+                        StatusPill(
+                            text = if (draft.problems.isEmpty()) "可通过" else "待修正",
+                            color = if (draft.problems.isEmpty()) palette.success else palette.warning,
+                            background = if (draft.problems.isEmpty()) palette.successSoft else palette.warningSoft,
+                        )
+                    }
+                    Text(draft.fields.stem.ifBlank { "（题干为空）" }, style = MaterialTheme.typography.bodyLarge, color = palette.textPrimary)
+                    draft.fields.options.forEach { option ->
+                        Text("${option.label}. ${option.text}", style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+                    }
+                    val displayAnswer = when (draft.fields.type) {
+                        QuestionType.JUDGE.name -> AnswerNormalizer.displayAnswer(QuestionType.JUDGE, draft.fields.answer)
+                        QuestionType.FILL.name -> draft.fields.acceptedAnswers
+                            .takeIf { it.isNotEmpty() }
+                            ?.joinToString("；") { it.firstOrNull().orEmpty() }
+                            ?: draft.fields.answer
+                        else -> draft.fields.answer
+                    }
+                    Text("答案：" + displayAnswer.ifBlank { "—" }, style = MaterialTheme.typography.bodyMedium, color = palette.primary)
+                    if (draft.fields.explanation.isNotBlank()) {
+                        Text("解析：${draft.fields.explanation}", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                    }
+                    if (draft.fields.material) {
+                        Text("出处：${draft.fields.sourceExcerpt.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                    }
+                    if (draft.problems.isNotEmpty()) {
+                        Text(draft.problems.joinToString("；"), color = palette.warning, style = MaterialTheme.typography.bodySmall)
+                    }
+                    ThinDivider()
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { onEdit(draft) }) { Text("编辑") }
+                        TextButton(onClick = { onDiscard(draft) }) { Text("丢弃", color = palette.textSecondary) }
+                        Spacer(Modifier.weight(1f))
+                        PrimaryActionButton(
+                            text = "通过",
+                            enabled = draft.problems.isEmpty(),
+                            onClick = { onApprove(draft) },
+                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                        )
                     }
                 }
             }
@@ -388,53 +934,131 @@ internal fun AiDraftListContent(drafts: List<AiQuestionDraft>, onEdit: (AiQuesti
 
 @Composable
 private fun AiDraftEditContent(draft: AiQuestionDraft, onSave: (AiDraftFields) -> Unit) {
+    val palette = LocalLintiPalette.current
     var fields by remember(draft.id) { mutableStateOf(draft.fields) }
     var acceptedText by remember(draft.id) { mutableStateOf(fields.acceptedAnswers.joinToString("\n") { it.joinToString(" | ") }) }
     val problems = AiDraftValidator.validate(fields)
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        if (problems.isNotEmpty()) Text(problems.joinToString("；"), color = LocalLintiPalette.current.warning)
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            (if (fields.material) QuestionType.entries else listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE)).forEach { type ->
-                FilterChip(selected = fields.type == type.name, onClick = { fields = fields.copy(type = type.name) }, label = { Text(type.label) })
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (problems.isNotEmpty()) {
+            LintiCard(containerColor = palette.warningSoft, borderColor = palette.warning.copy(alpha = 0.25f), shapeRadius = 14.dp) {
+                Text(problems.joinToString("；"), color = palette.warning, style = MaterialTheme.typography.bodySmall)
             }
         }
-        OutlinedTextField(fields.stem, { fields = fields.copy(stem = it) }, Modifier.fillMaxWidth(), label = { Text("题干") }, minLines = 2)
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            QuestionType.entries.forEach { type ->
+                LintiFilterChip(
+                    selected = fields.type == type.name,
+                    onClick = { fields = fields.copy(type = type.name, expectedType = "") },
+                    label = type.label,
+                )
+            }
+        }
+        OutlinedTextField(
+            value = fields.stem,
+            onValueChange = { fields = fields.copy(stem = it) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("题干") },
+            minLines = 2,
+            shape = RoundedCornerShape(12.dp),
+        )
         if (fields.type == QuestionType.JUDGE.name) {
-            if (fields.options.isNotEmpty() || fields.invalidOptions) TextButton(onClick = { fields = fields.copy(options = emptyList(), invalidOptions = false) }) { Text("清除判断题选项") }
+            if (fields.options.isNotEmpty() || fields.invalidOptions) {
+                TextButton(onClick = { fields = fields.copy(options = emptyList(), invalidOptions = false) }) { Text("清除判断题选项") }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("true" to "正确", "false" to "错误").forEach { (value, label) ->
-                    FilterChip(selected = com.xjb.linti.data.import.SplitFileMatcher.strictJudge(fields.answer) == value, onClick = { fields = fields.copy(answer = value) }, label = { Text(label) })
+                    LintiFilterChip(
+                        selected = com.xjb.linti.data.import.SplitFileMatcher.strictJudge(fields.answer) == value,
+                        onClick = { fields = fields.copy(answer = value) },
+                        label = label,
+                    )
                 }
             }
         } else if (fields.type == QuestionType.SINGLE.name || fields.type == QuestionType.MULTI.name) {
             fields.options.forEachIndexed { index, option ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(option.label, { value -> fields = fields.copy(options = fields.options.toMutableList().also { it[index] = option.copy(label = value) }, invalidOptions = false) }, Modifier.width(74.dp), label = { Text("标签") }, singleLine = true)
-                    OutlinedTextField(option.text, { value -> fields = fields.copy(options = fields.options.toMutableList().also { it[index] = option.copy(text = value) }, invalidOptions = false) }, Modifier.weight(1f), label = { Text("选项") })
+                    OutlinedTextField(
+                        value = option.label,
+                        onValueChange = { value -> fields = fields.copy(options = fields.options.toMutableList().also { it[index] = option.copy(label = value) }, invalidOptions = false) },
+                        modifier = Modifier.width(74.dp),
+                        label = { Text("标签") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    OutlinedTextField(
+                        value = option.text,
+                        onValueChange = { value -> fields = fields.copy(options = fields.options.toMutableList().also { it[index] = option.copy(text = value) }, invalidOptions = false) },
+                        modifier = Modifier.weight(1f),
+                        label = { Text("选项") },
+                        shape = RoundedCornerShape(12.dp),
+                    )
                     TextButton(onClick = { fields = fields.copy(options = fields.options.filterIndexed { i, _ -> i != index }, invalidOptions = false) }) { Text("删除") }
                 }
             }
             TextButton(onClick = { fields = fields.copy(options = fields.options + QuestionOption("", ""), invalidOptions = false) }) { Text("添加选项") }
-            OutlinedTextField(fields.answer, { fields = fields.copy(answer = it) }, Modifier.fillMaxWidth(), label = { Text("答案") })
+            OutlinedTextField(
+                value = fields.answer,
+                onValueChange = { fields = fields.copy(answer = it) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("答案") },
+                shape = RoundedCornerShape(12.dp),
+            )
         }
         if (fields.type in listOf(QuestionType.FILL.name, QuestionType.ESSAY.name) && (fields.options.isNotEmpty() || fields.invalidOptions)) {
             TextButton(onClick = { fields = fields.copy(options = emptyList(), invalidOptions = false) }) { Text("清除选项") }
         }
         if (fields.type == QuestionType.FILL.name) {
-            OutlinedTextField(acceptedText, { value ->
-                acceptedText = value
-                val answers = value.lines().filter { it.isNotBlank() }.map { it.split("|").map(String::trim) }
-                fields = fields.copy(acceptedAnswers = answers, answer = answers.joinToString("；") { it.firstOrNull().orEmpty() })
-            }, Modifier.fillMaxWidth(), label = { Text("每空一行，同义写法用 | 分隔") }, minLines = 2)
+            OutlinedTextField(
+                value = acceptedText,
+                onValueChange = { value ->
+                    acceptedText = value
+                    val answers = value.lines().filter { it.isNotBlank() }.map { it.split("|").map(String::trim) }
+                    fields = fields.copy(acceptedAnswers = answers, answer = answers.joinToString("；") { it.firstOrNull().orEmpty() })
+                },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("每空一行，同义写法用 | 分隔") },
+                minLines = 2,
+                shape = RoundedCornerShape(12.dp),
+            )
         } else if (fields.type == QuestionType.ESSAY.name) {
-            OutlinedTextField(fields.answer, { fields = fields.copy(answer = it) }, Modifier.fillMaxWidth(), label = { Text("参考答案") }, minLines = 2)
+            OutlinedTextField(
+                value = fields.answer,
+                onValueChange = { fields = fields.copy(answer = it) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("参考答案") },
+                minLines = 2,
+                shape = RoundedCornerShape(12.dp),
+            )
         }
         if (fields.material) {
-            OutlinedTextField(fields.sourceExcerpt, { fields = fields.copy(sourceExcerpt = it) }, Modifier.fillMaxWidth(), label = { Text("出处") }, minLines = 2)
-            Text("材料原文：${fields.materialText}", style = MaterialTheme.typography.bodySmall)
-            if (fields.generationProblem.isNotBlank()) TextButton(onClick = { fields = fields.copy(generationProblem = "") }) { Text("已核对数量问题") }
+            OutlinedTextField(
+                value = fields.sourceExcerpt,
+                onValueChange = { fields = fields.copy(sourceExcerpt = it) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("出处") },
+                minLines = 2,
+                shape = RoundedCornerShape(12.dp),
+            )
+            Text("材料原文：${fields.materialText}", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
         }
-        OutlinedTextField(fields.explanation, { fields = fields.copy(explanation = it) }, Modifier.fillMaxWidth(), label = { Text("解析") }, minLines = 2)
-        Button(onClick = { onSave(fields) }, modifier = Modifier.fillMaxWidth()) { Text("保存修改") }
+        if (fields.generationProblem.isNotBlank()) {
+            TextButton(onClick = { fields = fields.copy(generationProblem = "") }) { Text("已核对数量问题") }
+        }
+        OutlinedTextField(
+            value = fields.explanation,
+            onValueChange = { fields = fields.copy(explanation = it) },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("解析") },
+            minLines = 2,
+            shape = RoundedCornerShape(12.dp),
+        )
+        PrimaryActionButton(
+            text = "保存修改",
+            onClick = { onSave(fields) },
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }

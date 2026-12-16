@@ -288,12 +288,14 @@ class ImageOcrCropAndFlowTest {
         assertTrue(vm.importProgress.value.isBackgrounded)
         assertEquals(OcrImportSource.IMAGE, vm.importProgress.value.activeOcrSource)
 
-        val deadline = System.currentTimeMillis() + 5_000
-        while (vm.importProgress.value.isImporting && System.currentTimeMillis() < deadline) {
-            kotlinx.coroutines.delay(50)
+        kotlinx.coroutines.withTimeout(5_000) {
+            vm.importProgress.first { !it.isImporting }
         }
         assertFalse(vm.importProgress.value.isImporting)
-        assertTrue(vm.message.value.orEmpty().contains("识别完成"))
+        val completedMessage = kotlinx.coroutines.withTimeout(3_000) {
+            vm.message.first { it?.contains("识别完成") == true }
+        }
+        assertTrue(completedMessage.orEmpty().contains("识别完成"))
         val pendingJobs = kotlinx.coroutines.withTimeout(3_000) {
             testContainer.repository.pendingImportReviews.first { it.isNotEmpty() }
         }

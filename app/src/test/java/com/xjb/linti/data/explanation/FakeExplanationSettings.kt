@@ -19,7 +19,6 @@ class FakeExplanationSettings(
     }
     override fun clearApiKey() { key = "" }
     override fun setAiExplanationReasoningEffort(effort: AiExplanationReasoningEffort) { reasoningEffort = effort }
-    override fun setLocalFirst(enabled: Boolean) = Unit
     override fun setCallAiOnlyWhenLocalFails(enabled: Boolean) = Unit
     override fun saveOcrApiKey(key: String) = Unit
     override fun clearOcrApiKey() = Unit

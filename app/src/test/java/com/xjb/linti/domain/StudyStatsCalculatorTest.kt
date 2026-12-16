@@ -65,7 +65,7 @@ class StudyStatsCalculatorTest {
             legacySession(101L, answeredCount = 4, correctCount = 3),
         )
 
-        val result = StudyStatsCalculator.aggregate(
+        val result = StudyStatsCalculator.aggregateForScope(
             attempts = attempts,
             sessions = sessions,
             todayStart = 0L,
@@ -79,20 +79,6 @@ class StudyStatsCalculatorTest {
     }
 
     @Test
-    fun `aggregate ignores sessions that were backfilled into attempts`() {
-        val attempts = listOf(
-            attempt(1L, sessionId = 100L),
-            attempt(2L, sessionId = 100L),
-        )
-        val sessions = listOf(legacySession(100L, answeredCount = 2, correctCount = 1))
-
-        val result = StudyStatsCalculator.aggregate(attempts, sessions, 0L, zone)
-
-        assertEquals(2, result.totalAnswered)
-        assertEquals(2, result.totalCorrect)
-    }
-
-    @Test
     fun `aggregate excludes non-completed sessions and counts today separately`() {
         val attempts = listOf(
             attempt(1L, answeredAt = 5_000L),
@@ -102,7 +88,7 @@ class StudyStatsCalculatorTest {
             legacySession(200L, status = "IN_PROGRESS", answeredCount = 99, correctCount = 99),
         )
 
-        val result = StudyStatsCalculator.aggregate(attempts, sessions, 10_000L, zone)
+        val result = StudyStatsCalculator.aggregateForScope(attempts, sessions, 10_000L, zone)
 
         assertEquals(2, result.totalAnswered)
         assertEquals(1, result.todayAnswered)

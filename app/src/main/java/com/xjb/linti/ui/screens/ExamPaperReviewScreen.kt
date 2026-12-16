@@ -5,14 +5,17 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -22,7 +25,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -43,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -188,7 +196,7 @@ fun ExamPaperReviewScreen(
                     )
                     Spacer(Modifier.width(10.dp))
                     SimpleProgressBar(
-                        progress = (page + 1f) / visible.size.coerceAtLeast(1),
+                        progress = (page + 1f) / visible.size,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -529,3 +537,70 @@ private fun examPaperCorrectAnswerText(question: ExamPaperQuestion): String =
         QuestionType.FILL, QuestionType.ESSAY -> question.correctAnswer
         else -> AnswerNormalizer.lettersIn(question.correctAnswer).sorted().joinToString(" ")
     }
+
+@Composable
+internal fun AnswerGridCell(
+    number: Int,
+    current: Boolean,
+    flagged: Boolean,
+    outcome: QuestionOutcome?,
+    answered: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val background = when (outcome) {
+        QuestionOutcome.CORRECT -> LocalLintiPalette.current.successSoft
+        QuestionOutcome.WRONG -> LocalLintiPalette.current.errorSoft
+        else -> if (answered) LocalLintiPalette.current.primaryPale else LocalLintiPalette.current.background
+    }
+    val color = when (outcome) {
+        QuestionOutcome.CORRECT -> LocalLintiPalette.current.success
+        QuestionOutcome.WRONG -> LocalLintiPalette.current.error
+        else -> if (answered) LocalLintiPalette.current.primary else LocalLintiPalette.current.textSecondary
+    }
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(11.dp))
+            .background(background)
+            .border(
+                width = if (current) 2.dp else 1.dp,
+                color = if (current) LocalLintiPalette.current.primary else LocalLintiPalette.current.line,
+                shape = RoundedCornerShape(11.dp),
+            )
+            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = buildString {
+                    append("第"); append(number); append("题")
+                    append(
+                        when (outcome) {
+                            QuestionOutcome.CORRECT -> "，答对"
+                            QuestionOutcome.WRONG -> "，答错"
+                            else -> if (answered) "，已答" else "，未做"
+                        },
+                    )
+                    if (current) append("，当前题")
+                    if (flagged) append("，已标记")
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = number.toString(),
+            style = MaterialTheme.typography.labelMedium,
+            color = color,
+            fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+        )
+        if (flagged) {
+            Icon(
+                Icons.Outlined.Flag,
+                contentDescription = "已标记",
+                tint = LocalLintiPalette.current.warning,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(3.dp)
+                    .size(10.dp),
+            )
+        }
+    }
+}

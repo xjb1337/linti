@@ -1,6 +1,7 @@
 package com.xjb.linti.ui.screens
 
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -88,10 +89,13 @@ fun QuestionEditScreen(
         addingImage = true
         scope.launch {
             try {
-                runCatching { viewModel.importQuestionImage(uri) }.onSuccess { image ->
-                    imported.add(image)
-                    draft = draft?.let { it.copy(images = it.images + image) }
-                }.onFailure { viewModel.showMessage("添加图片失败：${it.message ?: "无法读取图片"}") }
+                val image = viewModel.importQuestionImage(uri)
+                imported.add(image)
+                draft = draft?.let { it.copy(images = it.images + image) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                viewModel.showMessage("添加图片失败：${error.message ?: "无法读取图片"}")
             } finally {
                 cameraFile?.delete()
                 if (cameraPath == cameraFile?.absolutePath) cameraPath = null

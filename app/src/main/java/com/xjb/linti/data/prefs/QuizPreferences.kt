@@ -154,10 +154,8 @@ class QuizPreferences(context: Context) {
         ColorTheme.entries.firstOrNull { it.name == prefs.getString(KEY_COLOR_THEME, null) }
             ?: ColorTheme.DEFAULT
 
-    private fun readActiveBankId(): Long? {
-        if (!prefs.contains(KEY_ACTIVE_BANK_ID)) return null
-        return prefs.getLong(KEY_ACTIVE_BANK_ID, NO_ACTIVE_BANK_ID).takeIf { it > 0L }
-    }
+    private fun readActiveBankId(): Long? =
+        prefs.getLong(KEY_ACTIVE_BANK_ID, NO_ACTIVE_BANK_ID).takeIf { it > 0L }
 
     companion object {
         const val DEFAULT_AUTO_NEXT_DELAY_MS = 600L

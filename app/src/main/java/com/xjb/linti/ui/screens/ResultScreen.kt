@@ -28,6 +28,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.TypeStats
 import com.xjb.linti.ui.LintiViewModel
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+import com.xjb.linti.ui.components.LintiProgressRing
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiPageHeader
@@ -48,7 +53,6 @@ fun ResultScreen(
     viewModel: LintiViewModel,
     onClose: () -> Unit,
     onOpenBank: (Long) -> Unit,
-    onWrongBook: (Long?) -> Unit = {},
     onReviewPaper: (sessionId: Long, wrongOnly: Boolean) -> Unit = { _, _ -> },
     onRetryExam: (Long) -> Unit,
 ) {
@@ -96,47 +100,70 @@ fun ResultScreen(
                 }
             }
             item {
+                val palette = LocalLintiPalette.current
+                val passTint = if (data.grading.passed) Color(0xFF4ADE80) else Color(0xFFFCA5A5)
                 LintiCard(
-                    containerColor = LocalLintiPalette.current.primaryPale,
-                    borderColor = LocalLintiPalette.current.primarySoft,
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = palette.heroContainer,
+                    shapeRadius = 24.dp,
                 ) {
-                    Column {
-                        Text(
-                            text = "${data.bankName} · ${data.mode.label}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LocalLintiPalette.current.textSecondary,
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        Row(verticalAlignment = Alignment.Bottom) {
-                            Text(
-                                text = formatScore(data.grading.totalScore),
-                                style = MaterialTheme.typography.headlineLarge.copy(
-                                    fontSize = MaterialTheme.typography.headlineLarge.fontSize * 2.2f,
-                                ),
-                                color = if (data.grading.passed) LocalLintiPalette.current.success else LocalLintiPalette.current.error,
-                            )
-                            Text(
-                                text = " / ${formatScore(data.grading.maxScore)} 分",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = LocalLintiPalette.current.textSecondary,
-                                modifier = Modifier.padding(bottom = 9.dp),
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "${data.bankName} · ${data.mode.label}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.heroSecondary,
+                                )
+                                Row(verticalAlignment = Alignment.Bottom) {
+                                    Text(
+                                        text = formatScore(data.grading.totalScore),
+                                        style = MaterialTheme.typography.displaySmall.copy(
+                                            fontSize = 54.sp,
+                                            lineHeight = 56.sp,
+                                        ),
+                                        fontWeight = FontWeight.Bold,
+                                        color = passTint,
+                                    )
+                                    Text(
+                                        text = " / ${formatScore(data.grading.maxScore)} 分",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = palette.heroSecondary,
+                                        modifier = Modifier.padding(bottom = 8.dp),
+                                    )
+                                }
+                                StatusPill(
+                                    text = if (data.grading.passed) {
+                                        "及格 · 及格线 ${formatScore(data.config.passScore)} 分"
+                                    } else {
+                                        "未达及格线 ${formatScore(data.config.passScore)} 分"
+                                    },
+                                    color = passTint,
+                                    background = passTint.copy(alpha = 0.16f),
+                                )
+                            }
+                            LintiProgressRing(
+                                progress = data.grading.accuracy.toFloat(),
+                                centerText = formatPercent(data.grading.accuracy),
+                                centerSubtext = "正确率",
+                                size = 84.dp,
+                                strokeWidth = 7.dp,
+                                trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
+                                progressColor = passTint,
+                                centerTextColor = palette.onHeroContainer,
+                                centerSubtextColor = palette.heroSecondary,
                             )
                         }
-                        Spacer(Modifier.height(4.dp))
-                        StatusPill(
-                            text = if (data.grading.passed) {
-                                "及格 · 及格线 ${formatScore(data.config.passScore)} 分"
-                            } else {
-                                "未达及格线 ${formatScore(data.config.passScore)} 分"
-                            },
-                            color = if (data.grading.passed) LocalLintiPalette.current.success else LocalLintiPalette.current.error,
-                            background = if (data.grading.passed) LocalLintiPalette.current.successSoft else LocalLintiPalette.current.errorSoft,
-                        )
-                        Spacer(Modifier.height(10.dp))
                         Text(
                             text = "用时 ${formatDuration(data.durationSeconds)} · 共 ${data.questions.size} 题 · 限时 ${data.config.durationMinutes} 分钟",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LocalLintiPalette.current.textSecondary,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.heroSecondary,
                         )
                     }
                 }
@@ -172,33 +199,25 @@ fun ResultScreen(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    if (data.bankId != null && data.mode == PracticeMode.EXAM) {
+                    if (data.bankId != null) {
                         PrimaryActionButton(
                             text = "再考一次",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = { onRetryExam(data.bankId) },
                         )
                     }
-                    if (data.mode == PracticeMode.EXAM) {
-                        // 模考走本场原卷回看，不再跳题库错题本：
-                        // 全部试题恒可看，零错题也有入口；有错题才加「本场错题」
+                    // 模考走本场原卷回看，不再跳题库错题本：
+                    // 全部试题恒可看，零错题也有入口；有错题才加「本场错题」
+                    OutlinedActionButton(
+                        text = "全部试题",
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onReviewPaper(data.sessionId, false) },
+                    )
+                    if (data.grading.wrongCount > 0) {
                         OutlinedActionButton(
-                            text = "全部试题",
+                            text = "本场错题",
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { onReviewPaper(data.sessionId, false) },
-                        )
-                        if (data.grading.wrongCount > 0) {
-                            OutlinedActionButton(
-                                text = "本场错题",
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = { onReviewPaper(data.sessionId, true) },
-                            )
-                        }
-                    } else if (data.grading.wrongCount > 0) {
-                        OutlinedActionButton(
-                            text = "查看错题",
-                            modifier = Modifier.fillMaxWidth(),
-                            onClick = { onWrongBook(data.bankId) },
+                            onClick = { onReviewPaper(data.sessionId, true) },
                         )
                     }
                     if (data.bankId != null) {
@@ -209,7 +228,7 @@ fun ResultScreen(
                         )
                     } else {
                         OutlinedActionButton(
-                            text = "返回练习中枢",
+                            text = "返回首页",
                             modifier = Modifier.fillMaxWidth(),
                             onClick = onClose,
                         )

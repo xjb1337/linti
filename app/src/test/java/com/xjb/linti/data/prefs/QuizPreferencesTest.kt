@@ -14,12 +14,40 @@ import org.robolectric.annotation.Config
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = android.app.Application::class)
-class QuizPreferencesEyeCareAndActiveBankTest {
+class QuizPreferencesTest {
     private val context get() = ApplicationProvider.getApplicationContext<Context>()
 
     @Before
     fun reset() {
         context.getSharedPreferences("linti_quiz_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+    }
+
+    @Test
+    fun dailyNewCardsDefaultChoicesAndUnlimitedPersist() {
+        val prefs = QuizPreferences(context)
+        assertEquals(20, prefs.dailyNewCards.value)
+        listOf<Int?>(10, 20, 50, null).forEach { value ->
+            prefs.setDailyNewCards(value)
+            assertEquals(value, prefs.dailyNewCards.value)
+            assertEquals(value, QuizPreferences(context).dailyNewCards.value)
+        }
+        assertTrue(runCatching { prefs.setDailyNewCards(30) }.isFailure)
+        context.getSharedPreferences("linti_quiz_prefs", Context.MODE_PRIVATE).edit().putInt("dailyNewCards", 30).commit()
+        assertEquals(20, QuizPreferences(context).dailyNewCards.value)
+    }
+
+    @Test
+    fun dailyStudyGoalDefaultsPersistsAndValidates() {
+        val prefs = QuizPreferences(context)
+        assertEquals(30, prefs.dailyStudyGoal.value)
+        listOf<Int?>(null, 20, 30, 50, 100).forEach { goal ->
+            prefs.setDailyStudyGoal(goal)
+            assertEquals(goal, prefs.dailyStudyGoal.value)
+            assertEquals(goal, QuizPreferences(context).dailyStudyGoal.value)
+        }
+        assertTrue(runCatching { prefs.setDailyStudyGoal(45) }.isFailure)
+        context.getSharedPreferences("linti_quiz_prefs", Context.MODE_PRIVATE).edit().putInt("daily_study_goal", 45).commit()
+        assertEquals(30, QuizPreferences(context).dailyStudyGoal.value)
     }
 
     @Test

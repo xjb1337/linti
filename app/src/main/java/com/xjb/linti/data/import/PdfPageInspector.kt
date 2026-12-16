@@ -37,36 +37,6 @@ interface PdfPageTextSource : AutoCloseable {
     override fun close()
 }
 
-class PdfBoxPageTextSource(
-    input: java.io.InputStream,
-) : PdfPageTextSource {
-    private val document: PDDocument
-    private val stripper = PDFTextStripper()
-
-    init {
-        // 一次性读入内存：逐页抽取需要重复打开同一文档，同时限制读取量
-        val bytes = input.readBytes().also { bytes ->
-            if (bytes.size > OcrLimits.MAX_FILE_BYTES) {
-                throw IllegalArgumentException("PDF 超过大小上限")
-            }
-        }
-        document = PDDocument.load(bytes)
-    }
-
-    override val pageCount: Int get() = document.numberOfPages
-    override val isEncrypted: Boolean get() = document.isEncrypted
-
-    override fun pageText(index: Int): String {
-        stripper.startPage = index + 1
-        stripper.endPage = index + 1
-        return stripper.getText(document)
-    }
-
-    override fun close() {
-        document.close()
-    }
-}
-
 /** 直接从文件加载（PDDocument.load(File) 流式解析），避免在内存里再持有一份完整字节。 */
 class PdfBoxFilePageTextSource(
     private val file: File,
@@ -124,24 +94,7 @@ object PdfPageTextRules {
             CHAPTER_PAGE.matches(trimmed)
 }
 
-class PdfPageInspector(
-    private val sourceFactory: (java.io.InputStream) -> PdfPageTextSource = ::PdfBoxPageTextSource,
-) {
-    /**
-     * 打开 PDF 并逐页检查文字层。任何打开/读取失败都转为结果内的 loadError，
-     * 不抛出：调用方据此给「可处理提示」或整份在线识别入口。
-     */
-    fun inspect(input: java.io.InputStream): PdfPageInspection {
-        val source = try {
-            sourceFactory(input)
-        } catch (error: InvalidPasswordException) {
-            return encryptedInspection()
-        } catch (error: Exception) {
-            return brokenInspection(error)
-        }
-        return inspectSource(source)
-    }
-
+class PdfPageInspector {
     /**
      * 从文件直接检查：PDDocument.load(File) 流式解析，不在内存里重复持有整份字节。
      * 页数超上限时在逐页提取前拦截，只返回页数。

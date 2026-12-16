@@ -23,6 +23,8 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import java.time.ZoneId
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 
@@ -44,8 +46,16 @@ class EssayFlowTest {
         container.quizPreferences.setAutoNextOnCorrect(false)
         vm = LintiViewModel(app, container, QuizClock { 100_000L })
     }
-    @After fun close() { vm.leaveQuiz(); vm.viewModelScope.cancel()
-        vm.viewModelScope.coroutineContext[Job]?.let { job -> val waiter = Thread { runBlocking { job.join() } }; waiter.start(); waiter.join(5_000) }; db.close(); Dispatchers.resetMain() }
+    @After fun close() {
+        runBlocking { withTimeoutOrNull(3_000) { vm.examDrafts.first { it != null } } }
+        vm.leaveQuiz()
+        vm.viewModelScope.cancel()
+        vm.viewModelScope.coroutineContext[Job]?.let { job -> val waiter = Thread { runBlocking { job.join() } }; waiter.start(); waiter.join(5_000) }
+        container.appScope.cancel()
+        container.appScope.coroutineContext[Job]?.let { job -> val waiter = Thread { runBlocking { job.join() } }; waiter.start(); waiter.join(5_000) }
+        db.close()
+        Dispatchers.resetMain()
+    }
     private suspend fun awaitAttempts(count: Int) = withTimeout(5000) { while (db.questionAttemptDao().getAll().size < count) delay(10) }
 
     @Test fun practiceSelfAssessmentCreatesWrongAndAdvancesMasteryAndFlashcard() = runBlocking {

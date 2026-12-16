@@ -58,14 +58,12 @@ fun insertNoteQuickTag(currentText: String, tag: String): String {
 @Composable
 fun QuizNoteSheet(
     text: String,
-    originalText: String,
     onTextChange: (String) -> Unit,
     onSave: () -> Unit,
     onRequestClose: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val dirty = text != originalText
 
     ModalBottomSheet(
         onDismissRequest = onRequestClose,
@@ -96,7 +94,7 @@ fun QuizNoteSheet(
                 )
                 Text(
                     text = "${text.length} 字",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelSmall,
                     color = palette.textTertiary,
                 )
                 IconButton(onClick = onRequestClose) {
@@ -169,7 +167,7 @@ fun QuizNoteSheet(
                     modifier = Modifier.weight(1f),
                 )
                 PrimaryActionButton(
-                    text = if (dirty || text.isNotBlank()) "保存" else "保存",
+                    text = "保存",
                     onClick = onSave,
                     modifier = Modifier
                         .weight(1f)

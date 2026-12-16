@@ -542,16 +542,6 @@ interface QuizSessionDao {
     )
     suspend fun getCompletedExamSessions(): List<QuizSessionEntity>
 
-    @Query(
-        """
-        SELECT * FROM quiz_sessions
-        WHERE status = 'COMPLETED'
-        ORDER BY ended_at DESC, id DESC
-        LIMIT :limit
-        """,
-    )
-    suspend fun getRecentCompleted(limit: Int): List<QuizSessionEntity>
-
     @Query("DELETE FROM quiz_sessions")
     suspend fun deleteAll()
 }

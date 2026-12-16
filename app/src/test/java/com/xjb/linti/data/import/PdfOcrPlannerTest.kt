@@ -1,7 +1,6 @@
 package com.xjb.linti.data.import
 
 import com.xjb.linti.data.ocr.OcrLimits
-import java.io.ByteArrayInputStream
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,8 +26,9 @@ class PdfOcrPlannerTest {
 
     private fun inspectWith(pages: List<String>, encrypted: Boolean = false): PdfPageInspection {
         var closed = false
-        val inspection = PdfPageInspector(
-            sourceFactory = { input ->
+        val inspection = PdfPageInspector().inspectFile(
+            File("unused.pdf"),
+            fileSourceFactory = {
                 val fake = FakePageSource(pages, encrypted)
                 object : PdfPageTextSource by fake {
                     override fun close() {
@@ -37,7 +37,7 @@ class PdfOcrPlannerTest {
                     }
                 }
             },
-        ).inspect(ByteArrayInputStream(ByteArray(0)))
+        )
         assertTrue("inspect 结束后必须关闭文档来源", closed || pages.isEmpty())
         return inspection
     }

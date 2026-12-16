@@ -202,23 +202,6 @@ class ConfirmImportUseCaseTest {
         assertTrue(failure.message.contains("待核对") || failure.message.contains("答案"))
     }
 
-    @Test
-    fun `normal mode keeps inserting pending drafts unchanged`() = runTest {
-        val persistence = FakeImportPersistence()
-        val useCase = ConfirmImportUseCase(persistence)
-
-        val result = useCase.execute(
-            drafts = listOf(draft(needsReview = true), draft()),
-            target = ConfirmTarget(bankId = 4),
-            sourceFileName = "normal.txt",
-            importJobId = null,
-            onlyValidAnswers = false,
-        )
-
-        assertTrue(result is ConfirmImportResult.Success)
-        assertEquals(2, persistence.inserted.size)
-    }
-
     private fun draft(needsReview: Boolean = false) = DraftQuestion(
         sourceNumber = "1",
         type = QuestionType.SINGLE,

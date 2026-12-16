@@ -28,12 +28,15 @@ import org.robolectric.annotation.Config
 import kotlinx.coroutines.cancel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], qualifiers = "zh-rCN-w360dp-h780dp-xxhdpi", application = android.app.Application::class)
 class FlashcardScreenIntegrationTest {
     @get:Rule val compose = createComposeRule()
     private lateinit var db: LintiDatabase
+    private lateinit var container: AppContainer
     private lateinit var viewModel: LintiViewModel
 
     @Before fun setup() = runBlocking {
@@ -43,14 +46,20 @@ class FlashcardScreenIntegrationTest {
         listOf("第一道虚构题", "第二道虚构题").forEachIndexed { index, stem ->
             db.questionDao().insert(QuestionEntity(id = index.toLong() + 1, bankId = 1, sourceNumber = "${index + 1}", type = "SINGLE", stem = stem, optionsJson = "[]", answer = "A", explanation = "", sourceFileName = "虚构来源", createdAt = 1, updatedAt = 1))
         }
-        val container = AppContainer(app, db)
+        container = AppContainer(app, db)
         container.quizPreferences.setAutoCheckUpdates(false)
         container.quizPreferences.setDailyNewCards(20)
         viewModel = LintiViewModel(app, container, QuizClock { 1_780_290_000_000 }, flashcardZone = ZoneId.of("Asia/Shanghai"))
     }
 
-    @After fun close() { viewModel.viewModelScope.cancel()
-        viewModel.viewModelScope.coroutineContext[Job]?.let { job -> val waiter = Thread { runBlocking { job.join() } }; waiter.start(); waiter.join(5_000) }; db.close() }
+    @After fun close() {
+        runBlocking { withTimeoutOrNull(3_000) { viewModel.examDrafts.first { it != null } } }
+        viewModel.viewModelScope.cancel()
+        viewModel.viewModelScope.coroutineContext[Job]?.let { job -> val waiter = Thread { runBlocking { job.join() } }; waiter.start(); waiter.join(5_000) }
+        container.appScope.cancel()
+        container.appScope.coroutineContext[Job]?.let { job -> val waiter = Thread { runBlocking { job.join() } }; waiter.start(); waiter.join(5_000) }
+        db.close()
+    }
 
     private fun waitForText(text: String) {
         compose.waitUntil(10_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }

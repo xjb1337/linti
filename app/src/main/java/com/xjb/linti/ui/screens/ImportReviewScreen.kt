@@ -1,6 +1,7 @@
 package com.xjb.linti.ui.screens
 
 import android.annotation.SuppressLint
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -97,8 +98,8 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.findActivity
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -107,9 +108,9 @@ fun ImportReviewScreen(
     viewModel: LintiViewModel,
     onBack: () -> Unit,
     onImported: (Long) -> Unit,
-    loadExistingStems: (suspend (Long) -> List<String>)? = null,
-    onBatchDeleteDrafts: ((Set<Int>) -> Unit)? = null,
-    onBatchChangeDraftType: ((Set<Int>, QuestionType) -> Unit)? = null,
+    loadExistingStems: suspend (Long) -> List<String> = viewModel::questionStemsForBank,
+    onBatchDeleteDrafts: (Set<Int>) -> Unit = viewModel::batchDeleteDrafts,
+    onBatchChangeDraftType: (Set<Int>, QuestionType) -> Unit = viewModel::batchChangeDraftType,
 ) {
     val state by viewModel.importState.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
@@ -126,22 +127,22 @@ fun ImportReviewScreen(
     // 批量管理状态
     var batchMode by remember(state.jobId, state.fileName) { mutableStateOf(false) }
     var selectedIndices by remember(state.jobId, state.fileName) { mutableStateOf<Set<Int>>(emptySet()) }
+    BackHandler(enabled = batchMode) {
+        batchMode = false
+        selectedIndices = emptySet()
+    }
     var showBatchTypeSheet by remember { mutableStateOf(false) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
-    // 当调用方尚未接入 coordinator 批量删除回调时的轻量兜底隐藏集
-    var fallbackExcludedIndices by remember(state.jobId, state.fileName) { mutableStateOf<Set<Int>>(emptySet()) }
 
     LaunchedEffect(state.drafts.size) {
         val validRange = state.drafts.indices
         selectedIndices = selectedIndices.filterTo(HashSet()) { it in validRange }
         expandedConfirmed = expandedConfirmed.filterTo(HashSet()) { it in validRange }
-        fallbackExcludedIndices = fallbackExcludedIndices.filterTo(HashSet()) { it in validRange }
         if (state.drafts.isEmpty()) {
             batchMode = false
         }
     }
 
-    // 加载目标题库已有题干：优先使用外部轻量查询回调，否则直接复用已有 questionsForBank Flow
     val targetBankId = state.targetBankId
     var existingStems by remember(targetBankId, loadExistingStems) {
         mutableStateOf<List<String>>(emptyList())
@@ -149,61 +150,36 @@ fun ImportReviewScreen(
     LaunchedEffect(targetBankId, loadExistingStems) {
         if (targetBankId == null) {
             existingStems = emptyList()
-        } else if (loadExistingStems != null) {
+        } else {
             existingStems = withContext(Dispatchers.IO) {
-                runCatching { loadExistingStems(targetBankId) }.getOrDefault(emptyList())
-            }
-        } else {
-            viewModel.questionsForBank(targetBankId)
-                .map { questions -> questions.map { it.stem } }
-                .collect { stems -> existingStems = stems }
-        }
-    }
-
-    val duplicateResult = remember(state.drafts, existingStems, fallbackExcludedIndices) {
-        if (fallbackExcludedIndices.isEmpty()) {
-            QuestionDeduplicator.findDuplicates(state.drafts, existingStems)
-        } else {
-            val keptOriginalIndices = state.drafts.indices.filter { it !in fallbackExcludedIndices }
-            val filteredDrafts = keptOriginalIndices.map { state.drafts[it] }
-            val raw = QuestionDeduplicator.findDuplicates(filteredDrafts, existingStems)
-            DuplicateDetectionResult(
-                matches = raw.matches.entries.associate { (filteredIdx, match) ->
-                    val origIdx = keptOriginalIndices[filteredIdx]
-                    val origMatchedIdx = match.matchedIndex?.let { keptOriginalIndices[it] }
-                    origIdx to match.copy(draftIndex = origIdx, matchedIndex = origMatchedIdx)
-                },
-            )
-        }
-    }
-
-    fun performBatchDelete(indices: Set<Int>) {
-        val valid = indices.filterTo(HashSet()) { it in state.drafts.indices && it !in fallbackExcludedIndices }
-        if (valid.isEmpty()) return
-        selectedIndices = selectedIndices - valid
-        expandedConfirmed = emptySet()
-        if (onBatchDeleteDrafts != null) {
-            onBatchDeleteDrafts(valid)
-            viewModel.showMessage("已移除 ${valid.size} 道题目")
-        } else {
-            fallbackExcludedIndices = fallbackExcludedIndices + valid
-            viewModel.showMessage("已跳过 ${valid.size} 道题目")
-        }
-    }
-
-    fun performBatchChangeType(indices: Set<Int>, targetType: QuestionType) {
-        val valid = indices.filterTo(HashSet()) { it in state.drafts.indices && it !in fallbackExcludedIndices }
-        if (valid.isEmpty()) return
-        if (onBatchChangeDraftType != null) {
-            onBatchChangeDraftType(valid, targetType)
-        } else {
-            valid.forEach { idx ->
-                val current = state.drafts[idx]
-                if (current.type != targetType) {
-                    viewModel.updateImportDraft(idx, adaptDraftToType(current, targetType))
+                try {
+                    loadExistingStems(targetBankId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
                 }
             }
         }
+    }
+
+    val duplicateResult = remember(state.drafts, existingStems) {
+        QuestionDeduplicator.findDuplicates(state.drafts, existingStems)
+    }
+
+    fun performBatchDelete(indices: Set<Int>) {
+        val valid = indices.filterTo(HashSet()) { it in state.drafts.indices }
+        if (valid.isEmpty()) return
+        selectedIndices = selectedIndices - valid
+        expandedConfirmed = emptySet()
+        onBatchDeleteDrafts(valid)
+        viewModel.showMessage("已移除 ${valid.size} 道题目")
+    }
+
+    fun performBatchChangeType(indices: Set<Int>, targetType: QuestionType) {
+        val valid = indices.filterTo(HashSet()) { it in state.drafts.indices }
+        if (valid.isEmpty()) return
+        onBatchChangeDraftType(valid, targetType)
         viewModel.showMessage("已将 ${valid.size} 题修改为${targetType.label}")
     }
 
@@ -214,11 +190,7 @@ fun ImportReviewScreen(
         }
     }
 
-    val visibleIndices = remember(state.drafts.size, fallbackExcludedIndices) {
-        state.drafts.indices.filter { it !in fallbackExcludedIndices }
-    }
-
-    if (visibleIndices.isEmpty()) {
+    if (state.drafts.isEmpty()) {
         Column(modifier = Modifier.fillMaxSize()) {
             LintiPageHeader(
                 modifier = Modifier.padding(horizontal = 16.dp),
@@ -261,11 +233,11 @@ fun ImportReviewScreen(
         return
     }
 
-    val confirmed = visibleIndices.mapNotNull { index ->
+    val confirmed = state.drafts.indices.mapNotNull { index ->
         val draft = state.drafts[index]
         if (!draft.needsReview) index to draft else null
     }
-    val pending = visibleIndices.mapNotNull { index ->
+    val pending = state.drafts.indices.mapNotNull { index ->
         val draft = state.drafts[index]
         if (draft.needsReview) index to draft else null
     }
@@ -346,14 +318,14 @@ fun ImportReviewScreen(
         if (batchMode) {
             BatchSelectionStrip(
                 selectedCount = selectedIndices.size,
-                totalCount = visibleIndices.size,
+                totalCount = state.drafts.size,
                 pendingCount = pending.size,
-                allSelected = selectedIndices.size == visibleIndices.size && visibleIndices.isNotEmpty(),
+                allSelected = selectedIndices.size == state.drafts.size && state.drafts.isNotEmpty(),
                 onToggleSelectAll = {
-                    selectedIndices = if (selectedIndices.size == visibleIndices.size) {
+                    selectedIndices = if (selectedIndices.size == state.drafts.size) {
                         emptySet()
                     } else {
-                        visibleIndices.toSet()
+                        state.drafts.indices.toSet()
                     }
                 },
                 onSelectPendingOnly = {
@@ -378,7 +350,7 @@ fun ImportReviewScreen(
             item {
                 MetricStrip(
                     items = listOf(
-                        MetricItem(visibleIndices.size.toString(), "识别"),
+                        MetricItem(state.drafts.size.toString(), "识别"),
                         MetricItem(
                             confirmed.size.toString(),
                             "已确认",
@@ -607,6 +579,8 @@ fun ImportReviewScreen(
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.error,
                                 contentColor = palette.onPrimary,
+                                disabledContainerColor = palette.surfaceContainer,
+                                disabledContentColor = palette.textTertiary,
                             ),
                         ) {
                             Icon(
@@ -654,12 +628,12 @@ fun ImportReviewScreen(
                             text = when {
                                 state.isConfirming -> "正在入库…"
                                 ocrBlocked -> "先处理 ${state.blockingDraftCount} 道题"
-                                state.targetBankId != null -> "追加 ${visibleIndices.size} 题"
-                                else -> "创建并入库 ${visibleIndices.size} 题"
+                                state.targetBankId != null -> "追加 ${state.drafts.size} 题"
+                                else -> "创建并入库 ${state.drafts.size} 题"
                             },
                             modifier = Modifier.weight(1f),
                             enabled = !state.isConfirming &&
-                                visibleIndices.isNotEmpty() &&
+                                state.drafts.isNotEmpty() &&
                                 !ocrBlocked &&
                                 (state.targetBankId != null || state.newBankName.isNotBlank()),
                             onClick = {
@@ -820,7 +794,7 @@ private fun BatchSelectionStrip(
     ) {
         Text(
             text = "已选 $selectedCount/$totalCount",
-            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            style = MaterialTheme.typography.labelMedium,
             color = palette.textPrimary,
             fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f),
@@ -978,7 +952,7 @@ private fun ConfirmedDraftRow(
                 )
                 QuestionImages(draft.images)
                 Text(
-                    text = "${draft.type.label} · 答案 ${draft.answer.ifBlank { "—" }}",
+                    text = "${draft.type.label} · 答案 ${formatReviewAnswer(draft.type, draft.answer)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary,
                 )
@@ -1224,4 +1198,17 @@ private fun OcrSourceViewer(
             }
         },
     )
+}
+
+internal fun formatReviewAnswer(type: QuestionType, answer: String): String {
+    val trimmed = answer.trim()
+    if (trimmed.isBlank()) return "—"
+    if (type == QuestionType.JUDGE) {
+        return when (trimmed.lowercase()) {
+            "true", "t", "yes", "y", "1", "对", "正确", "√" -> "正确"
+            "false", "f", "no", "n", "0", "错", "错误", "×" -> "错误"
+            else -> trimmed
+        }
+    }
+    return trimmed
 }

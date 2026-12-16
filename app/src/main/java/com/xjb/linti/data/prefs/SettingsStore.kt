@@ -28,7 +28,6 @@ data class SettingsSnapshot(
     val apiKeyHint: String = "",
     val baseUrl: String = "",
     val model: String = "",
-    val localFirst: Boolean = true,
     val callAiOnlyWhenLocalFails: Boolean = true,
     val hasOcrApiKey: Boolean = false,
     val ocrApiKeyHint: String = "",
@@ -45,7 +44,6 @@ interface SettingsStore {
     )
     fun clearApiKey()
     fun setAiExplanationReasoningEffort(effort: AiExplanationReasoningEffort)
-    fun setLocalFirst(enabled: Boolean)
     fun setCallAiOnlyWhenLocalFails(enabled: Boolean)
     fun apiKeyForRequest(): String
     fun saveOcrApiKey(key: String)
@@ -68,7 +66,6 @@ class SecureSettingsStore(context: Context) : SettingsStore {
             apiKeyHint = if (key.isNotBlank()) "已保存" else "",
             baseUrl = prefs.getString(KEY_BASE_URL, "").orEmpty(),
             model = prefs.getString(KEY_MODEL, "").orEmpty(),
-            localFirst = prefs.getBoolean(KEY_LOCAL_FIRST, true),
             callAiOnlyWhenLocalFails = prefs.getBoolean(KEY_AI_ONLY_ON_FAILURE, true),
             hasOcrApiKey = ocrKey.isNotBlank(),
             ocrApiKeyHint = if (ocrKey.length >= 4) "已保存（末尾 ${ocrKey.takeLast(4)}）" else if (ocrKey.isNotBlank()) "已保存" else "",
@@ -102,10 +99,6 @@ class SecureSettingsStore(context: Context) : SettingsStore {
 
     override fun setAiExplanationReasoningEffort(effort: AiExplanationReasoningEffort) {
         prefs.edit().putString(KEY_AI_EXPLANATION_REASONING_EFFORT, effort.name).apply()
-    }
-
-    override fun setLocalFirst(enabled: Boolean) {
-        prefs.edit().putBoolean(KEY_LOCAL_FIRST, enabled).apply()
     }
 
     override fun setCallAiOnlyWhenLocalFails(enabled: Boolean) {
@@ -152,7 +145,6 @@ class SecureSettingsStore(context: Context) : SettingsStore {
         const val KEY_BASE_URL = "ai_base_url"
         const val KEY_MODEL = "ai_model"
         const val KEY_AI_EXPLANATION_REASONING_EFFORT = "ai_explanation_reasoning_effort"
-        const val KEY_LOCAL_FIRST = "local_first"
         const val KEY_AI_ONLY_ON_FAILURE = "ai_only_on_failure"
         const val KEY_OCR_API_KEY = "deepseek_ocr_api_key"
     }

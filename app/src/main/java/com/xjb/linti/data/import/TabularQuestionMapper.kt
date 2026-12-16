@@ -1,6 +1,5 @@
 package com.xjb.linti.data.import
 
-import com.xjb.linti.domain.QuestionType
 import java.text.Normalizer
 import java.util.Locale
 
@@ -183,7 +182,6 @@ object TabularQuestionMapper {
         val stem = if (sourceNumber != null) 1 else 0
         val tail = when {
             columnCount >= 9 -> 3
-            columnCount >= 8 -> 2
             columnCount >= 7 -> 2
             columnCount >= 6 -> 1
             else -> 0

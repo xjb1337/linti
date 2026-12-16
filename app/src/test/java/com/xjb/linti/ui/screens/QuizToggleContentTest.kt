@@ -33,7 +33,7 @@ class QuizToggleContentTest {
     private fun showQuiz() {
         compose.setContent {
             LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
-                Surface(Modifier.fillMaxSize()) { QuizScreen(fixture.viewModel, onBack = {}, onAnswerSheet = {}) }
+                Surface(Modifier.fillMaxSize()) { QuizScreen(fixture.viewModel, onBack = {}) }
             }
         }
     }
@@ -86,7 +86,7 @@ class QuizToggleContentTest {
         assertFalse(fixture.viewModel.quizState.value.reciting)
     }
 
-    @Test fun roundSummaryAndAnswerSheetExcludeViewedCorrectButKeepItInDenominator() = runBlocking {
+    @Test fun roundSummaryExcludesViewedCorrectButKeepsItInDenominator() = runBlocking {
         fixture.startPractice()
         val viewModel = fixture.viewModel
         viewModel.setReciting(true)
@@ -101,20 +101,10 @@ class QuizToggleContentTest {
         viewModel.selectAnswer(3, "A")
         viewModel.selectAnswer(3, "C")
         viewModel.commitAnswer(3)
-        var showSheet by mutableStateOf(false)
-        compose.setContent {
-            LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
-                Surface(Modifier.fillMaxSize()) {
-                    if (showSheet) AnswerSheetScreen(viewModel) { showSheet = false }
-                    else QuizScreen(viewModel, {}, { showSheet = true })
-                }
-            }
-        }
+        showQuiz()
         compose.onNodeWithText("对 1").assertExists()
         compose.onNodeWithText("错 1").assertExists()
         compose.onNodeWithText("对 1 · 错 1 · 正确率 33%").assertExists()
-        compose.runOnIdle { showSheet = true }
-        compose.onNodeWithText("正确 1 · 错误 1 · 未做 0").assertExists()
         Unit
     }
 
@@ -126,7 +116,7 @@ class QuizToggleContentTest {
             LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
                 Surface(Modifier.fillMaxSize()) {
                     if (showReview) ExamPaperReviewScreen(fixture.viewModel, sessionId, false, {})
-                    else QuizScreen(fixture.viewModel, {}, {})
+                    else QuizScreen(fixture.viewModel, {})
                 }
             }
         }

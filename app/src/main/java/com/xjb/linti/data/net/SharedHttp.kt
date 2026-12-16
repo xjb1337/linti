@@ -1,6 +1,5 @@
 package com.xjb.linti.data.net
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
@@ -53,11 +52,5 @@ suspend fun <T> OkHttpClient.executeCancellable(
     block: (Response) -> T,
 ): T {
     val response = awaitResponse(request)
-    return response.use { res ->
-        try {
-            block(res)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        }
-    }
+    return response.use(block)
 }

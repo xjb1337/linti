@@ -187,16 +187,8 @@ class AiFollowUpCoordinator(
                 askFollowUp(questionId, baseExplanation, historyTurns, userQuestion)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: AiExplanationException) {
+            } catch (e: Exception) {
                 Result.failure(e)
-            } catch (e: IOException) {
-                Result.failure(
-                    AiExplanationException(
-                        if (e is InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK,
-                    ),
-                )
-            } catch (_: Exception) {
-                Result.failure(AiExplanationException(AiExplanationError.SERVER))
             }
 
             result.fold(

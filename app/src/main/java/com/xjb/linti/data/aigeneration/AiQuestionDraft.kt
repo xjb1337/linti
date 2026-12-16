@@ -29,7 +29,7 @@ data class AiQuestionDraft(val id: Long, val bankId: Long, val fields: AiDraftFi
 
 object AiDraftValidator {
     fun validate(draft: AiDraftFields): List<String> = buildList {
-        val type = QuestionType.entries.firstOrNull { it.name == draft.type && (draft.material || it in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE)) }
+        val type = QuestionType.entries.firstOrNull { it.name == draft.type }
         if (type == null) add("题型无效")
         if (draft.expectedType.isNotBlank() && draft.type != draft.expectedType) add("题型与所选题型不一致")
         if (draft.invalidOptions) add("选项格式无效")

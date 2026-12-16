@@ -1,6 +1,5 @@
 package com.xjb.linti.data.aigeneration
 
-import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import org.junit.Assert.*
 import org.junit.Test
@@ -22,17 +21,5 @@ class MaterialChunksTest {
         assertTrue(batches.maxOf { it.counts.values.sum() } - batches.minOf { it.counts.values.sum() } <= 1)
         assertTrue(runCatching { MaterialChunks.plan("甲", mapOf(QuestionType.SINGLE to 0)) }.isFailure)
         assertTrue(runCatching { MaterialChunks.plan("甲", mapOf(QuestionType.SINGLE to 21)) }.isFailure)
-    }
-
-    @Test fun validatesFiveTypesAndSourceWithoutGuessing() {
-        val base = AiDraftFields(type = "SINGLE", stem = "虚构问题", options = listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙")), answer = "A", explanation = "解析", material = true, materialText = "虚构材料：甲与乙。", sourceExcerpt = "甲与乙")
-        assertTrue(AiDraftValidator.validate(base).isEmpty())
-        assertTrue(AiDraftValidator.validate(base.copy(sourceExcerpt = "不存在")).contains("出处片段不在材料中"))
-        assertTrue(AiDraftValidator.validate(base.copy(type = "MULTI", answer = "A")).contains("多选题须至少有两个答案"))
-        assertTrue(AiDraftValidator.validate(base.copy(type = "JUDGE", options = emptyList(), answer = "true")).isEmpty())
-        val fill = base.copy(type = "FILL", options = emptyList(), stem = "____ 和 ____", acceptedAnswers = listOf(listOf("甲", "同义甲"), listOf("乙", "同义乙")))
-        assertTrue(AiDraftValidator.validate(fill).isEmpty())
-        assertTrue(AiDraftValidator.validate(fill.copy(acceptedAnswers = listOf(listOf("甲")))).contains("空数与答案数不一致"))
-        assertTrue(AiDraftValidator.validate(base.copy(type = "ESSAY", options = emptyList(), answer = "")).contains("待补参考答案"))
     }
 }

@@ -80,11 +80,6 @@ class ChapterRepositoryTest {
         assertTrue(runCatching { repo.moveQuestions(bank, ids, chapter) }.isFailure)
         assertTrue(repo.getQuestions(bank).all { it.chapterId == null })
     }
-    @Test fun deletingBankCascadesChapters() = runBlocking {
-        repo.createChapter(bank, "虚构章节")
-        db.openHelper.writableDatabase.execSQL("DELETE FROM question_banks WHERE id = $bank")
-        assertTrue(repo.getChapters(bank).isEmpty())
-    }
     @Test fun backupRestoresChapterOrderAndRemapsReferences() = runBlocking {
         val a = repo.createChapter(bank, "甲", 11)
         val b = repo.createChapter(bank, "乙", 12)

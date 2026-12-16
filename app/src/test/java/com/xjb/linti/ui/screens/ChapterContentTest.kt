@@ -63,8 +63,7 @@ class ChapterContentTest {
         val all = (1L..12L).map { topicQuestion(it, 1, QuestionType.SINGLE).copy(chapterId = if (it <= 8) 11 else null) } + topicQuestion(99, 2, QuestionType.MULTI)
         var captured: Set<Long?>? = null
         compose.setContent { LintiTheme(appearanceMode = AppearanceMode.LIGHT) { Surface(Modifier.fillMaxSize()) {
-            TopicPracticeSetupContent(banks, all, 1, {}, { _, _, _ -> }, chapters = chapters,
-                onStartFiltered = { _, _, _, ids -> captured = ids })
+            TopicPracticeSetupContent(banks, all, 1, {}, { _, _, _, ids -> captured = ids }, chapters = chapters)
         } } }
         compose.onNodeWithTag("topic-chapter-11").assertIsSelected().assertTextContains("虚构甲 8")
         compose.onNodeWithTag("topic-chapter-12").assertIsNotEnabled()

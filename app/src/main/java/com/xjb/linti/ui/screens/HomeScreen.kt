@@ -4,13 +4,10 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -83,8 +80,6 @@ import com.xjb.linti.ui.ImportNavigationTarget
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.OcrImportSource
 import com.xjb.linti.ui.StudySummary
-import com.xjb.linti.ui.components.DailyGoalSummaryRow
-import com.xjb.linti.ui.components.FeatureTile
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiProgressRing
@@ -95,6 +90,18 @@ import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.StudyFeature
 import com.xjb.linti.ui.components.ThinDivider
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -114,12 +121,10 @@ internal fun resolveActiveBank(
     )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     viewModel: LintiViewModel,
     onReview: () -> Unit,
-    onSplitImport: () -> Unit,
     onImageOcr: () -> Unit,
     onPdfOcr: () -> Unit,
     onOpenBank: (Long) -> Unit,
@@ -382,15 +387,14 @@ fun HomeScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(palette.warningSoft)
-                        .border(1.dp, palette.warning.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
                         .clickable(role = Role.Button) {
                             scope.launch {
                                 if (viewModel.openImportJobForReview(latest.id)) onReview()
                             }
                         }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .padding(horizontal = 14.dp, vertical = 11.dp)
                         .testTag("home-pending-review-banner"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -419,11 +423,17 @@ fun HomeScreen(
         }
 
         if (activeBank != null) {
-            // 聚焦学习主卡 (Hero Card)
+            val todayAnswered = studySummary?.todayAnswered ?: 0
+            val streakDays = studySummary?.streakDays ?: 0
+
+            // 深墨高对比主焦点卡（进度 + 今日目标/连续天数一体化 + 单主按钮）
             item(key = "home-hero") {
                 ActiveBankHeroCard(
                     bank = activeBank,
                     resumeSession = resumeForActiveBank,
+                    todayAnswered = todayAnswered,
+                    dailyGoal = dailyStudyGoal,
+                    streakDays = streakDays,
                     onDismissResume = viewModel::dismissLastPractice,
                     onPrimaryAction = {
                         if (resumeForActiveBank != null) {
@@ -436,105 +446,42 @@ fun HomeScreen(
                             startSequenceFor(activeBank)
                         }
                     },
-                    onRandomPractice = { startRandomFor(activeBank) },
+                    onOpenStats = onStats,
                     onOpenBankDetail = { onOpenBank(activeBank.id) },
                 )
             }
 
-            // 考试宝核心刷题宫格 (2行 × 4列)
+            // 核心训练 2×2 卡片
             item(key = "home-practice-grid") {
-                CorePracticeGrid(
+                CorePracticeBentoGrid(
                     bank = activeBank,
                     flashcardDueCount = flashcardDueCount,
                     onSequence = { startSequenceFor(activeBank) },
-                    onRandom = { startRandomFor(activeBank) },
-                    onChapters = { onChapters(activeBank.id) },
-                    onTopic = { onTopicPractice(activeBank.id) },
                     onExam = { onExamSetup(activeBank.id) },
-                    onRecite = { onRecite(activeBank.id) },
                     onFlashcards = onFlashcards,
                     onWrongBook = onWrongBook,
                 )
             }
 
-            // 精选工具条
+            // AI 出题专属入口
+            item(key = "home-ai-banner") {
+                AiStudioEntryCard(onClick = onAiQuestions)
+            }
+
+            // 无边框轻量分组工具矩阵（彻底消除按钮墙）
             item(key = "home-tools-strip") {
-                WorkbenchToolsStrip(
+                WorkbenchToolsMatrix(
                     favoriteCount = activeBank.favoriteCount,
                     noteCount = activeBank.noteCount,
+                    onRandom = { startRandomFor(activeBank) },
+                    onChapters = { onChapters(activeBank.id) },
+                    onTopic = { onTopicPractice(activeBank.id) },
+                    onRecite = { onRecite(activeBank.id) },
                     onFavorites = { onFavorites(activeBank.id) },
                     onNotes = { onNotes(activeBank.id) },
                     onPastPapers = { onPastPapers(activeBank.id) },
                     onExamHistory = onExamHistory,
-                    onAiQuestions = onAiQuestions,
                 )
-            }
-
-            // 今日学习概览条
-            item(key = "home-daily-goal") {
-                val goal = dailyStudyGoal
-                val todayAnswered = studySummary?.todayAnswered ?: 0
-                val streakDays = studySummary?.streakDays ?: 0
-                LintiCard(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("home-daily-goal-card"),
-                    shapeRadius = 18.dp,
-                    onClick = onStats,
-                ) {
-                    if (goal != null) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            DailyGoalSummaryRow(
-                                completed = todayAnswered,
-                                goal = goal,
-                            )
-                            if (streakDays > 0) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.End,
-                                ) {
-                                    Icon(
-                                        Icons.Outlined.LocalFireDepartment,
-                                        contentDescription = null,
-                                        tint = palette.warning,
-                                        modifier = Modifier.size(14.dp),
-                                    )
-                                    Spacer(Modifier.width(3.dp))
-                                    Text(
-                                        text = "已连续学习 $streakDays 天",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                        color = palette.textSecondary,
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    text = "今日已练 $todayAnswered 题",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = palette.textPrimary,
-                                )
-                                Text(
-                                    text = "连续 $streakDays 天",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = palette.textSecondary,
-                                )
-                            }
-                            Icon(
-                                Icons.Outlined.ChevronRight,
-                                contentDescription = null,
-                                tint = palette.textSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    }
-                }
             }
         } else {
             // 无题库引导态
@@ -636,53 +583,54 @@ private fun HomeTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(top = 4.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (activeBank != null) {
-            Row(
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .heightIn(min = 44.dp)
-                    .clip(CircleShape)
-                    .background(palette.surface)
-                    .border(1.dp, palette.line.copy(alpha = 0.75f), CircleShape)
-                    .clickable(role = Role.Button, onClick = onSwitchBank)
-                    .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp)
-                    .testTag("home-bank-switcher"),
-                verticalAlignment = Alignment.CenterVertically,
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
             ) {
-                Box(
+                Row(
                     modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(palette.primary),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = activeBank.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    Icons.Outlined.KeyboardArrowDown,
-                    contentDescription = "切换题库",
-                    tint = palette.textSecondary,
-                    modifier = Modifier.size(18.dp),
-                )
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable(role = Role.Button, onClick = onSwitchBank)
+                        .padding(end = 8.dp, top = 6.dp, bottom = 6.dp)
+                        .testTag("home-bank-switcher"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(palette.primary),
+                    )
+                    Spacer(Modifier.width(9.dp))
+                    Text(
+                        text = activeBank.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        Icons.Outlined.KeyboardArrowDown,
+                        contentDescription = "切换题库",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
-            Spacer(Modifier.weight(1f))
         } else {
             Text(
                 text = "临题",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.headlineLarge,
+                fontWeight = FontWeight.Bold,
                 color = palette.textPrimary,
                 modifier = Modifier.weight(1f),
             )
@@ -691,10 +639,9 @@ private fun HomeTopBar(
         IconButton(
             onClick = onSearch,
             modifier = Modifier
-                .size(44.dp)
+                .size(42.dp)
                 .clip(CircleShape)
                 .background(palette.surface)
-                .border(1.dp, palette.line.copy(alpha = 0.7f), CircleShape)
                 .testTag("home-search-button"),
         ) {
             Icon(
@@ -707,10 +654,9 @@ private fun HomeTopBar(
         IconButton(
             onClick = onCamera,
             modifier = Modifier
-                .size(44.dp)
+                .size(42.dp)
                 .clip(CircleShape)
-                .background(palette.primaryPale)
-                .border(1.dp, palette.primary.copy(alpha = 0.18f), CircleShape)
+                .background(palette.primarySoft)
                 .testTag("home-camera-button"),
         ) {
             Icon(
@@ -727,12 +673,17 @@ private fun HomeTopBar(
 private fun ActiveBankHeroCard(
     bank: BankSummary,
     resumeSession: PracticeSessionDescriptor?,
+    todayAnswered: Int,
+    dailyGoal: Int?,
+    streakDays: Int,
     onDismissResume: () -> Unit,
     onPrimaryAction: () -> Unit,
-    onRandomPractice: () -> Unit,
+    onOpenStats: () -> Unit,
     onOpenBankDetail: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val haptic = LocalHapticFeedback.current
+    val isDark = palette.background.luminance() < 0.25f
     val progress = if (bank.questionCount > 0) {
         (bank.sequenceAnsweredCount.toFloat() / bank.questionCount).coerceIn(0f, 1f)
     } else {
@@ -745,16 +696,17 @@ private fun ActiveBankHeroCard(
         bank.sequenceAnsweredCount > 0 -> "继续顺序练习"
         else -> "开始顺序练习"
     }
+    val ctaContainer = if (isDark) palette.primary else palette.onHeroContainer
+    val ctaContent = if (isDark) palette.onPrimary else palette.heroContainer
 
     LintiCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("home-hero-card"),
-        containerColor = palette.surface,
-        borderColor = palette.line.copy(alpha = 0.75f),
-        shapeRadius = 22.dp,
+        containerColor = palette.heroContainer,
+        shapeRadius = 24.dp,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -772,15 +724,17 @@ private fun ActiveBankHeroCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            StatusPill(
+                            Text(
                                 text = if (total > 0) "${resumeSession.mode.label} · 第 $number/$total 题" else resumeSession.mode.label,
-                                color = palette.primary,
-                                background = palette.primaryPale,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.heroAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Icon(
                                 Icons.Outlined.Close,
                                 contentDescription = "忽略上次进度",
-                                tint = palette.textTertiary,
+                                tint = palette.heroSecondary,
                                 modifier = Modifier
                                     .size(16.dp)
                                     .clickable(onClick = onDismissResume),
@@ -790,36 +744,21 @@ private fun ActiveBankHeroCard(
                         Text(
                             text = if (completed) "本轮已完成" else "当前题库进度",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (completed) palette.success else palette.textSecondary,
+                            color = if (completed) palette.success else palette.heroSecondary,
                         )
                     }
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
                             text = bank.sequenceAnsweredCount.toString(),
-                            style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.textPrimary,
+                            style = MaterialTheme.typography.displaySmall,
+                            color = palette.onHeroContainer,
                         )
                         Text(
                             text = " / ${bank.questionCount} 题",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                            color = palette.textSecondary,
-                            modifier = Modifier.padding(bottom = 4.dp),
-                        )
-                    }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "待复习错题 ${bank.pendingWrongCount}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = if (bank.pendingWrongCount > 0) palette.error else palette.textSecondary,
-                        )
-                        Text(
-                            text = "收藏 ${bank.favoriteCount}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = palette.textSecondary,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Normal,
+                            color = palette.heroSecondary,
+                            modifier = Modifier.padding(bottom = 5.dp),
                         )
                     }
                 }
@@ -828,30 +767,132 @@ private fun ActiveBankHeroCard(
                     progress = progress,
                     centerText = "${(progress * 100).toInt()}%",
                     size = 72.dp,
-                    strokeWidth = 6.dp,
-                    progressColor = if (completed) palette.success else palette.primary,
+                    strokeWidth = 6.5.dp,
+                    trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
+                    progressColor = if (completed) palette.success else palette.heroAccent,
+                    centerTextColor = palette.onHeroContainer,
                     progressDescription = "当前题库进度 ${(progress * 100).toInt()}%",
                     modifier = Modifier.testTag("home-progress-ring"),
                 )
             }
 
+            // 今日目标与学习状态整合条（无套娃卡片）
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.onHeroContainer.copy(alpha = 0.08f))
+                    .clickable(role = Role.Button, onClick = onOpenStats)
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .testTag("home-daily-goal-card"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                PrimaryActionButton(
-                    text = primaryLabel,
-                    icon = Icons.Outlined.PlayArrow,
-                    modifier = Modifier.weight(1.35f),
-                    enabled = bank.questionCount > 0,
-                    onClick = onPrimaryAction,
+                if (dailyGoal != null) {
+                    val reached = todayAnswered >= dailyGoal
+                    Text(
+                        text = "今日目标",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.heroSecondary,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = "$todayAnswered / $dailyGoal 题",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.onHeroContainer,
+                        maxLines = 1,
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = if (reached) "已达标" else "还差 ${dailyGoal - todayAnswered} 题",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (reached) Color(0xFF4ADE80) else palette.heroAccent,
+                        maxLines = 1,
+                    )
+                } else {
+                    Text(
+                        text = "今日已练 $todayAnswered 题",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.onHeroContainer,
+                        maxLines = 1,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(3.dp)
+                            .clip(CircleShape)
+                            .background(palette.heroSecondary.copy(alpha = 0.6f)),
+                    )
+                    Text(
+                        text = "待复习错题 ${bank.pendingWrongCount}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (bank.pendingWrongCount > 0) Color(0xFFFCA5A5) else palette.heroSecondary,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (streakDays > 0) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.LocalFireDepartment,
+                            contentDescription = null,
+                            tint = Color(0xFFFBBF24),
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Text(
+                            text = "${streakDays}天",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.onHeroContainer,
+                        )
+                    }
+                }
+                Icon(
+                    Icons.Outlined.ChevronRight,
+                    contentDescription = "查看统计",
+                    tint = palette.heroSecondary,
+                    modifier = Modifier.size(16.dp),
                 )
-                OutlinedActionButton(
-                    text = "随机刷题",
-                    icon = Icons.Outlined.Shuffle,
-                    modifier = Modifier.weight(1f),
-                    enabled = bank.questionCount > 0,
-                    onClick = onRandomPractice,
+            }
+
+            // 单主 CTA 按钮
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectIsPressedAsState()
+            val scale by animateFloatAsState(
+                if (pressed) LintiMotion.ButtonPressScale else 1f,
+                tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+                label = "hero-cta-scale",
+            )
+            Button(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onPrimaryAction()
+                },
+                interactionSource = interaction,
+                enabled = bank.questionCount > 0,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .scale(scale)
+                    .heightIn(min = 50.dp),
+                shape = CircleShape,
+                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ctaContainer,
+                    contentColor = ctaContent,
+                    disabledContainerColor = palette.onHeroContainer.copy(alpha = 0.16f),
+                    disabledContentColor = palette.heroSecondary,
+                ),
+            ) {
+                Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = primaryLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
                 )
             }
         }
@@ -859,191 +900,323 @@ private fun ActiveBankHeroCard(
 }
 
 @Composable
-private fun CorePracticeGrid(
+private fun CorePracticeBentoGrid(
     bank: BankSummary,
     flashcardDueCount: Int,
     onSequence: () -> Unit,
+    onExam: () -> Unit,
+    onFlashcards: () -> Unit,
+    onWrongBook: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home-practice-grid"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CoreBentoCard(
+                icon = StudyFeature.SEQUENCE.icon,
+                title = "顺序练习",
+                caption = "${bank.sequenceAnsweredCount}/${bank.questionCount} 题",
+                iconColor = StudyFeature.SEQUENCE.iconColor(palette),
+                iconBackground = StudyFeature.SEQUENCE.iconBackground(palette),
+                onClick = onSequence,
+                modifier = Modifier.weight(1f),
+            )
+            CoreBentoCard(
+                icon = StudyFeature.EXAM.icon,
+                title = "模拟考试",
+                caption = "计时交卷判分",
+                iconColor = StudyFeature.EXAM.iconColor(palette),
+                iconBackground = StudyFeature.EXAM.iconBackground(palette),
+                onClick = onExam,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            CoreBentoCard(
+                icon = StudyFeature.FLASHCARDS.icon,
+                title = "智能闪卡",
+                caption = if (flashcardDueCount > 0) "$flashcardDueCount 张待复习" else "间隔记忆复习",
+                iconColor = StudyFeature.FLASHCARDS.iconColor(palette),
+                iconBackground = StudyFeature.FLASHCARDS.iconBackground(palette),
+                badge = flashcardDueCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
+                badgeColor = palette.aiAccent,
+                badgeBackground = palette.aiSoft,
+                onClick = onFlashcards,
+                modifier = Modifier.weight(1f),
+            )
+            CoreBentoCard(
+                icon = StudyFeature.WRONG_BOOK.icon,
+                title = "错题本",
+                caption = if (bank.pendingWrongCount > 0) "${bank.pendingWrongCount} 题待攻克" else "错题已清空",
+                iconColor = StudyFeature.WRONG_BOOK.iconColor(palette),
+                iconBackground = StudyFeature.WRONG_BOOK.iconBackground(palette),
+                badge = bank.pendingWrongCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
+                badgeColor = palette.error,
+                badgeBackground = palette.errorSoft,
+                onClick = onWrongBook,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CoreBentoCard(
+    icon: ImageVector,
+    title: String,
+    caption: String,
+    iconColor: Color,
+    iconBackground: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badge: String? = null,
+    badgeColor: Color = LocalLintiPalette.current.error,
+    badgeBackground: Color = LocalLintiPalette.current.errorSoft,
+) {
+    val palette = LocalLintiPalette.current
+    LintiCard(
+        modifier = modifier,
+        shapeRadius = 20.dp,
+        onClick = onClick,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(iconBackground),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(20.dp))
+                }
+                if (badge != null) {
+                    StatusPill(text = badge, color = badgeColor, background = badgeBackground)
+                }
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = caption,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiStudioEntryCard(onClick: () -> Unit) {
+    val palette = LocalLintiPalette.current
+    LintiCard(
+        modifier = Modifier.fillMaxWidth(),
+        containerColor = palette.aiSoft,
+        borderColor = Color.Transparent,
+        shapeRadius = 20.dp,
+        onClick = onClick,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.aiAccent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.aiAccent,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    text = "AI 出题",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                )
+                Text(
+                    text = "按知识点或材料自由搭配题型",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = palette.aiAccent,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun WorkbenchToolsMatrix(
+    favoriteCount: Int,
+    noteCount: Int,
     onRandom: () -> Unit,
     onChapters: () -> Unit,
     onTopic: () -> Unit,
-    onExam: () -> Unit,
     onRecite: () -> Unit,
-    onFlashcards: () -> Unit,
-    onWrongBook: () -> Unit,
+    onFavorites: () -> Unit,
+    onNotes: () -> Unit,
+    onPastPapers: () -> Unit,
+    onExamHistory: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
     LintiCard(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("home-practice-grid"),
+            .testTag("home-tools-strip"),
         shapeRadius = 20.dp,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                FeatureTile(
-                    icon = StudyFeature.SEQUENCE.icon,
-                    label = "顺序练习",
-                    onClick = onSequence,
-                    modifier = Modifier.weight(1f),
-                    iconColor = StudyFeature.SEQUENCE.iconColor(palette),
-                    iconBackground = StudyFeature.SEQUENCE.iconBackground(palette),
-                )
-                FeatureTile(
-                    icon = Icons.Outlined.Shuffle,
-                    label = "随机练习",
-                    onClick = onRandom,
-                    modifier = Modifier.weight(1f),
-                    iconColor = palette.primary,
-                    iconBackground = palette.primaryPale,
-                )
-                FeatureTile(
-                    icon = Icons.AutoMirrored.Outlined.LibraryBooks,
-                    label = "章节练习",
-                    onClick = onChapters,
-                    modifier = Modifier.weight(1f),
-                    iconColor = palette.success,
-                    iconBackground = palette.successSoft,
-                )
-                FeatureTile(
-                    icon = StudyFeature.TOPIC.icon,
-                    label = "专项刷题",
-                    onClick = onTopic,
-                    modifier = Modifier.weight(1f),
-                    iconColor = StudyFeature.TOPIC.iconColor(palette),
-                    iconBackground = StudyFeature.TOPIC.iconBackground(palette),
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                FeatureTile(
-                    icon = StudyFeature.EXAM.icon,
-                    label = "模拟考试",
-                    onClick = onExam,
-                    modifier = Modifier.weight(1f),
-                    iconColor = StudyFeature.EXAM.iconColor(palette),
-                    iconBackground = StudyFeature.EXAM.iconBackground(palette),
-                )
-                FeatureTile(
-                    icon = StudyFeature.RECITE.icon,
-                    label = "背题模式",
-                    onClick = onRecite,
-                    modifier = Modifier.weight(1f),
-                    iconColor = StudyFeature.RECITE.iconColor(palette),
-                    iconBackground = StudyFeature.RECITE.iconBackground(palette),
-                )
-                FeatureTile(
-                    icon = StudyFeature.FLASHCARDS.icon,
-                    label = "智能闪卡",
-                    onClick = onFlashcards,
-                    modifier = Modifier.weight(1f),
-                    iconColor = StudyFeature.FLASHCARDS.iconColor(palette),
-                    iconBackground = StudyFeature.FLASHCARDS.iconBackground(palette),
-                    badge = flashcardDueCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
-                    badgeColor = palette.aiAccent,
-                    badgeBackground = palette.aiSoft,
-                )
-                FeatureTile(
-                    icon = StudyFeature.WRONG_BOOK.icon,
-                    label = "错题本",
-                    onClick = onWrongBook,
-                    modifier = Modifier.weight(1f),
-                    iconColor = StudyFeature.WRONG_BOOK.iconColor(palette),
-                    iconBackground = StudyFeature.WRONG_BOOK.iconBackground(palette),
-                    badge = bank.pendingWrongCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
-                    badgeColor = palette.error,
-                    badgeBackground = palette.errorSoft,
-                )
-            }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            WorkbenchMatrixPairRow(
+                leftIcon = Icons.Outlined.Shuffle,
+                leftLabel = "随机练习",
+                leftTint = palette.primary,
+                onLeftClick = onRandom,
+                rightIcon = Icons.AutoMirrored.Outlined.LibraryBooks,
+                rightLabel = "章节练习",
+                rightTint = palette.success,
+                onRightClick = onChapters,
+            )
+            ThinDivider()
+            WorkbenchMatrixPairRow(
+                leftIcon = StudyFeature.TOPIC.icon,
+                leftLabel = "专项刷题",
+                leftTint = StudyFeature.TOPIC.iconColor(palette),
+                onLeftClick = onTopic,
+                rightIcon = StudyFeature.RECITE.icon,
+                rightLabel = "背题模式",
+                rightTint = StudyFeature.RECITE.iconColor(palette),
+                onRightClick = onRecite,
+            )
+            ThinDivider()
+            WorkbenchMatrixPairRow(
+                leftIcon = Icons.Outlined.BookmarkBorder,
+                leftLabel = if (favoriteCount > 0) "收藏 · $favoriteCount" else "收藏",
+                leftTint = palette.warning,
+                onLeftClick = onFavorites,
+                rightIcon = Icons.Outlined.EditNote,
+                rightLabel = if (noteCount > 0) "笔记 · $noteCount" else "笔记",
+                rightTint = palette.aiAccent,
+                onRightClick = onNotes,
+            )
+            ThinDivider()
+            WorkbenchMatrixPairRow(
+                leftIcon = Icons.Outlined.Description,
+                leftLabel = "历年真题",
+                leftTint = palette.primary,
+                onLeftClick = onPastPapers,
+                rightIcon = Icons.Outlined.History,
+                rightLabel = "考试记录",
+                rightTint = palette.textSecondary,
+                onRightClick = onExamHistory,
+            )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun WorkbenchToolsStrip(
-    favoriteCount: Int,
-    noteCount: Int,
-    onFavorites: () -> Unit,
-    onNotes: () -> Unit,
-    onPastPapers: () -> Unit,
-    onExamHistory: () -> Unit,
-    onAiQuestions: () -> Unit,
+private fun WorkbenchMatrixPairRow(
+    leftIcon: ImageVector,
+    leftLabel: String,
+    leftTint: Color,
+    onLeftClick: () -> Unit,
+    rightIcon: ImageVector,
+    rightLabel: String,
+    rightTint: Color,
+    onRightClick: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
-    FlowRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag("home-tools-strip"),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        WorkbenchToolCapsule(
-            icon = Icons.Outlined.BookmarkBorder,
-            label = if (favoriteCount > 0) "收藏 $favoriteCount" else "收藏",
-            tint = palette.warning,
-            onClick = onFavorites,
+        WorkbenchMatrixCell(
+            icon = leftIcon,
+            label = leftLabel,
+            tint = leftTint,
+            onClick = onLeftClick,
+            modifier = Modifier.weight(1f),
         )
-        WorkbenchToolCapsule(
-            icon = Icons.Outlined.EditNote,
-            label = if (noteCount > 0) "笔记 $noteCount" else "笔记",
-            tint = palette.aiAccent,
-            onClick = onNotes,
+        Box(
+            modifier = Modifier
+                .width(LintiBorders.hairline)
+                .height(22.dp)
+                .background(palette.line.copy(alpha = 0.6f)),
         )
-        WorkbenchToolCapsule(
-            icon = Icons.Outlined.Description,
-            label = "历年真题",
-            tint = palette.primary,
-            onClick = onPastPapers,
-        )
-        WorkbenchToolCapsule(
-            icon = Icons.Outlined.History,
-            label = "考试记录",
-            tint = palette.textSecondary,
-            onClick = onExamHistory,
-        )
-        WorkbenchToolCapsule(
-            icon = Icons.Outlined.AutoAwesome,
-            label = "AI 出题",
-            tint = palette.aiAccent,
-            containerColor = palette.aiSoft,
-            borderColor = palette.aiAccent.copy(alpha = 0.22f),
-            onClick = onAiQuestions,
+        WorkbenchMatrixCell(
+            icon = rightIcon,
+            label = rightLabel,
+            tint = rightTint,
+            onClick = onRightClick,
+            modifier = Modifier.weight(1f),
         )
     }
 }
 
 @Composable
-private fun WorkbenchToolCapsule(
+private fun WorkbenchMatrixCell(
     icon: ImageVector,
     label: String,
     tint: Color,
     onClick: () -> Unit,
-    containerColor: Color = LocalLintiPalette.current.surface,
-    borderColor: Color = LocalLintiPalette.current.line.copy(alpha = 0.7f),
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
     Row(
-        modifier = Modifier
-            .heightIn(min = 40.dp)
-            .clip(CircleShape)
-            .background(containerColor)
-            .border(1.dp, borderColor, CircleShape)
+        modifier = modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 13.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Medium,
             color = palette.textPrimary,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
     }
 }
@@ -1061,8 +1234,7 @@ private fun EmptyWorkbenchOnboardingCard(
             .fillMaxWidth()
             .testTag("home-onboarding-card"),
         containerColor = palette.surface,
-        borderColor = palette.line.copy(alpha = 0.75f),
-        shapeRadius = 22.dp,
+        shapeRadius = 24.dp,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1156,7 +1328,7 @@ private fun BankSwitcherSheet(
                 banks.forEach { bank ->
                     val isSelected = bank.id == activeBankId
                     val progress = if (bank.questionCount > 0) {
-                        (bank.sequenceAnsweredCount.toFloat() / bank.questionCount).coerceIn(0f, 1f)
+                        bank.sequenceAnsweredCount.toFloat() / bank.questionCount
                     } else {
                         0f
                     }
@@ -1181,7 +1353,7 @@ private fun BankSwitcherSheet(
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = "${bank.sequenceAnsweredCount}/${bank.questionCount}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = if (isSelected) palette.primary else palette.textSecondary,
                                 )
                                 if (isSelected) {

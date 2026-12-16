@@ -143,11 +143,6 @@ class LintiViewModel(
         SharingStarted.WhileSubscribed(5_000),
         emptyList(),
     )
-    val recentImports: StateFlow<List<ImportJob>> = repository.recentImportJobs.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5_000),
-        emptyList(),
-    )
 
     val pendingImportReviews: StateFlow<List<ImportJob>> = repository.pendingImportReviews.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
@@ -424,10 +419,6 @@ class LintiViewModel(
     suspend fun loadQuestionForExplanation(questionId: Long) = repository.getQuestion(questionId)
     fun observeQuestionForExplanation(questionId: Long) = repository.observeQuestion(questionId)
 
-    fun removeWrongItem(questionId: Long) {
-        viewModelScope.launch { repository.markWrongCorrected(questionId, clock.nowMillis()) }
-    }
-
     suspend fun removeWrongItemForUndo(questionId: Long): WrongItemState? =
         repository.markWrongCorrectedWithPrevious(questionId, clock.nowMillis())
 
@@ -545,9 +536,6 @@ class LintiViewModel(
     }
 
     suspend fun loadFlashcards(bankId: Long?) = repository.flashcardSnapshot(bankId)
-
-    suspend fun reviewFlashcard(questionId: Long, remembered: Boolean, bankId: Long?) =
-        repository.reviewFlashcardAndSnapshot(questionId, remembered, clock, flashcardZone, bankId)
 
     suspend fun reviewFlashcardWithUndo(questionId: Long, rating: FlashcardRating, bankId: Long?) =
         repository.reviewFlashcardWithUndo(questionId, rating, clock, flashcardZone, bankId)
@@ -688,11 +676,6 @@ class LintiViewModel(
         _settings.value = container.settingsStore.snapshot()
     }
 
-    fun setLocalFirst(enabled: Boolean) {
-        container.settingsStore.setLocalFirst(enabled)
-        _settings.value = container.settingsStore.snapshot()
-    }
-
     fun setCallAiOnlyWhenLocalFails(enabled: Boolean) {
         container.settingsStore.setCallAiOnlyWhenLocalFails(enabled)
         _settings.value = container.settingsStore.snapshot()
@@ -766,13 +749,14 @@ class LintiViewModel(
     }
 
     suspend fun restoreBackup(uri: Uri): Boolean = withContext(Dispatchers.IO) {
-        runCatching {
+        try {
             val input = requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)) { "无法读取备份" }
             input.use { repository.restoreBackup(it) }
             _message.value = "备份已恢复"
             true
-        }.getOrElse { error ->
-            if (error is CancellationException) throw error
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
             _message.value = "备份恢复失败：${error.message ?: "文件格式不正确"}"
             false
         }
@@ -846,19 +830,6 @@ class LintiViewModel(
                 _bankShareBusy.value = false
             }
         }
-    }
-
-    suspend fun exportBackupJson(): String = repository.exportBackupJson()
-
-    suspend fun restoreBackupJson(json: String): Boolean = try {
-        repository.restoreBackupJson(json)
-        _message.value = "备份已恢复"
-        true
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (error: Exception) {
-        _message.value = "备份恢复失败：${error.message ?: "文件格式不正确"}"
-        false
     }
 
     fun loadSampleData() {

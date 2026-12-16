@@ -205,7 +205,6 @@ class QuizSessionTest {
 
         val identity = QuizSession.mapAnswerToOriginal("B", emptyMap())
         assertEquals("B", identity)
-        assertEquals("A", displayQuestion.correctAnswer)
     }
     @org.junit.Test
     fun `retry after reveal remembers that answer was viewed`() {

@@ -447,7 +447,7 @@ fun ExamHistoryDetailScreen(
                 current == null || current.loading -> item {
                     ExamHistoryStatusCard(title = "正在载入")
                 }
-                current?.failed == true -> item {
+                current.failed -> item {
                     ExamHistoryStatusCard(
                         title = "读取失败",
                         action = {

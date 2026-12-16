@@ -70,8 +70,8 @@ internal class QuizToggleTestFixture {
         check(result.started) { result.message.orEmpty() }
     }
 
-    suspend fun startExam(duration: Int = 30) {
-        val result = viewModel.startExam(1, ExamConfig(multiCount = 1, durationMinutes = duration, passScore = 0.0))
+    suspend fun startExam() {
+        val result = viewModel.startExam(1, ExamConfig(multiCount = 1, durationMinutes = 30, passScore = 0.0))
         check(result.started) { result.message.orEmpty() }
     }
 

@@ -577,14 +577,6 @@ class LintiRepository(
         FlashcardSnapshot(attachImages(questions), flashcardDao.getAll().map { it.toReview() })
     }
 
-    suspend fun reviewFlashcard(questionId: Long, remembered: Boolean, clock: QuizClock, zone: ZoneId) =
-        reviewFlashcard(
-            questionId = questionId,
-            rating = if (remembered) FlashcardRating.REMEMBERED else FlashcardRating.FORGOT,
-            clock = clock,
-            zone = zone,
-        )
-
     suspend fun reviewFlashcard(questionId: Long, rating: FlashcardRating, clock: QuizClock, zone: ZoneId) {
         database.withTransaction {
             val question = requireNotNull(questionDao.getById(questionId)) { "题目不存在" }
@@ -592,11 +584,6 @@ class LintiRepository(
             val review = FlashcardSchedule.review(questionId, question.bankId, previous, rating, clock, zone)
             flashcardDao.upsert(review.toEntity())
         }
-    }
-
-    suspend fun reviewFlashcardAndSnapshot(questionId: Long, remembered: Boolean, clock: QuizClock, zone: ZoneId, bankId: Long?): FlashcardSnapshot = database.withTransaction {
-        reviewFlashcard(questionId, remembered, clock, zone)
-        flashcardSnapshot(bankId)
     }
 
     suspend fun reviewFlashcardWithUndo(
@@ -709,14 +696,6 @@ class LintiRepository(
             updated
         }
 
-    suspend fun markWrongCorrected(questionId: Long, now: Long): WrongItemState? =
-        database.withTransaction {
-            val existing = wrongDao.getByQuestion(questionId)?.toDomain() ?: return@withTransaction null
-            val updated = WrongItemStateMachine.markMastered(existing, now)
-            wrongDao.upsert(updated.toEntity())
-            updated
-        }
-
     suspend fun markWrongCorrectedWithPrevious(questionId: Long, now: Long): WrongItemState? =
         database.withTransaction {
             val existing = wrongDao.getByQuestion(questionId)?.toDomain() ?: return@withTransaction null
@@ -779,25 +758,6 @@ class LintiRepository(
                 content = content.trim(),
                 createdAt = existing?.createdAt ?: now,
                 updatedAt = now,
-            ),
-        )
-    }
-
-    suspend fun saveSequenceProgress(
-        bankId: Long,
-        currentIndex: Int,
-        answeredCount: Int,
-        now: Long,
-    ) {
-        val roundStartedAt = progressDao.get(bankId, PracticeMode.SEQUENCE.name)?.roundStartedAt ?: 0L
-        progressDao.upsert(
-            PracticeProgressEntity(
-                bankId = bankId,
-                mode = PracticeMode.SEQUENCE.name,
-                currentIndex = currentIndex.coerceAtLeast(0),
-                answeredCount = answeredCount.coerceAtLeast(0),
-                lastOpenedAt = now,
-                roundStartedAt = roundStartedAt,
             ),
         )
     }
@@ -920,7 +880,6 @@ class LintiRepository(
         reviewZone: ZoneId = ZoneId.systemDefault(),
         scheduleEssay: Boolean? = null,
     ) {
-        if (outcome != QuestionOutcome.CORRECT && outcome != QuestionOutcome.WRONG) return
         val existing = wrongDao.getByQuestion(questionId)?.toDomain()
         val updated = WrongItemStateMachine.onAnswer(
             current = existing, questionId = questionId, bankId = bankId, mode = mode,
@@ -957,9 +916,6 @@ class LintiRepository(
             wrongCount = snapshot.grading.wrongCount,
             unansweredCount = snapshot.grading.unansweredCount,
         )
-
-    suspend fun saveSession(snapshot: SessionSnapshot): Long =
-        sessionDao.insert(buildSessionEntity(snapshot))
 
     suspend fun createExamDraft(snapshot: ExamDraftSnapshot) {
         val (entity, chunks) = withContext(Dispatchers.Default) { ExamDraftCodec.encodeInitial(snapshot) }
@@ -1042,9 +998,6 @@ class LintiRepository(
         }
         sessionId
     }
-
-    suspend fun getRecentCompletedSessions(limit: Int = 100): List<QuizSessionEntity> =
-        sessionDao.getRecentCompleted(limit)
 
     suspend fun getExamHistory(): List<ExamHistoryEntry> =
         sessionDao.getCompletedExamSessions().map { it.toExamHistoryEntry() }

@@ -153,47 +153,44 @@ class UpdateClient(
         } catch (error: IOException) {
             throw UpdateException(UpdateProtocol.classify(error), "无法连接 GitHub", error)
         }
-        try {
-            response.use { result ->
-                if (!result.isSuccessful) {
-                    throw UpdateException(
-                        UpdateFailure.HTTP,
-                        "GitHub 返回 HTTP ${result.code}，请稍后重试",
-                    )
-                }
-                if (!result.request.url.isHttps) {
-                    throw UpdateException(UpdateFailure.INVALID_RELEASE, "响应地址不是 HTTPS")
-                }
-                val body = result.body ?: throw UpdateException(
-                    UpdateFailure.INVALID_RELEASE,
-                    "GitHub 响应为空",
+        response.use { result ->
+            if (!result.isSuccessful) {
+                throw UpdateException(
+                    UpdateFailure.HTTP,
+                    "GitHub 返回 HTTP ${result.code}，请稍后重试",
                 )
-                if (body.contentLength() > maxBytes) {
-                    throw UpdateException(UpdateFailure.INVALID_RELEASE, "更新响应过大")
-                }
-                val out = ByteArrayOutputStream()
-                try {
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(8192)
-                        var totalRead = 0
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            totalRead += count
-                            if (totalRead > maxBytes) {
-                                throw UpdateException(UpdateFailure.INVALID_RELEASE, "更新响应过大")
-                            }
-                            out.write(buffer, 0, count)
-                        }
-                    }
-                } catch (error: IOException) {
-                    currentCoroutineContext().ensureActive()
-                    throw UpdateException(UpdateProtocol.classify(error), "读取更新信息失败", error)
-                }
-                return out.toString(Charsets.UTF_8.name())
             }
-        } finally {
+            if (!result.request.url.isHttps) {
+                throw UpdateException(UpdateFailure.INVALID_RELEASE, "响应地址不是 HTTPS")
+            }
+            val body = result.body ?: throw UpdateException(
+                UpdateFailure.INVALID_RELEASE,
+                "GitHub 响应为空",
+            )
+            if (body.contentLength() > maxBytes) {
+                throw UpdateException(UpdateFailure.INVALID_RELEASE, "更新响应过大")
+            }
+            val out = ByteArrayOutputStream()
+            try {
+                body.byteStream().use { input ->
+                    val buffer = ByteArray(8192)
+                    var totalRead = 0
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        totalRead += count
+                        if (totalRead > maxBytes) {
+                            throw UpdateException(UpdateFailure.INVALID_RELEASE, "更新响应过大")
+                        }
+                        out.write(buffer, 0, count)
+                    }
+                }
+            } catch (error: IOException) {
+                currentCoroutineContext().ensureActive()
+                throw UpdateException(UpdateProtocol.classify(error), "读取更新信息失败", error)
+            }
+            return out.toString(Charsets.UTF_8.name())
         }
     }
 

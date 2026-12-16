@@ -38,7 +38,7 @@ class FlashcardRepositoryTest {
     @After fun close() = db.close()
 
     @Test fun deletingQuestionAndBankCascadesOnlyTheirReviews() = runBlocking {
-        (1L..3).forEach { repo.reviewFlashcard(it, true, clock(100_000), zone) }
+        (1L..3).forEach { repo.reviewFlashcard(it, FlashcardRating.REMEMBERED, clock(100_000), zone) }
         db.openHelper.writableDatabase.execSQL("DELETE FROM questions WHERE id = 1")
         assertNull(db.flashcardReviewDao().get(1))
         assertNotNull(db.flashcardReviewDao().get(2))
@@ -50,7 +50,7 @@ class FlashcardRepositoryTest {
     }
 
     @Test fun editingAndMovingQuestionPreservesReviewAndUpdatesBank() = runBlocking {
-        repo.reviewFlashcard(1, false, clock(100_000), zone)
+        repo.reviewFlashcard(1, FlashcardRating.FORGOT, clock(100_000), zone)
         val original = db.flashcardReviewDao().get(1)!!
         val question = repo.getQuestion(1)!!
         repo.saveQuestion(question.copy(stem = "修改后的虚构题", answer = "B"))
@@ -67,21 +67,21 @@ class FlashcardRepositoryTest {
         repo.commitPracticeAnswer(commit)
         val wrong = db.wrongItemDao().getByQuestion(1)
         val attempts = db.questionAttemptDao().getAll()
-        repo.reviewFlashcard(1, false, clock(100_000), zone)
+        repo.reviewFlashcard(1, FlashcardRating.FORGOT, clock(100_000), zone)
         val review = db.flashcardReviewDao().get(1)
         assertEquals(wrong, db.wrongItemDao().getByQuestion(1))
         assertEquals(attempts, db.questionAttemptDao().getAll())
         repo.commitPracticeAnswer(commit.copy(answer = "A", isCorrect = true, answeredAt = 200, submissionId = "虚构提交二"))
         assertEquals(review, db.flashcardReviewDao().get(1))
-        repo.reviewFlashcard(2, true, clock(200_000), zone)
+        repo.reviewFlashcard(2, FlashcardRating.REMEMBERED, clock(200_000), zone)
         assertNull(db.wrongItemDao().getByQuestion(2))
         assertEquals(2, db.questionAttemptDao().getAll().size)
     }
 
     @Test fun backupSixRoundTripLegacyAndCorruptAreAtomic() = runBlocking {
-        repo.reviewFlashcard(1, false, clock(100_000), zone)
-        repo.reviewFlashcard(1, true, clock(200_000), zone)
-        repo.reviewFlashcard(3, true, clock(300_000), zone)
+        repo.reviewFlashcard(1, FlashcardRating.FORGOT, clock(100_000), zone)
+        repo.reviewFlashcard(1, FlashcardRating.REMEMBERED, clock(200_000), zone)
+        repo.reviewFlashcard(3, FlashcardRating.REMEMBERED, clock(300_000), zone)
         val saved = db.flashcardReviewDao().getAll()
         val backup = repo.exportBackupJson(400_000)
         assertEquals(BackupCodec.CURRENT_VERSION, JSONObject(backup).getInt("version"))

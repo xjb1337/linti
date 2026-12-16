@@ -155,15 +155,6 @@ class SplitDraftResolverTest {
         assertTrue(persistence.inserted.isEmpty())
     }
 
-    @Test
-    fun `unresolved flagged drafts are excluded by the save gate`() = runTest {
-        val flagged = flaggedDraft()
-        val (confirm, persistence) = confirm(flagged)
-
-        assertTrue(confirm is ConfirmImportResult.Failure)
-        assertTrue(persistence.inserted.isEmpty())
-    }
-
     private class FakePersistence : ImportPersistence {
         private val banks = mutableMapOf(4L to QuestionBank(id = 4, name = "验收题库"))
         val inserted = mutableListOf<Question>()

@@ -173,12 +173,28 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                             placeholder = {
                                 Text(
                                     if (settings.hasApiKey) {
-                                        settings.apiKeyHint
+                                        "已加密保存（留空则保持不变）"
                                     } else {
                                         "sk-…"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                 )
+                            },
+                            supportingText = if (settings.hasApiKey && apiKey.isBlank()) {
+                                {
+                                    val hintText = settings.apiKeyHint.trim()
+                                    Text(
+                                        text = if (hintText.isNotBlank() && hintText != "已保存") {
+                                            "当前已保存：$hintText · 留空则保持不变"
+                                        } else {
+                                            "API Key 已加密保存，留空则保持不变"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LocalLintiPalette.current.textSecondary,
+                                    )
+                                }
+                            } else {
+                                null
                             },
                             singleLine = true,
                             visualTransformation = PasswordVisualTransformation(),

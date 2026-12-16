@@ -1,6 +1,15 @@
 package com.xjb.linti.ui.screens
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -137,19 +146,35 @@ fun StatsScreen(
                                 color = palette.textPrimary,
                                 modifier = Modifier.weight(1f),
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                LintiFilterChip(
-                                    selected = trendDays == 14,
-                                    onClick = { trendDays = 14 },
-                                    label = "14 天",
-                                    modifier = Modifier.testTag("stats-range-14"),
-                                )
-                                LintiFilterChip(
-                                    selected = trendDays == 30,
-                                    onClick = { trendDays = 30 },
-                                    label = "30 天",
-                                    modifier = Modifier.testTag("stats-range-30"),
-                                )
+                            val isDark = palette.background.luminance() < 0.25f
+                            val activeBg = if (isDark) palette.primary else palette.heroContainer
+                            val activeFg = if (isDark) palette.onPrimary else palette.onHeroContainer
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.surfaceContainer)
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                listOf(14 to "stats-range-14", 30 to "stats-range-30").forEach { (days, tag) ->
+                                    val selected = trendDays == days
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(if (selected) activeBg else Color.Transparent)
+                                            .selectable(selected = selected, role = Role.Tab) { trendDays = days }
+                                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                                            .testTag(tag),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "$days 天",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                            color = if (selected) activeFg else palette.textSecondary,
+                                        )
+                                    }
+                                }
                             }
                         }
                         val points = if (trendDays == 30) {

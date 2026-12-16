@@ -3,13 +3,9 @@ package com.xjb.linti.data.update
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import java.io.File
 import java.io.IOException
-import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.URI
-import java.net.UnknownHostException
-import java.security.MessageDigest
 
 data class SemanticVersion(
     val major: Int,
@@ -145,19 +141,6 @@ object UpdateProtocol {
         }
     }
 
-    fun sha256(file: File): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        file.inputStream().buffered().use { input ->
-            val buffer = ByteArray(32 * 1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
-    }
-
     fun checksumMatches(expected: String, actual: String): Boolean =
         normalizeSha256(expected)?.let { it == normalizeSha256(actual) } ?: false
 
@@ -220,7 +203,6 @@ object UpdateProtocol {
     fun classify(error: Throwable): UpdateFailure = when (error) {
         is UpdateException -> error.failure
         is SocketTimeoutException -> UpdateFailure.TIMEOUT
-        is UnknownHostException, is ConnectException -> UpdateFailure.NETWORK
         is IOException -> UpdateFailure.NETWORK
         else -> UpdateFailure.INVALID_RELEASE
     }

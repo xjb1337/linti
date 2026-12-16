@@ -15,11 +15,13 @@ import com.xjb.linti.domain.QuizClock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -56,13 +58,22 @@ class AnswerReciteViewModelTest {
         container = AppContainer(app, db)
         container.quizPreferences.setAutoCheckUpdates(false)
         container.quizPreferences.setAutoNextOnCorrect(false)
+        container.quizPreferences.setShufflePracticeOptions(false)
         viewModel = LintiViewModel(app, container, QuizClock { now })
     }
 
     @After fun close() {
+        runBlocking { withTimeoutOrNull(3_000) { viewModel.examDrafts.first { it != null } } }
+        container.quizPreferences.setShufflePracticeOptions(false)
         viewModel.leaveQuiz()
         viewModel.viewModelScope.cancel()
         viewModel.viewModelScope.coroutineContext[Job]?.let { job ->
+            val waiter = Thread { runBlocking { job.join() } }
+            waiter.start()
+            waiter.join(5_000)
+        }
+        container.appScope.cancel()
+        container.appScope.coroutineContext[Job]?.let { job ->
             val waiter = Thread { runBlocking { job.join() } }
             waiter.start()
             waiter.join(5_000)
@@ -158,21 +169,40 @@ class AnswerReciteViewModelTest {
         assertTrue(db.questionAttemptDao().getAll().first { it.questionId == 2L && it.answerViewed }.let { !it.isCorrect })
     }
 
-    @Test fun viewedCorrectDoesNotAdvanceAnExistingWrongStreak() = runBlocking {
-        container.repository.commitPracticeAnswer(PracticeCommit(
-            bankId = 1, mode = PracticeMode.WRONG, questionId = 1, questionBankId = 1,
-            answer = "B", isCorrect = false, currentIndex = 0, answeredAt = 1, roundStartedAt = 0,
-            submissionId = "虚构历史错题",
-        ))
+    @Test fun practiceOptionShufflingStoresOriginalLabelsAndRestoresPrefill() = runBlocking {
+        container.quizPreferences.setShufflePracticeOptions(true)
         assertTrue(viewModel.startSequenceQuiz(1).started)
+        val q1 = viewModel.quizState.value.questions.first()
+        q1.correctAnswer.forEach { ch -> viewModel.selectAnswer(1L, ch.toString()) }
+        viewModel.commitAnswer(1L)
+        awaitAttempts(1)
+        val storedAttempt = db.questionAttemptDao().getAll().single()
+        assertEquals("AC", storedAttempt.answer)
+        assertTrue(storedAttempt.isCorrect)
+
+        viewModel.leaveQuiz()
+        assertTrue(viewModel.startSequenceQuiz(1).started)
+        val restartedQ1 = viewModel.quizState.value.questions.first()
+        assertEquals(restartedQ1.correctAnswer, viewModel.quizState.value.answers[1L])
+    }
+
+    @Test fun pastPaperQuizStartsInOrderAndSwitchesReciteWithoutSequenceProgress() = runBlocking {
+        val repo = container.repository
+        val paper = repo.createPastPaper(1, 2025, "虚构真题卷")
+        repo.addQuestionsToPastPaper(paper, listOf(3, 1, 2))
+        val result = viewModel.startPastPaperQuiz(paper)
+        assertTrue(result.started)
+        val state = viewModel.quizState.value
+        assertEquals(PracticeMode.PAPER, state.mode)
+        assertEquals(listOf(3L, 1L, 2L), state.questions.map { it.questionId })
+        assertEquals("虚构真题卷", state.bankName)
+        assertTrue(state.canSwitchRecite)
         viewModel.setReciting(true)
+        assertTrue(viewModel.quizState.value.reciting)
         viewModel.setReciting(false)
-        viewModel.selectAnswer(1, "A")
-        viewModel.selectAnswer(1, "C")
-        viewModel.commitAnswer(1)
-        awaitAttempts(2)
-        assertEquals(0, db.wrongItemDao().getByQuestion(1)!!.correctStreak)
-        assertEquals(0, viewModel.attemptStatsFor(1).correct)
+        assertFalse(viewModel.quizState.value.reciting)
+        viewModel.leaveQuiz()
+        assertNull(repo.getSequenceProgress(1))
     }
 
     @Test fun examRejectsSwitchIncludingTimedAndKeepsConfiguredRevealBehavior() = runBlocking {

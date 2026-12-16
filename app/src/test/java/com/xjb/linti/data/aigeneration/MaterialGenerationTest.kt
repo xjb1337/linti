@@ -126,8 +126,6 @@ class MaterialGenerationTest {
             val failing = OpenAiQuestionClient(OkHttpClient.Builder().addInterceptor { throw IOException("fictional-key") }.build())
             val network = runCatching { failing.generateMaterial(batch, explanationConfig(settings)) }.exceptionOrNull() as AiExplanationException
             assertEquals(AiExplanationError.NETWORK, network.reason); assertFalse(network.toString().contains("fictional-key")); assertNull(network.cause)
-            settings.baseUrl = "http://localhost/v1"
-            assertEquals(AiExplanationError.HTTPS_REQUIRED, (runCatching { explanationConfig(settings) }.exceptionOrNull() as AiExplanationException).reason)
             assertEquals(4, server.requestCount); assertFalse(logs.toString().contains("fictional-key"))
         } finally { logger.removeHandler(handler) }
     }

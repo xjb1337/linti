@@ -163,6 +163,25 @@ class GraderTest {
         assertFalse(result.passed)
     }
 
+    @Test
+    fun `grades fill alternatives and essay self-assessment and checks essay eligibility`() {
+        val fill = question(1, QuestionType.FILL, "甲；乙", 2.0).copy(
+            acceptedAnswers = listOf(listOf("甲", "甲同义"), listOf("乙", "乙同义")),
+        )
+        assertEquals(QuestionOutcome.CORRECT, Grader.gradeQuestion(fill, "甲同义；乙", MultiSelectRule.LESS_NO_SCORE).outcome)
+        assertEquals(QuestionOutcome.WRONG, Grader.gradeQuestion(fill, "甲同义；丙", MultiSelectRule.LESS_NO_SCORE).outcome)
+
+        val essay = question(2, QuestionType.ESSAY, "虚构要点", 2.0)
+        assertEquals(QuestionOutcome.UNANSWERED, Grader.gradeQuestion(essay, "用户文字", MultiSelectRule.LESS_NO_SCORE).outcome)
+        assertEquals(QuestionOutcome.CORRECT, Grader.gradeQuestion(essay, EssayAnswer.encode("", true), MultiSelectRule.LESS_NO_SCORE).outcome)
+        assertEquals(QuestionOutcome.WRONG, Grader.gradeQuestion(essay, EssayAnswer.encode("虚构", false), MultiSelectRule.LESS_NO_SCORE).outcome)
+
+        val domainEssay = Question(id = 1, type = QuestionType.ESSAY, stem = "虚构问题", answer = "虚构要点")
+        assertTrue(ExamEligibility.isEligible(domainEssay))
+        assertEquals(null, ExamBuilder().build(ExamConfig(essayCount = 1, passScore = 0.0), listOf(domainEssay)).error)
+        assertTrue(resolveFlashcardAnswer(domainEssay) is FlashcardAnswer.Resolved)
+    }
+
     private fun question(
         id: Long,
         type: QuestionType,

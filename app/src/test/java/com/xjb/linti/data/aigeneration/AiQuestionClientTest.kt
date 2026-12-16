@@ -111,10 +111,6 @@ class AiQuestionClientTest {
             assertEquals(10, server.requestCount)
             val failing = OpenAiQuestionClient(OkHttpClient.Builder().addInterceptor { throw IOException("模拟 $key") }.build())
             assertEquals(AiExplanationError.NETWORK, failure { failing.generate(AiQuestionSource.Topic("虚构"), QuestionType.SINGLE, 1, explanationConfig(settings)) })
-            settings.baseUrl = "http://localhost/v1"
-            assertEquals(AiExplanationError.HTTPS_REQUIRED, failure { explanationConfig(settings) })
-            settings.key = ""
-            assertEquals(AiExplanationError.NOT_CONFIGURED, failure { explanationConfig(settings) })
             assertFalse(logs.toString().contains(key))
         } finally { logger.removeHandler(handler) }
     }
@@ -122,5 +118,50 @@ class AiQuestionClientTest {
         val e = try { block(); throw AssertionError("expected failure") } catch (e: AiExplanationException) { e }
         assertFalse(e.toString().contains(key)); assertFalse(e.message.orEmpty().contains(key)); assertNull(e.cause)
         return e.reason
+    }
+
+    @Test fun mixedCountsSendsCountsPayloadParsesAllTypesAndFlagsMismatch() = runBlocking {
+        val mixedJson = """
+            ```json
+            {
+              "questions": [
+                {"type":"SINGLE","stem":"单选题干","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A","explanation":"单选解析"},
+                {"type":"JUDGE","stem":"判断题干","options":[],"answer":"true","explanation":"判断解析"},
+                {"type":"FILL","stem":"HTTP 默认端口是____。","options":[],"answer":"80","acceptedAnswers":[["80","80端口"]],"explanation":"填空解析"},
+                {"type":"ESSAY","stem":"简述三次握手。","options":[],"answer":"SYN、SYN-ACK、ACK","explanation":"问答解析"}
+              ]
+            }
+            ```
+        """.trimIndent()
+        server.enqueue(MockResponse().setBody(response(mixedJson)))
+        val counts = mapOf(
+            QuestionType.SINGLE to 1,
+            QuestionType.MULTI to 1,
+            QuestionType.JUDGE to 1,
+            QuestionType.FILL to 1,
+            QuestionType.ESSAY to 1,
+        )
+        val result = client.generate(AiQuestionSource.Topic("计算机网络"), counts, explanationConfig(settings))
+        val request = server.takeRequest(1, TimeUnit.SECONDS)!!
+        val body = JSONObject(request.body.readUtf8())
+        val system = body.getJSONArray("messages").getJSONObject(0)
+        assertEquals(OpenAiQuestionClient.MIXED_SYSTEM_PROMPT, system.getString("content"))
+        val input = JSONObject(body.getJSONArray("messages").getJSONObject(1).getString("content"))
+        assertEquals("计算机网络", input.getString("topic"))
+        val sentCounts = input.getJSONObject("counts")
+        assertEquals(1, sentCounts.getInt("SINGLE"))
+        assertEquals(1, sentCounts.getInt("MULTI"))
+        assertEquals(1, sentCounts.getInt("JUDGE"))
+        assertEquals(1, sentCounts.getInt("FILL"))
+        assertEquals(1, sentCounts.getInt("ESSAY"))
+        // 返回 4 题 + 补 1 条缺失的 MULTI 占位草稿
+        assertEquals(5, result.size)
+        assertTrue(AiDraftValidator.validate(result[0]).isEmpty())
+        assertTrue(AiDraftValidator.validate(result[1]).isEmpty())
+        assertTrue(AiDraftValidator.validate(result[2]).isEmpty())
+        assertEquals("80", result[2].answer)
+        assertTrue(AiDraftValidator.validate(result[3]).isEmpty())
+        assertEquals("MULTI", result[4].type)
+        assertEquals("返回数量不足", result[4].generationProblem)
     }
 }

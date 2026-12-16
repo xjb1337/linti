@@ -61,17 +61,11 @@ object DraftValidator {
             reasons += "选项 ${emptyOptionLabels.joinToString("、")} 内容为空"
         }
 
-        val letters = when (draft.type) {
-            // 选择题人工改答按严格口径验证原始输入：整段去掉空白与分隔符后
-            // 必须全是选项字母，不能用宽松 normalizeLetters 从文字里捞字母
-            QuestionType.SINGLE, QuestionType.MULTI ->
-                SplitFileMatcher.strictLetters(answerRaw).orEmpty()
-            else -> AnswerNormalizer.normalizeLetters(answerRaw)
-        }
-        // 判断题同样严格：只接受明确别名，含说明的值（如「正确但原题另有条件」）不放行
-        val judgeAnswer = SplitFileMatcher.strictJudge(answerRaw)
         when (draft.type) {
             QuestionType.SINGLE, QuestionType.MULTI -> {
+                // 选择题人工改答按严格口径验证原始输入：整段去掉空白与分隔符后
+                // 必须全是选项字母，不能用宽松 normalizeLetters 从文字里捞字母
+                val letters = SplitFileMatcher.strictLetters(answerRaw).orEmpty()
                 if (answerRaw.isNotEmpty() && letters.isEmpty()) {
                     reasons += UNRECOGNIZED_ANSWER
                 }
@@ -89,6 +83,8 @@ object DraftValidator {
                 }
             }
             QuestionType.JUDGE -> {
+                // 判断题同样严格：只接受明确别名，含说明的值（如「正确但原题另有条件」）不放行
+                val judgeAnswer = SplitFileMatcher.strictJudge(answerRaw)
                 if (answerRaw.isNotEmpty() && judgeAnswer == null) {
                     reasons += UNRECOGNIZED_JUDGE
                 }

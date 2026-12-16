@@ -1,6 +1,5 @@
 package com.xjb.linti.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -74,14 +73,13 @@ fun AiExplanationSection(
     questionId: Long,
     viewModel: LintiViewModel,
     onSavedToNote: () -> Unit = {},
-    followUpCoordinator: AiFollowUpCoordinator? = null,
 ) {
     val record by remember(viewModel, questionId) { viewModel.observeAiExplanation(questionId) }
         .collectAsStateWithLifecycle(initialValue = null)
     val requests by viewModel.aiExplanationRequests.collectAsStateWithLifecycle()
     val openSettings = LocalAiExplanationSettings.current
     val scope = rememberCoroutineScope()
-    val coordinator = followUpCoordinator ?: LocalAiFollowUpCoordinator.current
+    val coordinator = LocalAiFollowUpCoordinator.current
     val followUpThreads = coordinator?.threads?.collectAsStateWithLifecycle()?.value
     val followUpState = followUpThreads?.get(questionId) ?: AiFollowUpThreadState()
     val baseExplanation = record?.explanation?.content
@@ -161,13 +159,52 @@ fun AiExplanationContent(
 ) {
     val palette = LocalLintiPalette.current
     if (record == null && !request.loading && request.error == null) {
-        OutlinedActionButton(text = "AI 解析", onClick = onGenerate, modifier = Modifier.testTag("ai-explanation-generate"))
+        Surface(
+            onClick = onGenerate,
+            shape = CircleShape,
+            color = palette.aiSoft,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("ai-explanation-generate"),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.aiAccent,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = "AI 解析",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.aiAccent,
+                )
+            }
+        }
         return
     }
     val followUpEnabled = record != null && onFollowUpSend != null
-    LintiCard(modifier = Modifier.fillMaxWidth().testTag("ai-explanation-card"), borderColor = palette.primarySoft) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+    LintiCard(
+        modifier = Modifier.fillMaxWidth().testTag("ai-explanation-card"),
+        containerColor = palette.surface,
+        borderColor = palette.aiAccent.copy(alpha = 0.22f),
+        shapeRadius = 20.dp,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.aiSoft)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Icon(
                     imageVector = Icons.Outlined.AutoAwesome,
                     contentDescription = null,
@@ -175,10 +212,20 @@ fun AiExplanationContent(
                     modifier = Modifier.size(16.dp),
                 )
                 Spacer(Modifier.width(6.dp))
-                Text("AI 解析", style = MaterialTheme.typography.titleSmall, color = palette.primary)
+                Text(
+                    text = "AI 解析",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.aiAccent,
+                )
                 if (record != null) {
-                    Spacer(Modifier.width(8.dp))
-                    Text(record.explanation.model, style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = record.explanation.model,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                    )
                 }
             }
             if (record?.stale == true) Text("题目已修改", style = MaterialTheme.typography.labelMedium, color = palette.warning)
@@ -206,22 +253,49 @@ fun AiExplanationContent(
                     modifier = Modifier.testTag("ai-explanation-error"),
                 )
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onGenerate, enabled = !request.loading, modifier = Modifier.testTag("ai-explanation-generate")) {
-                    Text(if (record == null) "AI 解析" else "重新生成")
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    onClick = onGenerate,
+                    enabled = !request.loading,
+                    shape = CircleShape,
+                    color = palette.surfaceContainer,
+                    modifier = Modifier.testTag("ai-explanation-generate"),
+                ) {
+                    Text(
+                        text = if (record == null) "AI 解析" else "重新生成",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (request.loading) palette.textTertiary else palette.textPrimary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
                 }
                 if (record != null && onAppendToNote != null) {
-                    TextButton(
+                    Surface(
                         onClick = onAppendToNote,
                         enabled = !request.loading,
+                        shape = CircleShape,
+                        color = palette.primarySoft,
                         modifier = Modifier.testTag("ai-explanation-save-note"),
                     ) {
-                        Text("存入笔记")
+                        Text(
+                            text = "存入笔记",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (request.loading) palette.textTertiary else palette.primary,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                        )
                     }
                 }
                 if (record != null) {
-                    TextButton(onClick = onDelete, enabled = !request.loading, modifier = Modifier.testTag("ai-explanation-delete")) {
-                        Text("删除")
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = onDelete,
+                        enabled = !request.loading,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("ai-explanation-delete"),
+                    ) {
+                        Text("删除", style = MaterialTheme.typography.labelMedium, color = palette.textTertiary)
                     }
                 }
             }
@@ -287,7 +361,6 @@ private fun AiFollowUpPanel(
                     Surface(
                         shape = CircleShape,
                         color = palette.aiSoft,
-                        border = BorderStroke(1.dp, palette.aiAccent.copy(alpha = 0.25f)),
                         modifier = Modifier
                             .clip(CircleShape)
                             .clickable(enabled = !disabled) { onPreset(preset) }
@@ -296,9 +369,9 @@ private fun AiFollowUpPanel(
                         Text(
                             text = preset.label,
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                             color = if (disabled) palette.textTertiary else palette.aiAccent,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
                     }
                 }
@@ -402,8 +475,8 @@ private fun AiFollowUpPanel(
                 keyboardActions = KeyboardActions(onSend = { submitDraft() }),
                 colors = TextFieldDefaults.colors(
                     focusedIndicatorColor = palette.aiAccent,
-                    unfocusedIndicatorColor = palette.line,
-                    focusedContainerColor = palette.surface,
+                    unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+                    focusedContainerColor = palette.surfaceLow,
                     unfocusedContainerColor = palette.surfaceContainer,
                     cursorColor = palette.aiAccent,
                 ),
@@ -460,14 +533,9 @@ private fun AiFollowUpBubble(
             Column(
                 modifier = Modifier
                     .fillMaxWidth(0.94f)
-                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 14.dp))
+                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 16.dp, bottomStart = 16.dp, bottomEnd = 16.dp))
                     .background(palette.surfaceContainer)
-                    .border(
-                        width = 1.dp,
-                        color = palette.line.copy(alpha = 0.7f),
-                        shape = RoundedCornerShape(topStart = 4.dp, topEnd = 14.dp, bottomStart = 14.dp, bottomEnd = 14.dp),
-                    )
-                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .padding(horizontal = 13.dp, vertical = 10.dp)
                     .testTag("ai-followup-assistant-${message.id}"),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {

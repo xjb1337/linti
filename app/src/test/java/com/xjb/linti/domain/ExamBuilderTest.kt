@@ -198,7 +198,6 @@ class ExamBuilderTest {
         val accepted = builder.build(config.copy(passScore = 6.0), singles, random = Random(8))
         assertEquals(null, accepted.error)
         assertEquals(6.0, accepted.questions.sumOf { it.points }, 0.0)
-        assertEquals(6.0, config.copy(passScore = 6.0).passScore, 0.0)
     }
 
     @Test

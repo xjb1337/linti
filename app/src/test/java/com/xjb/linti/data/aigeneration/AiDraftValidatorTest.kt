@@ -11,8 +11,30 @@ class AiDraftValidatorTest {
 
     @Test fun validatesEachFieldAndNeverFillsMissingAnswer() {
         assertTrue(AiDraftValidator.validate(valid).isEmpty())
-        invalid(valid.copy(type = "FILL"), "题型")
+        invalid(valid.copy(type = "FILL"), "不能有选项")
         invalid(valid.copy(type = "UNKNOWN"), "题型")
+        val fill = AiDraftFields(
+            type = "FILL",
+            stem = "TCP 是面向____的传输层协议。",
+            options = emptyList(),
+            answer = "连接",
+            acceptedAnswers = listOf(listOf("连接", "有连接")),
+            explanation = "TCP 需要三次握手建立连接。",
+        )
+        assertTrue(AiDraftValidator.validate(fill).isEmpty())
+        invalid(fill.copy(acceptedAnswers = emptyList()), "空数与答案数不一致")
+        val essay = AiDraftFields(
+            type = "ESSAY",
+            stem = "简述 HTTP 与 HTTPS 的区别。",
+            options = emptyList(),
+            answer = "HTTPS 在 HTTP 基础上加入 TLS/SSL 加密传输。",
+            explanation = "核心在于加密与身份认证。",
+        )
+        assertTrue(AiDraftValidator.validate(essay).isEmpty())
+        invalid(essay.copy(answer = ""), "待补参考答案")
+        val materialDraft = valid.copy(material = true, materialText = "虚构材料：甲与乙。", sourceExcerpt = "甲与乙")
+        assertTrue(AiDraftValidator.validate(materialDraft).isEmpty())
+        invalid(materialDraft.copy(sourceExcerpt = "不存在"), "出处片段不在材料中")
         invalid(valid.copy(stem = "  "), "题干")
         invalid(valid.copy(explanation = ""), "解析")
         invalid(valid.copy(options = emptyList()), "数量")

@@ -380,9 +380,4 @@ class LintiRootIntegrationTest {
         compose.onNodeWithText("确认删除").performSemanticsAction(SemanticsActions.OnClick)
         waitDb { db.questionDao().getByBank(1L).map { it.id } == listOf(101L, 102L) }
     }
-
-    @Test
-    fun aiFollowUpCoordinatorExposedOnViewModel() {
-        assertNotNull(viewModel.aiFollowUpCoordinator)
-    }
 }

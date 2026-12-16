@@ -62,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -100,6 +102,7 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatRelativeDay
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -107,7 +110,6 @@ fun BanksScreen(
     viewModel: LintiViewModel,
     onOpenBank: (Long) -> Unit,
     onQuiz: () -> Unit,
-    onOpenImport: (() -> Unit)? = null,
     onReview: () -> Unit = {},
     onSplitImport: () -> Unit = {},
     onImageOcr: () -> Unit = {},
@@ -277,13 +279,16 @@ fun BanksScreen(
     }
 
     val importAction: @Composable RowScope.() -> Unit = {
+        val isDark = palette.background.luminance() < 0.25f
+        val pillBg = if (isDark) palette.primary else palette.heroContainer
+        val pillFg = if (isDark) palette.onPrimary else palette.onHeroContainer
         Row(
             modifier = Modifier
                 .heightIn(min = 38.dp)
                 .clip(CircleShape)
-                .background(palette.primary)
+                .background(pillBg)
                 .clickable(role = Role.Button) { showImportSheet = true }
-                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .padding(horizontal = 15.dp, vertical = 8.dp)
                 .testTag("banks-import-trigger"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -291,14 +296,14 @@ fun BanksScreen(
             Icon(
                 Icons.Outlined.Add,
                 contentDescription = null,
-                tint = palette.onPrimary,
+                tint = pillFg,
                 modifier = Modifier.size(16.dp),
             )
             Text(
                 text = "导题",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = palette.onPrimary,
+                color = pillFg,
             )
         }
     }
@@ -413,12 +418,12 @@ fun BanksScreen(
                 ) {
                     Text(
                         text = "${filtered.size} 个题库",
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.titleMedium,
                         color = palette.textPrimary,
                     )
                     Text(
                         text = " · ${filtered.sumOf { it.questionCount }} 题",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary,
                     )
                 }
@@ -569,8 +574,6 @@ fun BanksScreen(
                     },
                     onCancelActiveImport = viewModel::cancelActiveImport,
                     onClearImportError = viewModel::clearImportProgressError,
-                    showCardWrapper = false,
-                    title = null,
                 )
                 ThinDivider()
                 Row(
@@ -660,8 +663,8 @@ fun BanksScreen(
         )
     }
 
-    if (restartBankId != null) {
-        val id = restartBankId ?: 0L
+    val pendingRestartId = restartBankId
+    if (pendingRestartId != null) {
         LintiConfirmationSheet(
             title = "重新开始一轮？",
             message = "本轮顺序进度将清零，历史作答记录保留。",
@@ -670,8 +673,8 @@ fun BanksScreen(
             onConfirm = {
                 restartBankId = null
                 scope.launch {
-                    viewModel.restartSequenceRound(id)
-                    val result = viewModel.startSequenceQuiz(id)
+                    viewModel.restartSequenceRound(pendingRestartId)
+                    val result = viewModel.startSequenceQuiz(pendingRestartId)
                     if (result.started) onQuiz() else viewModel.showMessage(result.message ?: "无法开始练习")
                 }
             },
@@ -701,8 +704,8 @@ private fun BankCard(
         else -> palette.primary to palette.primaryPale
     }
     LintiCard(
-        shapeRadius = 20.dp,
-        borderColor = if (isActive) palette.primary.copy(alpha = 0.35f) else palette.line.copy(alpha = 0.65f),
+        shapeRadius = 22.dp,
+        borderColor = if (isActive) palette.primary.copy(alpha = 0.42f) else Color.Unspecified,
         onClick = onClick,
         modifier = Modifier.testTag("bank-card-${bank.id}"),
     ) {
@@ -710,10 +713,9 @@ private fun BankCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     modifier = Modifier
-                        .size(width = 40.dp, height = 46.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(accentSoft)
-                        .border(1.dp, accent.copy(alpha = 0.22f), RoundedCornerShape(11.dp)),
+                        .size(width = 42.dp, height = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(accentSoft),
                 ) {
                     Box(
                         modifier = Modifier
@@ -754,7 +756,7 @@ private fun BankCard(
                     Spacer(Modifier.height(2.dp))
                     Text(
                         text = "${bank.questionCount} 题 · " + if (bank.lastOpenedAt == null) "尚未开始" else "最近 ${formatRelativeDay(bank.lastOpenedAt)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -767,7 +769,7 @@ private fun BankCard(
                         bank.sequenceAnsweredCount > 0 -> "${(progress * 100).toInt()}%"
                         else -> "0%"
                     },
-                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
                     color = if (completed) palette.success else accent,
                 )
@@ -778,19 +780,19 @@ private fun BankCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "错题 ${bank.wrongCount}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelSmall,
                     color = if (bank.pendingWrongCount > 0) palette.error else palette.textSecondary,
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = "收藏 ${bank.favoriteCount}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary,
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = "笔记 ${bank.noteCount}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary,
                 )
                 Spacer(Modifier.weight(1f))
@@ -964,30 +966,32 @@ fun BankHomeScreen(
                 val progress = if (bank.questionCount == 0) {
                     0f
                 } else {
-                    (bank.sequenceAnsweredCount.toFloat() / bank.questionCount).coerceIn(0f, 1f)
+                    bank.sequenceAnsweredCount.toFloat() / bank.questionCount
                 }
                 val roundComplete = bank.questionCount > 0 && bank.sequenceAnsweredCount >= bank.questionCount
-                LintiCard(shapeRadius = 20.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LintiCard(
+                    shapeRadius = 22.dp,
+                    containerColor = palette.heroContainer,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = "顺序练习",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = palette.textSecondary,
+                                    color = palette.heroSecondary,
                                 )
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     Text(
                                         text = bank.sequenceAnsweredCount.toString(),
-                                        style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.primary,
+                                        style = MaterialTheme.typography.displaySmall,
+                                        color = palette.onHeroContainer,
                                     )
                                     Text(
                                         text = " / ${bank.questionCount}",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                                        color = palette.textSecondary,
-                                        modifier = Modifier.padding(bottom = 4.dp),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = palette.heroSecondary,
+                                        modifier = Modifier.padding(bottom = 5.dp),
                                     )
                                 }
                             }
@@ -1015,7 +1019,8 @@ fun BankHomeScreen(
                         }
                         SimpleProgressBar(
                             progress = progress,
-                            progressColor = if (roundComplete) palette.success else palette.primary,
+                            trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
+                            progressColor = if (roundComplete) palette.success else palette.heroAccent,
                         )
                     }
                 }
@@ -1219,6 +1224,8 @@ fun BankHomeScreen(
                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
                                             context.startActivity(Intent.createChooser(intent, "分享题库「${bank.name}」"))
+                                        } catch (cancelled: CancellationException) {
+                                            throw cancelled
                                         } catch (error: Exception) {
                                             viewModel.showMessage("分享失败：${error.message ?: "无法打包题库"}")
                                         } finally {

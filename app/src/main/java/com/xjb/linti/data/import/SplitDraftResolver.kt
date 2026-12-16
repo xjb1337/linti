@@ -21,7 +21,7 @@ object SplitDraftResolver {
             ).distinct()
         return draft.copy(
             reviewReasons = reasons,
-            needsReview = reasons.isNotEmpty() || problem != null,
+            needsReview = reasons.isNotEmpty(),
             confidence = validation.confidence,
         )
     }

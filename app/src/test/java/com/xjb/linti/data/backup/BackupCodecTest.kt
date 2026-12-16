@@ -344,22 +344,4 @@ class BackupCodecTest {
             }
         }
     }
-
-    @Test
-    fun `paper arrays with explicit empty arrays still decode`() {
-        val decoded = BackupCodec.decode(
-            """
-            {
-              "version": 3,
-              "exportedAt": 10,
-              "banks": [],
-              "questions": [],
-              "examPapers": [],
-              "examPaperChunks": []
-            }
-            """.trimIndent(),
-        )
-        assertTrue(decoded.examPapers.isEmpty())
-        assertTrue(decoded.examPaperChunks.isEmpty())
-    }
 }

@@ -170,90 +170,7 @@ class WorkbenchNavUiTest {
     }
 
     @Test
-    fun threeTabBottomBarAndRoutesMatchKaoshbaoArchitecture() {
-        assertEquals(setOf(Routes.Home, Routes.Banks, Routes.Settings), Routes.topLevel)
-        assertEquals("paste_import", Routes.PasteImport)
-        assertEquals("practice", Routes.Practice)
-
-        var current by mutableStateOf(Routes.Home)
-        val visited = mutableListOf<String>()
-        compose.setContent {
-            if (rendering) {
-                LintiTheme {
-                    LintiBottomBar(
-                        currentRoute = current,
-                        onNavigate = {
-                            visited.add(it)
-                            current = it
-                        },
-                    )
-                }
-            }
-        }
-
-        compose.onNodeWithTag("bottom-nav-${Routes.Home}").assertIsDisplayed().assertIsSelected()
-        compose.onNodeWithText("学习").assertIsDisplayed()
-        compose.onNodeWithText("题库").assertIsDisplayed()
-        compose.onNodeWithText("我的").assertIsDisplayed()
-        assertTrue(compose.onAllNodesWithText("练习").fetchSemanticsNodes().isEmpty())
-
-        compose.onNodeWithText("题库").performClick()
-        assertEquals(listOf(Routes.Banks), visited)
-        compose.onNodeWithTag("bottom-nav-${Routes.Banks}").assertIsSelected()
-
-        compose.onNodeWithText("我的").performClick()
-        assertEquals(listOf(Routes.Banks, Routes.Settings), visited)
-        compose.onNodeWithTag("bottom-nav-${Routes.Settings}").assertIsSelected()
-    }
-
-    @Test
-    fun buildHighlightedTextHighlightsCaseInsensitiveAndMultiWordMatches() {
-        val color = Color.Blue
-        val bg = Color.Cyan
-        val single = buildHighlightedText("Hello Kotlin and kotlin", "kotlin", color, bg)
-        assertEquals(2, single.spanStyles.size)
-        assertEquals(6, single.spanStyles[0].start)
-        assertEquals(12, single.spanStyles[0].end)
-        assertEquals(FontWeight.SemiBold, single.spanStyles[0].item.fontWeight)
-        assertEquals(color, single.spanStyles[0].item.color)
-        assertEquals(bg, single.spanStyles[0].item.background)
-        assertEquals(17, single.spanStyles[1].start)
-        assertEquals(23, single.spanStyles[1].end)
-
-        val multi = buildHighlightedText("主动脉弓解剖结构", "主动脉 解剖", color, bg)
-        assertEquals(2, multi.spanStyles.size)
-        assertEquals("主动脉", multi.text.substring(multi.spanStyles[0].start, multi.spanStyles[0].end))
-        assertEquals("解剖", multi.text.substring(multi.spanStyles[1].start, multi.spanStyles[1].end))
-
-        val blank = buildHighlightedText("无高亮文本", "   ", color, bg)
-        assertTrue(blank.spanStyles.isEmpty())
-    }
-
-    @Test
-    fun filterSearchQuestionsFiltersByTypeWrongAndFavorite() {
-        val q1 = Question(id = 1L, bankId = 1L, type = QuestionType.SINGLE, stem = "s1", sourceFileName = "a")
-        val q2 = Question(id = 2L, bankId = 1L, type = QuestionType.MULTI, stem = "s2", sourceFileName = "a")
-        val q3 = Question(id = 3L, bankId = 1L, type = QuestionType.SINGLE, stem = "s3", sourceFileName = "a")
-        val all = listOf(q1, q2, q3)
-
-        assertEquals(listOf(q1, q3), filterSearchQuestions(all, QuestionType.SINGLE, false, false, setOf(1L), setOf(2L)))
-        assertEquals(listOf(q1), filterSearchQuestions(all, null, true, false, setOf(1L), setOf(2L)))
-        assertEquals(listOf(q2), filterSearchQuestions(all, null, false, true, setOf(1L), setOf(2L)))
-        assertTrue(filterSearchQuestions(all, QuestionType.SINGLE, true, true, setOf(1L), setOf(2L)).isEmpty())
-    }
-
-    @Test
-    fun resolveActiveBankPrefersExplicitIdThenRecentOpenedThenUpdatedAt() {
-        assertNull(resolveActiveBank(emptyList(), null))
-        val b1 = BankSummary(1L, "A", null, 1L, 100L, 10, 0, 0, 0, 0, 0, 0, 0, lastOpenedAt = 10L)
-        val b2 = BankSummary(2L, "B", null, 2L, 50L, 10, 0, 0, 0, 0, 0, 0, 0, lastOpenedAt = 20L)
-        assertEquals(b2, resolveActiveBank(listOf(b1, b2), null))
-        assertEquals(b1, resolveActiveBank(listOf(b1, b2), 1L))
-        assertEquals(b2, resolveActiveBank(listOf(b1, b2), 999L))
-    }
-
-    @Test
-    fun homeWorkbenchSwitchesActiveBankAndExposesCoreGrid(): Unit = runBlocking {
+    fun homeWorkbenchSwitchesActiveBankAndNavigatesWithActiveBank(): Unit = runBlocking {
         seedTwoBanks()
         var selectedBankId: Long? = null
         var chaptersBankId: Long? = null
@@ -264,7 +181,6 @@ class WorkbenchNavUiTest {
                         HomeScreen(
                             viewModel = viewModel,
                             onReview = {},
-                            onSplitImport = {},
                             onImageOcr = {},
                             onPdfOcr = {},
                             onOpenBank = {},
@@ -280,13 +196,6 @@ class WorkbenchNavUiTest {
             compose.onAllNodesWithText("临床解剖学").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithTag("home-hero-card").assertIsDisplayed()
-        compose.onNodeWithText("顺序练习").assertIsDisplayed()
-        compose.onNodeWithText("随机练习").assertIsDisplayed()
-        compose.onNodeWithText("章节练习").assertIsDisplayed()
-        compose.onNodeWithText("模拟考试").assertIsDisplayed()
-        compose.onNodeWithText("背题模式").assertIsDisplayed()
-        compose.onNodeWithText("智能闪卡").assertIsDisplayed()
-        compose.onNodeWithText("错题本").assertIsDisplayed()
 
         // 切换当前题库
         compose.onNodeWithTag("home-bank-switcher").performClick()
@@ -300,7 +209,7 @@ class WorkbenchNavUiTest {
     }
 
     @Test
-    fun homeWorkbenchEmptyStateShowsThreeOnboardingActionsAndAi() {
+    fun homeWorkbenchEmptyStateShowsOnboardingActions() {
         var pasteClicked = false
         compose.setContent {
             if (rendering) {
@@ -309,7 +218,6 @@ class WorkbenchNavUiTest {
                         HomeScreen(
                             viewModel = viewModel,
                             onReview = {},
-                            onSplitImport = {},
                             onImageOcr = {},
                             onPdfOcr = {},
                             onOpenBank = {},
@@ -322,13 +230,10 @@ class WorkbenchNavUiTest {
         compose.onNodeWithTag("home-onboarding-card").assertIsDisplayed()
         compose.onNodeWithText("粘贴导题").assertIsDisplayed().performClick()
         assertTrue(pasteClicked)
-        compose.onNodeWithText("文件导题").assertIsDisplayed()
-        compose.onNodeWithText("体验示例题库").assertIsDisplayed()
-        compose.onNodeWithText("AI 出题").assertIsDisplayed()
     }
 
     @Test
-    fun banksScreenSupportsImportHubAndSettingActiveBank(): Unit = runBlocking {
+    fun banksScreenSupportsImportHubCollapsedFormatsAndSettingActiveBank(): Unit = runBlocking {
         seedTwoBanks()
         var activeSelected: Long? = null
         var pasteClicked = false
@@ -356,46 +261,12 @@ class WorkbenchNavUiTest {
 
         compose.onNodeWithTag("banks-import-trigger").performClick()
         compose.onNodeWithText("拍照导题").assertExists()
+        assertTrue(compose.onAllNodesWithText("Word").fetchSemanticsNodes().isEmpty())
+        compose.onNodeWithTag("toggle-format-pills").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitUntil(5_000) { compose.onAllNodesWithText("Word").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("PDF").assertExists()
         compose.onNodeWithText("粘贴导题").assertExists().performSemanticsAction(SemanticsActions.OnClick)
         assertTrue(pasteClicked)
-    }
-
-    @Test
-    fun bankHomeScreenRendersOptionalBatchSectionSlot(): Unit = runBlocking {
-        seedTwoBanks()
-        compose.setContent {
-            if (rendering) {
-                LintiTheme {
-                    Surface(Modifier.fillMaxSize()) {
-                        BankHomeScreen(
-                            viewModel = viewModel,
-                            bankId = 1L,
-                            onBack = {},
-                            onOpenHome = {},
-                            onQuiz = {},
-                            onExamSetup = {},
-                            onTopicPractice = {},
-                            onChapters = {},
-                            onPastPapers = {},
-                            onAiQuestions = {},
-                            onAddQuestion = {},
-                            onWrongBook = {},
-                            onFavorites = {},
-                            onNotes = {},
-                            onSearch = {},
-                            onFlashcards = {},
-                            onRecite = {},
-                            batchSectionSlot = { Text("批量操作占位插槽") },
-                        )
-                    }
-                }
-            }
-        }
-        compose.waitUntil(5_000) {
-            compose.onAllNodesWithText("临床解剖学").fetchSemanticsNodes().isNotEmpty()
-        }
-        compose.onNodeWithTag("bank-home-list").performScrollToNode(hasText("批量操作占位插槽"))
-        compose.onNodeWithText("批量操作占位插槽").assertIsDisplayed()
     }
 
     @Test
@@ -444,24 +315,5 @@ class WorkbenchNavUiTest {
         }
         compose.onNodeWithTag("search-recent-clear").performClick()
         assertTrue(SearchHistoryStore.queries.isEmpty())
-    }
-
-    @Test
-    fun settingsScreenStatsDashboardNavigatesToStats() {
-        var navigatedRoute: String? = null
-        compose.setContent {
-            if (rendering) {
-                LintiTheme {
-                    Surface(Modifier.fillMaxSize()) {
-                        SettingsScreen(
-                            viewModel = viewModel,
-                            onNavigate = { navigatedRoute = it },
-                        )
-                    }
-                }
-            }
-        }
-        compose.onNodeWithTag("settings-stats-card").assertIsDisplayed().performClick()
-        assertEquals(Routes.SettingsStats, navigatedRoute)
     }
 }

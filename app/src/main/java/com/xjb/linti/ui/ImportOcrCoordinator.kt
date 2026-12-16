@@ -202,28 +202,14 @@ internal class ImportOcrCoordinator(
             onMessage("请先输入或粘贴题目内容")
             return false
         }
-        val preserveBackground = _importProgress.value.isImporting && _importProgress.value.isBackgrounded
-        if (!preserveBackground) {
-            _importProgress.value = ImportProgressUiState(
-                isImporting = true,
-                isBackgrounded = false,
-                fileName = PASTE_IMPORT_LABEL,
-                progressText = "正在解析粘贴文本…",
-                method = method,
-                kind = DocumentKind.TXT,
-            )
-        } else {
-            _importProgress.update {
-                it.copy(
-                    isImporting = true,
-                    fileName = PASTE_IMPORT_LABEL,
-                    progressText = "正在解析粘贴文本…",
-                    method = method,
-                    kind = DocumentKind.TXT,
-                    error = null,
-                )
-            }
-        }
+        _importProgress.value = ImportProgressUiState(
+            isImporting = true,
+            isBackgrounded = false,
+            fileName = PASTE_IMPORT_LABEL,
+            progressText = "正在解析粘贴文本…",
+            method = method,
+            kind = DocumentKind.TXT,
+        )
         var emptyReason: String? = null
         var recognizedCount = 0
         var builtState: ImportUiState? = null
@@ -283,13 +269,14 @@ internal class ImportOcrCoordinator(
                 false
             } else {
                 val wasBackgrounded = _importProgress.value.isBackgrounded
+                if (wasBackgrounded) {
+                    onMessage("「$PASTE_IMPORT_LABEL」解析完成（共 $recognizedCount 题），可在「最近导入」中继续校对")
+                }
                 _importProgress.value = ImportProgressUiState()
                 if (!wasBackgrounded && builtState != null) {
                     clearImport()
                     _importState.value = requireNotNull(builtState)
                     if (navigateOnSuccess) _importNavigation.trySend(ImportNavigationTarget.REVIEW)
-                } else if (wasBackgrounded) {
-                    onMessage("「$PASTE_IMPORT_LABEL」解析完成（共 $recognizedCount 题），可在「最近导入」中继续校对")
                 }
                 true
             }
@@ -759,7 +746,12 @@ internal class ImportOcrCoordinator(
         try {
             val resolver = application.contentResolver
             val questionStream = withContext(Dispatchers.IO) {
-                runCatching { resolver.openInputStream(questionUri) }.getOrNull()
+                try {
+                    resolver.openInputStream(questionUri)
+                } catch (e: Exception) {
+                    Log.w("ImportOcrCoordinator", "Failed to open question stream", e)
+                    null
+                }
             }
             if (splitMatchGeneration.get() != generation) {
                 questionStream?.close()
@@ -772,7 +764,12 @@ internal class ImportOcrCoordinator(
                 return false
             }
             val answerStream = withContext(Dispatchers.IO) {
-                runCatching { resolver.openInputStream(answerUri) }.getOrNull()
+                try {
+                    resolver.openInputStream(answerUri)
+                } catch (e: Exception) {
+                    Log.w("ImportOcrCoordinator", "Failed to open answer stream", e)
+                    null
+                }
             }
             if (splitMatchGeneration.get() != generation) {
                 questionStream.close()
@@ -1072,12 +1069,19 @@ internal class ImportOcrCoordinator(
             _imageOcrPreview.value = cachedBitmap
         } else {
             scope.launch(Dispatchers.IO) {
-                val decoded = runCatching { ImageOcrBitmaps.decodeExifCorrectedPreview(target.sourcePath) }.getOrNull()
+                val decoded = try {
+                    ImageOcrBitmaps.decodeExifCorrectedPreview(target.sourcePath)
+                } catch (e: Exception) {
+                    Log.w("ImportOcrCoordinator", "Failed to decode OCR preview for ${target.id}", e)
+                    null
+                }
                 if (decoded != null) {
                     imagePreviewBitmaps[target.id] = decoded
                     if (_imageOcrState.value.currentPage?.id == target.id) {
                         _imageOcrPreview.value = decoded
                     }
+                } else if (_imageOcrState.value.currentPage?.id == target.id) {
+                    _imageOcrPreview.value = null
                 }
             }
         }
@@ -1434,10 +1438,10 @@ internal class ImportOcrCoordinator(
                     clearImageOcrResources()
                     _imageOcrState.value = ImageOcrUiState()
                     _imageOcrPreview.value = null
+                    onMessage("「$fileName」识别完成（共 ${importState.recognizedCount} 题），可在「最近导入」中继续校对")
                     if (_importProgress.value.activeOcrSource == OcrImportSource.IMAGE) {
                         _importProgress.value = ImportProgressUiState()
                     }
-                    onMessage("「$fileName」识别完成（共 ${importState.recognizedCount} 题），可在「最近导入」中继续校对")
                 } else {
                     clearImport()
                     _importState.value = importState
@@ -1850,10 +1854,10 @@ internal class ImportOcrCoordinator(
                 pdfInspection = null
                 if (wasBackgrounded) {
                     _pdfOcrState.value = PdfOcrUiState()
+                    onMessage("「$fileName」识别完成（共 ${importState.recognizedCount} 题），可在「最近导入」中继续校对")
                     if (_importProgress.value.activeOcrSource == OcrImportSource.PDF) {
                         _importProgress.value = ImportProgressUiState()
                     }
-                    onMessage("「$fileName」识别完成（共 ${importState.recognizedCount} 题），可在「最近导入」中继续校对")
                 } else {
                     clearImport()
                     _importState.value = importState

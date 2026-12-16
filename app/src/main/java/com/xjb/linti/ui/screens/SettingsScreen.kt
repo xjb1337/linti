@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -87,17 +89,16 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("settings-stats-card"),
-                    containerColor = palette.surface,
-                    borderColor = palette.line.copy(alpha = 0.75f),
-                    shapeRadius = 20.dp,
+                    containerColor = palette.heroContainer,
+                    shapeRadius = 24.dp,
                     onClick = { onNavigate(Routes.SettingsStats) },
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 Icons.Outlined.QueryStats,
                                 contentDescription = null,
-                                tint = palette.primary,
+                                tint = palette.heroAccent,
                                 modifier = Modifier.size(19.dp),
                             )
                             Spacer(Modifier.width(8.dp))
@@ -105,13 +106,13 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                                 text = "学习数据看板",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = palette.textPrimary,
+                                color = palette.onHeroContainer,
                                 modifier = Modifier.weight(1f),
                             )
                             Icon(
                                 Icons.Outlined.ChevronRight,
                                 contentDescription = null,
-                                tint = palette.textSecondary,
+                                tint = palette.heroSecondary,
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -122,21 +123,24 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                             DashboardStatCell(
                                 value = "${summary?.totalAnswered ?: 0}",
                                 label = "累计答题",
-                                color = palette.primary,
+                                color = palette.onHeroContainer,
+                                labelColor = palette.heroSecondary,
                                 modifier = Modifier.weight(1f),
                             )
-                            StatVerticalDivider()
+                            StatVerticalDivider(color = palette.onHeroContainer.copy(alpha = 0.14f))
                             DashboardStatCell(
                                 value = summary?.accuracy?.let(::formatPercent) ?: "0%",
                                 label = "正确率",
-                                color = palette.success,
+                                color = Color(0xFF4ADE80),
+                                labelColor = palette.heroSecondary,
                                 modifier = Modifier.weight(1f),
                             )
-                            StatVerticalDivider()
+                            StatVerticalDivider(color = palette.onHeroContainer.copy(alpha = 0.14f))
                             DashboardStatCell(
                                 value = "${summary?.streakDays ?: 0} 天",
                                 label = "连续天数",
-                                color = palette.textPrimary,
+                                color = palette.heroAccent,
+                                labelColor = palette.heroSecondary,
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -216,12 +220,12 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
 }
 
 @Composable
-private fun StatVerticalDivider() {
+private fun StatVerticalDivider(color: Color) {
     Box(
         modifier = Modifier
             .width(1.dp)
             .height(30.dp)
-            .background(LocalLintiPalette.current.line.copy(alpha = 0.7f)),
+            .background(color),
     )
 }
 
@@ -230,24 +234,30 @@ private fun DashboardStatCell(
     value: String,
     label: String,
     color: Color,
+    labelColor: Color,
     modifier: Modifier = Modifier,
 ) {
-    val palette = LocalLintiPalette.current
     Column(
         modifier = modifier.padding(vertical = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-            fontWeight = FontWeight.SemiBold,
-            color = color,
-        )
-        Spacer(Modifier.height(2.dp))
+        Box(
+            modifier = Modifier.heightIn(min = 32.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                color = color,
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.height(3.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = palette.textSecondary,
+            color = labelColor,
         )
     }
 }

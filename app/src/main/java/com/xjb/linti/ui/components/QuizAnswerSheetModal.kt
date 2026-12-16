@@ -279,7 +279,7 @@ internal fun QuizAnswerSheetModalContent(
                     } else {
                         "对 $correctCount · 错 $wrongCount · 未做 ${entries.size - answeredTotal}"
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary,
                 )
             }
@@ -404,7 +404,7 @@ internal fun AnswerSheetFilterRow(
             ) {
                 Text(
                     text = "${filter.label} $count",
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (active) palette.onPrimary else palette.textSecondary,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
@@ -446,7 +446,7 @@ internal fun AnswerSheetSectionHeader(
         Spacer(Modifier.weight(1f))
         Text(
             text = "${section.entries.size} 题",
-            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            style = MaterialTheme.typography.labelSmall,
             color = palette.textSecondary,
         )
     }
@@ -541,7 +541,7 @@ private fun ModalAnswerCell(
         ) {
             Text(
                 text = number.toString(),
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (entry.current) FontWeight.Bold else FontWeight.Medium,
                 color = textColor,
             )

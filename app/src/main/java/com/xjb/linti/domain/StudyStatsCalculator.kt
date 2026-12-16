@@ -68,20 +68,6 @@ object StudyStatsCalculator {
     private const val COMPLETED = "COMPLETED"
     const val DEFAULT_MIN_WEAK_TAG_ATTEMPTS = 2
 
-    fun aggregate(
-        attempts: List<AttemptStatRecord>,
-        sessions: List<LegacySessionRecord>,
-        todayStart: Long,
-        zone: ZoneId,
-    ): StudyAggregate = aggregateForScope(
-        attempts = attempts,
-        sessions = sessions,
-        todayStart = todayStart,
-        zone = zone,
-        bankId = null,
-        today = LocalDate.now(zone),
-    )
-
     fun aggregateForScope(
         attempts: List<AttemptStatRecord>,
         sessions: List<LegacySessionRecord>,

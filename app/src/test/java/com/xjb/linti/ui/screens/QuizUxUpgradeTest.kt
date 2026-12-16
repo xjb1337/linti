@@ -36,6 +36,7 @@ import com.xjb.linti.ui.AiFollowUpCoordinator
 import com.xjb.linti.ui.AiFollowUpPreset
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.LocalAiExplanationSettings
+import com.xjb.linti.ui.components.LocalAiFollowUpCoordinator
 import com.xjb.linti.ui.theme.LintiTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -62,7 +63,6 @@ class QuizUxUpgradeTest {
     private lateinit var aiRepo: AiExplanationRepository
     private lateinit var followUpCoordinator: AiFollowUpCoordinator
     private var rendering by mutableStateOf(true)
-    private var eyeCare by mutableStateOf(false)
 
     @Before
     fun setup() = runBlocking {
@@ -106,15 +106,14 @@ class QuizUxUpgradeTest {
         compose.setContent {
             if (rendering) {
                 LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
-                    CompositionLocalProvider(LocalAiExplanationSettings provides {}) {
+                    CompositionLocalProvider(
+                        LocalAiExplanationSettings provides {},
+                        LocalAiFollowUpCoordinator provides followUpCoordinator,
+                    ) {
                         Surface(Modifier.fillMaxSize()) {
                             QuizScreen(
                                 viewModel = fixture.viewModel,
                                 onBack = {},
-                                onAnswerSheet = {},
-                                eyeCarePaper = eyeCare,
-                                onToggleEyeCarePaper = { eyeCare = !eyeCare },
-                                followUpCoordinator = followUpCoordinator,
                             )
                         }
                     }
@@ -122,17 +121,13 @@ class QuizUxUpgradeTest {
             }
         }
 
-        // 1. 护眼纸张顶栏快切
-        compose.onNodeWithTag("quiz-eye-care-toggle").assertIsDisplayed().performClick()
-        assertTrue(eyeCare)
-
-        // 2. 选项排除法：点击排除图标 -> 出现已排除语义 -> 选中自动取消排除
+        // 1. 选项排除法：点击排除图标 -> 出现已排除语义 -> 选中自动取消排除
         compose.onAllNodesWithTag("quiz-eliminate-B").onFirst().performClick()
         compose.onNodeWithContentDescription("B，虚构选项乙，已排除").assertExists()
         compose.onAllNodesWithText("虚构选项乙").onFirst().performClick()
         compose.onNodeWithContentDescription("B，虚构选项乙，已选").assertExists()
 
-        // 3. 底部抽屉式答题卡：打开、筛选、跳转题号
+        // 2. 底部抽屉式答题卡：打开、筛选、跳转题号
         compose.onNodeWithTag("quiz-answer-sheet-button").performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTag("quiz-answer-sheet-modal").fetchSemanticsNodes().isNotEmpty()
@@ -141,7 +136,7 @@ class QuizUxUpgradeTest {
         compose.onNodeWithTag("answer-sheet-cell-2").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) { fixture.viewModel.quizState.value.currentIndex == 1 }
 
-        // 4. 提交本题触发 AI 解析与多轮追问 + 一键存入笔记
+        // 3. 提交本题触发 AI 解析与多轮追问 + 一键存入笔记
         compose.runOnIdle {
             fixture.viewModel.selectAnswer(2L, "A")
             fixture.viewModel.selectAnswer(2L, "C")
@@ -173,7 +168,7 @@ class QuizUxUpgradeTest {
             followUpCoordinator.stateFor(2L).messages.size == 4
         }
 
-        // 5. QuizNoteSheet 快捷标签插入与保存
+        // 4. QuizNoteSheet 快捷标签插入与保存
         compose.onNodeWithContentDescription("笔记（已有内容）").performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTag("quiz-note-sheet").fetchSemanticsNodes().isNotEmpty()
@@ -188,13 +183,42 @@ class QuizUxUpgradeTest {
     }
 
     @Test
+    fun practiceBottomConfirmAndQuizSettingsPersist() = runBlocking {
+        fixture.startPractice()
+        compose.setContent {
+            if (rendering) {
+                LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
+                    Surface(Modifier.fillMaxSize()) {
+                        QuizScreen(viewModel = fixture.viewModel, onBack = {})
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("quiz-bottom-confirm").assertIsDisplayed()
+        compose.onAllNodesWithText("虚构选项甲").onFirst().performClick()
+        compose.onAllNodesWithText("虚构选项丙").onFirst().performClick()
+        compose.onNodeWithTag("quiz-bottom-confirm").performClick()
+        compose.waitUntil(5_000) { 1L in fixture.viewModel.quizState.value.committedIds }
+        compose.onNodeWithTag("quiz-bottom-confirm").assertDoesNotExist()
+
+        compose.runOnIdle { fixture.container.quizPreferences.setAutoNextOnCorrect(true) }
+        compose.onNodeWithContentDescription("更多设置").performClick()
+        compose.onNodeWithTag("quiz-setting-shuffle-options").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithTag("quiz-setting-auto-next-1200").performScrollTo().performSemanticsAction(SemanticsActions.OnClick)
+        compose.runOnIdle {
+            assertTrue(fixture.container.quizPreferences.shufflePracticeOptions.value)
+            assertEquals(1200L, fixture.container.quizPreferences.autoNextDelayMs.value)
+        }
+    }
+
+    @Test
     fun examModalAnswerSheetShowsSubmitButton() = runBlocking {
         fixture.startExam()
         compose.setContent {
             if (rendering) {
                 LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
                     Surface(Modifier.fillMaxSize()) {
-                        QuizScreen(viewModel = fixture.viewModel, onBack = {}, onAnswerSheet = {})
+                        QuizScreen(viewModel = fixture.viewModel, onBack = {})
                     }
                 }
             }

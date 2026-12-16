@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -152,39 +153,11 @@ class FlashcardContentTest {
         composeRule.onNodeWithTag("flashcard-flip-button").performClick()
 
         composeRule.onNodeWithTag("flashcard-unresolvable", useUnmergedTree = true)
-            .assertTextContains("答案无法对应")
+            .assertTextEquals("答案无法对应")
     }
 
     @Test
-    fun `previous and next return to the front and are disabled at the ends`() {
-        setFlashcardContent(
-            questions = listOf(
-                singleQuestion(id = 1, stem = "第一道虚构题", answer = "A"),
-                singleQuestion(id = 2, stem = "第二道虚构题", answer = "B"),
-                singleQuestion(id = 3, stem = "第三道虚构题", answer = "C"),
-            ),
-            initialIndex = 1,
-        )
-
-        composeRule.onNodeWithTag("flashcard-previous").assertIsEnabled()
-        composeRule.onNodeWithTag("flashcard-next").assertIsEnabled()
-        composeRule.onNodeWithTag("flashcard-flip-button").performClick()
-        composeRule.onNodeWithTag("flashcard-option-B", useUnmergedTree = true).assertIsSelected()
-
-        composeRule.onNodeWithTag("flashcard-previous").performClick()
-        composeRule.onNodeWithText("第一道虚构题", useUnmergedTree = true).assertExists()
-        composeRule.onNodeWithTag("flashcard-option-A", useUnmergedTree = true).assertIsNotSelected()
-        composeRule.onNodeWithText("看答案").assertExists()
-
-        composeRule.onNodeWithTag("flashcard-flip-button").performClick()
-        composeRule.onNodeWithTag("flashcard-next").performClick()
-        composeRule.onNodeWithText("第二道虚构题", useUnmergedTree = true).assertExists()
-        composeRule.onNodeWithTag("flashcard-option-B", useUnmergedTree = true).assertIsNotSelected()
-        composeRule.onNodeWithText("看答案").assertExists()
-    }
-
-    @Test
-    fun `navigation buttons disable at the first and last question`() {
+    fun `previous and next return to the front and disable at the ends`() {
         setFlashcardContent(
             questions = listOf(
                 singleQuestion(id = 1, stem = "第一道虚构题", answer = "A"),
@@ -194,12 +167,21 @@ class FlashcardContentTest {
 
         composeRule.onNodeWithTag("flashcard-previous").assertIsNotEnabled()
         composeRule.onNodeWithTag("flashcard-next").assertIsEnabled()
-        composeRule.onNodeWithTag("flashcard-next").assertTextContains("下一题")
+        composeRule.onNodeWithTag("flashcard-flip-button").performClick()
+        composeRule.onNodeWithTag("flashcard-option-A", useUnmergedTree = true).assertIsSelected()
 
         composeRule.onNodeWithTag("flashcard-next").performClick()
+        composeRule.onNodeWithText("第二道虚构题", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("flashcard-option-B", useUnmergedTree = true).assertIsNotSelected()
+        composeRule.onNodeWithText("看答案").assertExists()
         composeRule.onNodeWithTag("flashcard-previous").assertIsEnabled()
         composeRule.onNodeWithTag("flashcard-next").assertIsNotEnabled()
-        composeRule.onNodeWithTag("flashcard-previous").assertTextContains("上一题")
+
+        composeRule.onNodeWithTag("flashcard-flip-button").performClick()
+        composeRule.onNodeWithTag("flashcard-previous").performClick()
+        composeRule.onNodeWithText("第一道虚构题", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("flashcard-option-A", useUnmergedTree = true).assertIsNotSelected()
+        composeRule.onNodeWithText("看答案").assertExists()
     }
 
     private fun setFlashcardContent(

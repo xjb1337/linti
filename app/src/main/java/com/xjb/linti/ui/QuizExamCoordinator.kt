@@ -127,9 +127,6 @@ internal class QuizExamCoordinator(
     private val _quizState = MutableStateFlow(QuizUiState())
     val quizState: StateFlow<QuizUiState> = _quizState.asStateFlow()
 
-    private val _eliminatedOptions = MutableStateFlow<Map<Long, Set<String>>>(emptyMap())
-    val eliminatedOptions: StateFlow<Map<Long, Set<String>>> = _eliminatedOptions.asStateFlow()
-
     private val _lastPracticeSession = MutableStateFlow(practiceSessionStore.load())
     val lastPracticeSession: StateFlow<PracticeSessionDescriptor?> = _lastPracticeSession.asStateFlow()
 
@@ -310,8 +307,6 @@ internal class QuizExamCoordinator(
         count: Int,
         random: Random = Random.Default,
         chapterIds: Set<Long?>? = null,
-        tag: String? = null,
-        titleOverride: String? = null,
     ): QuizStartResult {
         if (bankIds.isEmpty()) return QuizStartResult(false, "请选择至少一个题库")
         if (types.isEmpty()) return QuizStartResult(false, "请选择至少一个题型")
@@ -320,7 +315,6 @@ internal class QuizExamCoordinator(
             bankIds = bankIds,
             types = types,
             chapterIds = chapterIds,
-            tag = tag,
         )
         if (candidates.isEmpty()) return QuizStartResult(false, "当前筛选没有可练题")
         val drawn = when (val result = TopicPractice.drawQuestions(candidates, count, random)) {
@@ -328,7 +322,7 @@ internal class QuizExamCoordinator(
             is TopicDrawResult.Success -> result.questions
         }
         val bankId = bankIds.singleOrNull()
-        val bankName = titleOverride ?: bankId?.let { repository.getBank(it)?.name } ?: "专项练习"
+        val bankName = bankId?.let { repository.getBank(it)?.name } ?: "专项练习"
         val quizQuestions = buildPracticeQuestions(drawn)
         startQuiz(
             bankId = bankId,
@@ -568,7 +562,6 @@ internal class QuizExamCoordinator(
         examNavigation.clear()
         examDraftRevision = draftRevision
         notifiedCommitted.clear()
-        _eliminatedOptions.value = emptyMap()
         _quizState.value = QuizUiState(
             active = true,
             sessionToken = ++sessionTokenCounter,
@@ -743,7 +736,6 @@ internal class QuizExamCoordinator(
             config = state.config,
         )
         _quizState.update { it.copy(answers = after.answers, committedIds = after.committedIds) }
-        _eliminatedOptions.update { clearEliminatedOption(it, questionId, rawAnswer) }
         saveExamProgress()
         if (questionId in after.committedIds && questionId !in before.committedIds) {
             onCommitted(state, question, after.answers[questionId].orEmpty())
@@ -814,14 +806,6 @@ internal class QuizExamCoordinator(
             )
         }
         notifiedCommitted.remove(questionId)
-        _eliminatedOptions.update { clearEliminatedForQuestion(it, questionId) }
-    }
-
-    fun toggleEliminated(questionId: Long, optionKey: String) {
-        val state = _quizState.value
-        if (state.reciting && state.canSwitchRecite) return
-        if (examIsBusy(state) || state.revealed(questionId)) return
-        _eliminatedOptions.update { toggleEliminatedOption(it, questionId, optionKey) }
     }
 
     fun replaceQuestionInSession(question: Question) {
@@ -858,7 +842,6 @@ internal class QuizExamCoordinator(
                 },
             )
         }
-        saveExamProgress()
     }
 
     fun leaveQuiz() {
@@ -904,7 +887,6 @@ internal class QuizExamCoordinator(
         if (_quizState.value.bankId == bankId) {
             examCountdownJob?.cancel()
             examCountdownJob = null
-            _eliminatedOptions.value = emptyMap()
             _quizState.value = QuizUiState()
         }
         clearLastPracticeIfBank(bankId)

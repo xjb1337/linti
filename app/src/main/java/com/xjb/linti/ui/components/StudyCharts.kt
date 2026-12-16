@@ -84,7 +84,7 @@ fun DailyTrendBarChart(
             }
             Text(
                 text = summaryText,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -213,19 +213,19 @@ fun DailyTrendBarChart(
             ) {
                 Text(
                     text = formatAxisDate(points.first().date, today),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelSmall,
                     color = palette.textTertiary,
                 )
                 if (points.size >= 3) {
                     Text(
                         text = formatAxisDate(points[points.size / 2].date, today),
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelSmall,
                         color = palette.textTertiary,
                     )
                 }
                 Text(
                     text = formatAxisDate(points.last().date, today),
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelSmall,
                     color = palette.textTertiary,
                 )
             }
@@ -300,13 +300,13 @@ fun AccuracyDistributionRow(
             Spacer(Modifier.width(8.dp))
             Text(
                 text = detailText,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary,
             )
             Spacer(Modifier.width(8.dp))
             Text(
                 text = formatPercent(accuracy),
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = statusColor,
             )
@@ -355,7 +355,10 @@ fun DailyGoalRing(
     val targetProgress = (completed.toFloat() / safeGoal).coerceIn(0f, 1f)
     val animatedProgress by animateFloatAsState(
         targetValue = targetProgress,
-        animationSpec = tween(420),
+        animationSpec = tween(
+            durationMillis = com.xjb.linti.ui.theme.LintiMotion.EmphasisMillis,
+            easing = com.xjb.linti.ui.theme.LintiMotion.EaseOut,
+        ),
         label = "daily-goal-ring",
     )
     val arcColor = if (reached) palette.success else palette.primary
@@ -402,7 +405,7 @@ fun DailyGoalRing(
         } else {
             Text(
                 text = "${(targetProgress * 100).toInt()}%",
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
             )
@@ -441,7 +444,7 @@ fun DailyGoalSummaryRow(
             )
             Text(
                 text = "$completed / $goal 题",
-                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.titleMedium,
                 color = palette.textPrimary,
             )
         }
@@ -454,7 +457,7 @@ fun DailyGoalSummaryRow(
         } else {
             Text(
                 text = "还差 ${goal - completed} 题",
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary,
             )
         }

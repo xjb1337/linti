@@ -24,14 +24,15 @@ import com.xjb.linti.data.db.QuestionBankEntity
 import com.xjb.linti.data.db.QuestionEntity
 import com.xjb.linti.data.db.WrongItemEntity
 import com.xjb.linti.domain.AppearanceMode
-import com.xjb.linti.domain.FontScale
 import com.xjb.linti.domain.QuizClock
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.theme.LintiTheme
 import java.time.ZoneId
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,8 +43,8 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 
 @RunWith(AndroidJUnit4::class)
-@Config(sdk = [34], qualifiers = "zh-rCN-w360dp-h780dp-xxhdpi", application = android.app.Application::class)
-class Phase3ReviewPolishUiTest {
+@Config(sdk = [34], qualifiers = "zh-rCN-w360dp-h780dp-xxhdpi", application = Application::class)
+class ReviewScreensUiTest {
     @get:Rule
     val compose = createComposeRule()
 
@@ -138,8 +139,15 @@ class Phase3ReviewPolishUiTest {
 
     @After
     fun close() {
+        runBlocking { withTimeoutOrNull(3_000) { viewModel.examDrafts.first { it != null } } }
         viewModel.viewModelScope.cancel()
         viewModel.viewModelScope.coroutineContext[Job]?.let { job ->
+            val waiter = Thread { runBlocking { job.join() } }
+            waiter.start()
+            waiter.join(5_000)
+        }
+        container.appScope.cancel()
+        container.appScope.coroutineContext[Job]?.let { job ->
             val waiter = Thread { runBlocking { job.join() } }
             waiter.start()
             waiter.join(5_000)
@@ -172,9 +180,12 @@ class Phase3ReviewPolishUiTest {
         waitForText("1. 临床单选第一题")
         waitForText("2. 药理多选高频题")
 
-        // Switch sort to 高频错题 and check top item
+        // Switch sort to 高频错题 and verify 5-wrong item renders above 1-wrong item
         compose.onNodeWithTag("wrong-sort-frequency").performScrollTo().performClick()
         compose.onNodeWithTag("wrong-sort-frequency").assertIsSelected()
+        val highFreqTop = compose.onNodeWithText("2. 药理多选高频题").fetchSemanticsNode().boundsInRoot.top
+        val lowFreqTop = compose.onNodeWithText("1. 临床单选第一题").fetchSemanticsNode().boundsInRoot.top
+        assertTrue("高频错题应排在低频错题上方", highFreqTop < lowFreqTop)
 
         // Filter by 题型: MULTI
         compose.onNodeWithTag("wrong-type-multi").performScrollTo().performClick()
@@ -234,8 +245,7 @@ class Phase3ReviewPolishUiTest {
     }
 
     @Test
-    fun reciteFilterHighlightMemoryModeAndFontScale() {
-        runBlocking { container.quizPreferences.setFontScale(FontScale.LARGE) }
+    fun reciteFilterHighlightAndMemoryMode() {
         compose.setContent {
             LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
                 Surface(Modifier.fillMaxSize()) {

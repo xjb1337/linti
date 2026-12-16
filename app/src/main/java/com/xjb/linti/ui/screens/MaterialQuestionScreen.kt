@@ -1,31 +1,32 @@
 package com.xjb.linti.ui.screens
 
+import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,11 +38,14 @@ import com.xjb.linti.data.explanation.AiExplanationConfig
 import com.xjb.linti.data.explanation.AiExplanationError
 import com.xjb.linti.data.explanation.AiExplanationException
 import com.xjb.linti.domain.QuestionType
-import com.xjb.linti.ui.components.LintiCard
-import com.xjb.linti.ui.components.LintiConfirmationSheet
-import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.MaterialFileResult
+import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiConfirmationSheet
+import com.xjb.linti.ui.components.OutlinedActionButton
+import com.xjb.linti.ui.components.PrimaryActionButton
+import com.xjb.linti.ui.components.SimpleProgressBar
+import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -74,6 +78,7 @@ internal fun MaterialQuestionScreen(
     onGenerateBatch: suspend (MaterialBatch, AiExplanationConfig) -> Unit,
     canReference: Boolean,
     onOpenReview: () -> Unit = {},
+    destinationSlot: (@Composable () -> Unit)? = null,
 ) {
     var material by state.material
     var counts by state.counts
@@ -116,7 +121,8 @@ internal fun MaterialQuestionScreen(
                     } catch (e: CancellationException) { throw e }
                     catch (e: AiExplanationException) {
                         batches = batches.toMutableList().also { it[index] = it[index].copy(state = "失败", error = e.reason) }
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.w("MaterialQuestionScreen", "Material batch generation failed", e)
                         batches = batches.toMutableList().also { it[index] = it[index].copy(state = "失败", error = AiExplanationError.SERVER) }
                     }
                 }
@@ -126,10 +132,18 @@ internal fun MaterialQuestionScreen(
             }
         }
     }
-    MaterialQuestionFormContent(material, counts, loading, batches, fileError?.message, generationError,
-        onMaterial = { material = it; state.fileName.value = ""; batches = emptyList(); config = null }, onCount = { type, value -> counts = counts + (type to value); batches = emptyList(); config = null },
+    MaterialQuestionFormContent(
+        material = material,
+        counts = counts,
+        loading = loading,
+        batches = batches,
+        fileError = fileError?.message,
+        error = generationError,
+        onMaterial = { material = it; state.fileName.value = ""; batches = emptyList(); config = null },
+        onCount = { type, value -> counts = counts + (type to value); batches = emptyList(); config = null },
         onPick = { launcher.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv", "application/csv")) },
-        onOtherBasis = onOtherBasis, onSettings = onSettings,
+        onOtherBasis = onOtherBasis,
+        onSettings = onSettings,
         onRetry = { index -> runBatches(listOf(index)) },
         onGenerate = {
             try {
@@ -144,11 +158,19 @@ internal fun MaterialQuestionScreen(
                 viewModel.showMessage(e.reason.message)
                 if (e.reason == AiExplanationError.NOT_CONFIGURED) onSettings()
             }
-        }, canReference = canReference, loadingText = loadingText, onOpenReview = onOpenReview)
+        },
+        canReference = canReference,
+        loadingText = loadingText,
+        onOpenReview = onOpenReview,
+        destinationSlot = destinationSlot,
+    )
     val failedFile = fileError
-    if (failedFile?.needsSettings == true) LintiConfirmationSheet("尚未配置 OCR", failedFile.message, "前往设置",
-        onConfirm = onSettings, onDismiss = { fileError = null })
-    if (ocrConfirm != null) LintiConfirmationSheet("在线识别扫描 PDF？",
+    if (failedFile?.needsSettings == true) LintiConfirmationSheet(
+        "尚未配置 OCR", failedFile.message, "前往设置",
+        onConfirm = onSettings, onDismiss = { fileError = null },
+    )
+    if (ocrConfirm != null) LintiConfirmationSheet(
+        "在线识别扫描 PDF？",
         "整份 PDF 将上传至 DeepSeek 官方服务。识别按页计费，取消不一定停止计费；文字页保留本地提取结果。", "同意并识别",
         onDismiss = { ocrConfirm = null; viewModel.clearMaterialFile() }, onConfirm = {
             ocrConfirm = null
@@ -157,95 +179,179 @@ internal fun MaterialQuestionScreen(
                 loadingText = "正在上传扫描 PDF 至 DeepSeek 在线识别…"
                 try { accept(viewModel.recognizeMaterialPdf()) } finally { loading = false; loadingText = "" }
             }
-        })
-    if (confirm) MaterialSendConfirmation(material.length, batches.size, host, onDismiss = { confirm = false }, onConfirm = {
-        confirm = false; runBatches(batches.indices.toList())
-    })
+        },
+    )
+    if (confirm) MaterialSendConfirmation(
+        material.length, batches.size, host, onDismiss = { confirm = false },
+        onConfirm = { confirm = false; runBatches(batches.indices.toList()) },
+    )
 }
 
 @Composable
 internal fun MaterialSendConfirmation(chars: Int, batches: Int, host: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
-    LintiConfirmationSheet("确认发送材料", "约 $chars 字\n$batches 批\n服务地址：$host", "确认生成",
-        onConfirm = onConfirm, onDismiss = onDismiss)
+    LintiConfirmationSheet(
+        "确认发送材料", "约 $chars 字\n$batches 批\n服务地址：$host", "确认生成",
+        onConfirm = onConfirm, onDismiss = onDismiss,
+    )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MaterialQuestionFormContent(
-    material: String, counts: Map<QuestionType, Int>, loading: Boolean, batches: List<MaterialBatchStatus>,
-    fileError: String?, error: AiExplanationError?, onMaterial: (String) -> Unit, onCount: (QuestionType, Int) -> Unit,
-    onPick: () -> Unit, onOtherBasis: () -> Unit, onSettings: () -> Unit, onRetry: (Int) -> Unit, onGenerate: () -> Unit,
+    material: String,
+    counts: Map<QuestionType, Int>,
+    loading: Boolean,
+    batches: List<MaterialBatchStatus>,
+    fileError: String?,
+    error: AiExplanationError?,
+    onMaterial: (String) -> Unit,
+    onCount: (QuestionType, Int) -> Unit,
+    onPick: () -> Unit,
+    onOtherBasis: () -> Unit,
+    onSettings: () -> Unit,
+    onRetry: (Int) -> Unit,
+    onGenerate: () -> Unit,
     canReference: Boolean = true,
     loadingText: String = "",
     onOpenReview: (() -> Unit)? = null,
+    destinationSlot: (@Composable () -> Unit)? = null,
 ) {
+    val palette = LocalLintiPalette.current
     val total = counts.values.sum()
-    LazyColumn(Modifier.fillMaxSize().testTag("material-form"), contentPadding = androidx.compose.foundation.layout.PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onOtherBasis, enabled = !loading) { Text(if (canReference) "主题 / 参照题" else "知识点 / 主题") }
-            Text("从材料出题", modifier = Modifier.padding(top = 14.dp))
-        } }
-        item { OutlinedButton(onClick = onPick, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("选择文件") } }
-        item { OutlinedTextField(material, onMaterial, Modifier.fillMaxWidth().testTag("material-text"), enabled = !loading, label = { Text("材料文字") }, minLines = 3, maxLines = 6) }
-        if (fileError != null) item { Text(fileError, color = MaterialTheme.colorScheme.error) }
-        item { Text("题型与数量（共 $total / 50）", style = MaterialTheme.typography.titleMedium) }
-        items(QuestionType.entries) { type ->
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(type.label, Modifier.weight(1f).padding(top = 14.dp))
-                val value = counts[type] ?: 0
-                OutlinedButton(onClick = { onCount(type, value - 1) }, enabled = !loading && value > 0) { Text("−") }
-                Text("$value", Modifier.padding(top = 14.dp))
-                OutlinedButton(onClick = { onCount(type, value + 1) }, enabled = !loading && value < 20 && total < 50) { Text("+") }
-            }
-        }
-        if (loading) item {
-            LintiCard(
-                containerColor = LocalLintiPalette.current.primaryPale,
-                borderColor = LocalLintiPalette.current.primary.copy(alpha = 0.25f),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Text(
-                        text = loadingText.ifBlank { "正在处理中，请稍候…" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = LocalLintiPalette.current.primary,
-                    )
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("material-form"),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item(key = "material-form-body") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                destinationSlot?.invoke()
+                LintiCard(shapeRadius = 18.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("出题依据", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            AiPresetPill(
+                                label = if (canReference) "主题 / 参照题" else "知识点 / 主题",
+                                selected = false,
+                                enabled = !loading,
+                                onClick = onOtherBasis,
+                            )
+                            AiPresetPill(
+                                label = "从材料出题",
+                                selected = true,
+                                enabled = !loading,
+                                onClick = {},
+                            )
+                        }
+                        OutlinedActionButton(
+                            text = "选择文件",
+                            icon = Icons.Outlined.UploadFile,
+                            onClick = onPick,
+                            enabled = !loading,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = material,
+                            onValueChange = onMaterial,
+                            modifier = Modifier.fillMaxWidth().testTag("material-text"),
+                            enabled = !loading,
+                            label = { Text("材料文字") },
+                            minLines = 3,
+                            maxLines = 6,
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        if (fileError != null) {
+                            Text(fileError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
-            }
-        }
-        if (error != null) item {
-            LintiCard(
-                containerColor = LocalLintiPalette.current.errorSoft,
-                borderColor = LocalLintiPalette.current.error.copy(alpha = 0.25f),
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(if (error == AiExplanationError.RESPONSE) "返回格式错误" else error.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
-                    Text(aiErrorDetail(error), style = MaterialTheme.typography.bodySmall, color = LocalLintiPalette.current.textSecondary)
-                    if (error.needsSettings || error == AiExplanationError.UNAUTHORIZED) TextButton(onClick = onSettings) { Text("前往设置") }
+                LintiCard(shapeRadius = 18.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text("题型与数量", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                            StatusPill(
+                                text = "共 $total / 50 题",
+                                color = if (total > 0) palette.primary else palette.warning,
+                                background = if (total > 0) palette.primaryPale else palette.warningSoft,
+                            )
+                        }
+                        AiQuestionCountsGrid(
+                            counts = counts,
+                            maxPerType = 20,
+                            maxTotal = 50,
+                            loading = loading,
+                            onCount = onCount,
+                        )
+                    }
                 }
+                if (loading) {
+                    LintiCard(
+                        containerColor = palette.primaryPale,
+                        borderColor = palette.primary.copy(alpha = 0.25f),
+                        shapeRadius = 16.dp,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text(
+                                text = loadingText.ifBlank { "正在处理中，请稍候…" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.primary,
+                            )
+                        }
+                    }
+                }
+                if (error != null) {
+                    LintiCard(
+                        containerColor = palette.errorSoft,
+                        borderColor = palette.error.copy(alpha = 0.25f),
+                        shapeRadius = 16.dp,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(if (error == AiExplanationError.RESPONSE) "返回格式错误" else error.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
+                            Text(aiErrorDetail(error), style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                            if (error.needsSettings || error == AiExplanationError.UNAUTHORIZED) TextButton(onClick = onSettings) { Text("前往设置") }
+                        }
+                    }
+                }
+                PrimaryActionButton(
+                    text = if (loading) "处理中…" else "生成 $total 题",
+                    icon = if (loading) null else Icons.Outlined.AutoAwesome,
+                    enabled = !loading && material.isNotBlank() && total in 1..50,
+                    onClick = onGenerate,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("material-generate"),
+                )
             }
         }
-        item { Button(onClick = onGenerate, enabled = !loading && material.isNotBlank() && total in 1..50, modifier = Modifier.fillMaxWidth().testTag("material-generate")) {
-            if (loading) { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp)) }
-            Text(if (loading) "处理中…" else "生成")
-        } }
         if (batches.isNotEmpty()) {
-            item {
+            item(key = "material-batches-summary") {
                 val doneCount = batches.count { it.state == "已完成" }
-                LintiCard(containerColor = LocalLintiPalette.current.background) {
+                LintiCard(containerColor = palette.background, shapeRadius = 16.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "批次进度：$doneCount / ${batches.size} 批已完成",
                             style = MaterialTheme.typography.titleSmall,
-                            color = LocalLintiPalette.current.textPrimary,
+                            color = palette.textPrimary,
                         )
                         SimpleProgressBar(
-                            progress = doneCount.toFloat() / batches.size.coerceAtLeast(1),
-                            progressColor = LocalLintiPalette.current.primary,
+                            progress = doneCount.toFloat() / batches.size,
+                            progressColor = palette.primary,
                         )
                         if (!loading && doneCount == batches.size && onOpenReview != null) {
-                            Button(onClick = onOpenReview, modifier = Modifier.fillMaxWidth()) {
-                                Text("查看待校对题目")
-                            }
+                            PrimaryActionButton(
+                                text = "查看待校对题目",
+                                onClick = onOpenReview,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
                 }
@@ -253,13 +359,19 @@ internal fun MaterialQuestionFormContent(
         }
         items(batches.indices.toList()) { index ->
             val batch = batches[index]
-            Column {
-                Text("第 ${batch.batch.index} 批：${batch.state}")
-                batch.error?.let { reason ->
-                    Text(if (reason == AiExplanationError.RESPONSE) "返回格式错误" else reason.message, color = MaterialTheme.colorScheme.error)
-                    Text(aiErrorDetail(reason), style = MaterialTheme.typography.labelSmall, color = LocalLintiPalette.current.textSecondary)
-                    if (reason.needsSettings || reason == AiExplanationError.UNAUTHORIZED) TextButton(onClick = onSettings) { Text("前往设置") }
-                    TextButton(enabled = !loading, onClick = { onRetry(index) }) { Text("重试第 ${batch.batch.index} 批") }
+            LintiCard(shapeRadius = 14.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("第 ${batch.batch.index} 批：${batch.state}", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                    batch.error?.let { reason ->
+                        Text(if (reason == AiExplanationError.RESPONSE) "返回格式错误" else reason.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        Text(aiErrorDetail(reason), style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (reason.needsSettings || reason == AiExplanationError.UNAUTHORIZED) {
+                                TextButton(onClick = onSettings) { Text("前往设置") }
+                            }
+                            TextButton(enabled = !loading, onClick = { onRetry(index) }) { Text("重试第 ${batch.batch.index} 批") }
+                        }
+                    }
                 }
             }
         }

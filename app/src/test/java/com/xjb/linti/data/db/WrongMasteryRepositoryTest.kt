@@ -89,7 +89,7 @@ class WrongMasteryRepositoryTest {
         repository.commitPracticeAnswer(commit(token = "later", at = 600))
         assertEquals(500L, db.wrongItemDao().getByQuestion(1)!!.masteredAt)
         repository.commitPracticeAnswer(commit(correct = false, token = "again", at = 700))
-        repository.markWrongCorrected(1, 800)
+        repository.markWrongCorrectedWithPrevious(1, 800)
         val manual = db.wrongItemDao().getByQuestion(1)!!
         assertEquals(800L, manual.masteredAt); assertEquals(2, manual.wrongCount); assertFalse(manual.pendingReview)
     }

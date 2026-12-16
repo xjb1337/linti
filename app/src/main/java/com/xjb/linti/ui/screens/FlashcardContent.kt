@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -88,7 +89,6 @@ fun FlashcardContent(
     modifier: Modifier = Modifier,
     showNavigation: Boolean = true,
     rememberedDays: Int = 1,
-    onReview: ((Boolean) -> Unit)? = null,
     reviewing: Boolean = false,
     answerExtra: @Composable (Question) -> Unit = {},
     fuzzyDays: Int = 1,
@@ -100,7 +100,7 @@ fun FlashcardContent(
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val canRate = showAnswer && (onRate != null || onReview != null)
+    val canRate = showAnswer && onRate != null
     val dragOffsetX = remember(question.id) { Animatable(0f) }
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 104.dp.toPx() }
@@ -111,11 +111,7 @@ fun FlashcardContent(
     }
 
     fun dispatchRating(rating: FlashcardRating) {
-        when {
-            onRate != null -> onRate(rating)
-            onReview != null && rating == FlashcardRating.FORGOT -> onReview(false)
-            onReview != null && rating == FlashcardRating.REMEMBERED -> onReview(true)
-        }
+        onRate?.invoke(rating)
     }
 
     Column(
@@ -175,8 +171,11 @@ fun FlashcardContent(
                     }
                     .testTag("flashcard-card"),
                 containerColor = palette.surface,
-                borderColor = palette.primarySoft,
-                onClick = onToggleAnswer,
+                shapeRadius = 24.dp,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleAnswer()
+                },
             ) {
                 FlashcardCardBody(
                     question = question,
@@ -237,9 +236,11 @@ fun FlashcardContent(
                     subtitle = "10 分钟后",
                     containerColor = palette.errorSoft,
                     contentColor = palette.error,
-                    borderColor = palette.error.copy(alpha = 0.25f),
                     enabled = !reviewing,
-                    onClick = { onRate(FlashcardRating.FORGOT) },
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRate(FlashcardRating.FORGOT)
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("flashcard-forgot"),
@@ -249,45 +250,29 @@ fun FlashcardContent(
                     subtitle = "$fuzzyDays 天后",
                     containerColor = palette.warningSoft,
                     contentColor = palette.warning,
-                    borderColor = palette.warning.copy(alpha = 0.28f),
                     enabled = !reviewing,
-                    onClick = { onRate(FlashcardRating.FUZZY) },
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRate(FlashcardRating.FUZZY)
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("flashcard-fuzzy"),
                 )
+                val isDark = palette.background.luminance() < 0.25f
                 FlashcardRatingButton(
                     title = "记得",
                     subtitle = "$rememberedDays 天后",
-                    containerColor = palette.primary,
-                    contentColor = palette.onPrimary,
-                    borderColor = Color.Transparent,
+                    containerColor = if (isDark) palette.primary else palette.heroContainer,
+                    contentColor = if (isDark) palette.onPrimary else palette.onHeroContainer,
                     enabled = !reviewing,
-                    onClick = { onRate(FlashcardRating.REMEMBERED) },
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRate(FlashcardRating.REMEMBERED)
+                    },
                     modifier = Modifier
                         .weight(1f)
                         .testTag("flashcard-remembered"),
-                )
-            }
-        } else if (showAnswer && onReview != null) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedActionButton(
-                    text = "忘记 · 10 分钟后",
-                    onClick = { onReview(false) },
-                    enabled = !reviewing,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("flashcard-forgot"),
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                )
-                PrimaryActionButton(
-                    text = "记得 · $rememberedDays 天后",
-                    onClick = { onReview(true) },
-                    enabled = !reviewing,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("flashcard-remembered"),
-                    contentPadding = PaddingValues(horizontal = 4.dp),
                 )
             }
         }
@@ -300,7 +285,6 @@ private fun FlashcardRatingButton(
     subtitle: String,
     containerColor: Color,
     contentColor: Color,
-    borderColor: Color,
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -308,7 +292,6 @@ private fun FlashcardRatingButton(
     val palette = LocalLintiPalette.current
     val resolvedContainer = if (enabled) containerColor else palette.surfaceContainer
     val resolvedContent = if (enabled) contentColor else palette.textTertiary
-    val resolvedBorder = if (enabled) borderColor else palette.line
     Surface(
         modifier = modifier
             .heightIn(min = 52.dp)
@@ -316,7 +299,7 @@ private fun FlashcardRatingButton(
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = resolvedContainer,
-        border = BorderStroke(1.dp, resolvedBorder),
+        border = if (enabled) null else BorderStroke(1.dp, palette.line),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
@@ -335,7 +318,7 @@ private fun FlashcardRatingButton(
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelSmall,
                 color = resolvedContent.copy(alpha = 0.85f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
