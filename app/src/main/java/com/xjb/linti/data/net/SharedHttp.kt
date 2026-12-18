@@ -7,6 +7,7 @@ import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -53,4 +54,23 @@ suspend fun <T> OkHttpClient.executeCancellable(
 ): T {
     val response = awaitResponse(request)
     return response.use(block)
+}
+
+/** 有界读取响应体，防止异常服务端用超大响应耗尽内存。 */
+fun Response.readBodyTextBounded(maxBytes: Int = 8 * 1024 * 1024): String {
+    val body = body ?: return ""
+    if (body.contentLength() > maxBytes) throw IOException("响应体积超过上限")
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(8192)
+    var total = 0
+    body.byteStream().use { input ->
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) throw IOException("响应体积超过上限")
+            out.write(buffer, 0, read)
+        }
+    }
+    return out.toString(Charsets.UTF_8.name())
 }

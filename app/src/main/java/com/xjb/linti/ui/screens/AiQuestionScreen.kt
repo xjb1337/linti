@@ -39,13 +39,11 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -172,8 +170,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<AiExplanationError?>(null) }
     var errorDetail by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-    val materialState = remember { MaterialQuestionState() }
+    val materialState = viewModel.materialQuestionState
     val defaultName = defaultAiBankName(topic, materialState.material.value, materialState.fileName.value, materialMode, fallbackName)
     val requestedName = editedName?.takeIf { it.isNotBlank() } ?: defaultName
     val canReference = selectedBankId != null
@@ -181,8 +178,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     fun rememberCreated(target: AiQuestionTarget, id: Long) {
         if (target is AiQuestionTarget.New) { newBankId = id; createdName = target.name.trim() }
     }
-    DisposableEffect(Unit) { onDispose { viewModel.clearMaterialFile() } }
-    val goBack = { if (editing != null) editing = null else if (review) review = false else if (materialMode) materialMode = false else { scope.cancel(); onBack() } }
+    val goBack = { if (editing != null) editing = null else if (review) review = false else if (materialMode) materialMode = false else onBack() }
     BackHandler { goBack() }
 
     val destinationCard: @Composable () -> Unit = {
@@ -217,7 +213,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
             editing != null -> {
                 val targetEditing = editing!!
                 AiDraftEditContent(targetEditing, onSave = { fields ->
-                    scope.launch {
+                    viewModel.launchTask {
                         try {
                             repository.update(targetEditing.id, fields)
                             editing = null
@@ -231,7 +227,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                 drafts = drafts,
                 onEdit = { editing = it },
                 onApprove = { draft ->
-                    scope.launch {
+                    viewModel.launchTask {
                         try {
                             repository.approve(draft.id)
                         } catch (_: IllegalArgumentException) {
@@ -239,9 +235,9 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                         }
                     }
                 },
-                onDiscard = { draft -> scope.launch { repository.discard(draft.id) } },
+                onDiscard = { draft -> viewModel.launchTask { repository.discard(draft.id) } },
                 onApproveAll = {
-                    scope.launch {
+                    viewModel.launchTask {
                         try {
                             repository.approveAll(drafts.filter { it.problems.isEmpty() }.map { it.id })
                         } catch (_: IllegalArgumentException) {
@@ -253,7 +249,6 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
             materialMode -> MaterialQuestionScreen(
                 viewModel = viewModel,
                 state = materialState,
-                scope = scope,
                 onSettings = onSettings,
                 onOtherBasis = { materialMode = false },
                 onGenerateBatch = { batch, config ->
@@ -288,7 +283,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                     if (!loading) {
                         val target = destination()
                         loading = true; error = null; errorDetail = null
-                        scope.launch {
+                        viewModel.launchTask {
                             try {
                                 val id = repository.generate(
                                     target = target,

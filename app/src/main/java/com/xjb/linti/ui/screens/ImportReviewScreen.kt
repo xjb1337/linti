@@ -53,7 +53,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,7 +99,6 @@ import com.xjb.linti.ui.findActivity
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -114,7 +112,6 @@ fun ImportReviewScreen(
 ) {
     val state by viewModel.importState.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val palette = LocalLintiPalette.current
 
@@ -211,7 +208,7 @@ fun ImportReviewScreen(
                                 OutlinedActionButton(
                                     text = "手动录入",
                                     onClick = {
-                                        scope.launch {
+        viewModel.launchTask {
                                             viewModel.startManualEntry()
                                         }
                                     },
@@ -637,7 +634,7 @@ fun ImportReviewScreen(
                                 !ocrBlocked &&
                                 (state.targetBankId != null || state.newBankName.isNotBlank()),
                             onClick = {
-                                scope.launch(Dispatchers.Main.immediate) {
+                                viewModel.launchTask {
                                     when (val result = viewModel.confirmImport()) {
                                         is ConfirmImportResult.Success -> {
                                             onImported(result.value.bankId)

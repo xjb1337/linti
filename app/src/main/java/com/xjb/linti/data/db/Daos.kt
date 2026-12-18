@@ -485,6 +485,9 @@ interface WrongItemDao {
     @Query("SELECT * FROM wrong_items")
     suspend fun getAll(): List<WrongItemEntity>
 
+    @Query("UPDATE wrong_items SET bank_id = :bankId WHERE question_id = :questionId")
+    suspend fun updateBank(questionId: Long, bankId: Long)
+
     @Query("DELETE FROM wrong_items")
     suspend fun deleteAll()
 }
@@ -661,6 +664,9 @@ interface QuestionAttemptDao {
         """,
     )
     suspend fun statsFor(questionIds: List<Long>): List<AttemptStatRow>
+
+    @Query("UPDATE question_attempts SET bank_id = :bankId WHERE question_id = :questionId")
+    suspend fun updateBank(questionId: Long, bankId: Long)
 
     @Query("DELETE FROM question_attempts")
     suspend fun deleteAll()

@@ -2,6 +2,7 @@ package com.xjb.linti.data.explanation
 
 import com.xjb.linti.data.net.SharedHttp
 import com.xjb.linti.data.net.executeCancellable
+import com.xjb.linti.data.net.readBodyTextBounded
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.data.prefs.SettingsStore
@@ -193,7 +194,7 @@ class OpenAiExplanationClient(
             return client.executeCancellable(request) { response ->
                 if (response.code == 401 || response.code == 403) throw AiExplanationException(AiExplanationError.UNAUTHORIZED)
                 if (!response.isSuccessful) throw AiExplanationException(AiExplanationError.SERVER)
-                val responseBody = response.body?.string().orEmpty()
+                val responseBody = response.readBodyTextBounded()
                 val content = try {
                     val root = JSONObject(responseBody)
                     val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")

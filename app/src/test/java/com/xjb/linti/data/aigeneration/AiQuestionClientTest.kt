@@ -164,4 +164,22 @@ class AiQuestionClientTest {
         assertEquals("MULTI", result[4].type)
         assertEquals("返回数量不足", result[4].generationProblem)
     }
+
+    @Test fun mixedCountsRejectsMoreQuestionsThanRequested() = runBlocking {
+        val tooMany = """{"questions":[
+            {"type":"SINGLE","stem":"一","options":[{"label":"A","text":"甲"}],"answer":"A","explanation":"解析"},
+            {"type":"SINGLE","stem":"二","options":[{"label":"A","text":"甲"}],"answer":"A","explanation":"解析"},
+            {"type":"SINGLE","stem":"三","options":[{"label":"A","text":"甲"}],"answer":"A","explanation":"解析"}]}"""
+        server.enqueue(MockResponse().setBody(response(tooMany)))
+
+        val reason = failure {
+            client.generate(
+                AiQuestionSource.Topic("虚构主题"),
+                mapOf(QuestionType.SINGLE to 1, QuestionType.FILL to 1),
+                explanationConfig(settings),
+            )
+        }
+
+        assertEquals(AiExplanationError.RESPONSE, reason)
+    }
 }

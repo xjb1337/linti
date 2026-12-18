@@ -10,6 +10,7 @@ import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.Looper
 import android.provider.OpenableColumns
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
@@ -63,6 +64,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.Shadows
 
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], qualifiers = "zh-rCN-w360dp-h780dp-xxhdpi", application = Application::class)
@@ -120,7 +122,11 @@ class HomeAiQuestionIntegrationTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
     }
     private fun waitDb(condition: suspend () -> Boolean) {
-        compose.waitUntil(15_000) { runBlocking { condition() } }
+        compose.waitUntil(15_000) {
+            // viewModelScope 的续体在 Android 主 Looper 排队；Robolectric 的 Compose waitUntil 不会自动 drain 它。
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            runBlocking { condition() }
+        }
     }
     private fun documentUri(file: File): Uri {
         val authority = "com.xjb.linti.test.${UUID.randomUUID()}"
@@ -233,7 +239,7 @@ class HomeAiQuestionIntegrationTest {
         file.delete()
     }
 
-    @Test fun failureAndCancellationAndExitLeaveNoBank() {
+    @Test fun failureLeavesNoBankAndInFlightGenerationSurvivesExit() {
         show(); enterFromHome()
         compose.onNodeWithContentDescription("返回").performClick()
         assertTrue(runBlocking { db.questionBankDao().getAll().isEmpty() })
@@ -249,8 +255,9 @@ class HomeAiQuestionIntegrationTest {
         compose.waitUntil(10_000) { fake.topicCalls >= 2 }
         compose.onNodeWithContentDescription("返回").performClick()
         fake.block?.complete(Unit)
-        compose.waitForIdle()
-        assertTrue(runBlocking { db.questionBankDao().getAll().isEmpty() })
+        waitDb { db.questionBankDao().getAll().size == 1 }
+        val bankId = runBlocking { db.questionBankDao().getAll().single().id }
+        assertEquals(5, runBlocking { db.aiQuestionDraftDao().getByBank(bankId).size })
     }
 
     @Test fun existingBankReferencesAndLegacyEntryStayLocked() {

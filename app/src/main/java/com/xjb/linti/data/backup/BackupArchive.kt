@@ -1,6 +1,7 @@
 package com.xjb.linti.data.backup
 
 import android.graphics.BitmapFactory
+import com.xjb.linti.data.db.ExamDraftCodec
 import com.xjb.linti.data.db.ExamPaperCodec
 import com.xjb.linti.data.images.QuestionImageStore
 import com.xjb.linti.domain.QuestionImage
@@ -25,6 +26,10 @@ fun backupImageReferences(payload: BackupPayload): Map<String, QuestionImage> {
     val chunks = payload.examPaperChunks.groupBy { it.sessionId }
     payload.examPapers.forEach { paper ->
         ExamPaperCodec.decode(paper, chunks[paper.sessionId].orEmpty()).forEach { question -> question.images.forEach(::add) }
+    }
+    val draftChunks = payload.examDraftChunks.groupBy { it.draftId }
+    payload.examDrafts.forEach { draft ->
+        ExamDraftCodec.decode(draft, draftChunks[draft.draftId].orEmpty()).questions.forEach { question -> question.images.forEach(::add) }
     }
     return result
 }

@@ -49,7 +49,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -89,7 +88,6 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.io.File
-import kotlinx.coroutines.launch
 
 private enum class DragMode { NONE, MOVE, CORNER }
 
@@ -113,7 +111,6 @@ fun ImageOcrScreen(
     onOpenSettings: () -> Unit,
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val state by viewModel.imageOcrState.collectAsStateWithLifecycle()
     val preview by viewModel.imageOcrPreview.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -159,14 +156,14 @@ fun ImageOcrScreen(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            scope.launch { viewModel.replaceCurrentImageOcr(uri, DocumentKind.IMAGE) }
+            viewModel.launchTask { viewModel.replaceCurrentImageOcr(uri, DocumentKind.IMAGE) }
         }
     }
     val appendImagesLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
         if (uris.isNotEmpty()) {
-            scope.launch { viewModel.appendImageOcrPages(uris, DocumentKind.IMAGE) }
+            viewModel.launchTask { viewModel.appendImageOcrPages(uris, DocumentKind.IMAGE) }
         }
     }
     val cameraLauncher = rememberLauncherForActivityResult(
@@ -176,7 +173,7 @@ fun ImageOcrScreen(
         val photo = cameraFile
         val append = cameraAppendMode
         cameraFile = null
-        scope.launch {
+        viewModel.launchTask {
             if (success && uri != null) {
                 if (append) {
                     viewModel.appendImageOcrPages(listOf(uri), DocumentKind.CAMERA)

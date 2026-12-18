@@ -56,7 +56,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -126,7 +125,6 @@ fun BanksScreen(
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
     val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     val palette = LocalLintiPalette.current
 
     var query by remember { mutableStateOf("") }
@@ -174,7 +172,7 @@ fun BanksScreen(
         showImportSheet = false
         when (kind) {
             DocumentKind.IMAGE, DocumentKind.CAMERA -> {
-                scope.launch {
+                viewModel.launchTask {
                     if (viewModel.prepareImageOcr(uri, kind, method)) onImageOcr()
                 }
             }
@@ -194,7 +192,7 @@ fun BanksScreen(
     ) { uris ->
         if (uris.isNotEmpty() && canStartImport()) {
             showImportSheet = false
-            scope.launch {
+            viewModel.launchTask {
                 if (viewModel.prepareImageOcrBatch(uris, DocumentKind.IMAGE, method)) onImageOcr()
             }
         }
@@ -212,7 +210,7 @@ fun BanksScreen(
         val photo = cameraPath?.let(::File)
         cameraPath = null
         if (photo != null) {
-            scope.launch {
+            viewModel.launchTask {
                 try {
                     if (success && canStartImport()) {
                         showImportSheet = false
@@ -404,7 +402,7 @@ fun BanksScreen(
                         job = job,
                         onDelete = { reviewToDeleteId = job.id },
                         onClick = {
-                            scope.launch {
+                            viewModel.launchTask {
                                 if (viewModel.openImportJobForReview(job.id)) onReview()
                             }
                         },
@@ -495,7 +493,7 @@ fun BanksScreen(
                             if (bank.questionCount > 0 && bank.sequenceAnsweredCount >= bank.questionCount) {
                                 restartBankId = bank.id
                             } else {
-                                scope.launch {
+                                viewModel.launchTask {
                                     val result = viewModel.startSequenceQuiz(bank.id)
                                     if (result.started) {
                                         onQuiz()
@@ -547,7 +545,7 @@ fun BanksScreen(
                     onManualEntry = {
                         if (canStartImport()) {
                             showImportSheet = false
-                            scope.launch {
+                            viewModel.launchTask {
                                 viewModel.startManualEntry()
                                 onReview()
                             }
@@ -672,7 +670,7 @@ fun BanksScreen(
             onDismiss = { restartBankId = null },
             onConfirm = {
                 restartBankId = null
-                scope.launch {
+                viewModel.launchTask {
                     viewModel.restartSequenceRound(pendingRestartId)
                     val result = viewModel.startSequenceQuiz(pendingRestartId)
                     if (result.started) onQuiz() else viewModel.showMessage(result.message ?: "无法开始练习")
@@ -855,7 +853,6 @@ fun BankHomeScreen(
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val palette = LocalLintiPalette.current
     var showRestartConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -1008,7 +1005,7 @@ fun BankHomeScreen(
                                     if (roundComplete) {
                                         showRestartConfirm = true
                                     } else {
-                                        scope.launch {
+                                        viewModel.launchTask {
                                             val result = viewModel.startSequenceQuiz(bank.id)
                                             if (result.started) onQuiz()
                                             else viewModel.showMessage(result.message ?: "无法开始练习")
@@ -1178,7 +1175,7 @@ fun BankHomeScreen(
             onDismiss = { showRestartConfirm = false },
             onConfirm = {
                 showRestartConfirm = false
-                scope.launch {
+                viewModel.launchTask {
                     viewModel.restartSequenceRound(bank.id)
                     val result = viewModel.startSequenceQuiz(bank.id)
                     if (result.started) onQuiz() else viewModel.showMessage(result.message ?: "无法开始练习")
@@ -1208,7 +1205,7 @@ fun BankHomeScreen(
                                 if (!preparingShare && !shareBusy) {
                                     showShareSheet = false
                                     preparingShare = true
-                                    scope.launch {
+                                    viewModel.launchTask {
                                         try {
                                             val file = viewModel.prepareBankShareFile(bank.id)
                                             val uri = FileProvider.getUriForFile(
@@ -1262,7 +1259,7 @@ fun BankHomeScreen(
                 showDeleteConfirm = false
                 if (!deleting) {
                     deleting = true
-                    scope.launch {
+                    viewModel.launchTask {
                         try {
                             viewModel.deleteBank(bank.id)
                             onBack()

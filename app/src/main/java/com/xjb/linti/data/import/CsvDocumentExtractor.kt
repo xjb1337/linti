@@ -4,7 +4,7 @@ import java.io.InputStream
 
 class CsvDocumentExtractor : DocumentExtractor {
     override suspend fun extract(input: InputStream, fileName: String): ExtractionResult {
-        val decoded = TextDecoder.decode(input.readBytes())
+        val decoded = TextDecoder.decode(TextDecoder.readBytesLimited(input))
         val rows = CsvReader.parse(decoded.text)
         val conversion = TabularQuestionMapper.convert(rows, "CSV")
         val warnings = buildList {

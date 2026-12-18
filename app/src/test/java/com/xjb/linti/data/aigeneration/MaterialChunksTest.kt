@@ -22,4 +22,15 @@ class MaterialChunksTest {
         assertTrue(runCatching { MaterialChunks.plan("甲", mapOf(QuestionType.SINGLE to 0)) }.isFailure)
         assertTrue(runCatching { MaterialChunks.plan("甲", mapOf(QuestionType.SINGLE to 21)) }.isFailure)
     }
+
+    @Test fun mergesChunksWhenThereAreFewerQuestionsThanChunks() {
+        val text = "甲".repeat(200)
+        val counts = mapOf(QuestionType.SINGLE to 5)
+
+        val batches = MaterialChunks.plan(text, counts, 20)
+
+        assertEquals(5, batches.size)
+        assertEquals(200, batches.sumOf { it.text.length })
+        assertTrue(batches.all { it.counts.values.sum() > 0 })
+    }
 }

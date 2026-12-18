@@ -151,6 +151,32 @@ class QuestionImagesTest {
         assertFalse(store.file(picture).exists())
     }
 
+    @Test fun examDraftSurvivesFullBackupRoundTrip() = runBlocking {
+        val picture = image(Color.RED)
+        val id = addQuestion(listOf(picture))
+        val question = QuizQuestion(id, bank, "1", QuestionType.SINGLE, "虚构题", emptyList(), "A", "", images = listOf(picture))
+        val config = ExamConfig(singleCount = 1)
+        repo.createExamDraft(
+            ExamDraftSnapshot(
+                "draft-backup", bank, "虚构题库", config, listOf(question), mapOf(id to "A"),
+                setOf(id), emptySet(), emptySet(), 0, 1L, 3L,
+            ),
+        )
+        store.release(picture)
+        val zip = ByteArrayOutputStream().also { repo.exportBackup(it) }.toByteArray()
+        repo.discardExamDraft("draft-backup")
+        assertNull(repo.getExamDraft(bank))
+
+        repo.restoreBackup(ByteArrayInputStream(zip))
+
+        val restored = requireNotNull(repo.getExamDraft(bank))
+        assertEquals("draft-backup", restored.draftId)
+        assertEquals(3L, restored.revision)
+        assertEquals(listOf(picture), restored.questions.single().images)
+        assertEquals("A", restored.answers[id])
+        assertTrue(store.file(picture).exists())
+    }
+
     private fun archive(entries: Map<String, ByteArray>): ByteArray = ByteArrayOutputStream().also { out ->
         ZipOutputStream(out).use { zip -> entries.forEach { (name, bytes) -> zip.putNextEntry(ZipEntry(name)); zip.write(bytes); zip.closeEntry() } }
     }.toByteArray()

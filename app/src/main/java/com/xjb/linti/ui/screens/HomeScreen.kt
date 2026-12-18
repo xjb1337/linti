@@ -54,7 +54,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -149,7 +148,6 @@ fun HomeScreen(
     onExamHistory: () -> Unit = {},
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val palette = LocalLintiPalette.current
 
     val pendingReviews by viewModel.pendingImportReviews.collectAsStateWithLifecycle()
@@ -213,7 +211,7 @@ fun HomeScreen(
         if (!canStartImport()) return
         when (kind) {
             DocumentKind.IMAGE, DocumentKind.CAMERA -> {
-                scope.launch {
+                viewModel.launchTask {
                     if (viewModel.prepareImageOcr(uri, kind, ImportMethod.LOCAL_ONLY)) onImageOcr()
                 }
             }
@@ -235,7 +233,7 @@ fun HomeScreen(
         val photo = cameraPath?.let(::File)
         cameraPath = null
         if (photo != null) {
-            scope.launch {
+            viewModel.launchTask {
                 try {
                     if (success && canStartImport()) {
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
@@ -278,7 +276,7 @@ fun HomeScreen(
             restartBankId = bank.id
             return
         }
-        scope.launch(Dispatchers.Main.immediate) {
+        viewModel.launchTask {
             val result = viewModel.startSequenceQuiz(bank.id)
             if (result.started) onQuiz()
             else viewModel.showMessage(result.message ?: "无法开始练习")
@@ -290,7 +288,7 @@ fun HomeScreen(
             viewModel.showMessage("当前题库暂无题目")
             return
         }
-        scope.launch(Dispatchers.Main.immediate) {
+        viewModel.launchTask {
             val count = bank.questionCount.coerceIn(1, 20)
             val result = viewModel.startTopicQuiz(
                 bankIds = setOf(bank.id),
@@ -390,7 +388,7 @@ fun HomeScreen(
                         .clip(RoundedCornerShape(16.dp))
                         .background(palette.warningSoft)
                         .clickable(role = Role.Button) {
-                            scope.launch {
+                            viewModel.launchTask {
                                 if (viewModel.openImportJobForReview(latest.id)) onReview()
                             }
                         }
@@ -437,7 +435,7 @@ fun HomeScreen(
                     onDismissResume = viewModel::dismissLastPractice,
                     onPrimaryAction = {
                         if (resumeForActiveBank != null) {
-                            scope.launch(Dispatchers.Main.immediate) {
+                            viewModel.launchTask {
                                 val result = viewModel.resumeLastPractice()
                                 if (result.started) onQuiz()
                                 else viewModel.showMessage(result.message ?: "无法继续练习")
@@ -522,7 +520,7 @@ fun HomeScreen(
             onDismiss = { restartBankId = null },
             onConfirm = {
                 restartBankId = null
-                scope.launch {
+                viewModel.launchTask {
                     viewModel.restartSequenceRound(pendingRestartId)
                     val result = viewModel.startSequenceQuiz(pendingRestartId)
                     if (result.started) onQuiz() else viewModel.showMessage(result.message ?: "无法开始练习")

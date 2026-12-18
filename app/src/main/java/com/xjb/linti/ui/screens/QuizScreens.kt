@@ -1,8 +1,6 @@
 package com.xjb.linti.ui.screens
 
 import android.annotation.SuppressLint
-import com.xjb.linti.ui.clearEliminatedForQuestion
-import com.xjb.linti.ui.clearEliminatedOption
 import com.xjb.linti.ui.components.LintiChoiceCard
 import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.QuestionImages
@@ -11,7 +9,6 @@ import com.xjb.linti.ui.components.LintiMarkdownText
 import com.xjb.linti.ui.components.QuizNoteSheet
 import com.xjb.linti.ui.normalizeEliminationKey
 import com.xjb.linti.ui.theme.LocalLintiPalette
-import com.xjb.linti.ui.toggleEliminatedOption
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
@@ -160,6 +157,7 @@ fun QuizScreen(
     onToggleEyeCarePaper: (() -> Unit)? = null,
 ) {
     val quiz by viewModel.quizState.collectAsStateWithLifecycle()
+    val eliminatedByQuestion by viewModel.eliminatedOptions.collectAsStateWithLifecycle()
     val submittingToken by viewModel.submittingExamToken.collectAsStateWithLifecycle()
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
     val autoNext by viewModel.autoNextOnCorrect.collectAsStateWithLifecycle()
@@ -180,7 +178,6 @@ fun QuizScreen(
     var showNoteDiscardConfirm by remember { mutableStateOf(false) }
     var noteRefresh by remember { mutableIntStateOf(0) }
     var autoNextCancelToken by remember(quiz.sessionToken) { mutableIntStateOf(0) }
-    var eliminatedByQuestion by remember(quiz.sessionToken) { mutableStateOf<Map<Long, Set<String>>>(emptyMap()) }
     val isSubmitting = submittingToken == quiz.sessionToken
     var isLeaving by remember { mutableStateOf(false) }
 
@@ -405,12 +402,11 @@ fun QuizScreen(
                 noteRefresh = noteRefresh,
                 eliminatedKeys = eliminatedByQuestion[question.questionId].orEmpty(),
                 onSelectOption = { optionKey ->
-                    eliminatedByQuestion = clearEliminatedOption(eliminatedByQuestion, question.questionId, optionKey)
                     viewModel.selectAnswer(question.questionId, optionKey)
                 },
                 onToggleEliminate = { optionKey ->
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    eliminatedByQuestion = toggleEliminatedOption(eliminatedByQuestion, question.questionId, optionKey)
+                    viewModel.toggleEliminated(question.questionId, optionKey)
                 },
                 onOpenNote = { noteDialogFor = question.questionId },
                 onNoteSaved = {
@@ -633,7 +629,6 @@ fun QuizScreen(
         LintiConfirmationSheet("重练本题？", "将清除本题本次作答与提交状态，历史作答记录不会删除。", "重练",
             onConfirm = {
                 quiz.currentQuestion?.questionId?.let { id ->
-                    eliminatedByQuestion = clearEliminatedForQuestion(eliminatedByQuestion, id)
                     viewModel.retryQuestion(id)
                 }
                 showRetryConfirm = false
@@ -962,9 +957,9 @@ private fun QuizQuestionPage(
                     correct = correctIsTrue,
                     fontScale = fontScale,
                     onClick = { onSelectOption("true") },
-                    eliminated = false,
-                    canEliminate = false,
-                    onToggleEliminate = null,
+                    eliminated = "true" in eliminatedKeys,
+                    canEliminate = canEliminate,
+                    onToggleEliminate = { onToggleEliminate("true") },
                     shakeOnWrong = quiz.mode != PracticeMode.EXAM,
                 )
                 QuizChoiceRow(
@@ -975,9 +970,9 @@ private fun QuizQuestionPage(
                     correct = !correctIsTrue,
                     fontScale = fontScale,
                     onClick = { onSelectOption("false") },
-                    eliminated = false,
-                    canEliminate = false,
-                    onToggleEliminate = null,
+                    eliminated = "false" in eliminatedKeys,
+                    canEliminate = canEliminate,
+                    onToggleEliminate = { onToggleEliminate("false") },
                     shakeOnWrong = quiz.mode != PracticeMode.EXAM,
                 )
             }
@@ -1588,4 +1583,3 @@ internal fun scaledTextStyle(style: TextStyle, factor: Float): TextStyle =
             lineHeight = if (style.lineHeight.isSpecified) style.lineHeight * factor else style.lineHeight,
         )
     }
-

@@ -48,8 +48,6 @@ import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
 data class MaterialBatchStatus(val batch: MaterialBatch, val state: String = "待发送", val error: AiExplanationError? = null)
 
@@ -72,7 +70,6 @@ internal class MaterialQuestionState {
 internal fun MaterialQuestionScreen(
     viewModel: LintiViewModel,
     state: MaterialQuestionState,
-    scope: CoroutineScope,
     onSettings: () -> Unit,
     onOtherBasis: () -> Unit,
     onGenerateBatch: suspend (MaterialBatch, AiExplanationConfig) -> Unit,
@@ -100,7 +97,7 @@ internal fun MaterialQuestionScreen(
         }
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
+        if (uri != null) viewModel.launchTask {
             loading = true
             loadingText = "正在读取并提取文件文字…"
             try { accept(viewModel.readMaterial(uri)) } finally { loading = false; loadingText = "" }
@@ -110,7 +107,7 @@ internal fun MaterialQuestionScreen(
         val requestConfig = config ?: return
         if (loading) return
         loading = true
-        scope.launch {
+        viewModel.launchTask {
             try {
                 for (index in indices) {
                     loadingText = "正在生成第 ${batches[index].batch.index} / ${batches.size} 批题目…"
@@ -174,7 +171,7 @@ internal fun MaterialQuestionScreen(
         "整份 PDF 将上传至 DeepSeek 官方服务。识别按页计费，取消不一定停止计费；文字页保留本地提取结果。", "同意并识别",
         onDismiss = { ocrConfirm = null; viewModel.clearMaterialFile() }, onConfirm = {
             ocrConfirm = null
-            scope.launch {
+            viewModel.launchTask {
                 loading = true
                 loadingText = "正在上传扫描 PDF 至 DeepSeek 在线识别…"
                 try { accept(viewModel.recognizeMaterialPdf()) } finally { loading = false; loadingText = "" }

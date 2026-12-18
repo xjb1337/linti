@@ -148,13 +148,13 @@ object ImageOcrBitmaps {
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
             ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
             ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.setRotate(90f)
                 matrix.postScale(-1f, 1f)
-                matrix.postRotate(90f)
             }
             ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
             ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.setRotate(-90f)
                 matrix.postScale(-1f, 1f)
-                matrix.postRotate(-90f)
             }
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
         }

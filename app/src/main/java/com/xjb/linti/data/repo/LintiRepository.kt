@@ -532,7 +532,11 @@ class LintiRepository(
                     }
                 }
                 questionDao.update(normalized.toEntity())
-                if (old != null && old.bankId != normalized.bankId) flashcardDao.updateBank(normalized.id, normalized.bankId)
+                if (old != null && old.bankId != normalized.bankId) {
+                    flashcardDao.updateBank(normalized.id, normalized.bankId)
+                    wrongDao.updateBank(normalized.id, normalized.bankId)
+                    attemptDao.updateBank(normalized.id, normalized.bankId)
+                }
                 normalized.id
             }
             replaceImages(savedId, normalized.images)
@@ -1086,6 +1090,7 @@ class LintiRepository(
 
     suspend fun exportBackupJson(now: Long = System.currentTimeMillis()): String =
         database.withTransaction {
+            val examDrafts = examDraftDao.getAll()
             BackupCodec.encode(
                 BackupPayload(
                     exportedAt = now,
@@ -1110,6 +1115,8 @@ class LintiRepository(
                     questionAttempts = attemptDao.getAll(),
                     examPapers = examPaperDao.getAll(),
                     examPaperChunks = examPaperDao.getAllChunks(),
+                    examDrafts = examDrafts,
+                    examDraftChunks = examDrafts.flatMap { examDraftDao.getChunks(it.draftId) },
                 ),
             )
         }
@@ -1406,6 +1413,18 @@ class LintiRepository(
                 questionsById.size == payload.questions.size && payload.questions.all { it.id > 0 && it.bankId in bankIds }) {
                 "备份题库或题目引用无效"
             }
+            val examDraftChunksByDraft = payload.examDraftChunks.groupBy { it.draftId }
+            val examDraftIds = payload.examDrafts.map { it.draftId }.toSet()
+            require(examDraftIds.size == payload.examDrafts.size &&
+                payload.examDrafts.all { it.draftId.isNotBlank() && it.bankId in bankIds && it.revision >= 0 } &&
+                payload.examDrafts.map { it.bankId }.distinct().size == payload.examDrafts.size &&
+                payload.examDraftChunks.all { it.draftId in examDraftIds }) { "备份考试进度无效" }
+            payload.examDrafts.forEach { draft ->
+                val snapshot = ExamDraftCodec.decode(draft, examDraftChunksByDraft[draft.draftId].orEmpty())
+                require(snapshot.questions.all { it.questionId in questionsById && questionsById[it.questionId]?.bankId == draft.bankId }) {
+                    "备份考试进度题目引用无效"
+                }
+            }
             val papersById = payload.pastPapers.associateBy { it.id }
             require(papersById.size == payload.pastPapers.size && payload.pastPapers.all {
                 it.id > 0 && it.bankId in bankIds && it.year > 0 &&
@@ -1524,6 +1543,16 @@ class LintiRepository(
             // 原卷快照在会话之后写入（外键指向 quiz_sessions）
             if (payload.examPapers.isNotEmpty()) examPaperDao.insertAll(payload.examPapers)
             if (payload.examPaperChunks.isNotEmpty()) examPaperDao.insertAllChunks(payload.examPaperChunks)
+            if (payload.examDrafts.isNotEmpty()) {
+                payload.examDrafts.forEach { draft ->
+                    val snapshot = ExamDraftCodec.decode(draft, examDraftChunksByDraft[draft.draftId].orEmpty())
+                    val (entity, rows) = ExamDraftCodec.encodeInitial(
+                        snapshot.copy(questions = snapshot.questions.map { it.copy(questionId = questionIds.getValue(it.questionId)) }),
+                    )
+                    examDraftDao.insert(entity)
+                    examDraftDao.insertChunks(rows)
+                }
+            }
         }
     }
 

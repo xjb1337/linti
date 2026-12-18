@@ -10,6 +10,7 @@ object XlsxWorksheetReader {
     // workbook.xml 的页签顺序取第一个 sheet（分文件答案读取用）。
     enum class SheetOrder { FILE_NAME, WORKBOOK_TAB }
 
+    private const val MAX_COLUMNS = 16384 // Excel 最大列数（XFD）
     private const val WORKBOOK_ENTRY = "xl/workbook.xml"
     private const val WORKBOOK_RELS_ENTRY = "xl/_rels/workbook.xml.rels"
     private const val REL_NAMESPACE =
@@ -106,6 +107,9 @@ object XlsxWorksheetReader {
         val document = XmlSupport.parse(bytes)
         val rowNodes = document.getElementsByTagNameNS("*", "row")
         val rows = mutableListOf<List<String>>()
+        if (rowNodes.length > 5000) {
+            throw IllegalArgumentException("XLSX 工作表超过 5000 行上限，请拆分文件后导入")
+        }
         for (rowIndex in 0 until minOf(rowNodes.length, 5000)) {
             val rowNode = rowNodes.item(rowIndex) as? Element ?: continue
             val cells = rowNode.getElementsByTagNameNS("*", "c")
@@ -114,6 +118,9 @@ object XlsxWorksheetReader {
                 val cell = cells.item(cellIndex) as? Element ?: continue
                 val reference = cell.getAttribute("r")
                 val column = columnIndex(reference)
+                if (column !in 0 until MAX_COLUMNS) {
+                    throw IllegalArgumentException("XLSX 列号超出范围：$reference")
+                }
                 val type = cell.getAttribute("t")
                 val value = when (type) {
                     "s" -> childValue(cell, "v")?.toIntOrNull()
@@ -148,7 +155,7 @@ object XlsxWorksheetReader {
 
     private fun columnIndex(reference: String): Int {
         if (reference.isBlank()) return 0
-        var result = 0
+        var result = 0L
         var sawLetter = false
         for (char in reference) {
             if (char in 'A'..'Z') {
@@ -160,7 +167,8 @@ object XlsxWorksheetReader {
             } else {
                 if (sawLetter) break
             }
+            if (result > MAX_COLUMNS) return -1
         }
-        return (result - 1).coerceAtLeast(0)
+        return (result - 1).coerceAtLeast(0).toInt()
     }
 }

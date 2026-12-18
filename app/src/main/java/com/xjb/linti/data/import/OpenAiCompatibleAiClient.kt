@@ -4,6 +4,7 @@ import com.xjb.linti.data.explanation.normalizeOpenAiBaseUrl
 import com.xjb.linti.data.explanation.putDeepSeekThinking
 import com.xjb.linti.data.net.SharedHttp
 import com.xjb.linti.data.net.executeCancellable
+import com.xjb.linti.data.net.readBodyTextBounded
 import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.domain.AnswerNormalizer
@@ -214,7 +215,7 @@ class OpenAiCompatibleAiClient(
 
         try {
             return client.executeCancellable(request) { response ->
-                val body = response.body?.string().orEmpty()
+                val body = response.readBodyTextBounded()
                 if (!response.isSuccessful) {
                     val retryable = response.code == 429 || response.code in 500..599
                     throw ChunkRequestException(formatHttpError(response.code, body), retryable = retryable)
@@ -465,10 +466,11 @@ needsReview, reviewReasons。
             return result
         }
 
-        fun defaultHttpClient(): OkHttpClient = SharedHttp.base.newBuilder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(90, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
-            .build()
+    fun defaultHttpClient(): OkHttpClient = SharedHttp.base.newBuilder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
+        .build()
     }
 }

@@ -2,6 +2,8 @@ package com.xjb.linti.data.backup
 
 import com.xjb.linti.data.db.ExamPaperChunkEntity
 import com.xjb.linti.data.db.ExamPaperEntity
+import com.xjb.linti.data.db.ExamDraftChunkEntity
+import com.xjb.linti.data.db.ExamDraftEntity
 import com.xjb.linti.data.db.FavoriteEntity
 import com.xjb.linti.data.db.ImportJobEntity
 import com.xjb.linti.data.db.NoteEntity
@@ -18,6 +20,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupCodecTest {
+    @Test
+    fun `round trips exam drafts in version fourteen`() {
+        val payload = BackupPayload(
+            exportedAt = 10,
+            examDrafts = listOf(ExamDraftEntity("draft-1", 1, 7)),
+            examDraftChunks = listOf(ExamDraftChunkEntity("draft-1", "metadata", 0, 0, "{}")),
+        )
+
+        val decoded = BackupCodec.decode(BackupCodec.encode(payload))
+
+        assertEquals(14, BackupCodec.CURRENT_VERSION)
+        assertEquals(payload.examDrafts, decoded.examDrafts)
+        assertEquals(payload.examDraftChunks, decoded.examDraftChunks)
+    }
+
     @Test
     fun `round trips all local data tables including nullable fields`() {
         val payload = BackupPayload(

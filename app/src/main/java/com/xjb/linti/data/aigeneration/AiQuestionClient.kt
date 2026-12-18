@@ -3,6 +3,7 @@ package com.xjb.linti.data.aigeneration
 import com.xjb.linti.data.explanation.AiExplanationConfig
 import com.xjb.linti.data.net.SharedHttp
 import com.xjb.linti.data.net.executeCancellable
+import com.xjb.linti.data.net.readBodyTextBounded
 import com.xjb.linti.data.explanation.AiExplanationError
 import com.xjb.linti.data.explanation.AiExplanationException
 import com.xjb.linti.data.explanation.putDeepSeekThinking
@@ -79,7 +80,7 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             client.executeCancellable(request) { response ->
                 if (response.code == 401 || response.code == 403) throw AiExplanationException(AiExplanationError.UNAUTHORIZED)
                 if (!response.isSuccessful) throw AiExplanationException(AiExplanationError.SERVER)
-                val responseBody = response.body?.string().orEmpty()
+                val responseBody = response.readBodyTextBounded()
                 try {
                     val message = JSONObject(responseBody).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
                     val content = (message?.opt("content") as? String) ?: throw IllegalArgumentException()
@@ -146,7 +147,7 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             client.executeCancellable(request) { response ->
                 if (response.code == 401 || response.code == 403) throw AiExplanationException(AiExplanationError.UNAUTHORIZED)
                 if (!response.isSuccessful) throw AiExplanationException(AiExplanationError.SERVER)
-                val responseBody = response.body?.string().orEmpty()
+                val responseBody = response.readBodyTextBounded()
                 try {
                     val message = JSONObject(responseBody).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
                     val rawContent = (message?.opt("content") as? String) ?: throw IllegalArgumentException()
@@ -157,6 +158,7 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
                     if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
                     val questions = root.opt("questions") as? JSONArray ?: throw IllegalArgumentException()
                     if (questions.length() == 0) throw IllegalArgumentException()
+                    if (questions.length() > total) throw IllegalArgumentException()
                     val remaining = active.toMutableMap()
                     val result = mutableListOf<AiDraftFields>()
                     fun redact(value: String) = value.replace(config.apiKey, "[已隐藏]")
@@ -191,6 +193,7 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
                             )
                         }
                     }
+                    if (result.size != total) throw IllegalArgumentException()
                     result
                 } catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
                 catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
@@ -225,7 +228,7 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             client.executeCancellable(request) { response ->
                 if (response.code == 401 || response.code == 403) throw AiExplanationException(AiExplanationError.UNAUTHORIZED)
                 if (!response.isSuccessful) throw AiExplanationException(AiExplanationError.SERVER)
-                val responseBody = response.body?.string().orEmpty()
+                val responseBody = response.readBodyTextBounded()
                 try {
                     val message = JSONObject(responseBody).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
                     val content = message?.opt("content") as? String ?: throw IllegalArgumentException()

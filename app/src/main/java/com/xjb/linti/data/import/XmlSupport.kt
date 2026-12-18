@@ -2,6 +2,7 @@ package com.xjb.linti.data.import
 
 import org.w3c.dom.Document
 import org.w3c.dom.Node
+import org.xml.sax.InputSource
 import java.io.ByteArrayInputStream
 import javax.xml.parsers.DocumentBuilderFactory
 
@@ -19,7 +20,11 @@ internal object XmlSupport {
         runCatching {
             factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false)
         }
+        runCatching { factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalDTD", "") }
+        runCatching { factory.setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", "") }
         val builder = factory.newDocumentBuilder()
+        // 即使设备不支持上面的 Xerces 特性，也用空 EntityResolver 阻断外部实体解析。
+        builder.setEntityResolver { _, _ -> InputSource(ByteArrayInputStream(ByteArray(0))) }
         return builder.parse(ByteArrayInputStream(bytes))
     }
 

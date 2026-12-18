@@ -3,6 +3,7 @@ package com.xjb.linti.data.import
 import com.xjb.linti.data.explanation.normalizeOpenAiBaseUrl
 import com.xjb.linti.data.net.SharedHttp
 import com.xjb.linti.data.net.executeCancellable
+import com.xjb.linti.data.net.readBodyTextBounded
 import com.xjb.linti.data.ocr.OcrKeyResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -66,7 +67,7 @@ class AiConnectionTester(
 
         try {
             client.executeCancellable(request) { response ->
-                val body = response.body?.string().orEmpty()
+                val body = response.readBodyTextBounded()
                 if (response.isRedirect) {
                     return@executeCancellable AiConnectionTestResult.Failure("接口返回重定向（HTTP ${response.code}），已中止")
                 }

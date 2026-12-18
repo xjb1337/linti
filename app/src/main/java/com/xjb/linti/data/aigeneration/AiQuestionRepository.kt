@@ -52,7 +52,7 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
             singleFields.map { it.copy(expectedType = onlyType.name) }
         } else {
             val mixedFields = client.generate(source, active, config)
-            if (mixedFields.isEmpty()) throw AiExplanationException(AiExplanationError.RESPONSE)
+            if (mixedFields.size != total) throw AiExplanationException(AiExplanationError.RESPONSE)
             mixedFields
         }
         return saveDrafts(target, fields)

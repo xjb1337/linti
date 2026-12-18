@@ -89,6 +89,10 @@ class LintiViewModel(
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
 
+    /** 「从材料出题」的输入状态挂在 ViewModel 上，去设置页或转屏后仍保留。 */
+    internal val materialQuestionState: com.xjb.linti.ui.screens.MaterialQuestionState =
+        com.xjb.linti.ui.screens.MaterialQuestionState()
+
     private val _settings = MutableStateFlow(container.settingsStore.snapshot())
     val settings: StateFlow<SettingsSnapshot> = _settings.asStateFlow()
 
@@ -187,6 +191,7 @@ class LintiViewModel(
     val pdfOcrState: StateFlow<PdfOcrUiState> = importOcr.pdfOcrState
 
     val quizState: StateFlow<QuizUiState> = quizExam.quizState
+    val eliminatedOptions: StateFlow<Map<Long, Set<String>>> = quizExam.eliminatedOptions
     val lastPracticeSession: StateFlow<PracticeSessionDescriptor?> = quizExam.lastPracticeSession
     val lastResult: StateFlow<ResultUiState?> = quizExam.lastResult
     val submittingExamToken: StateFlow<Long?> = quizExam.submittingExamToken
@@ -355,6 +360,7 @@ class LintiViewModel(
     fun needsConfirm(questionId: Long): Boolean = quizExam.needsConfirm(questionId)
     fun canCommit(questionId: Long): Boolean = quizExam.canCommit(questionId)
     fun attemptStatsFor(questionId: Long): AttemptStats = quizExam.attemptStatsFor(questionId)
+    fun toggleEliminated(questionId: Long, optionKey: String) = quizExam.toggleEliminated(questionId, optionKey)
     fun selectAnswer(questionId: Long, rawAnswer: String) = quizExam.selectAnswer(questionId, rawAnswer)
     fun setFillAnswer(questionId: Long, text: String) = quizExam.setFillAnswer(questionId, text)
     fun commitAnswer(questionId: Long) = quizExam.commitAnswer(questionId)
@@ -841,6 +847,14 @@ class LintiViewModel(
 
     fun showMessage(text: String) {
         _message.value = text
+    }
+
+    /**
+     * 从 Composable 启动长耗时任务：生命周期归 ViewModel（viewModelScope），
+     * 不随 composition 销毁 / 转屏 / 跳转设置页而取消。
+     */
+    fun launchTask(block: suspend () -> Unit) {
+        viewModelScope.launch { block() }
     }
 
     fun consumeMessage() {

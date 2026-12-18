@@ -2,6 +2,8 @@ package com.xjb.linti.data.backup
 
 import com.xjb.linti.data.db.AiExplanationEntity
 import com.xjb.linti.data.db.ChapterEntity
+import com.xjb.linti.data.db.ExamDraftChunkEntity
+import com.xjb.linti.data.db.ExamDraftEntity
 import com.xjb.linti.data.db.ExamPaperChunkEntity
 import com.xjb.linti.data.db.ExamPaperEntity
 import com.xjb.linti.data.db.FlashcardReviewEntity
@@ -43,13 +45,15 @@ data class BackupPayload(
     val questionAttempts: List<QuestionAttemptEntity> = emptyList(),
     val examPapers: List<ExamPaperEntity> = emptyList(),
     val examPaperChunks: List<ExamPaperChunkEntity> = emptyList(),
+    val examDrafts: List<ExamDraftEntity> = emptyList(),
+    val examDraftChunks: List<ExamDraftChunkEntity> = emptyList(),
     val importReviewDrafts: List<BackupImportReview> = emptyList(),
 )
 
 data class BackupImportReview(val jobId: Long, val updatedAt: Long, val snapshot: ImportReviewSnapshot)
 
 object BackupCodec {
-    const val CURRENT_VERSION = 13
+    const val CURRENT_VERSION = 14
     const val FIRST_ZIP_VERSION = 12
 
     fun encode(payload: BackupPayload): String = JSONObject()
@@ -69,7 +73,7 @@ object BackupCodec {
         .apply {
             if (payload.version >= 13) put("importReviewDrafts", JSONArray().apply {
                 payload.importReviewDrafts.forEach { review ->
-                    val portable = review.snapshot.copy(originalPreviewPath = null, pdfPreviewPath = null)
+                    val portable = review.snapshot.copy(originalPreviewPath = null, originalPreviewPaths = emptyList(), pdfPreviewPath = null)
                     put(JSONObject().put("jobId", review.jobId).put("updatedAt", review.updatedAt)
                         .put("snapshot", JSONObject(ImportReviewCodec.encode(portable))))
                 }
@@ -86,6 +90,11 @@ object BackupCodec {
         .put(
             "examPaperChunks",
             JSONArray().apply { payload.examPaperChunks.forEach { put(examPaperChunkJson(it)) } },
+        )
+        .put("examDrafts", JSONArray().apply { payload.examDrafts.forEach { put(examDraftJson(it)) } })
+        .put(
+            "examDraftChunks",
+            JSONArray().apply { payload.examDraftChunks.forEach { put(examDraftChunkJson(it)) } },
         )
         .toString(2)
 
@@ -118,6 +127,12 @@ object BackupCodec {
                     }) { "备份校对草稿的导入记录无效" }
                 }
         } else emptyList()
+        val examDrafts = if (version >= 14) {
+            root.requiredArray("examDrafts").requiredObjects("examDrafts").map(::examDraftFromJson)
+        } else emptyList()
+        val examDraftChunks = if (version >= 14) {
+            root.requiredArray("examDraftChunks").requiredObjects("examDraftChunks").map(::examDraftChunkFromJson)
+        } else emptyList()
         return BackupPayload(
             version = version,
             exportedAt = root.optLong("exportedAt", 0),
@@ -144,6 +159,8 @@ object BackupCodec {
             } else root.optJSONArray("questionAttempts").mapObjects { attemptFromJson(it, version) },
             examPapers = papers,
             examPaperChunks = paperChunks,
+            examDrafts = examDrafts,
+            examDraftChunks = examDraftChunks,
             importReviewDrafts = importReviews,
         )
     }
@@ -161,7 +178,7 @@ object BackupCodec {
             val images = encoded.requiredArray("images").requiredObjects("images")
             require(images.size == decoded.images.size) { "备份校对草稿的题图无效" }
         }
-        return BackupImportReview(jobId, updatedAt, snapshot.copy(originalPreviewPath = null, pdfPreviewPath = null))
+        return BackupImportReview(jobId, updatedAt, snapshot.copy(originalPreviewPath = null, originalPreviewPaths = emptyList(), pdfPreviewPath = null))
     }
 
     // v8 是完整备份：缺少集合或字段不能当作空值恢复，否则会静默清除设备上的数据。
@@ -553,6 +570,32 @@ object BackupCodec {
 
     private fun examPaperChunkFromJson(json: JSONObject) = ExamPaperChunkEntity(
         sessionId = json.requiredLong("sessionId"),
+        kind = json.requiredString("kind"),
+        ordinal = json.requiredInt("ordinal"),
+        part = json.requiredInt("part"),
+        content = json.requiredString("content"),
+    )
+
+    private fun examDraftJson(draft: ExamDraftEntity) = JSONObject()
+        .put("draftId", draft.draftId)
+        .put("bankId", draft.bankId)
+        .put("revision", draft.revision)
+
+    private fun examDraftFromJson(json: JSONObject) = ExamDraftEntity(
+        draftId = json.requiredString("draftId"),
+        bankId = json.requiredLong("bankId"),
+        revision = json.requiredLong("revision"),
+    )
+
+    private fun examDraftChunkJson(chunk: ExamDraftChunkEntity) = JSONObject()
+        .put("draftId", chunk.draftId)
+        .put("kind", chunk.kind)
+        .put("ordinal", chunk.ordinal)
+        .put("part", chunk.part)
+        .put("content", chunk.content)
+
+    private fun examDraftChunkFromJson(json: JSONObject) = ExamDraftChunkEntity(
+        draftId = json.requiredString("draftId"),
         kind = json.requiredString("kind"),
         ordinal = json.requiredInt("ordinal"),
         part = json.requiredInt("part"),

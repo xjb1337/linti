@@ -27,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -43,7 +42,6 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.WarningNote
-import kotlinx.coroutines.launch
 
 @Composable
 fun SplitImportScreen(
@@ -52,7 +50,6 @@ fun SplitImportScreen(
     onMatched: () -> Unit,
 ) {
     val split by viewModel.splitImportState.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
 
     DisposableEffect(Unit) {
         onDispose { viewModel.onSplitScreenLeft() }
@@ -121,7 +118,7 @@ fun SplitImportScreen(
                 enabled = split.canMatch,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = {
-                    scope.launch {
+                    viewModel.launchTask {
                         if (viewModel.matchSplitFiles()) {
                             onMatched()
                         }

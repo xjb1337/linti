@@ -13,6 +13,7 @@ import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.import.DraftValidator
 import com.xjb.linti.data.import.MergedPdfPage
 import com.xjb.linti.data.import.OcrDraftPostProcessor
+import com.xjb.linti.data.import.OpenAiCompatibleAiClient
 import com.xjb.linti.data.import.PdfOcrMergeMode
 import com.xjb.linti.data.import.PdfOcrMergeResult
 import com.xjb.linti.data.import.PdfOcrMerger
@@ -1986,6 +1987,9 @@ internal class ImportOcrCoordinator(
             (allowAutoAiFallback && parse.questions.isEmpty() && joined.isNotBlank())
 
         if (shouldTryAi) {
+            if (joined.length > OpenAiCompatibleAiClient.MAX_INPUT_CHARS) {
+                aiExtraWarnings += "OCR 文字超过 AI 单次处理上限（${OpenAiCompatibleAiClient.MAX_INPUT_CHARS} 字），超出部分未送入识别，建议拆分文档后分批导入"
+            }
             val aiClient = try {
                 container.createAiClient()
             } catch (e: AiConfigurationException) {

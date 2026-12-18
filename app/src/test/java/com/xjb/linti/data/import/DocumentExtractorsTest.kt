@@ -155,6 +155,44 @@ class DocumentExtractorsTest {
     }
 
     @Test
+    fun `XLSX rejects column reference beyond Excel limit instead of allocating`() {
+        val sheetXml = """<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="ZZZZZZ1"><v>1</v></c></row></sheetData></worksheet>"""
+        val xlsx = zipOf("xl/worksheets/sheet1.xml" to sheetXml.toByteArray(Charsets.UTF_8))
+
+        val result = XlsxWorksheetReader.read(ByteArrayInputStream(xlsx))
+
+        assertTrue(result.error.orEmpty().contains("列号超出范围"))
+        assertTrue(result.rows.isEmpty())
+    }
+
+    @Test
+    fun `TextDecoder handles UTF-16 BOM and readBytesLimited rejects oversized input`() {
+        val utf16le = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + "中文".toByteArray(Charsets.UTF_16LE)
+        val decoded = TextDecoder.decode(utf16le)
+        assertEquals("中文", decoded.text)
+        assertEquals("UTF-16LE", decoded.charsetName)
+
+        assertTrue(runCatching {
+            TextDecoder.readBytesLimited(ByteArrayInputStream(ByteArray(32)), maxBytes = 16)
+        }.isFailure)
+    }
+
+    @Test
+    fun `ZipSupport enforces the entry limit for entries the selector skips`() {
+        val output = ByteArrayOutputStream()
+        ZipOutputStream(output).use { zip ->
+            zip.putNextEntry(ZipEntry("junk.bin"))
+            zip.write(ByteArray(30 * 1024 * 1024 + 1))
+            zip.closeEntry()
+        }
+
+        val result = runCatching { ZipSupport.readEntries(ByteArrayInputStream(output.toByteArray())) { false } }
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("单个文档条目过大"))
+    }
+
+    @Test
     fun `PDF extractor delegates to injected text layer and warns on blank text`() = runBlocking {
         val populated = PdfDocumentExtractor(
             textExtractor = object : PdfTextExtractor {
