@@ -106,6 +106,7 @@ import com.xjb.linti.ui.components.StudyFeature
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatRelativeDay
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -321,7 +322,7 @@ fun BanksScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
-                bottom = 24.dp,
+                bottom = 24.dp + LocalFloatingBottomBarPadding.current,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -637,35 +638,40 @@ fun BanksScreen(
 
     val reviewToDelete = pendingReviews.firstOrNull { it.id == reviewToDeleteId }
     if (reviewToDelete != null) {
-        AlertDialog(
-            onDismissRequest = { reviewToDeleteId = null },
-            title = { Text("删除待校对草稿？") },
-            text = { Text("将删除「${reviewToDelete.fileName}」和这次导入的校对修改。") },
-            dismissButton = { TextButton(onClick = { reviewToDeleteId = null }) { Text("取消") } },
-            confirmButton = {
-                TextButton(onClick = {
-                    viewModel.deleteImportJob(reviewToDelete.id)
-                    reviewToDeleteId = null
-                }) { Text("删除草稿") }
+        LintiConfirmationSheet(
+            title = "删除待校对草稿？",
+            message = "将删除「${reviewToDelete.fileName}」和这次导入的校对修改。",
+            confirmLabel = "删除草稿",
+            danger = true,
+            onDismiss = { reviewToDeleteId = null },
+            onConfirm = {
+                viewModel.deleteImportJob(reviewToDelete.id)
+                reviewToDeleteId = null
             },
         )
     }
 
     if (importProgress.isImporting && !importProgress.isBackgrounded) {
-        AlertDialog(
-            onDismissRequest = { viewModel.backgroundImport() },
-            title = { Text("正在导入题目") },
-            text = {
+        LintiSheet(
+            title = "正在导入题目",
+            onDismiss = { viewModel.backgroundImport() },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.5.dp,
+                        color = palette.primary,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         if (importProgress.fileName.isNotBlank()) {
                             Text(
                                 text = importProgress.fileName,
                                 style = MaterialTheme.typography.titleSmall,
+                                color = palette.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -677,18 +683,23 @@ fun BanksScreen(
                         )
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.cancelActiveImport() }) {
-                    Text("取消导入", color = palette.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedActionButton(
+                        text = "取消导入",
+                        onClick = { viewModel.cancelActiveImport() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    PrimaryActionButton(
+                        text = "后台导入",
+                        onClick = { viewModel.backgroundImport() },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { viewModel.backgroundImport() }) {
-                    Text("后台导入")
-                }
-            },
-        )
+            }
+        }
     }
 
     val pendingRestartId = restartBankId

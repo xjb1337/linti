@@ -16,12 +16,21 @@ object LintiBorders {
     val focus = 2.dp
 }
 
+object LintiElevation {
+    val cardLight = 1.dp
+    val heroLight = 6.dp
+    val floating = 12.dp
+}
+
 object LintiMotion {
     const val PressScale = 0.975f
     const val ButtonPressScale = 0.965f
     const val PressMillis = 110
     const val QuickMillis = 150
     const val TransitionMillis = 220
+    const val NavSlideMillis = 280
+    const val NavFadeMillis = 180
     const val EmphasisMillis = 360
+    const val ScoreRollMillis = 650
     val EaseOut: Easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 }

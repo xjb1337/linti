@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -239,10 +240,22 @@ fun AiExplanationContent(
                 }
             }
             if (request.loading) {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("ai-explanation-loading")) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                    Text("正在生成", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                Column(
+                    modifier = Modifier.fillMaxWidth().testTag("ai-explanation-loading"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(15.dp),
+                            strokeWidth = 2.dp,
+                            color = palette.aiAccent,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("正在生成解析…", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                    }
+                    LintiPulseSkeleton(modifier = Modifier.fillMaxWidth().height(13.dp))
+                    LintiPulseSkeleton(modifier = Modifier.fillMaxWidth(0.86f).height(13.dp))
+                    LintiPulseSkeleton(modifier = Modifier.fillMaxWidth(0.62f).height(13.dp))
                 }
             }
             request.error?.let {

@@ -27,9 +27,12 @@ import com.xjb.linti.data.prefs.SettingsSnapshot
 import com.xjb.linti.data.repo.ExamDraftSummary
 import com.xjb.linti.data.repo.LintiRepository
 import com.xjb.linti.domain.AnswerNormalizer
+import com.xjb.linti.domain.AppFontFamily
+import com.xjb.linti.domain.AppearanceConfig
 import com.xjb.linti.domain.AppearanceMode
 import com.xjb.linti.domain.AttemptStats
 import com.xjb.linti.domain.BankSummary
+import com.xjb.linti.domain.BottomBarStyle
 import com.xjb.linti.domain.ColorTheme
 import com.xjb.linti.domain.CountdownState
 import com.xjb.linti.domain.DraftQuestion
@@ -42,7 +45,9 @@ import com.xjb.linti.domain.FontScale
 import com.xjb.linti.domain.GradingResult
 import com.xjb.linti.domain.ImportJob
 import com.xjb.linti.domain.ImportMethod
+import com.xjb.linti.domain.LiquidGlassLevel
 import com.xjb.linti.domain.NoteQuestionItem
+import com.xjb.linti.domain.PaletteStyle
 import com.xjb.linti.domain.PastPaperSource
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.PracticeSessionDescriptor
@@ -52,6 +57,9 @@ import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuizClock
 import com.xjb.linti.domain.SystemQuizClock
+import com.xjb.linti.domain.TabTransitionStyle
+import com.xjb.linti.domain.TextScaleMode
+import com.xjb.linti.domain.ThemeColorSource
 import com.xjb.linti.domain.WrongItemState
 import com.xjb.linti.domain.WrongQuestionItem
 import kotlinx.coroutines.CancellationException
@@ -212,6 +220,7 @@ class LintiViewModel(
     val appearanceMode: StateFlow<AppearanceMode> = container.quizPreferences.appearanceMode
     val colorTheme: StateFlow<ColorTheme> = container.quizPreferences.colorTheme
     val eyeCarePaperMode: StateFlow<Boolean> = container.quizPreferences.eyeCarePaperMode
+    val appearanceConfig: StateFlow<AppearanceConfig> = container.quizPreferences.appearanceConfig
     val activeBankId: StateFlow<Long?> = container.quizPreferences.activeBankId
     val autoNextOnCorrect: StateFlow<Boolean> = container.quizPreferences.autoNextOnCorrect
     val autoNextDelayMs: StateFlow<Long> = container.quizPreferences.autoNextDelayMs
@@ -233,6 +242,48 @@ class LintiViewModel(
     fun setAppearanceMode(value: AppearanceMode) = container.quizPreferences.setAppearanceMode(value)
     fun setColorTheme(value: ColorTheme) = container.quizPreferences.setColorTheme(value)
     fun setEyeCarePaperMode(enabled: Boolean) = container.quizPreferences.setEyeCarePaperMode(enabled)
+    fun setThemeColorSource(value: ThemeColorSource) = container.quizPreferences.setThemeColorSource(value)
+    fun setCustomSeedArgb(value: Int) = container.quizPreferences.setCustomSeedArgb(value)
+    fun selectThemePreset(id: String) = container.quizPreferences.selectThemePreset(id)
+    fun setPaletteStyle(value: PaletteStyle) = container.quizPreferences.setPaletteStyle(value)
+    fun setBottomBarStyle(value: BottomBarStyle) = container.quizPreferences.setBottomBarStyle(value)
+    fun setTabTransitionStyle(value: TabTransitionStyle) = container.quizPreferences.setTabTransitionStyle(value)
+    fun setLiquidGlassLevel(value: LiquidGlassLevel) = container.quizPreferences.setLiquidGlassLevel(value)
+    fun setSheetBackdropBlur(enabled: Boolean) = container.quizPreferences.setSheetBackdropBlur(enabled)
+    fun setFilledIcons(enabled: Boolean) = container.quizPreferences.setFilledIcons(enabled)
+    fun setAppFontFamily(value: AppFontFamily) = container.quizPreferences.setAppFontFamily(value)
+    fun setCustomFontName(value: String?) = container.quizPreferences.setCustomFontName(value)
+    fun setCustomFontFileName(value: String?) = container.quizPreferences.setCustomFontFileName(value)
+    fun setTextScaleMode(value: TextScaleMode) = container.quizPreferences.setTextScaleMode(value)
+    fun setCustomTextScale(value: Float) = container.quizPreferences.setCustomTextScale(value)
+    fun resetAppearanceDefaults() = container.quizPreferences.resetAppearanceDefaults()
+
+    fun importCustomFont(uri: Uri) {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) { container.customFontStore.importFont(uri) }
+            result.onSuccess { font ->
+                container.quizPreferences.setCustomFontName(font.name)
+                container.quizPreferences.setCustomFontFileName(font.fileName)
+                container.quizPreferences.setAppFontFamily(AppFontFamily.CUSTOM)
+                _message.value = "已导入字体「${font.name}」"
+            }.onFailure { error ->
+                _message.value = "字体导入失败：${error.message ?: "字体文件无法解析"}"
+            }
+        }
+    }
+
+    fun removeCustomFont() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { container.customFontStore.clearCustomFonts() }
+            container.quizPreferences.setCustomFontName(null)
+            container.quizPreferences.setCustomFontFileName(null)
+            if (container.quizPreferences.appearanceConfig.value.fontFamily == AppFontFamily.CUSTOM) {
+                container.quizPreferences.setAppFontFamily(AppFontFamily.SYSTEM)
+            }
+            _message.value = "已移除自定义字体"
+        }
+    }
+
     fun setActiveBankId(bankId: Long?) = container.quizPreferences.setActiveBankId(bankId)
     fun setAutoNextOnCorrect(value: Boolean) = container.quizPreferences.setAutoNextOnCorrect(value)
     fun setAutoNextDelayMs(value: Long) = container.quizPreferences.setAutoNextDelayMs(value)
@@ -658,6 +709,7 @@ class LintiViewModel(
             ),
             trend14Days = data.trend14Days,
             trend30Days = data.trend30Days,
+            heatmap84Days = data.heatmap84Days,
             typeStats = data.typeStats,
             weakTags = data.weakTags,
         )

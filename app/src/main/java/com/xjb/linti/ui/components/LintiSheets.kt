@@ -29,60 +29,84 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.ui.theme.LintiCorners
+import com.xjb.linti.ui.theme.LocalBackdropBlurController
+import com.xjb.linti.ui.theme.LocalLiquidGlassLevel
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.lintiGlass
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LintiSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> Unit) {
     val palette = LocalLintiPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetShape = RoundedCornerShape(topStart = LintiCorners.sheet, topEnd = LintiCorners.sheet)
+    val glassLevel = LocalLiquidGlassLevel.current
+    val isDark = palette.background.luminance() < 0.25f
+    val backdropBlurController = LocalBackdropBlurController.current
+    DisposableEffect(Unit) {
+        backdropBlurController.acquire()
+        onDispose { backdropBlurController.release() }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = LintiCorners.sheet, topEnd = LintiCorners.sheet),
-        containerColor = palette.surface,
+        shape = sheetShape,
+        containerColor = Color.Transparent,
         contentColor = palette.textPrimary,
         scrimColor = Color.Black.copy(alpha = 0.34f),
-        dragHandle = {
-            Box(
-                Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(palette.line),
-            )
-        },
+        dragHandle = null,
     ) {
-        Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 26.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
-                IconButton(onClick = onDismiss) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .lintiGlass(shape = sheetShape, level = glassLevel, palette = palette, isDark = isDark, useHaze = false),
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Box(
-                        modifier = Modifier
-                            .size(32.dp)
+                        Modifier
+                            .size(width = 36.dp, height = 4.dp)
                             .clip(CircleShape)
-                            .background(palette.surfaceContainer),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            Icons.Outlined.Close,
-                            contentDescription = "关闭",
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
+                            .background(palette.line),
+                    )
+                }
+                Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 26.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+                        IconButton(onClick = onDismiss) {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surfaceContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "关闭",
+                                    tint = palette.textSecondary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
+                    Spacer(Modifier.height(10.dp))
+                    content()
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            content()
         }
     }
 }

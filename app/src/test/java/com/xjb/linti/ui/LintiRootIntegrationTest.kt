@@ -299,10 +299,13 @@ class LintiRootIntegrationTest {
         assertFalse(observedEyeCare)
         assertNotEquals(EyeCarePaperPalette.background, observedBackground)
 
-        // 进入刷题页并在顶栏一键开启护眼纸张模式
+        // 进入刷题页并在更多设置中开启护眼纸张模式
         compose.onNodeWithText("开始顺序练习").performClick()
         waitText("主动脉弓发出的三大分支不包括哪项", substring = true)
-        compose.onNodeWithContentDescription("开启护眼纸张").performClick()
+        compose.onNodeWithContentDescription("更多设置").performClick()
+        waitTag("quiz-setting-eye-care")
+        compose.onNodeWithTag("quiz-setting-eye-care").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithContentDescription("关闭").performClick()
         compose.waitForIdle()
 
         assertTrue(viewModel.eyeCarePaperMode.value)
@@ -350,7 +353,7 @@ class LintiRootIntegrationTest {
         // 点击「刷当前 1 题」进入 QuizScreen，验证仅包含筛选出的错题 101
         compose.onNodeWithTag("bank-practice-filtered-btn").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) {
-            compose.onAllNodesWithContentDescription("开启护眼纸张").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithTag("quiz-answer-sheet-button").fetchSemanticsNodes().isNotEmpty()
         }
         assertTrue(viewModel.quizState.value.active)
         assertEquals(listOf(101L), viewModel.quizState.value.questions.map { it.questionId })

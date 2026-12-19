@@ -3,20 +3,27 @@ package com.xjb.linti.ui.screens
 import android.annotation.SuppressLint
 import com.xjb.linti.ui.components.LintiChoiceCard
 import com.xjb.linti.ui.components.LintiConfirmationSheet
+import com.xjb.linti.ui.components.LintiSheet
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.QuizAnswerSheetModal
 import com.xjb.linti.ui.components.LintiMarkdownText
 import com.xjb.linti.ui.components.QuizNoteSheet
 import com.xjb.linti.ui.normalizeEliminationKey
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.LocalLintiFilledIcons
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -48,7 +55,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AutoStories
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.outlined.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
@@ -57,16 +66,14 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import com.xjb.linti.ui.theme.LintiMotion
-import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -128,9 +135,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
@@ -146,7 +150,7 @@ private class PagerScrollGuard {
     var seenSession: Long = -1L
 }
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun QuizScreen(
     viewModel: LintiViewModel,
@@ -251,19 +255,33 @@ fun QuizScreen(
     var lastCommittedCount by remember(quiz.sessionToken) {
         mutableIntStateOf(quiz.committedIds.size)
     }
+    var consecutiveCorrect by remember(quiz.sessionToken) {
+        mutableIntStateOf(0)
+    }
     LaunchedEffect(quiz.committedIds.size) {
         val count = quiz.committedIds.size
         val indexAtCommit = quiz.currentIndex
         if (count > lastCommittedCount && quiz.mode != PracticeMode.EXAM) {
             val current = quiz.currentQuestion
             if (current != null && current.questionId in quiz.committedIds) {
-                when (viewModel.outcomeFor(current.questionId)) {
-                    QuestionOutcome.CORRECT -> haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    QuestionOutcome.WRONG -> haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                val outcome = viewModel.outcomeFor(current.questionId)
+                when (outcome) {
+                    QuestionOutcome.CORRECT -> {
+                        consecutiveCorrect = if (current.questionId !in quiz.answerViewedIds) {
+                            consecutiveCorrect + 1
+                        } else {
+                            0
+                        }
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    QuestionOutcome.WRONG -> {
+                        consecutiveCorrect = 0
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    }
                     else -> Unit
                 }
                 if (autoNext &&
-                    viewModel.outcomeFor(current.questionId) == QuestionOutcome.CORRECT &&
+                    outcome == QuestionOutcome.CORRECT &&
                     indexAtCommit < questions.lastIndex
                 ) {
                     val cancelBefore = autoNextCancelToken
@@ -299,83 +317,24 @@ fun QuizScreen(
             quiz = quiz,
             viewModel = viewModel,
             hasNote = currentHasNote,
-            eyeCarePaper = eyeCarePaper,
-            onToggleEyeCarePaper = onToggleEyeCarePaper,
             onBack = { handleBack() },
+            onSetReciting = viewModel::setReciting,
             onToggleBookmark = viewModel::toggleCurrentBookmark,
             onOpenNote = { noteDialogFor = quiz.currentQuestion?.questionId },
             onOpenSettings = { showSettings = true },
             onWarningChange = { countdownWarning = it },
         )
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (quiz.canSwitchRecite) {
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(palette.surfaceContainer)
-                            .border(1.dp, palette.line.copy(alpha = 0.7f), CircleShape)
-                            .padding(3.dp),
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        QuizModeTab(
-                            label = "答题",
-                            selected = !quiz.reciting,
-                            onClick = { viewModel.setReciting(false) },
-                        )
-                        QuizModeTab(
-                            label = "背题",
-                            selected = quiz.reciting,
-                            onClick = { viewModel.setReciting(true) },
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                }
-                Text(
-                    text = "${quiz.currentIndex + 1} / ${questions.size}",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (quiz.mode == PracticeMode.EXAM) {
-                        "已答 ${quiz.answeredCount}"
-                    } else {
-                        "已做 ${quiz.committedIds.size}"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (quiz.mode == PracticeMode.EXAM && countdownWarning) {
-                        palette.warning
-                    } else {
-                        palette.textSecondary
-                    },
-                    maxLines = 1,
-                )
-                if (!quiz.canSwitchRecite) {
-                    Spacer(Modifier.weight(1f))
-                }
-            }
-            SimpleProgressBar(
-                progress = (quiz.currentIndex + 1f) / questions.size,
-                height = 5.dp,
-                progressColor = if (quiz.mode == PracticeMode.EXAM && countdownWarning) {
-                    palette.warning
-                } else {
-                    palette.primary
-                },
-                progressDescription = "答题进度 ${quiz.currentIndex + 1}/${questions.size}",
-            )
-        }
+        SimpleProgressBar(
+            progress = (quiz.currentIndex + 1f) / questions.size,
+            height = 2.5.dp,
+            trackColor = palette.surfaceHigh.copy(alpha = 0.65f),
+            progressColor = if (quiz.mode == PracticeMode.EXAM && countdownWarning) {
+                palette.warning
+            } else {
+                palette.primary
+            },
+            progressDescription = "答题进度 ${quiz.currentIndex + 1}/${questions.size}",
+        )
         HorizontalPager(
             state = pagerState,
             modifier = Modifier
@@ -396,6 +355,9 @@ fun QuizScreen(
             val question = questions[page]
             QuizQuestionPage(
                 question = question,
+                pageNumber = page + 1,
+                totalQuestions = questions.size,
+                consecutiveCorrect = if (quiz.mode != PracticeMode.EXAM) consecutiveCorrect else 0,
                 quiz = quiz,
                 viewModel = viewModel,
                 fontScale = fontScale.factor,
@@ -595,9 +557,9 @@ fun QuizScreen(
     }
 
     if (showSettings) {
-        ModalBottomSheet(
-            onDismissRequest = { showSettings = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        LintiSheet(
+            title = "答题设置",
+            onDismiss = { showSettings = false },
         ) {
             QuizSettingsSheet(
                 quiz = quiz,
@@ -727,15 +689,15 @@ private fun QuizHeader(
     quiz: QuizUiState,
     viewModel: LintiViewModel,
     hasNote: Boolean,
-    eyeCarePaper: Boolean,
-    onToggleEyeCarePaper: (() -> Unit)?,
     onBack: () -> Unit,
+    onSetReciting: (Boolean) -> Unit,
     onToggleBookmark: () -> Unit,
     onOpenNote: () -> Unit,
     onOpenSettings: () -> Unit,
     onWarningChange: (Boolean) -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val filledIcons = LocalLintiFilledIcons.current
     val timedExam = quiz.mode == PracticeMode.EXAM
     var tick by remember { mutableLongStateOf(0L) }
     LaunchedEffect(quiz.sessionToken, timedExam) {
@@ -764,61 +726,62 @@ private fun QuizHeader(
         IconButton(
             onClick = onBack,
             modifier = Modifier
-                .size(40.dp)
+                .size(38.dp)
                 .clip(CircleShape)
                 .background(palette.surface),
         ) {
-            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = palette.textPrimary, modifier = Modifier.size(20.dp))
+            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = palette.textPrimary, modifier = Modifier.size(19.dp))
         }
         Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (timedExam && !countdown.unlimited) countdown.display else quiz.mode.label,
-                style = MaterialTheme.typography.titleMedium,
-                color = if (timedExam && countdown.warning && !countdown.unlimited) palette.warning else palette.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = quiz.bankName,
-                style = MaterialTheme.typography.labelSmall,
-                color = palette.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (onToggleEyeCarePaper != null) {
-            val isDarkSurface = palette.background.luminance() < 0.5f
-            val eyeCareEffective = eyeCarePaper && !isDarkSurface
-            IconButton(
-                onClick = {
-                    if (isDarkSurface) {
-                        viewModel.showMessage("深色模式下护眼纸张暂不生效")
-                    } else {
-                        onToggleEyeCarePaper()
-                    }
-                },
-                modifier = Modifier.testTag("quiz-eye-care-toggle"),
-            ) {
-                Box(
+        Box(
+            modifier = Modifier.weight(1f),
+            contentAlignment = if (quiz.canSwitchRecite) Alignment.CenterStart else Alignment.CenterStart,
+        ) {
+            if (quiz.canSwitchRecite) {
+                Row(
                     modifier = Modifier
-                        .size(32.dp)
                         .clip(CircleShape)
-                        .background(if (eyeCareEffective) palette.primarySoft else Color.Transparent),
-                    contentAlignment = Alignment.Center,
+                        .background(palette.surfaceContainer)
+                        .border(0.75.dp, palette.line.copy(alpha = 0.7f), CircleShape)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoStories,
-                        contentDescription = if (eyeCareEffective) "关闭护眼纸张" else "开启护眼纸张",
-                        tint = if (eyeCareEffective) palette.primary else palette.textSecondary,
-                        modifier = Modifier.size(20.dp),
+                    QuizModeTab(
+                        label = "答题",
+                        selected = !quiz.reciting,
+                        onClick = { onSetReciting(false) },
                     )
+                    QuizModeTab(
+                        label = "背题",
+                        selected = quiz.reciting,
+                        onClick = { onSetReciting(true) },
+                    )
+                }
+            } else {
+                Column {
+                    Text(
+                        text = if (timedExam && !countdown.unlimited) countdown.display else quiz.mode.label,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (timedExam && countdown.warning && !countdown.unlimited) palette.warning else palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (quiz.bankName.isNotBlank()) {
+                        Text(
+                            text = quiz.bankName,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
         IconButton(onClick = onToggleBookmark) {
             Icon(
-                imageVector = if (quiz.currentBookmarked) Icons.Outlined.Bookmark else Icons.Outlined.BookmarkBorder,
+                imageVector = if (quiz.currentBookmarked || filledIcons) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                 contentDescription = if (quiz.currentBookmarked) "取消收藏" else "收藏",
                 tint = if (quiz.currentBookmarked) palette.primary else palette.textSecondary,
             )
@@ -826,7 +789,7 @@ private fun QuizHeader(
         IconButton(onClick = onOpenNote) {
             Box(contentAlignment = Alignment.TopEnd) {
                 Icon(
-                    imageVector = Icons.Outlined.EditNote,
+                    imageVector = if (filledIcons) Icons.Filled.EditNote else Icons.Outlined.EditNote,
                     contentDescription = if (hasNote) "笔记（已有内容）" else "笔记",
                     tint = if (hasNote) palette.aiAccent else palette.textSecondary,
                 )
@@ -844,7 +807,7 @@ private fun QuizHeader(
         }
         IconButton(onClick = onOpenSettings) {
             Icon(
-                imageVector = Icons.Outlined.MoreHoriz,
+                imageVector = if (filledIcons) Icons.Filled.MoreHoriz else Icons.Outlined.MoreHoriz,
                 contentDescription = "更多设置",
                 tint = palette.textSecondary,
             )
@@ -855,6 +818,9 @@ private fun QuizHeader(
 @Composable
 private fun QuizQuestionPage(
     question: QuizQuestion,
+    pageNumber: Int,
+    totalQuestions: Int,
+    consecutiveCorrect: Int,
     quiz: QuizUiState,
     viewModel: LintiViewModel,
     fontScale: Float,
@@ -890,10 +856,14 @@ private fun QuizQuestionPage(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             StatusPill(
                 text = question.type.label,
                 color = palette.primary,
@@ -909,6 +879,45 @@ private fun QuizQuestionPage(
                     background = palette.warningSoft,
                 )
             }
+            Spacer(Modifier.weight(1f))
+            AnimatedVisibility(
+                visible = consecutiveCorrect >= 3,
+                enter = fadeIn(tween(LintiMotion.QuickMillis)) + scaleIn(
+                    initialScale = 0.85f,
+                    animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+                ),
+                exit = fadeOut(tween(LintiMotion.QuickMillis)) + scaleOut(targetScale = 0.9f),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.successSoft)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .testTag("quiz-streak-pill"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Icon(
+                        Icons.Outlined.LocalFireDepartment,
+                        contentDescription = null,
+                        tint = palette.success,
+                        modifier = Modifier.size(13.dp),
+                    )
+                    Text(
+                        text = "连对 ×$consecutiveCorrect",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.success,
+                        maxLines = 1,
+                    )
+                }
+            }
+            Text(
+                text = "$pageNumber / $totalQuestions",
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textSecondary,
+                maxLines = 1,
+            )
         }
         SelectionContainer {
             Text(
@@ -1060,30 +1069,50 @@ internal fun EssayAnswerContent(
 ) {
     val palette = LocalLintiPalette.current
     if (!reciting) {
-        OutlinedTextField(value = answer, onValueChange = onAnswer, label = { Text("你的答案（可不填）") },
-            readOnly = shown, minLines = 2, modifier = Modifier.fillMaxWidth(),
-            textStyle = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale))
+        OutlinedTextField(
+            value = answer,
+            onValueChange = onAnswer,
+            label = { Text("你的答案（可不填）") },
+            readOnly = shown,
+            minLines = 2,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth(),
+            textStyle = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+        )
     }
     if (!shown) {
         PrimaryActionButton(text = "看参考答案", onClick = onReveal, modifier = Modifier.fillMaxWidth())
     } else {
-        SelectionContainer {
-            Text(
-                text = "参考答案：$reference",
-                style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
-                color = palette.textPrimary,
-            )
+        LintiCard(
+            containerColor = palette.surfaceLow,
+            shapeRadius = 16.dp,
+        ) {
+            SelectionContainer {
+                Text(
+                    text = "参考答案：$reference",
+                    style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                    color = palette.textPrimary,
+                )
+            }
         }
         if (!assessed && !reciting) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { onAssess(false) }, modifier = Modifier.weight(1f)) { Text("没答对") }
-                Button(onClick = { onAssess(true) }, modifier = Modifier.weight(1f)) { Text("答对") }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedActionButton(
+                    text = "没答对",
+                    onClick = { onAssess(false) },
+                    modifier = Modifier.weight(1f),
+                )
+                PrimaryActionButton(
+                    text = "答对",
+                    onClick = { onAssess(true) },
+                    modifier = Modifier.weight(1f),
+                )
             }
         } else if (assessed) {
-            Text(
+            StatusPill(
                 text = if (correct) "已自评：答对" else "已自评：没答对",
-                style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
                 color = if (correct) palette.success else palette.error,
+                background = if (correct) palette.successSoft else palette.errorSoft,
             )
         }
     }
@@ -1195,7 +1224,8 @@ internal fun QuizChoiceRow(
             .heightIn(min = 58.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(bg)
-            .border(width = if (highlighted) 1.5.dp else 1.dp, color = border, shape = RoundedCornerShape(15.dp)),
+            .border(width = if (highlighted) 1.5.dp else 1.dp, color = border, shape = RoundedCornerShape(15.dp))
+            .testTag("quiz-option-$badge"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
@@ -1213,7 +1243,7 @@ internal fun QuizChoiceRow(
                     this.selected = selected
                 }
                 .alpha(contentAlpha)
-                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = if (canEliminate && onToggleEliminate != null) 4.dp else 14.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -1229,30 +1259,23 @@ internal fun QuizChoiceRow(
                 style = displayTextStyle,
                 color = if (isEliminatedVisual) palette.textSecondary else palette.textPrimary,
             )
-            if (highlighted) {
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    if (reveal && selected && !correct) Icons.Outlined.Close else Icons.Outlined.Check,
-                    contentDescription = null,
-                    tint = ink,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-        if (canEliminate && onToggleEliminate != null) {
-            IconButton(
-                onClick = onToggleEliminate,
-                modifier = Modifier
-                    .padding(end = 4.dp)
-                    .size(36.dp)
-                    .testTag("quiz-eliminate-$badge"),
+            AnimatedVisibility(
+                visible = highlighted,
+                enter = fadeIn(tween(LintiMotion.QuickMillis)) + scaleIn(
+                    initialScale = 0.65f,
+                    animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                ),
+                exit = fadeOut(tween(LintiMotion.QuickMillis)),
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.RemoveCircleOutline,
-                    contentDescription = if (eliminated) "取消排除选项 $badge" else "排除选项 $badge",
-                    tint = if (eliminated) palette.primary else palette.textTertiary.copy(alpha = 0.65f),
-                    modifier = Modifier.size(18.dp),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        if (reveal && selected && !correct) Icons.Outlined.Close else Icons.Outlined.Check,
+                        contentDescription = null,
+                        tint = ink,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
             }
         }
     }
@@ -1399,21 +1422,35 @@ private fun RoundCompleteCard(
     onBackToBank: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
-    LintiCard(containerColor = palette.successSoft, borderColor = palette.success) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "本轮完成",
-                style = MaterialTheme.typography.titleMedium,
-                color = palette.success,
-            )
-            Text(
-                text = "对 $correct · 错 $wrong · 正确率 ${formatPercent(if (total == 0) 0.0 else correct.toDouble() / total)}",
-                style = MaterialTheme.typography.bodyMedium,
-                color = palette.textPrimary,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val accuracy = if (total == 0) 0.0 else correct.toDouble() / total
+    LintiCard(
+        containerColor = palette.heroContainer,
+        shapeRadius = 22.dp,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = "本轮完成",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.onHeroContainer,
+                    )
+                    Text(
+                        text = "对 $correct · 错 $wrong · 正确率 ${formatPercent(accuracy)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.heroSecondary,
+                    )
+                }
+                StatusPill(
+                    text = formatPercent(accuracy),
+                    color = Color(0xFF4ADE80),
+                    background = Color(0xFF4ADE80).copy(alpha = 0.16f),
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (wrong > 0) {
-                    OutlinedActionButton(
+                    PrimaryActionButton(
                         text = "查看错题",
                         onClick = onWrongBook,
                         modifier = Modifier.weight(1f),
@@ -1455,17 +1492,10 @@ private fun QuizSettingsSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .heightIn(max = 520.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = "答题设置",
-            style = MaterialTheme.typography.titleLarge,
-            color = palette.textPrimary,
-        )
-        Spacer(Modifier.height(4.dp))
         if (!isExam && currentId != null) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

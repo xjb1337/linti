@@ -1,7 +1,13 @@
 package com.xjb.linti.ui.theme
 
-import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.core.graphics.ColorUtils
+import com.xjb.linti.domain.PaletteStyle
+import kotlin.math.max
+import kotlin.math.min
 
 data class LintiPalette(
     val primary: Color,
@@ -291,3 +297,190 @@ val AmberDarkPalette = LintiPalette(
 
 val LocalLintiPalette = staticCompositionLocalOf { DefaultLightPalette }
 val LocalEyeCarePaper = staticCompositionLocalOf { false }
+
+private fun Color.toHslArray(): FloatArray =
+    FloatArray(3).also { ColorUtils.colorToHSL(toArgb(), it) }
+
+private fun colorFromHsl(hsl: FloatArray): Color = Color(ColorUtils.HSLToColor(hsl))
+
+private fun blendColors(first: Color, second: Color, fraction: Float): Color =
+    Color(ColorUtils.blendARGB(first.toArgb(), second.toArgb(), fraction))
+
+private fun contrastRatio(first: Color, second: Color): Float {
+    val lighter = maxOf(first.luminance(), second.luminance())
+    val darker = minOf(first.luminance(), second.luminance())
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+private fun autoOnPrimary(primary: Color): Color =
+    if (primary.luminance() > 0.42f) Color(0xFF0B1220) else Color.White
+
+/** Nudges the candidate until the spec's automatic onPrimary rule also clears WCAG AA. */
+private fun readablePrimary(candidate: Color, dark: Boolean): Color {
+    var current = candidate
+    repeat(48) {
+        if (contrastRatio(current, autoOnPrimary(current)) >= 4.5f) return current
+        val hsl = current.toHslArray()
+        hsl[2] = (hsl[2] + if (dark) 0.02f else -0.02f).coerceIn(0f, 1f)
+        current = colorFromHsl(hsl)
+    }
+    return current
+}
+
+private fun Color.grayscale(): Color {
+    val argb = toArgb()
+    val red = (argb ushr 16) and 0xFF
+    val green = (argb ushr 8) and 0xFF
+    val blue = argb and 0xFF
+    val grey = (0.2126f * red + 0.7152f * green + 0.0722f * blue).toInt().coerceIn(0, 255)
+    return Color(android.graphics.Color.rgb(grey, grey, grey))
+}
+
+private fun LintiPalette.grayscale(): LintiPalette = copy(
+    primary = primary.grayscale(),
+    onPrimary = onPrimary.grayscale(),
+    primarySoft = primarySoft.grayscale(),
+    primaryPale = primaryPale.grayscale(),
+    background = background.grayscale(),
+    surface = surface.grayscale(),
+    textPrimary = textPrimary.grayscale(),
+    textSecondary = textSecondary.grayscale(),
+    line = line.grayscale(),
+    success = success.grayscale(),
+    successSoft = successSoft.grayscale(),
+    error = error.grayscale(),
+    errorSoft = errorSoft.grayscale(),
+    warning = warning.grayscale(),
+    warningSoft = warningSoft.grayscale(),
+    aiAccent = aiAccent.grayscale(),
+    aiSoft = aiSoft.grayscale(),
+    textTertiary = textTertiary.grayscale(),
+    backgroundTop = backgroundTop.grayscale(),
+    backgroundBottom = backgroundBottom.grayscale(),
+    surfaceLowest = surfaceLowest.grayscale(),
+    surfaceLow = surfaceLow.grayscale(),
+    surfaceContainer = surfaceContainer.grayscale(),
+    surfaceHigh = surfaceHigh.grayscale(),
+    surfaceHighest = surfaceHighest.grayscale(),
+    heroContainer = heroContainer.grayscale(),
+    onHeroContainer = onHeroContainer.grayscale(),
+    heroSecondary = heroSecondary.grayscale(),
+    heroAccent = heroAccent.grayscale(),
+)
+
+/**
+ * Derives a complete palette from a seed colour. DEFAULT keeps the neutral mist/obsidian surfaces with
+ * a restrained tint, VIBRANT and SOFT change saturation, and MONOCHROME collapses everything to ink greys.
+ */
+fun derivePaletteFromSeed(
+    seedColor: Color,
+    dark: Boolean,
+    eyeCarePaper: Boolean = false,
+    style: PaletteStyle = PaletteStyle.DEFAULT,
+): LintiPalette {
+    val base = if (dark) DefaultDarkPalette else DefaultLightPalette
+    val seedHsl = seedColor.toHslArray()
+    val hue = seedHsl[0]
+    val seedSaturation = seedHsl[1]
+    val seedLightness = seedHsl[2]
+
+    if (style == PaletteStyle.MONOCHROME) {
+        val primary = if (dark) Color(0xFFF4F4F5) else Color(0xFF18181B)
+        val onPrimary = autoOnPrimary(primary)
+        if (!dark && eyeCarePaper) {
+            val paper = EyeCarePaperPalette
+            return paper.copy(
+                primary = primary,
+                onPrimary = onPrimary,
+                primarySoft = blendColors(paper.surface, primary, 0.08f),
+                primaryPale = blendColors(paper.surfaceLowest, primary, 0.04f),
+                heroAccent = blendColors(primary, Color.White, 0.30f),
+            )
+        }
+        val mono = base.grayscale()
+        return mono.copy(
+            primary = primary,
+            onPrimary = onPrimary,
+            primarySoft = blendColors(mono.surface, primary, if (dark) 0.18f else 0.12f),
+            primaryPale = blendColors(mono.surface, primary, if (dark) 0.09f else 0.06f),
+            heroAccent = blendColors(primary, Color.White, if (dark) 0.15f else 0.35f),
+        )
+    }
+
+    val saturation = when (style) {
+        PaletteStyle.VIBRANT -> max(seedSaturation, 0.78f)
+        PaletteStyle.SOFT -> min(seedSaturation, 0.44f)
+        else -> seedSaturation
+    }.coerceIn(0f, 1f)
+    val lightness = if (dark) {
+        seedLightness.coerceIn(0.68f, 0.78f)
+    } else {
+        seedLightness.coerceIn(0.36f, 0.48f)
+    }
+    val primary = readablePrimary(
+        colorFromHsl(floatArrayOf(hue, saturation, lightness)),
+        dark,
+    )
+    val onPrimary = autoOnPrimary(primary)
+    val tint = when (style) {
+        PaletteStyle.VIBRANT -> 0.16f
+        PaletteStyle.SOFT -> 0.12f
+        else -> 0.08f
+    }
+    val softFraction = when (style) {
+        PaletteStyle.VIBRANT -> if (dark) 0.28f else 0.18f
+        PaletteStyle.SOFT -> if (dark) 0.16f else 0.10f
+        else -> if (dark) 0.20f else 0.12f
+    }
+    val paleFraction = softFraction * 0.45f
+    val surfaceTint = tint * 0.25f
+
+    if (!dark && eyeCarePaper) {
+        val paper = EyeCarePaperPalette
+        var eyePrimary = primary
+        repeat(24) {
+            if (contrastRatio(eyePrimary, paper.surface) >= 4.5f) return@repeat
+            val hsl = eyePrimary.toHslArray()
+            hsl[2] = (hsl[2] - 0.02f).coerceAtLeast(0f)
+            eyePrimary = colorFromHsl(hsl)
+        }
+        var eyeSoftFraction = minOf(softFraction, if (style == PaletteStyle.VIBRANT) 0.08f else 0.06f)
+        var eyeSoftColor = blendColors(paper.surface, eyePrimary, eyeSoftFraction)
+        repeat(16) {
+            if (contrastRatio(eyePrimary, eyeSoftColor) >= 4.5f) return@repeat
+            eyeSoftFraction *= 0.5f
+            eyeSoftColor = blendColors(paper.surface, eyePrimary, eyeSoftFraction)
+        }
+        return paper.copy(
+            primary = eyePrimary,
+            onPrimary = autoOnPrimary(eyePrimary),
+            primarySoft = eyeSoftColor,
+            primaryPale = blendColors(paper.surfaceLowest, eyePrimary, eyeSoftFraction * 0.4f),
+            heroAccent = if (style == PaletteStyle.VIBRANT) {
+                blendColors(eyePrimary, Color.White, 0.18f)
+            } else {
+                blendColors(eyePrimary, Color.White, 0.30f)
+            },
+        )
+    }
+
+    return base.copy(
+        primary = primary,
+        onPrimary = onPrimary,
+        primarySoft = blendColors(base.surface, primary, softFraction),
+        primaryPale = blendColors(base.surface, primary, paleFraction),
+        background = blendColors(base.background, primary, tint),
+        backgroundTop = blendColors(base.backgroundTop, primary, tint),
+        backgroundBottom = blendColors(base.backgroundBottom, primary, tint),
+        surface = blendColors(base.surface, primary, surfaceTint),
+        surfaceLow = blendColors(base.surfaceLow, primary, surfaceTint),
+        surfaceContainer = blendColors(base.surfaceContainer, primary, surfaceTint),
+        surfaceHigh = blendColors(base.surfaceHigh, primary, surfaceTint),
+        surfaceHighest = blendColors(base.surfaceHighest, primary, surfaceTint),
+        heroAccent = if (style == PaletteStyle.VIBRANT) {
+            blendColors(primary, Color.White, 0.15f)
+        } else {
+            blendColors(primary, Color.White, if (dark) 0.22f else 0.30f)
+        },
+    )
+}

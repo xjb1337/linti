@@ -147,6 +147,7 @@ data class StudyStatsData(
     val totalQuestions: Int,
     val trend14Days: List<DailyStudyPoint>,
     val trend30Days: List<DailyStudyPoint>,
+    val heatmap84Days: List<DailyStudyPoint> = emptyList(),
     val typeStats: List<QuestionTypeStat>,
     val weakTags: List<WeakTagStat>,
 )
@@ -1144,6 +1145,7 @@ class LintiRepository(
             totalQuestions = questions.size,
             trend14Days = StudyStatsCalculator.dailyTrend(attempts, sessions, 14, today, zone, bankId),
             trend30Days = StudyStatsCalculator.dailyTrend(attempts, sessions, 30, today, zone, bankId),
+            heatmap84Days = StudyStatsCalculator.dailyTrend(attempts, sessions, 84, today, zone, bankId),
             typeStats = StudyStatsCalculator.typeBreakdown(attempts, questions, bankId),
             weakTags = StudyStatsCalculator.weakTags(attempts, questions, bankId),
         )

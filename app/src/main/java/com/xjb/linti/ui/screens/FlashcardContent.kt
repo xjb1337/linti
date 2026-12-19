@@ -3,6 +3,7 @@ package com.xjb.linti.ui.screens
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -45,10 +46,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -72,6 +75,7 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.StatusPill
+import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.text.Normalizer
 import java.util.Locale
@@ -102,16 +106,38 @@ fun FlashcardContent(
     val scope = rememberCoroutineScope()
     val canRate = showAnswer && onRate != null
     val dragOffsetX = remember(question.id) { Animatable(0f) }
+    val revealPulse = remember(question.id) { Animatable(1f) }
     val density = LocalDensity.current
+    val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
     val swipeThresholdPx = with(density) { 104.dp.toPx() }
     val hintThresholdPx = with(density) { 18.dp.toPx() }
 
-    LaunchedEffect(question.id, showAnswer) {
+    LaunchedEffect(question.id) {
         dragOffsetX.snapTo(0f)
+        revealPulse.snapTo(1f)
+    }
+
+    LaunchedEffect(showAnswer) {
+        if (showAnswer) {
+            revealPulse.snapTo(0.985f)
+            revealPulse.animateTo(
+                1f,
+                spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+            )
+        }
     }
 
     fun dispatchRating(rating: FlashcardRating) {
         onRate?.invoke(rating)
+    }
+
+    val dragProgress = (abs(dragOffsetX.value) / swipeThresholdPx).coerceIn(0f, 1f)
+    val flyOutAlpha = (1f - ((abs(dragOffsetX.value) - swipeThresholdPx) / (screenWidthPx * 0.6f)).coerceIn(0f, 1f))
+    val remainingBehind = (questions.size - 1).coerceAtMost(2)
+    val dragBorderColor = when {
+        !canRate || abs(dragOffsetX.value) <= hintThresholdPx -> Color.Unspecified
+        dragOffsetX.value < 0f -> lerp(palette.line, palette.error, dragProgress * 0.75f)
+        else -> lerp(palette.line, palette.success, dragProgress * 0.75f)
     }
 
     Column(
@@ -124,6 +150,7 @@ fun FlashcardContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .padding(bottom = if (remainingBehind > 0) 10.dp else 0.dp)
                 .pointerInput(question.id, canRate, reviewing) {
                     if (!canRate || reviewing) return@pointerInput
                     detectHorizontalDragGestures(
@@ -132,29 +159,49 @@ fun FlashcardContent(
                             when {
                                 currentOffset <= -swipeThresholdPx -> {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    scope.launch { dragOffsetX.snapTo(0f) }
-                                    dispatchRating(FlashcardRating.FORGOT)
+                                    scope.launch {
+                                        dragOffsetX.animateTo(
+                                            targetValue = -screenWidthPx * 1.15f,
+                                            animationSpec = tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut),
+                                        )
+                                        dispatchRating(FlashcardRating.FORGOT)
+                                    }
                                 }
                                 currentOffset >= swipeThresholdPx -> {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    scope.launch { dragOffsetX.snapTo(0f) }
-                                    dispatchRating(FlashcardRating.REMEMBERED)
+                                    scope.launch {
+                                        dragOffsetX.animateTo(
+                                            targetValue = screenWidthPx * 1.15f,
+                                            animationSpec = tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut),
+                                        )
+                                        dispatchRating(FlashcardRating.REMEMBERED)
+                                    }
                                 }
                                 else -> {
-                                    scope.launch { dragOffsetX.animateTo(0f, spring()) }
+                                    scope.launch {
+                                        dragOffsetX.animateTo(
+                                            0f,
+                                            spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                                        )
+                                    }
                                 }
                             }
                         },
                         onDragCancel = {
-                            scope.launch { dragOffsetX.animateTo(0f, spring()) }
+                            scope.launch {
+                                dragOffsetX.animateTo(
+                                    0f,
+                                    spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                                )
+                            }
                         },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
                             scope.launch {
                                 dragOffsetX.snapTo(
                                     (dragOffsetX.value + dragAmount).coerceIn(
-                                        -swipeThresholdPx * 1.4f,
-                                        swipeThresholdPx * 1.4f,
+                                        -swipeThresholdPx * 1.55f,
+                                        swipeThresholdPx * 1.55f,
                                     ),
                                 )
                             }
@@ -162,15 +209,56 @@ fun FlashcardContent(
                     )
                 },
         ) {
+            // 物理叠牌景深层：随拖拽进度自然上浮放大
+            if (remainingBehind >= 2) {
+                val depth2Scale = 0.92f + 0.04f * dragProgress
+                val depth2Offset = with(density) { (18.dp - 8.dp * dragProgress).toPx() }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = depth2Scale
+                            scaleY = depth2Scale
+                            translationY = depth2Offset
+                            alpha = 0.45f + 0.25f * dragProgress
+                        },
+                    shape = RoundedCornerShape(24.dp),
+                    color = palette.surfaceLow,
+                    border = BorderStroke(0.75.dp, palette.line.copy(alpha = 0.45f)),
+                ) {}
+            }
+            if (remainingBehind >= 1) {
+                val depth1Scale = 0.96f + 0.04f * dragProgress
+                val depth1Offset = with(density) { (10.dp - 10.dp * dragProgress).toPx() }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = depth1Scale
+                            scaleY = depth1Scale
+                            translationY = depth1Offset
+                            alpha = 0.78f + 0.22f * dragProgress
+                        },
+                    shape = RoundedCornerShape(24.dp),
+                    color = palette.surface,
+                    border = BorderStroke(0.75.dp, palette.line.copy(alpha = 0.55f)),
+                ) {}
+            }
+
             LintiCard(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        translationX = dragOffsetX.value * 0.42f
-                        rotationZ = (dragOffsetX.value / 110f).coerceIn(-4f, 4f)
+                        val combinedScale = revealPulse.value
+                        scaleX = combinedScale
+                        scaleY = combinedScale
+                        translationX = dragOffsetX.value * 0.85f
+                        rotationZ = (dragOffsetX.value / 42f).coerceIn(-12f, 12f)
+                        alpha = flyOutAlpha
                     }
                     .testTag("flashcard-card"),
                 containerColor = palette.surface,
+                borderColor = dragBorderColor,
                 shapeRadius = 24.dp,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
