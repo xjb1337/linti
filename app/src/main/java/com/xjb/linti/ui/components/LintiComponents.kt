@@ -1,7 +1,11 @@
 package com.xjb.linti.ui.components
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -51,8 +55,11 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +83,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiCorners
+import com.xjb.linti.ui.theme.LintiElevation
 import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
 import com.xjb.linti.ui.theme.LocalLintiPalette
@@ -220,15 +228,26 @@ fun LintiCard(
         Modifier
     }
     val shape = RoundedCornerShape(shapeRadius)
+    val isDark = palette.background.luminance() < 0.25f
+    val isHero = containerColor == palette.heroContainer
     val resolvedBorder = when {
         borderColor == Color.Transparent -> null
         borderColor != Color.Unspecified -> BorderStroke(LintiBorders.hairline, borderColor)
-        containerColor == palette.heroContainer -> if (palette.background.luminance() < 0.25f) {
-            BorderStroke(LintiBorders.hairline, palette.line.copy(alpha = 0.7f))
+        isHero -> if (isDark) {
+            BorderStroke(LintiBorders.hairline, palette.line.copy(alpha = 0.85f))
         } else {
             null
         }
-        else -> BorderStroke(LintiBorders.hairline, palette.line.copy(alpha = 0.42f))
+        else -> BorderStroke(
+            LintiBorders.hairline,
+            if (isDark) palette.line.copy(alpha = 0.72f) else palette.line.copy(alpha = 0.55f),
+        )
+    }
+    val resolvedShadow = when {
+        isDark -> 0.dp
+        isHero -> LintiElevation.heroLight
+        containerColor == palette.surface -> LintiElevation.cardLight
+        else -> 0.dp
     }
     Surface(
         modifier = modifier
@@ -239,7 +258,7 @@ fun LintiCard(
         shape = shape,
         border = resolvedBorder,
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+        shadowElevation = resolvedShadow,
     ) {
         Box(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
             content()
@@ -577,10 +596,18 @@ fun LintiProgressRing(
     centerTextColor: Color = LocalLintiPalette.current.textPrimary,
     centerSubtextColor: Color = LocalLintiPalette.current.textSecondary,
     progressDescription: String? = null,
+    animateOnEnter: Boolean = false,
 ) {
+    var entered by remember { mutableStateOf(!animateOnEnter) }
+    LaunchedEffect(Unit) {
+        if (!entered) entered = true
+    }
     val animatedProgress by animateFloatAsState(
-        targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(LintiMotion.EmphasisMillis, easing = LintiMotion.EaseOut),
+        targetValue = if (entered) progress.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(
+            durationMillis = if (animateOnEnter) LintiMotion.ScoreRollMillis else LintiMotion.EmphasisMillis,
+            easing = LintiMotion.EaseOut,
+        ),
         label = "progress ring",
     )
     val semanticsModifier = if (progressDescription != null) {
@@ -644,6 +671,29 @@ fun LintiProgressRing(
             }
         }
     }
+}
+
+@Composable
+fun LintiPulseSkeleton(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 8.dp,
+) {
+    val palette = LocalLintiPalette.current
+    val transition = rememberInfiniteTransition(label = "skeleton-pulse")
+    val alpha by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.85f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850, easing = LintiMotion.EaseOut),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "skeleton-alpha",
+    )
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(cornerRadius))
+            .background(palette.surfaceHigh.copy(alpha = alpha)),
+    )
 }
 
 @Composable
@@ -814,6 +864,7 @@ fun SettingSwitchRow(
     onCheckedChange: (Boolean) -> Unit,
     subtitle: String? = null,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
 ) {
     val palette = LocalLintiPalette.current
     Row(
@@ -823,6 +874,7 @@ fun SettingSwitchRow(
             .clip(RoundedCornerShape(12.dp))
             .toggleable(
                 value = checked,
+                enabled = enabled,
                 role = Role.Switch,
                 onValueChange = onCheckedChange,
             )
@@ -849,6 +901,7 @@ fun SettingSwitchRow(
         Switch(
             checked = checked,
             onCheckedChange = null,
+            enabled = enabled,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = palette.onPrimary,
                 checkedTrackColor = palette.primary,

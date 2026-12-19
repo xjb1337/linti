@@ -16,6 +16,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.QueryStats
+import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Info
@@ -45,6 +52,10 @@ import com.xjb.linti.BuildConfig
 import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.SettingsSnapshot
+import com.xjb.linti.domain.AppearanceConfig
+import com.xjb.linti.domain.ColorTheme
+import com.xjb.linti.domain.ThemeColorSource
+import com.xjb.linti.domain.ThemeSeedPresets
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.StudySummary
 import com.xjb.linti.ui.components.LintiCard
@@ -56,6 +67,8 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.nav.Routes
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.LocalLintiFilledIcons
+import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
 
 @Composable
 fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {}) {
@@ -63,10 +76,13 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val appearanceMode by viewModel.appearanceMode.collectAsStateWithLifecycle()
     val colorTheme by viewModel.colorTheme.collectAsStateWithLifecycle()
+    val appearanceConfig by viewModel.appearanceConfig.collectAsStateWithLifecycle()
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
     val dailyStudyGoal by viewModel.dailyStudyGoal.collectAsStateWithLifecycle()
     val attemptCount by viewModel.attemptCount.collectAsStateWithLifecycle()
     val palette = LocalLintiPalette.current
+    val filledIcons = LocalLintiFilledIcons.current
+    val colorSummary = appearanceColorSummary(appearanceConfig)
     var summary by remember { mutableStateOf<StudySummary?>(null) }
 
     LaunchedEffect(banks.size, banks.sumOf { it.sequenceAnsweredCount }, attemptCount) {
@@ -78,7 +94,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
         LazyColumn(
             state = pageListState,
             modifier = Modifier.testTag("settings-list"),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp + LocalFloatingBottomBarPadding.current),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {
@@ -96,7 +112,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                Icons.Outlined.QueryStats,
+                                if (filledIcons) Icons.Filled.QueryStats else Icons.Outlined.QueryStats,
                                 contentDescription = null,
                                 tint = palette.heroAccent,
                                 modifier = Modifier.size(19.dp),
@@ -153,14 +169,14 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                     LintiCard(shapeRadius = 20.dp) {
                         Column {
                             LintiMenuRow(
-                                icon = Icons.Outlined.Palette,
+                                icon = if (filledIcons) Icons.Filled.Palette else Icons.Outlined.Palette,
                                 title = "外观",
-                                subtitle = "${appearanceMode.label} · ${colorTheme.label} · ${fontScale.label}字号",
+                                subtitle = "${appearanceMode.label} · $colorSummary · ${fontScale.label}字号",
                                 onClick = { onNavigate(Routes.SettingsAppearance) },
                             )
                             ThinDivider()
                             LintiMenuRow(
-                                icon = Icons.Outlined.TaskAlt,
+                                icon = if (filledIcons) Icons.Filled.TaskAlt else Icons.Outlined.TaskAlt,
                                 title = "练习设置",
                                 subtitle = dailyStudyGoal?.let { "掌握判定 · 每日新卡 · 目标 ${it} 题" } ?: "掌握判定 · 每日新卡 · 目标关闭",
                                 onClick = { onNavigate(Routes.SettingsStudy) },
@@ -175,7 +191,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                     LintiCard(shapeRadius = 20.dp) {
                         Column {
                             LintiMenuRow(
-                                icon = Icons.Outlined.AutoAwesome,
+                                icon = if (filledIcons) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
                                 title = "AI 服务",
                                 subtitle = formatAiServiceSubtitle(settings),
                                 onClick = { onNavigate(Routes.SettingsAi) },
@@ -183,7 +199,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                             if (settings.hasOcrApiKey) {
                                 ThinDivider()
                                 LintiMenuRow(
-                                    icon = Icons.Outlined.PhotoCamera,
+                                    icon = if (filledIcons) Icons.Filled.PhotoCamera else Icons.Outlined.PhotoCamera,
                                     title = "OCR 独立密钥（旧版）",
                                     subtitle = settings.ocrApiKeyHint,
                                     onClick = { onNavigate(Routes.SettingsOcr) },
@@ -199,14 +215,14 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                     LintiCard(shapeRadius = 20.dp) {
                         Column {
                             LintiMenuRow(
-                                icon = Icons.Outlined.Storage,
+                                icon = if (filledIcons) Icons.Filled.Storage else Icons.Outlined.Storage,
                                 title = "数据备份",
                                 subtitle = "导出 · 恢复 · 示例题库",
                                 onClick = { onNavigate(Routes.SettingsData) },
                             )
                             ThinDivider()
                             LintiMenuRow(
-                                icon = Icons.Outlined.Info,
+                                icon = if (filledIcons) Icons.Filled.Info else Icons.Outlined.Info,
                                 title = "关于与更新",
                                 subtitle = "v${BuildConfig.VERSION_NAME}",
                                 onClick = { onNavigate(Routes.SettingsAbout) },
@@ -215,6 +231,19 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                     }
                 }
             }
+        }
+    }
+}
+
+internal fun appearanceColorSummary(config: AppearanceConfig): String = when (config.colorSource) {
+    ThemeColorSource.DYNAMIC -> "动态取色"
+    ThemeColorSource.CUSTOM -> "自定义"
+    ThemeColorSource.PRESET -> {
+        val preset = ThemeSeedPresets.all.firstOrNull { it.argb == config.customSeedArgb }
+        when {
+            preset == null -> config.colorTheme.label
+            preset.legacyTheme == ColorTheme.DEFAULT -> "默认"
+            else -> preset.label
         }
     }
 }

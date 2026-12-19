@@ -26,6 +26,7 @@ import com.xjb.linti.data.db.LintiDatabase
 import com.xjb.linti.data.explanation.AiExplanationRepository
 import com.xjb.linti.data.explanation.OpenAiExplanationClient
 import com.xjb.linti.data.prefs.AiProvider
+import com.xjb.linti.data.prefs.CustomFontStore
 import com.xjb.linti.data.ocr.DeepSeekOcrClient
 import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.data.ocr.OcrKeySource
@@ -51,6 +52,7 @@ class AppContainer(
 
     val settingsStore: SettingsStore = SecureSettingsStore(applicationContext)
     val quizPreferences = QuizPreferences(applicationContext)
+    val customFontStore = CustomFontStore(applicationContext)
     val practiceSessionStore: PracticeSessionStore = PrefsPracticeSessionStore(applicationContext)
     val imageStore = QuestionImageStore(File(applicationContext.filesDir, "question_images"))
     val repository = LintiRepository(database, imageStore) { quizPreferences.masteryThreshold.value }

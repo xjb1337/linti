@@ -1,5 +1,6 @@
 package com.xjb.linti.ui.components
 
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -33,15 +34,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.xjb.linti.domain.LiquidGlassLevel
 import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
+import com.xjb.linti.ui.theme.LocalHazeState
+import com.xjb.linti.ui.theme.LocalLiquidGlassLevel
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.isRobolectricEnvironment
+import com.xjb.linti.ui.theme.lintiGlass
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
 
 /** The expanded header is part of the list; a compact title appears as it leaves the viewport. */
 @Composable
@@ -53,18 +63,36 @@ fun LintiCollapsingPage(
     content: @Composable () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val glassLevel = LocalLiquidGlassLevel.current
+    val isDark = palette.background.luminance() < 0.25f
     val collapsed by remember(state) { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 90 } }
+    val pageHazeState = remember { HazeState() }
+    val pageHazeEnabled = glassLevel != LiquidGlassLevel.NONE &&
+        !isRobolectricEnvironment() &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     Box(Modifier.fillMaxSize()) {
-        CompositionLocalProvider(LocalLintiHeaderScroll provides null) { content() }
-        AnimatedVisibility(
-            visible = collapsed,
-            enter = fadeIn(tween(LintiMotion.TransitionMillis)),
-            exit = fadeOut(tween(LintiMotion.TransitionMillis)),
-            modifier = Modifier.align(Alignment.TopCenter),
+        Box(
+            Modifier
+                .fillMaxSize()
+                .then(if (pageHazeEnabled) Modifier.haze(pageHazeState) else Modifier),
         ) {
-            Column(Modifier.fillMaxWidth().background(palette.surface.copy(alpha = 0.96f))) {
-                LintiCompactHeader(title, onBack, actions = actions)
-                Box(Modifier.fillMaxWidth().height(LintiBorders.hairline).background(palette.line.copy(alpha = 0.8f)))
+            CompositionLocalProvider(LocalLintiHeaderScroll provides null) { content() }
+        }
+        CompositionLocalProvider(LocalHazeState provides pageHazeState) {
+            AnimatedVisibility(
+                visible = collapsed,
+                enter = fadeIn(tween(LintiMotion.TransitionMillis)),
+                exit = fadeOut(tween(LintiMotion.TransitionMillis)),
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .lintiGlass(shape = RectangleShape, level = glassLevel, palette = palette, isDark = isDark),
+                ) {
+                    LintiCompactHeader(title, onBack, actions = actions)
+                    Box(Modifier.fillMaxWidth().height(LintiBorders.hairline).background(palette.line.copy(alpha = 0.8f)))
+                }
             }
         }
     }

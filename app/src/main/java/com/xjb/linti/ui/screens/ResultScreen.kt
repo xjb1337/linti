@@ -1,7 +1,10 @@
 package com.xjb.linti.ui.screens
 
 import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -19,7 +22,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,6 +108,13 @@ fun ResultScreen(
             item {
                 val palette = LocalLintiPalette.current
                 val passTint = if (data.grading.passed) Color(0xFF4ADE80) else Color(0xFFFCA5A5)
+                var entered by remember(data.sessionId) { mutableStateOf(false) }
+                LaunchedEffect(data.sessionId) { entered = true }
+                val animatedScore by animateFloatAsState(
+                    targetValue = if (entered) data.grading.totalScore.toFloat() else 0f,
+                    animationSpec = tween(LintiMotion.ScoreRollMillis, easing = LintiMotion.EaseOut),
+                    label = "result-score-roll",
+                )
                 LintiCard(
                     modifier = Modifier.fillMaxWidth(),
                     containerColor = palette.heroContainer,
@@ -123,7 +136,7 @@ fun ResultScreen(
                                 )
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     Text(
-                                        text = formatScore(data.grading.totalScore),
+                                        text = formatScore(animatedScore.toDouble()),
                                         style = MaterialTheme.typography.displaySmall.copy(
                                             fontSize = 54.sp,
                                             lineHeight = 56.sp,
@@ -158,6 +171,7 @@ fun ResultScreen(
                                 progressColor = passTint,
                                 centerTextColor = palette.onHeroContainer,
                                 centerSubtextColor = palette.heroSecondary,
+                                animateOnEnter = true,
                             )
                         }
                         Text(

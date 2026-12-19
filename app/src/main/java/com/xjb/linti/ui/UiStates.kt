@@ -354,6 +354,7 @@ data class StudyStatsSnapshot(
     val summary: StudySummary,
     val trend14Days: List<DailyStudyPoint>,
     val trend30Days: List<DailyStudyPoint>,
+    val heatmap84Days: List<DailyStudyPoint> = emptyList(),
     val typeStats: List<QuestionTypeStat>,
     val weakTags: List<WeakTagStat>,
 )

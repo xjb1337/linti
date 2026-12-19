@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -121,8 +122,9 @@ class QuizUxUpgradeTest {
             }
         }
 
-        // 1. 选项排除法：点击排除图标 -> 出现已排除语义 -> 选中自动取消排除
-        compose.onAllNodesWithTag("quiz-eliminate-B").onFirst().performClick()
+        // 1. 选项排除法：长按选项 -> 出现已排除语义 -> 点击选中自动取消排除
+        compose.onAllNodesWithContentDescription("B，虚构选项乙").onFirst()
+            .performSemanticsAction(SemanticsActions.OnLongClick)
         compose.onNodeWithContentDescription("B，虚构选项乙，已排除").assertExists()
         compose.onAllNodesWithText("虚构选项乙").onFirst().performClick()
         compose.onNodeWithContentDescription("B，虚构选项乙，已选").assertExists()

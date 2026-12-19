@@ -1,16 +1,34 @@
 package com.xjb.linti.ui
 
+import android.os.Build
+import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
-import androidx.compose.animation.EnterExitState
+import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.BackdropBlurController
+import com.xjb.linti.ui.theme.LocalBackdropBlurController
+import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
+import com.xjb.linti.ui.theme.LocalHazeState
+import com.xjb.linti.ui.theme.isRobolectricEnvironment
+import com.xjb.linti.domain.BottomBarStyle
+import com.xjb.linti.domain.LiquidGlassLevel
+import com.xjb.linti.domain.TabTransitionStyle
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -23,7 +41,9 @@ import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NamedNavArgument
 import androidx.navigation.NavBackStackEntry
@@ -75,6 +95,8 @@ import com.xjb.linti.ui.screens.StatsScreen
 import com.xjb.linti.ui.screens.StudySettingsScreen
 import com.xjb.linti.ui.screens.TopicPracticeSetupScreen
 import com.xjb.linti.ui.screens.WrongBookScreen
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.haze
 
 @Composable
 fun LintiRoot(viewModel: LintiViewModel) {
@@ -84,6 +106,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
     val pendingExamNavigation by viewModel.pendingExamNavigation.collectAsStateWithLifecycle()
     val activeBankId by viewModel.activeBankId.collectAsStateWithLifecycle()
     val eyeCarePaperMode by viewModel.eyeCarePaperMode.collectAsStateWithLifecycle()
+    val appearanceConfig by viewModel.appearanceConfig.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = currentRoute in Routes.topLevel
@@ -96,12 +119,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
         content: @Composable (NavBackStackEntry) -> Unit,
     ) {
         composable(route = route, arguments = arguments) { entry ->
-            // NavHost can retain the outgoing destination for a frame even with no animation.
-            Box(
-                Modifier.fillMaxSize().drawWithContent {
-                    if (transition.targetState == EnterExitState.Visible) drawContent()
-                },
-            ) {
+            Box(Modifier.fillMaxSize()) {
                 content(entry)
             }
         }
@@ -129,16 +147,56 @@ fun LintiRoot(viewModel: LintiViewModel) {
         }
     }
 
+    val palette = LocalLintiPalette.current
+    val hazeState = remember { HazeState() }
+    val backdropBlurController = remember { BackdropBlurController() }
+    val overlayCount = backdropBlurController.activeOverlayCount
+    val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isRobolectricEnvironment()
+    val blurTarget = if (appearanceConfig.sheetBackdropBlur && overlayCount > 0 && blurSupported) 10.dp else 0.dp
+    val animatedBlurDp by animateDpAsState(
+        targetValue = blurTarget,
+        animationSpec = tween(200, easing = LintiMotion.EaseOut),
+        label = "sheet-backdrop-blur",
+    )
+    val rootHazeEnabled = appearanceConfig.liquidGlassLevel != LiquidGlassLevel.NONE &&
+        !isRobolectricEnvironment() &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val scaffoldModifier = Modifier
+        .fillMaxSize()
+        .then(if (rootHazeEnabled) Modifier.haze(hazeState) else Modifier)
+    val contentBlurModifier = if (blurSupported && animatedBlurDp > 0.dp) Modifier.blur(animatedBlurDp) else Modifier
+    val floatingBottomBar = showBottomBar && appearanceConfig.bottomBarStyle == BottomBarStyle.FLOATING
+    val floatingBottomBarPadding = if (floatingBottomBar) 88.dp else 0.dp
+
+    CompositionLocalProvider(
+        LocalHazeState provides hazeState,
+        LocalBackdropBlurController provides backdropBlurController,
+        LocalFloatingBottomBarPadding provides floatingBottomBarPadding,
+    ) {
+    Box(modifier = Modifier.fillMaxSize().then(contentBlurModifier)) {
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
+        modifier = scaffoldModifier,
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         contentWindowInsets = WindowInsets.safeDrawing,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = floatingBottomBarPadding)) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = palette.heroContainer,
+                    contentColor = palette.onHeroContainer,
+                    actionColor = palette.heroAccent,
+                )
+            }
+        },
         bottomBar = {
-            if (showBottomBar) {
+            if (showBottomBar && appearanceConfig.bottomBarStyle == BottomBarStyle.FIXED) {
                 LintiBottomBar(
                     currentRoute = currentRoute,
                     onNavigate = { navController.navigateTopLevel(it) },
+                    style = BottomBarStyle.FIXED,
+                    filledIcons = appearanceConfig.filledIcons,
                 )
             }
         },
@@ -150,10 +208,82 @@ fun LintiRoot(viewModel: LintiViewModel) {
         NavHost(
             navController = navController,
             startDestination = Routes.Home,
-            enterTransition = { EnterTransition.None },
-            exitTransition = { ExitTransition.None },
-            popEnterTransition = { EnterTransition.None },
-            popExitTransition = { ExitTransition.None },
+            enterTransition = {
+                val isTabSwitch = initialState.destination.route in Routes.topLevel &&
+                    targetState.destination.route in Routes.topLevel
+                if (isTabSwitch) {
+                    when (appearanceConfig.tabTransitionStyle) {
+                        TabTransitionStyle.FADE -> fadeIn(tween(180, easing = LintiMotion.EaseOut))
+                        TabTransitionStyle.SLIDE -> {
+                            val direction = tabIndex(targetState.destination.route) - tabIndex(initialState.destination.route)
+                            slideInHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { width ->
+                                if (direction > 0) width else if (direction < 0) -width else 0
+                            } + fadeIn(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
+                        }
+                        TabTransitionStyle.NONE -> EnterTransition.None
+                    }
+                } else {
+                    slideInHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { it / 4 } +
+                        fadeIn(tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut))
+                }
+            },
+            exitTransition = {
+                val isTabSwitch = initialState.destination.route in Routes.topLevel &&
+                    targetState.destination.route in Routes.topLevel
+                if (isTabSwitch) {
+                    when (appearanceConfig.tabTransitionStyle) {
+                        TabTransitionStyle.FADE -> fadeOut(tween(140, easing = LintiMotion.EaseOut))
+                        TabTransitionStyle.SLIDE -> {
+                            val direction = tabIndex(targetState.destination.route) - tabIndex(initialState.destination.route)
+                            slideOutHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { width ->
+                                if (direction > 0) -width / 4 else if (direction < 0) width / 4 else 0
+                            } + fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
+                        }
+                        TabTransitionStyle.NONE -> ExitTransition.None
+                    }
+                } else {
+                    slideOutHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { -it / 10 } +
+                        fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
+                }
+            },
+            popEnterTransition = {
+                val isTabSwitch = initialState.destination.route in Routes.topLevel &&
+                    targetState.destination.route in Routes.topLevel
+                if (isTabSwitch) {
+                    when (appearanceConfig.tabTransitionStyle) {
+                        TabTransitionStyle.FADE -> fadeIn(tween(180, easing = LintiMotion.EaseOut))
+                        TabTransitionStyle.SLIDE -> {
+                            val direction = tabIndex(targetState.destination.route) - tabIndex(initialState.destination.route)
+                            slideInHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { width ->
+                                if (direction > 0) width else if (direction < 0) -width else 0
+                            } + fadeIn(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
+                        }
+                        TabTransitionStyle.NONE -> EnterTransition.None
+                    }
+                } else {
+                    slideInHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { -it / 10 } +
+                        fadeIn(tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut))
+                }
+            },
+            popExitTransition = {
+                val isTabSwitch = initialState.destination.route in Routes.topLevel &&
+                    targetState.destination.route in Routes.topLevel
+                if (isTabSwitch) {
+                    when (appearanceConfig.tabTransitionStyle) {
+                        TabTransitionStyle.FADE -> fadeOut(tween(140, easing = LintiMotion.EaseOut))
+                        TabTransitionStyle.SLIDE -> {
+                            val direction = tabIndex(targetState.destination.route) - tabIndex(initialState.destination.route)
+                            slideOutHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { width ->
+                                if (direction > 0) -width / 4 else if (direction < 0) width / 4 else 0
+                            } + fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
+                        }
+                        TabTransitionStyle.NONE -> ExitTransition.None
+                    }
+                } else {
+                    slideOutHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { it / 3 } +
+                        fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
@@ -185,6 +315,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onNotes = { navController.navigate(Routes.notes(it)) },
                     onPastPapers = { navController.navigate(Routes.pastPapers(it)) },
                     onExamHistory = { navController.navigate(Routes.ExamHistory) },
+                    onSplitImport = { navController.navigate(Routes.SplitImport) },
                 )
             }
             page(Routes.Banks) {
@@ -566,6 +697,17 @@ fun LintiRoot(viewModel: LintiViewModel) {
         }
         }
     }
+    if (floatingBottomBar) {
+        LintiBottomBar(
+            currentRoute = currentRoute,
+            onNavigate = { navController.navigateTopLevel(it) },
+            style = BottomBarStyle.FLOATING,
+            filledIcons = appearanceConfig.filledIcons,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+    }
+    }
     UpdateDialog(viewModel)
 }
 
@@ -577,4 +719,11 @@ private fun NavHostController.navigateTopLevel(route: String) {
         launchSingleTop = true
         restoreState = true
     }
+}
+
+private fun tabIndex(route: String?): Int = when (route) {
+    Routes.Home -> 0
+    Routes.Banks -> 1
+    Routes.Settings -> 2
+    else -> -1
 }

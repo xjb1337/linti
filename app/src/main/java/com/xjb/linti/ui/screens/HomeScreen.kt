@@ -25,6 +25,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Check
@@ -33,15 +37,14 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.LocalFireDepartment
-import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.UploadFile
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -61,7 +64,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -102,6 +107,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.LocalLintiFilledIcons
+import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -146,6 +153,7 @@ fun HomeScreen(
     onNotes: (Long?) -> Unit = {},
     onPastPapers: (Long) -> Unit = {},
     onExamHistory: () -> Unit = {},
+    onSplitImport: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val palette = LocalLintiPalette.current
@@ -167,10 +175,13 @@ fun HomeScreen(
     }
 
     var showBankPicker by rememberSaveable { mutableStateOf(false) }
+    var showImportSheet by rememberSaveable { mutableStateOf(false) }
+    var pendingKind by rememberSaveable { mutableStateOf(DocumentKind.TXT) }
     var restartBankId by rememberSaveable { mutableStateOf<Long?>(null) }
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     var flashcardDueCount by remember { mutableStateOf(0) }
     var studySummary by remember { mutableStateOf<StudySummary?>(null) }
+    val importTilesPerRow = if (LocalConfiguration.current.screenWidthDp < 340 || LocalDensity.current.fontScale >= 1.25f) 2 else 3
 
     LaunchedEffect(activeBank?.id, activeBank?.questionCount, dailyNewCards, flashcardReviews) {
         if (banks.isEmpty()) {
@@ -193,6 +204,7 @@ fun HomeScreen(
 
     LaunchedEffect(viewModel) {
         viewModel.importNavigation.collect { target ->
+            showImportSheet = false
             when (target) {
                 ImportNavigationTarget.REVIEW -> onReview()
                 ImportNavigationTarget.PDF_OCR -> onPdfOcr()
@@ -211,6 +223,7 @@ fun HomeScreen(
 
     fun handleUri(uri: Uri, kind: DocumentKind) {
         if (!canStartImport()) return
+        showImportSheet = false
         if (importMethod == ImportMethod.AI_ONLY && !settings.hasApiKey &&
             kind !in setOf(DocumentKind.PDF, DocumentKind.IMAGE, DocumentKind.CAMERA)
         ) {
@@ -228,12 +241,45 @@ fun HomeScreen(
         }
     }
 
+    val documentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            handleUri(uri, resolveDocumentKind(context, uri, pendingKind))
+        }
+    }
+
+    val imageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+    ) { uris ->
+        if (uris.isNotEmpty() && canStartImport()) {
+            showImportSheet = false
+            viewModel.launchTask {
+                if (viewModel.prepareImageOcrBatch(uris, DocumentKind.IMAGE, importMethod)) onImageOcr()
+            }
+        }
+    }
+
     val anyDocumentLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
             handleUri(uri, resolveDocumentKind(context, uri, DocumentKind.TXT))
         }
+    }
+
+    fun openDocumentKind(kind: DocumentKind) {
+        if (!canStartImport()) return
+        if (importMethod == ImportMethod.AI_ONLY && !settings.hasApiKey &&
+            kind !in setOf(DocumentKind.PDF, DocumentKind.IMAGE, DocumentKind.CAMERA)
+        ) {
+            viewModel.showMessage("请先在「AI 服务」中填写 API Key")
+            showImportSheet = false
+            onOpenAiSettings()
+            return
+        }
+        pendingKind = kind
+        documentLauncher.launch(mimeTypesForDocumentKind(kind))
     }
 
     val cameraLauncher = rememberLauncherForActivityResult(
@@ -318,27 +364,17 @@ fun HomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .testTag("home-list"),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp + LocalFloatingBottomBarPadding.current),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 顶栏：当前题库切换胶囊 + 搜题 + 拍照导题
+        // 顶栏：当前题库切换胶囊 + 搜题 + 统一「+ 导题」入口
         item(key = "home-top-bar") {
             HomeTopBar(
                 activeBank = activeBank,
                 onSwitchBank = { showBankPicker = true },
                 onSearch = onSearch,
-                onCamera = ::openCamera,
+                onImport = { showImportSheet = true },
             )
-        }
-        item(key = "home-import-method") {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(
-                    text = "快捷导题识别方式",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary,
-                )
-                RecognitionSegment(method = importMethod, onMethodChange = { importMethod = it })
-            }
         }
 
         // 条件待处理提醒条：仅在存在待确认 PDF / 导入中 / 待校对草稿时出现
@@ -468,12 +504,12 @@ fun HomeScreen(
                 )
             }
 
-            // 核心训练 2×2 卡片
+            // 核心训练 2×2 卡片（无重复入口：章节 / 模拟考 / 闪卡 / 错题本）
             item(key = "home-practice-grid") {
                 CorePracticeBentoGrid(
                     bank = activeBank,
                     flashcardDueCount = flashcardDueCount,
-                    onSequence = { startSequenceFor(activeBank) },
+                    onChapters = { onChapters(activeBank.id) },
                     onExam = { onExamSetup(activeBank.id) },
                     onFlashcards = onFlashcards,
                     onWrongBook = onWrongBook,
@@ -485,19 +521,19 @@ fun HomeScreen(
                 AiStudioEntryCard(onClick = onAiQuestions)
             }
 
-            // 无边框轻量分组工具矩阵（彻底消除按钮墙）
+            // 4×2 极简紧凑工具坞（一屏全可达）
             item(key = "home-tools-strip") {
-                WorkbenchToolsMatrix(
+                CompactQuickToolsCard(
                     favoriteCount = activeBank.favoriteCount,
                     noteCount = activeBank.noteCount,
                     onRandom = { startRandomFor(activeBank) },
-                    onChapters = { onChapters(activeBank.id) },
                     onTopic = { onTopicPractice(activeBank.id) },
                     onRecite = { onRecite(activeBank.id) },
+                    onPastPapers = { onPastPapers(activeBank.id) },
                     onFavorites = { onFavorites(activeBank.id) },
                     onNotes = { onNotes(activeBank.id) },
-                    onPastPapers = { onPastPapers(activeBank.id) },
                     onExamHistory = onExamHistory,
+                    onBankDetail = { onOpenBank(activeBank.id) },
                 )
             }
         } else {
@@ -548,21 +584,97 @@ fun HomeScreen(
         )
     }
 
+    if (showImportSheet) {
+        LintiSheet(title = "导入题目", onDismiss = { showImportSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                HomeImportCard(
+                    method = importMethod,
+                    onMethodChange = { importMethod = it },
+                    importTilesPerRow = importTilesPerRow,
+                    hasApiKey = settings.hasApiKey,
+                    importProgress = importProgress,
+                    onOpenCamera = {
+                        showImportSheet = false
+                        openCamera()
+                    },
+                    onOpenAnyDocument = {
+                        showImportSheet = false
+                        openAnyDocument()
+                    },
+                    onOpenSplitImport = {
+                        showImportSheet = false
+                        onSplitImport()
+                    },
+                    onManualEntry = {
+                        if (canStartImport()) {
+                            showImportSheet = false
+                            viewModel.launchTask {
+                                if (viewModel.startManualEntry()) onReview()
+                            }
+                        }
+                    },
+                    onOpenDocumentKind = { kind ->
+                        showImportSheet = false
+                        openDocumentKind(kind)
+                    },
+                    onOpenImages = {
+                        if (canStartImport()) {
+                            showImportSheet = false
+                            imageLauncher.launch(arrayOf("image/*"))
+                        }
+                    },
+                    onOpenAiSettings = {
+                        showImportSheet = false
+                        onOpenAiSettings()
+                    },
+                    onOpenOcrSource = { source ->
+                        showImportSheet = false
+                        when (source) {
+                            OcrImportSource.IMAGE -> onImageOcr()
+                            OcrImportSource.PDF -> onPdfOcr()
+                        }
+                    },
+                    onCancelActiveImport = viewModel::cancelActiveImport,
+                    onClearImportError = viewModel::clearImportProgressError,
+                    onPasteImport = {
+                        showImportSheet = false
+                        onPasteImport()
+                    },
+                    onAiQuestions = {
+                        showImportSheet = false
+                        onAiQuestions()
+                    },
+                )
+            }
+        }
+    }
+
     if (importProgress.isImporting && !importProgress.isBackgrounded) {
-        AlertDialog(
-            onDismissRequest = { viewModel.backgroundImport() },
-            title = { Text("正在导入题目") },
-            text = {
+        LintiSheet(
+            title = "正在导入题目",
+            onDismiss = { viewModel.backgroundImport() },
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(22.dp),
+                        strokeWidth = 2.5.dp,
+                        color = palette.primary,
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         if (importProgress.fileName.isNotBlank()) {
                             Text(
                                 text = importProgress.fileName,
                                 style = MaterialTheme.typography.titleSmall,
+                                color = palette.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -574,18 +686,23 @@ fun HomeScreen(
                         )
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.cancelActiveImport() }) {
-                    Text("取消导入", color = palette.textSecondary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedActionButton(
+                        text = "取消导入",
+                        onClick = { viewModel.cancelActiveImport() },
+                        modifier = Modifier.weight(1f),
+                    )
+                    PrimaryActionButton(
+                        text = "后台导入",
+                        onClick = { viewModel.backgroundImport() },
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { viewModel.backgroundImport() }) {
-                    Text("后台导入")
-                }
-            },
-        )
+            }
+        }
     }
 }
 
@@ -594,9 +711,13 @@ private fun HomeTopBar(
     activeBank: BankSummary?,
     onSwitchBank: () -> Unit,
     onSearch: () -> Unit,
-    onCamera: () -> Unit,
+    onImport: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val filledIcons = LocalLintiFilledIcons.current
+    val isDark = palette.background.luminance() < 0.25f
+    val pillBg = if (isDark) palette.primary else palette.heroContainer
+    val pillFg = if (isDark) palette.onPrimary else palette.onHeroContainer
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -636,7 +757,7 @@ private fun HomeTopBar(
                     )
                     Spacer(Modifier.width(4.dp))
                     Icon(
-                        Icons.Outlined.KeyboardArrowDown,
+                        if (filledIcons) Icons.Filled.KeyboardArrowDown else Icons.Outlined.KeyboardArrowDown,
                         contentDescription = "切换题库",
                         tint = palette.textSecondary,
                         modifier = Modifier.size(20.dp),
@@ -656,31 +777,41 @@ private fun HomeTopBar(
         IconButton(
             onClick = onSearch,
             modifier = Modifier
-                .size(42.dp)
+                .size(40.dp)
                 .clip(CircleShape)
                 .background(palette.surface)
                 .testTag("home-search-button"),
         ) {
             Icon(
-                Icons.Outlined.Search,
+                if (filledIcons) Icons.Filled.Search else Icons.Outlined.Search,
                 contentDescription = "搜题",
                 tint = palette.textPrimary,
                 modifier = Modifier.size(20.dp),
             )
         }
-        IconButton(
-            onClick = onCamera,
+        Row(
             modifier = Modifier
-                .size(42.dp)
+                .heightIn(min = 40.dp)
                 .clip(CircleShape)
-                .background(palette.primarySoft)
-                .testTag("home-camera-button"),
+                .background(pillBg)
+                .clickable(role = Role.Button, onClick = onImport)
+                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .testTag("home-import-trigger"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
-                Icons.Outlined.PhotoCamera,
-                contentDescription = "拍照导题",
-                tint = palette.primary,
-                modifier = Modifier.size(20.dp),
+                if (filledIcons) Icons.Filled.Add else Icons.Outlined.Add,
+                contentDescription = null,
+                tint = pillFg,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = "导题",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = pillFg,
+                maxLines = 1,
             )
         }
     }
@@ -789,6 +920,7 @@ private fun ActiveBankHeroCard(
                     progressColor = if (completed) palette.success else palette.heroAccent,
                     centerTextColor = palette.onHeroContainer,
                     progressDescription = "当前题库进度 ${(progress * 100).toInt()}%",
+                    animateOnEnter = true,
                     modifier = Modifier.testTag("home-progress-ring"),
                 )
             }
@@ -920,7 +1052,7 @@ private fun ActiveBankHeroCard(
 private fun CorePracticeBentoGrid(
     bank: BankSummary,
     flashcardDueCount: Int,
-    onSequence: () -> Unit,
+    onChapters: () -> Unit,
     onExam: () -> Unit,
     onFlashcards: () -> Unit,
     onWrongBook: () -> Unit,
@@ -937,12 +1069,12 @@ private fun CorePracticeBentoGrid(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             CoreBentoCard(
-                icon = StudyFeature.SEQUENCE.icon,
-                title = "顺序练习",
-                caption = "${bank.sequenceAnsweredCount}/${bank.questionCount} 题",
-                iconColor = StudyFeature.SEQUENCE.iconColor(palette),
-                iconBackground = StudyFeature.SEQUENCE.iconBackground(palette),
-                onClick = onSequence,
+                icon = Icons.AutoMirrored.Outlined.LibraryBooks,
+                title = "章节练习",
+                caption = "共 ${bank.questionCount} 题",
+                iconColor = palette.primary,
+                iconBackground = palette.primarySoft,
+                onClick = onChapters,
                 modifier = Modifier.weight(1f),
             )
             CoreBentoCard(
@@ -1101,17 +1233,17 @@ private fun AiStudioEntryCard(onClick: () -> Unit) {
 }
 
 @Composable
-private fun WorkbenchToolsMatrix(
+private fun CompactQuickToolsCard(
     favoriteCount: Int,
     noteCount: Int,
     onRandom: () -> Unit,
-    onChapters: () -> Unit,
     onTopic: () -> Unit,
     onRecite: () -> Unit,
+    onPastPapers: () -> Unit,
     onFavorites: () -> Unit,
     onNotes: () -> Unit,
-    onPastPapers: () -> Unit,
     onExamHistory: () -> Unit,
+    onBankDetail: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
     LintiCard(
@@ -1120,120 +1252,145 @@ private fun WorkbenchToolsMatrix(
             .testTag("home-tools-strip"),
         shapeRadius = 20.dp,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            WorkbenchMatrixPairRow(
-                leftIcon = Icons.Outlined.Shuffle,
-                leftLabel = "随机练习",
-                leftTint = palette.primary,
-                onLeftClick = onRandom,
-                rightIcon = Icons.AutoMirrored.Outlined.LibraryBooks,
-                rightLabel = "章节练习",
-                rightTint = palette.success,
-                onRightClick = onChapters,
-            )
-            ThinDivider()
-            WorkbenchMatrixPairRow(
-                leftIcon = StudyFeature.TOPIC.icon,
-                leftLabel = "专项刷题",
-                leftTint = StudyFeature.TOPIC.iconColor(palette),
-                onLeftClick = onTopic,
-                rightIcon = StudyFeature.RECITE.icon,
-                rightLabel = "背题模式",
-                rightTint = StudyFeature.RECITE.iconColor(palette),
-                onRightClick = onRecite,
-            )
-            ThinDivider()
-            WorkbenchMatrixPairRow(
-                leftIcon = Icons.Outlined.BookmarkBorder,
-                leftLabel = if (favoriteCount > 0) "收藏 · $favoriteCount" else "收藏",
-                leftTint = palette.warning,
-                onLeftClick = onFavorites,
-                rightIcon = Icons.Outlined.EditNote,
-                rightLabel = if (noteCount > 0) "笔记 · $noteCount" else "笔记",
-                rightTint = palette.aiAccent,
-                onRightClick = onNotes,
-            )
-            ThinDivider()
-            WorkbenchMatrixPairRow(
-                leftIcon = Icons.Outlined.Description,
-                leftLabel = "历年真题",
-                leftTint = palette.primary,
-                onLeftClick = onPastPapers,
-                rightIcon = Icons.Outlined.History,
-                rightLabel = "考试记录",
-                rightTint = palette.textSecondary,
-                onRightClick = onExamHistory,
-            )
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                QuickToolDockItem(
+                    icon = Icons.Outlined.Shuffle,
+                    label = "随机练习",
+                    tint = palette.primary,
+                    bg = palette.primaryPale,
+                    onClick = onRandom,
+                    modifier = Modifier.weight(1f),
+                )
+                QuickToolDockItem(
+                    icon = StudyFeature.TOPIC.icon,
+                    label = "专项刷题",
+                    tint = StudyFeature.TOPIC.iconColor(palette),
+                    bg = StudyFeature.TOPIC.iconBackground(palette),
+                    onClick = onTopic,
+                    modifier = Modifier.weight(1f),
+                )
+                QuickToolDockItem(
+                    icon = StudyFeature.RECITE.icon,
+                    label = "背题模式",
+                    tint = StudyFeature.RECITE.iconColor(palette),
+                    bg = StudyFeature.RECITE.iconBackground(palette),
+                    onClick = onRecite,
+                    modifier = Modifier.weight(1f),
+                )
+                QuickToolDockItem(
+                    icon = Icons.Outlined.Description,
+                    label = "历年真题",
+                    tint = palette.primary,
+                    bg = palette.primaryPale,
+                    onClick = onPastPapers,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                QuickToolDockItem(
+                    icon = Icons.Outlined.BookmarkBorder,
+                    label = "收藏",
+                    badge = favoriteCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
+                    tint = palette.warning,
+                    bg = palette.warningSoft,
+                    onClick = onFavorites,
+                    modifier = Modifier.weight(1f),
+                )
+                QuickToolDockItem(
+                    icon = Icons.Outlined.EditNote,
+                    label = "笔记",
+                    badge = noteCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
+                    tint = palette.aiAccent,
+                    bg = palette.aiSoft,
+                    onClick = onNotes,
+                    modifier = Modifier.weight(1f),
+                )
+                QuickToolDockItem(
+                    icon = Icons.Outlined.History,
+                    label = "考试记录",
+                    tint = palette.textSecondary,
+                    bg = palette.surfaceContainer,
+                    onClick = onExamHistory,
+                    modifier = Modifier.weight(1f),
+                )
+                QuickToolDockItem(
+                    icon = Icons.Outlined.FolderOpen,
+                    label = "题库详情",
+                    tint = palette.success,
+                    bg = palette.successSoft,
+                    onClick = onBankDetail,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
     }
 }
 
 @Composable
-private fun WorkbenchMatrixPairRow(
-    leftIcon: ImageVector,
-    leftLabel: String,
-    leftTint: Color,
-    onLeftClick: () -> Unit,
-    rightIcon: ImageVector,
-    rightLabel: String,
-    rightTint: Color,
-    onRightClick: () -> Unit,
-) {
-    val palette = LocalLintiPalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        WorkbenchMatrixCell(
-            icon = leftIcon,
-            label = leftLabel,
-            tint = leftTint,
-            onClick = onLeftClick,
-            modifier = Modifier.weight(1f),
-        )
-        Box(
-            modifier = Modifier
-                .width(LintiBorders.hairline)
-                .height(22.dp)
-                .background(palette.line.copy(alpha = 0.6f)),
-        )
-        WorkbenchMatrixCell(
-            icon = rightIcon,
-            label = rightLabel,
-            tint = rightTint,
-            onClick = onRightClick,
-            modifier = Modifier.weight(1f),
-        )
-    }
-}
-
-@Composable
-private fun WorkbenchMatrixCell(
+private fun QuickToolDockItem(
     icon: ImageVector,
     label: String,
     tint: Color,
+    bg: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    badge: String? = null,
 ) {
     val palette = LocalLintiPalette.current
-    Row(
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed) LintiMotion.PressScale else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "quick-tool-scale",
+    )
+    Column(
         modifier = modifier
-            .heightIn(min = 44.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(9.dp),
+            .scale(scale)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .padding(vertical = 6.dp, horizontal = 2.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
+        Box(contentAlignment = Alignment.TopEnd) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(bg),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+            }
+            if (badge != null) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tint,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(palette.surface)
+                        .padding(horizontal = 4.dp),
+                )
+            }
+        }
         Text(
             text = label,
-            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+            style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Medium,
             color = palette.textPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
         )
     }
 }

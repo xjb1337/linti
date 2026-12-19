@@ -50,6 +50,7 @@ import com.xjb.linti.ui.components.MetricItem
 import com.xjb.linti.ui.components.MetricStrip
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.SimpleProgressBar
+import com.xjb.linti.ui.components.StudyHeatmapChart
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.theme.LocalLintiPalette
@@ -281,6 +282,23 @@ fun StatsScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+            item(key = "stats-heatmap-card") {
+                LintiCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stats-heatmap-card"),
+                    shapeRadius = 20.dp,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "近 12 周坚持热力图",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = palette.textPrimary,
+                        )
+                        StudyHeatmapChart(points = snapshot?.heatmap84Days.orEmpty())
                     }
                 }
             }

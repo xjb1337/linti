@@ -2,15 +2,26 @@ package com.xjb.linti.data.prefs
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.xjb.linti.domain.AppFontFamily
+import com.xjb.linti.domain.AppearanceConfig
 import com.xjb.linti.domain.AppearanceMode
+import com.xjb.linti.domain.BottomBarStyle
 import com.xjb.linti.domain.ColorTheme
 import com.xjb.linti.domain.FontScale
+import com.xjb.linti.domain.LiquidGlassLevel
+import com.xjb.linti.domain.PaletteStyle
+import com.xjb.linti.domain.TabTransitionStyle
+import com.xjb.linti.domain.TextScaleMode
+import com.xjb.linti.domain.ThemeColorSource
+import com.xjb.linti.domain.ThemeSeedPresets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlin.math.roundToInt
 
 class QuizPreferences(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
-        context.applicationContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
+        appContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
 
     // 0 表示关闭自动掌握；其余值是需要连续答对的次数。
     private val _masteryThreshold = MutableStateFlow(prefs.getInt(KEY_MASTERY_THRESHOLD, 2).takeIf { it in 1..5 })
@@ -62,6 +73,9 @@ class QuizPreferences(context: Context) {
     private val _eyeCarePaperMode = MutableStateFlow(prefs.getBoolean(KEY_EYE_CARE_PAPER_MODE, false))
     val eyeCarePaperMode: StateFlow<Boolean> = _eyeCarePaperMode
 
+    private val _appearanceConfig = MutableStateFlow(readAppearanceConfig())
+    val appearanceConfig: StateFlow<AppearanceConfig> = _appearanceConfig
+
     private val _activeBankId = MutableStateFlow(readActiveBankId())
     val activeBankId: StateFlow<Long?> = _activeBankId
 
@@ -92,16 +106,141 @@ class QuizPreferences(context: Context) {
     fun setAppearanceMode(value: AppearanceMode) {
         prefs.edit().putString(KEY_APPEARANCE_MODE, value.name).apply()
         _appearanceMode.value = value
+        _appearanceConfig.value = readAppearanceConfig()
     }
 
     fun setColorTheme(value: ColorTheme) {
-        prefs.edit().putString(KEY_COLOR_THEME, value.name).apply()
+        val editor = prefs.edit()
+            .putString(KEY_COLOR_THEME, value.name)
+            .putString(
+                KEY_THEME_COLOR_SOURCE,
+                if (value == ColorTheme.DYNAMIC) ThemeColorSource.DYNAMIC.name else ThemeColorSource.PRESET.name,
+            )
+        if (value != ColorTheme.DYNAMIC) {
+            ThemeSeedPresets.all.firstOrNull { it.legacyTheme == value }?.let { editor.putInt(KEY_CUSTOM_SEED_ARGB, it.argb) }
+        }
+        editor.apply()
         _colorTheme.value = value
+        _appearanceConfig.value = readAppearanceConfig()
     }
 
     fun setEyeCarePaperMode(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_EYE_CARE_PAPER_MODE, enabled).apply()
         _eyeCarePaperMode.value = enabled
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setThemeColorSource(value: ThemeColorSource) {
+        prefs.edit().putString(KEY_THEME_COLOR_SOURCE, value.name).apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setCustomSeedArgb(value: Int) {
+        prefs.edit()
+            .putInt(KEY_CUSTOM_SEED_ARGB, value or OPAQUE_ALPHA)
+            .putString(KEY_THEME_COLOR_SOURCE, ThemeColorSource.CUSTOM.name)
+            .apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun selectThemePreset(id: String) {
+        val preset = ThemeSeedPresets.all.firstOrNull { it.id == id } ?: return
+        val editor = prefs.edit()
+            .putString(KEY_THEME_COLOR_SOURCE, ThemeColorSource.PRESET.name)
+            .putInt(KEY_CUSTOM_SEED_ARGB, preset.argb)
+            .putString(KEY_COLOR_THEME, (preset.legacyTheme ?: ColorTheme.DEFAULT).name)
+        editor.apply()
+        _colorTheme.value = preset.legacyTheme ?: ColorTheme.DEFAULT
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setPaletteStyle(value: PaletteStyle) {
+        prefs.edit().putString(KEY_PALETTE_STYLE, value.name).apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setBottomBarStyle(value: BottomBarStyle) {
+        prefs.edit().putString(KEY_BOTTOM_BAR_STYLE, value.name).apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setTabTransitionStyle(value: TabTransitionStyle) {
+        prefs.edit().putString(KEY_TAB_TRANSITION_STYLE, value.name).apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setLiquidGlassLevel(value: LiquidGlassLevel) {
+        prefs.edit().putString(KEY_LIQUID_GLASS_LEVEL, value.name).apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setSheetBackdropBlur(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_SHEET_BACKDROP_BLUR, enabled).apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setFilledIcons(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_FILLED_ICONS, enabled).apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setAppFontFamily(value: AppFontFamily) {
+        prefs.edit().putString(KEY_APP_FONT_FAMILY, value.name).apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setCustomFontName(value: String?) {
+        val editor = prefs.edit()
+        if (value == null) editor.remove(KEY_CUSTOM_FONT_NAME) else editor.putString(KEY_CUSTOM_FONT_NAME, value)
+        editor.apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setCustomFontFileName(value: String?) {
+        require(value == null || isSafeFontFileName(value)) { "非法的自定义字体文件名" }
+        val editor = prefs.edit()
+        if (value == null) editor.remove(KEY_CUSTOM_FONT_FILE_NAME) else editor.putString(KEY_CUSTOM_FONT_FILE_NAME, value)
+        editor.apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setTextScaleMode(value: TextScaleMode) {
+        prefs.edit().putString(KEY_TEXT_SCALE_MODE, value.name).apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun setCustomTextScale(value: Float) {
+        prefs.edit().putFloat(KEY_CUSTOM_TEXT_SCALE, quantizeTextScale(value)).apply()
+        _appearanceConfig.value = readAppearanceConfig()
+    }
+
+    fun resetAppearanceDefaults() {
+        val defaults = AppearanceConfig()
+        prefs.edit()
+            .putString(KEY_APPEARANCE_MODE, defaults.appearanceMode.name)
+            .putBoolean(KEY_EYE_CARE_PAPER_MODE, defaults.eyeCarePaper)
+            .putString(KEY_THEME_COLOR_SOURCE, defaults.colorSource.name)
+            .putString(KEY_COLOR_THEME, defaults.colorTheme.name)
+            .putInt(KEY_CUSTOM_SEED_ARGB, defaults.customSeedArgb)
+            .putString(KEY_PALETTE_STYLE, defaults.paletteStyle.name)
+            .putString(KEY_BOTTOM_BAR_STYLE, defaults.bottomBarStyle.name)
+            .putString(KEY_TAB_TRANSITION_STYLE, defaults.tabTransitionStyle.name)
+            .putString(KEY_LIQUID_GLASS_LEVEL, defaults.liquidGlassLevel.name)
+            .putBoolean(KEY_SHEET_BACKDROP_BLUR, defaults.sheetBackdropBlur)
+            .putBoolean(KEY_FILLED_ICONS, defaults.filledIcons)
+            .putString(KEY_APP_FONT_FAMILY, defaults.fontFamily.name)
+            .remove(KEY_CUSTOM_FONT_NAME)
+            .remove(KEY_CUSTOM_FONT_FILE_NAME)
+            .putString(KEY_TEXT_SCALE_MODE, defaults.textScaleMode.name)
+            .putFloat(KEY_CUSTOM_TEXT_SCALE, defaults.customTextScale)
+            .putString(KEY_FONT_SCALE, FontScale.STANDARD.name)
+            .apply()
+        _appearanceMode.value = defaults.appearanceMode
+        _eyeCarePaperMode.value = defaults.eyeCarePaper
+        _colorTheme.value = defaults.colorTheme
+        _fontScale.value = FontScale.STANDARD
+        _appearanceConfig.value = readAppearanceConfig()
+        CustomFontStore(appContext).clearCustomFonts()
     }
 
     fun setActiveBankId(bankId: Long?) {
@@ -154,6 +293,70 @@ class QuizPreferences(context: Context) {
         ColorTheme.entries.firstOrNull { it.name == prefs.getString(KEY_COLOR_THEME, null) }
             ?: ColorTheme.DEFAULT
 
+    private fun readThemeColorSource(): ThemeColorSource {
+        ThemeColorSource.entries.firstOrNull { it.name == prefs.getString(KEY_THEME_COLOR_SOURCE, null) }
+            ?.let { return it }
+        return if (readColorTheme() == ColorTheme.DYNAMIC) ThemeColorSource.DYNAMIC else ThemeColorSource.PRESET
+    }
+
+    private fun readPaletteStyle(): PaletteStyle =
+        PaletteStyle.entries.firstOrNull { it.name == prefs.getString(KEY_PALETTE_STYLE, null) }
+            ?: PaletteStyle.DEFAULT
+
+    private fun readBottomBarStyle(): BottomBarStyle =
+        BottomBarStyle.entries.firstOrNull { it.name == prefs.getString(KEY_BOTTOM_BAR_STYLE, null) }
+            ?: BottomBarStyle.FLOATING
+
+    private fun readTabTransitionStyle(): TabTransitionStyle =
+        TabTransitionStyle.entries.firstOrNull { it.name == prefs.getString(KEY_TAB_TRANSITION_STYLE, null) }
+            ?: TabTransitionStyle.FADE
+
+    private fun readLiquidGlassLevel(): LiquidGlassLevel =
+        LiquidGlassLevel.entries.firstOrNull { it.name == prefs.getString(KEY_LIQUID_GLASS_LEVEL, null) }
+            ?: LiquidGlassLevel.STANDARD
+
+    private fun readAppFontFamily(): AppFontFamily =
+        AppFontFamily.entries.firstOrNull { it.name == prefs.getString(KEY_APP_FONT_FAMILY, null) }
+            ?: AppFontFamily.SYSTEM
+
+    private fun readTextScaleMode(): TextScaleMode =
+        TextScaleMode.entries.firstOrNull { it.name == prefs.getString(KEY_TEXT_SCALE_MODE, null) }
+            ?: TextScaleMode.SYSTEM
+
+    private fun readCustomTextScale(): Float {
+        val raw = prefs.getFloat(KEY_CUSTOM_TEXT_SCALE, 1.0f)
+        return if (raw.isNaN() || raw.isInfinite()) 1.0f else quantizeTextScale(raw)
+    }
+
+    private fun quantizeTextScale(value: Float): Float {
+        val clamped = value.coerceIn(0.85f, 1.35f)
+        val step = ((clamped - 0.85f) / 0.05f).roundToInt().coerceIn(0, 10)
+        return ((0.85f + step * 0.05f) * 100f).roundToInt() / 100f
+    }
+
+    private fun isSafeFontFileName(name: String): Boolean =
+        name.isNotBlank() && name != "." && name != ".." &&
+            !name.contains('/') && !name.contains('\\') && !name.contains('\u0000')
+
+    private fun readAppearanceConfig(): AppearanceConfig = AppearanceConfig(
+        appearanceMode = _appearanceMode.value,
+        eyeCarePaper = _eyeCarePaperMode.value,
+        colorSource = readThemeColorSource(),
+        colorTheme = _colorTheme.value,
+        customSeedArgb = prefs.getInt(KEY_CUSTOM_SEED_ARGB, DEFAULT_CUSTOM_SEED_ARGB) or OPAQUE_ALPHA,
+        paletteStyle = readPaletteStyle(),
+        bottomBarStyle = readBottomBarStyle(),
+        tabTransitionStyle = readTabTransitionStyle(),
+        liquidGlassLevel = readLiquidGlassLevel(),
+        sheetBackdropBlur = prefs.getBoolean(KEY_SHEET_BACKDROP_BLUR, true),
+        filledIcons = prefs.getBoolean(KEY_FILLED_ICONS, false),
+        fontFamily = readAppFontFamily(),
+        customFontName = prefs.getString(KEY_CUSTOM_FONT_NAME, null),
+        customFontFileName = prefs.getString(KEY_CUSTOM_FONT_FILE_NAME, null)?.takeIf(::isSafeFontFileName),
+        textScaleMode = readTextScaleMode(),
+        customTextScale = readCustomTextScale(),
+    )
+
     private fun readActiveBankId(): Long? =
         prefs.getLong(KEY_ACTIVE_BANK_ID, NO_ACTIVE_BANK_ID).takeIf { it > 0L }
 
@@ -178,5 +381,21 @@ class QuizPreferences(context: Context) {
         private const val NO_ACTIVE_BANK_ID = -1L
         private const val KEY_AUTO_CHECK_UPDATES = "autoCheckUpdates"
         private const val KEY_LEGACY_READING_MODE = "readingMode"
+
+        private const val KEY_THEME_COLOR_SOURCE = "theme_color_source"
+        private const val KEY_CUSTOM_SEED_ARGB = "custom_seed_argb"
+        private const val KEY_PALETTE_STYLE = "palette_style"
+        private const val KEY_BOTTOM_BAR_STYLE = "bottom_bar_style"
+        private const val KEY_TAB_TRANSITION_STYLE = "tab_transition_style"
+        private const val KEY_LIQUID_GLASS_LEVEL = "liquid_glass_level"
+        private const val KEY_SHEET_BACKDROP_BLUR = "sheet_backdrop_blur"
+        private const val KEY_FILLED_ICONS = "filled_icons"
+        private const val KEY_APP_FONT_FAMILY = "app_font_family"
+        private const val KEY_CUSTOM_FONT_NAME = "custom_font_name"
+        private const val KEY_CUSTOM_FONT_FILE_NAME = "custom_font_file_name"
+        private const val KEY_TEXT_SCALE_MODE = "text_scale_mode"
+        private const val KEY_CUSTOM_TEXT_SCALE = "custom_text_scale"
+        private val DEFAULT_CUSTOM_SEED_ARGB = 0xFF1D4ED8.toInt()
+        private val OPAQUE_ALPHA = 0xFF000000.toInt()
     }
 }

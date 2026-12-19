@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +48,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.domain.DailyStudyPoint
 import com.xjb.linti.ui.formatPercent
+import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.time.LocalDate
 
@@ -63,6 +65,13 @@ fun DailyTrendBarChart(
     val overallAccuracy = if (totalAnswered == 0) 0.0 else totalCorrect.toDouble() / totalAnswered
     val selectedPoint = selectedIndex?.let { points.getOrNull(it) }
     val maxCount = remember(points) { points.maxOfOrNull { it.answeredCount } ?: 0 }
+    var entered by remember(points) { mutableStateOf(false) }
+    LaunchedEffect(points) { entered = true }
+    val barGrowth by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = tween(LintiMotion.EmphasisMillis, easing = LintiMotion.EaseOut),
+        label = "trend-bars-grow",
+    )
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -160,10 +169,10 @@ fun DailyTrendBarChart(
                         )
 
                         if (point.answeredCount > 0) {
-                            val totalHeight = maxOf(
+                            val totalHeight = (maxOf(
                                 3.dp.toPx(),
                                 chartHeight * (point.answeredCount.toFloat() / maxCount),
-                            ).coerceAtMost(chartHeight)
+                            ) * barGrowth).coerceAtMost(chartHeight)
                             drawRoundRect(
                                 color = palette.primary.copy(alpha = if (isSelected) 0.45f else answeredAlpha),
                                 topLeft = Offset(left, bottomY - totalHeight),
@@ -172,10 +181,10 @@ fun DailyTrendBarChart(
                             )
 
                             if (point.correctCount > 0) {
-                                val correctHeight = maxOf(
+                                val correctHeight = (maxOf(
                                     3.dp.toPx(),
                                     chartHeight * (point.correctCount.toFloat() / maxCount),
-                                ).coerceAtMost(totalHeight)
+                                ) * barGrowth).coerceAtMost(totalHeight)
                                 drawRoundRect(
                                     color = palette.primary,
                                     topLeft = Offset(left, bottomY - correctHeight),
@@ -459,6 +468,164 @@ fun DailyGoalSummaryRow(
                 text = "还差 ${goal - completed} 题",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary,
+            )
+        }
+    }
+}
+
+/** 近 12 周（84 天）学习热力图：12 列 × 7 行色阶网格，点击任意一天查看当日作答与正确率。 */
+@Composable
+fun StudyHeatmapChart(
+    points: List<DailyStudyPoint>,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    var selectedIndex by remember(points) { mutableStateOf<Int?>(null) }
+    val activeDays = remember(points) { points.count { it.answeredCount > 0 } }
+    val totalAnswered = remember(points) { points.sumOf { it.answeredCount } }
+    val maxCount = remember(points) { points.maxOfOrNull { it.answeredCount } ?: 0 }
+    val selectedPoint = selectedIndex?.let { points.getOrNull(it) }
+
+    val columns = 12
+    val rows = 7
+    val paddedPoints = remember(points) {
+        val totalSlots = columns * rows
+        if (points.size >= totalSlots) {
+            points.takeLast(totalSlots)
+        } else {
+            List(totalSlots - points.size) { null } + points
+        }
+    }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            val summaryText = if (selectedPoint != null) {
+                val dateLabel = "${selectedPoint.date.monthValue}/${selectedPoint.date.dayOfMonth}"
+                if (selectedPoint.answeredCount == 0) {
+                    "$dateLabel · 暂无作答"
+                } else {
+                    "$dateLabel · ${selectedPoint.answeredCount} 题 · 正确率 ${formatPercent(selectedPoint.accuracy)}"
+                }
+            } else {
+                "活跃 $activeDays 天 · 共 $totalAnswered 题"
+            }
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(112.dp)
+                .testTag("study-heatmap-canvas")
+                .pointerInput(paddedPoints) {
+                    detectTapGestures { offset ->
+                        if (size.width <= 0 || size.height <= 0) return@detectTapGestures
+                        val col = ((offset.x / size.width) * columns).toInt().coerceIn(0, columns - 1)
+                        val row = ((offset.y / size.height) * rows).toInt().coerceIn(0, rows - 1)
+                        val slotIndex = col * rows + row
+                        val point = paddedPoints.getOrNull(slotIndex) ?: return@detectTapGestures
+                        val actualIdx = points.indexOf(point)
+                        if (actualIdx >= 0) {
+                            selectedIndex = if (selectedIndex == actualIdx) null else actualIdx
+                        }
+                    }
+                },
+        ) {
+            val gap = 4.dp.toPx()
+            val cellWidth = (size.width - gap * (columns - 1)) / columns
+            val cellHeight = (size.height - gap * (rows - 1)) / rows
+            val cellSide = minOf(cellWidth, cellHeight).coerceAtLeast(4f)
+            val totalGridWidth = cellSide * columns + gap * (columns - 1)
+            val startX = (size.width - totalGridWidth) / 2f
+            val totalGridHeight = cellSide * rows + gap * (rows - 1)
+            val startY = (size.height - totalGridHeight) / 2f
+            val corner = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
+
+            for (col in 0 until columns) {
+                for (row in 0 until rows) {
+                    val slotIdx = col * rows + row
+                    val point = paddedPoints.getOrNull(slotIdx)
+                    val left = startX + col * (cellSide + gap)
+                    val top = startY + row * (cellSide + gap)
+                    val count = point?.answeredCount ?: 0
+                    val level = when {
+                        count <= 0 || maxCount <= 0 -> 0
+                        count <= maxOf(1, maxCount / 4) -> 1
+                        count <= maxOf(2, maxCount / 2) -> 2
+                        count <= maxOf(3, (maxCount * 3) / 4) -> 3
+                        else -> 4
+                    }
+                    val fillColor = when (level) {
+                        0 -> palette.surfaceContainer
+                        1 -> palette.primary.copy(alpha = 0.26f)
+                        2 -> palette.primary.copy(alpha = 0.48f)
+                        3 -> palette.primary.copy(alpha = 0.74f)
+                        else -> palette.primary
+                    }
+                    drawRoundRect(
+                        color = fillColor,
+                        topLeft = Offset(left, top),
+                        size = Size(cellSide, cellSide),
+                        cornerRadius = corner,
+                    )
+                    val isSelected = point != null && selectedPoint == point
+                    if (isSelected) {
+                        drawRoundRect(
+                            color = palette.textPrimary,
+                            topLeft = Offset(left, top),
+                            size = Size(cellSide, cellSide),
+                            cornerRadius = corner,
+                            style = Stroke(width = 1.5.dp.toPx()),
+                        )
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+        ) {
+            Text(
+                text = "少",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textTertiary,
+            )
+            Spacer(Modifier.width(5.dp))
+            listOf(
+                palette.surfaceContainer,
+                palette.primary.copy(alpha = 0.26f),
+                palette.primary.copy(alpha = 0.48f),
+                palette.primary.copy(alpha = 0.74f),
+                palette.primary,
+            ).forEach { color ->
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(RoundedCornerShape(2.5.dp))
+                        .background(color),
+                )
+                Spacer(Modifier.width(3.dp))
+            }
+            Spacer(Modifier.width(2.dp))
+            Text(
+                text = "多",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textTertiary,
             )
         }
     }

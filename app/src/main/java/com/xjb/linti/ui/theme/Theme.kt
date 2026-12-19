@@ -1,5 +1,6 @@
 package com.xjb.linti.ui.theme
 
+import android.os.Build
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
@@ -16,11 +17,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -34,10 +38,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xjb.linti.domain.AppearanceConfig
 import com.xjb.linti.domain.AppearanceMode
+import com.xjb.linti.domain.AppFontFamily
+import com.xjb.linti.domain.LiquidGlassLevel
+import com.xjb.linti.domain.PaletteStyle
 import com.xjb.linti.domain.ColorTheme
+import com.xjb.linti.domain.TextScaleMode
+import com.xjb.linti.domain.ThemeColorSource
+import com.xjb.linti.domain.ThemeSeedPresets
+import com.xjb.linti.data.prefs.CustomFontStore
 
 fun ColorTheme.palette(dark: Boolean): LintiPalette {
     val neutral = if (dark) DefaultDarkPalette else DefaultLightPalette
@@ -101,6 +114,119 @@ fun resolveLintiPalette(
         else -> colorTheme.palette(dark = false)
     }
 }
+
+val LocalAppearanceConfig = staticCompositionLocalOf { AppearanceConfig() }
+val LocalLintiFilledIcons = staticCompositionLocalOf { false }
+
+private const val FALLBACK_DYNAMIC_SEED_ARGB = 0xFF1D4ED8.toInt()
+
+private fun legacyStaticThemeFor(config: AppearanceConfig): ColorTheme? {
+    if (config.colorSource != ThemeColorSource.PRESET || config.paletteStyle != PaletteStyle.DEFAULT) return null
+    val exact = ThemeSeedPresets.all.firstOrNull {
+        it.legacyTheme == config.colorTheme && it.argb == config.customSeedArgb
+    }?.legacyTheme
+    if (exact != null) return exact
+    // Hand-built legacy configs may not carry the preset seed; keep the old handcrafted palette in that case.
+    if (config.customSeedArgb == FALLBACK_DYNAMIC_SEED_ARGB &&
+        config.colorTheme in listOf(ColorTheme.DEFAULT, ColorTheme.JADE, ColorTheme.INDIGO, ColorTheme.ROSE, ColorTheme.AMBER)
+    ) return config.colorTheme
+    return null
+}
+
+private fun presetSeedColor(config: AppearanceConfig): Color {
+    val legacy = ThemeSeedPresets.all.firstOrNull { it.legacyTheme == config.colorTheme }
+    if (config.customSeedArgb == FALLBACK_DYNAMIC_SEED_ARGB &&
+        config.colorTheme != ColorTheme.DEFAULT && legacy != null
+    ) return Color(legacy.argb)
+    return Color(config.customSeedArgb)
+}
+
+/**
+ * Full appearance-aware palette resolution. Static handcrafted themes stay pixel-identical for the
+ * default palette style; every other combination is derived from the active seed.
+ */
+fun appearanceSeedColor(config: AppearanceConfig, dynamicPrimary: Color? = null): Color = when (config.colorSource) {
+    ThemeColorSource.DYNAMIC -> dynamicPrimary ?: Color(FALLBACK_DYNAMIC_SEED_ARGB)
+    ThemeColorSource.CUSTOM -> Color(config.customSeedArgb)
+    ThemeColorSource.PRESET -> presetSeedColor(config)
+}
+
+fun resolveAppearancePalette(
+    config: AppearanceConfig,
+    systemDark: Boolean,
+    dynamicPrimary: Color? = null,
+): LintiPalette {
+    val dark = when (config.appearanceMode) {
+        AppearanceMode.SYSTEM -> systemDark
+        AppearanceMode.LIGHT -> false
+        AppearanceMode.DARK -> true
+    }
+    val staticTheme = legacyStaticThemeFor(config)
+    if (staticTheme != null) {
+        return when {
+            dark -> staticTheme.palette(dark = true)
+            config.eyeCarePaper -> staticTheme.eyeCarePalette()
+            else -> staticTheme.palette(dark = false)
+        }
+    }
+    val seed = appearanceSeedColor(config, dynamicPrimary)
+    return derivePaletteFromSeed(seed, dark, config.eyeCarePaper, config.paletteStyle)
+}
+
+@Composable
+private fun dynamicPrimaryFor(dark: Boolean): Color? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+    val context = LocalContext.current
+    return remember(context, dark) {
+        try {
+            if (dark) dynamicDarkColorScheme(context).primary else dynamicLightColorScheme(context).primary
+        } catch (t: Throwable) {
+            null
+        }
+    }
+}
+
+@Composable
+fun rememberAppearancePalette(config: AppearanceConfig): LintiPalette {
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (config.appearanceMode) {
+        AppearanceMode.SYSTEM -> systemDark
+        AppearanceMode.LIGHT -> false
+        AppearanceMode.DARK -> true
+    }
+    val dynamicPrimary = if (config.colorSource == ThemeColorSource.DYNAMIC) dynamicPrimaryFor(dark) else null
+    return remember(config, systemDark, dynamicPrimary) {
+        resolveAppearancePalette(config, systemDark, dynamicPrimary)
+    }
+}
+
+@Composable
+fun rememberAppearanceSeedColor(config: AppearanceConfig): Color {
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (config.appearanceMode) {
+        AppearanceMode.SYSTEM -> systemDark
+        AppearanceMode.LIGHT -> false
+        AppearanceMode.DARK -> true
+    }
+    return if (config.colorSource == ThemeColorSource.DYNAMIC) {
+        dynamicPrimaryFor(dark) ?: Color(FALLBACK_DYNAMIC_SEED_ARGB)
+    } else {
+        appearanceSeedColor(config)
+    }
+}
+
+private fun legacyAppearanceConfig(
+    appearanceMode: AppearanceMode,
+    colorTheme: ColorTheme,
+    eyeCarePaper: Boolean,
+): AppearanceConfig = AppearanceConfig(
+    appearanceMode = appearanceMode,
+    eyeCarePaper = eyeCarePaper,
+    colorSource = if (colorTheme == ColorTheme.DYNAMIC) ThemeColorSource.DYNAMIC else ThemeColorSource.PRESET,
+    colorTheme = colorTheme,
+    customSeedArgb = ThemeSeedPresets.all.firstOrNull { it.legacyTheme == colorTheme }?.argb
+        ?: FALLBACK_DYNAMIC_SEED_ARGB,
+)
 
 private fun colorSchemeFor(palette: LintiPalette, night: Boolean): ColorScheme {
     val base = if (night) darkColorScheme() else lightColorScheme()
@@ -231,6 +357,33 @@ private val LintiTypography = Typography(
     ),
 )
 
+fun buildLintiTypography(appFontFamily: AppFontFamily, customFontFamily: FontFamily? = null): Typography {
+    val family = when (appFontFamily) {
+        AppFontFamily.SYSTEM -> FontFamily.SansSerif
+        AppFontFamily.SERIF -> FontFamily.Serif
+        AppFontFamily.MONOSPACE -> FontFamily.Monospace
+        AppFontFamily.CUSTOM -> customFontFamily ?: FontFamily.SansSerif
+    }
+    fun TextStyle.withFamily(): TextStyle = copy(fontFamily = family)
+    return LintiTypography.copy(
+        displayLarge = LintiTypography.displayLarge.withFamily(),
+        displayMedium = LintiTypography.displayMedium.withFamily(),
+        displaySmall = LintiTypography.displaySmall.withFamily(),
+        headlineLarge = LintiTypography.headlineLarge.withFamily(),
+        headlineMedium = LintiTypography.headlineMedium.withFamily(),
+        headlineSmall = LintiTypography.headlineSmall.withFamily(),
+        titleLarge = LintiTypography.titleLarge.withFamily(),
+        titleMedium = LintiTypography.titleMedium.withFamily(),
+        titleSmall = LintiTypography.titleSmall.withFamily(),
+        bodyLarge = LintiTypography.bodyLarge.withFamily(),
+        bodyMedium = LintiTypography.bodyMedium.withFamily(),
+        bodySmall = LintiTypography.bodySmall.withFamily(),
+        labelLarge = LintiTypography.labelLarge.withFamily(),
+        labelMedium = LintiTypography.labelMedium.withFamily(),
+        labelSmall = LintiTypography.labelSmall.withFamily(),
+    )
+}
+
 private val LintiShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
@@ -244,23 +397,40 @@ fun LintiTheme(
     appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
     colorTheme: ColorTheme = ColorTheme.DEFAULT,
     eyeCarePaper: Boolean = false,
+    appearanceConfig: AppearanceConfig? = null,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
     val systemDark = isSystemInDarkTheme()
-    val dark = when (appearanceMode) {
+    val config = appearanceConfig ?: legacyAppearanceConfig(appearanceMode, colorTheme, eyeCarePaper)
+    val dark = when (config.appearanceMode) {
         AppearanceMode.SYSTEM -> systemDark
         AppearanceMode.LIGHT -> false
         AppearanceMode.DARK -> true
     }
-    val activePaper = !dark && eyeCarePaper
-    val palette = when {
-        dark -> colorTheme.palette(dark = true)
-        eyeCarePaper -> colorTheme.eyeCarePalette()
-        else -> colorTheme.palette(dark = false)
+    val activePaper = !dark && config.eyeCarePaper
+    val dynamicPrimary = if (config.colorSource == ThemeColorSource.DYNAMIC) dynamicPrimaryFor(dark) else null
+    val palette = remember(config, systemDark, dynamicPrimary) {
+        resolveAppearancePalette(config, systemDark, dynamicPrimary)
+    }
+    val customFontFamily = remember(config.fontFamily, config.customFontFileName) {
+        if (config.fontFamily == AppFontFamily.CUSTOM) {
+            CustomFontStore(context).loadCustomFontFamily(config.customFontFileName)
+        } else {
+            null
+        }
+    }
+    val typography = remember(config.fontFamily, customFontFamily) {
+        buildLintiTypography(config.fontFamily, customFontFamily)
+    }
+    val baseDensity = LocalDensity.current
+    val density = if (config.textScaleMode == TextScaleMode.CUSTOM) {
+        Density(baseDensity.density, config.customTextScale.coerceIn(0.85f, 1.35f))
+    } else {
+        baseDensity
     }
     val scheme = colorSchemeFor(palette, dark)
-    DisposableEffect(appearanceMode, colorTheme, activePaper, dark) {
+    DisposableEffect(config.appearanceMode, config.colorTheme, activePaper, dark) {
         val activity = context.findActivity() as? ComponentActivity
         if (activity != null) {
             val style = if (dark) {
@@ -276,12 +446,16 @@ fun LintiTheme(
         onDispose { }
     }
     CompositionLocalProvider(
+        LocalDensity provides density,
         LocalLintiPalette provides palette,
         LocalEyeCarePaper provides activePaper,
+        LocalAppearanceConfig provides config,
+        LocalLintiFilledIcons provides config.filledIcons,
+        LocalLiquidGlassLevel provides config.liquidGlassLevel,
     ) {
         MaterialTheme(
             colorScheme = scheme,
-            typography = LintiTypography,
+            typography = typography,
             shapes = LintiShapes,
             content = content,
         )
