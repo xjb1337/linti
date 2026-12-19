@@ -193,9 +193,10 @@ class ImportAndBankBatchUiTest {
             }
 
             compose.waitUntil(5_000) {
-                compose.onAllNodes(androidx.compose.ui.test.hasTestTag("review-duplicate-banner"))
+                compose.onAllNodes(androidx.compose.ui.test.hasText("发现 2 道重复题"))
                     .fetchSemanticsNodes().isNotEmpty()
             }
+            compose.onNodeWithTag("review-duplicate-banner").assertExists()
             compose.onNodeWithText("发现 2 道重复题").assertExists()
 
             // Tap skip duplicates -> passes indices 0 (existing in bank) and 2 (in batch)
