@@ -11,6 +11,7 @@ import com.xjb.linti.domain.QuestionBank
 data class ConfirmTarget(
     val bankId: Long? = null,
     val newBankName: String = "",
+    val chapterId: Long? = null,
 )
 
 data class ConfirmedImport(
@@ -88,7 +89,7 @@ class ConfirmImportUseCase(
                     bankId = bankId,
                     now = now,
                     fallbackSourceFileName = sourceFileName,
-                )
+                ).copy(chapterId = target.chapterId)
             }
             val ids = persistence.insertImportQuestions(questions)
             val pendingCount = effectiveDrafts.count { it.needsReview }

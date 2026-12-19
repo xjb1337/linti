@@ -220,6 +220,7 @@ class ReviewScreensUiTest {
         waitForText("临床单选第一题")
 
         // Bank filter chips appear when bankId == null and > 1 bank
+        waitForTag("flashcard-bank-2")
         compose.onNodeWithTag("flashcard-bank-2").performClick()
         waitForText("药理多选高频题")
         compose.onNodeWithTag("flashcard-bank-all").performClick()

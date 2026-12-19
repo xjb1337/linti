@@ -36,18 +36,24 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteSweep
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -130,6 +136,7 @@ fun BanksScreen(
     var query by remember { mutableStateOf("") }
     var restartBankId by remember { mutableStateOf<Long?>(null) }
     var showImportSheet by rememberSaveable { mutableStateOf(false) }
+    var showCreateBankDialog by rememberSaveable { mutableStateOf(false) }
     var showAllPending by rememberSaveable { mutableStateOf(false) }
     var reviewToDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
     var method by rememberSaveable { mutableStateOf(ImportMethod.LOCAL_ONLY) }
@@ -228,7 +235,7 @@ fun BanksScreen(
     ) { uri ->
         if (uri != null) {
             showImportSheet = false
-            viewModel.startImportBankShare(uri)
+            viewModel.startImportBankShare(uri) { bankId -> onOpenBank(bankId) }
         }
     }
 
@@ -424,6 +431,13 @@ fun BanksScreen(
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary,
                     )
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        onClick = { showCreateBankDialog = true },
+                        modifier = Modifier.testTag("banks-create-bank"),
+                    ) {
+                        Text("新建题库")
+                    }
                 }
             }
             if (filtered.isEmpty()) {
@@ -555,10 +569,6 @@ fun BanksScreen(
                     onOpenImages = {
                         if (canStartImport()) imageLauncher.launch(arrayOf("image/*"))
                     },
-                    onImportSharePackage = {
-                        shareImportLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
-                    },
-                    shareBusy = shareBusy,
                     onOpenAiSettings = {
                         showImportSheet = false
                         onOpenAiSettings()
@@ -603,6 +613,26 @@ fun BanksScreen(
                 }
             }
         }
+    }
+
+    if (showCreateBankDialog) {
+        BankEditDialog(
+            title = "新建题库",
+            confirmLabel = "创建",
+            onDismiss = { showCreateBankDialog = false },
+            onConfirm = { name, note ->
+                showCreateBankDialog = false
+                viewModel.launchTask {
+                    try {
+                        viewModel.createBank(name, note)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        viewModel.showMessage(error.message ?: "创建题库失败")
+                    }
+                }
+            },
+        )
     }
 
     val reviewToDelete = pendingReviews.firstOrNull { it.id == reviewToDeleteId }
@@ -855,7 +885,10 @@ fun BankHomeScreen(
     val context = LocalContext.current
     val palette = LocalLintiPalette.current
     var showRestartConfirm by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showClearQuestionsConfirm by rememberSaveable { mutableStateOf(false) }
+    var showEditBankDialog by rememberSaveable { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
     var showShareSheet by remember { mutableStateOf(false) }
     var preparingShare by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -906,12 +939,52 @@ fun BankHomeScreen(
                 tint = palette.textPrimary,
             )
         }
-        IconButton(onClick = { showDeleteConfirm = true }, enabled = !deleting) {
-            Icon(
-                Icons.Outlined.Delete,
-                contentDescription = "删除题库",
-                tint = palette.error,
-            )
+        Box {
+            IconButton(
+                onClick = { showMoreMenu = true },
+                enabled = !deleting,
+                modifier = Modifier.testTag("bank-more-actions"),
+            ) {
+                Icon(
+                    Icons.Outlined.MoreVert,
+                    contentDescription = "更多操作",
+                    tint = palette.textPrimary,
+                )
+            }
+            DropdownMenu(
+                expanded = showMoreMenu,
+                onDismissRequest = { showMoreMenu = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("编辑题库") },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                    modifier = Modifier.testTag("edit-bank-button"),
+                    onClick = {
+                        showMoreMenu = false
+                        showEditBankDialog = true
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("清空题库题目") },
+                    leadingIcon = { Icon(Icons.Outlined.DeleteSweep, contentDescription = null) },
+                    enabled = bank.questionCount > 0,
+                    modifier = Modifier.testTag("clear-bank-questions-button"),
+                    onClick = {
+                        showMoreMenu = false
+                        showClearQuestionsConfirm = true
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text("删除题库", color = palette.error) },
+                    leadingIcon = {
+                        Icon(Icons.Outlined.Delete, contentDescription = null, tint = palette.error)
+                    },
+                    onClick = {
+                        showMoreMenu = false
+                        showDeleteConfirm = true
+                    },
+                )
+            }
         }
     }
 
@@ -1248,6 +1321,42 @@ fun BankHomeScreen(
         }
     }
 
+    if (showEditBankDialog) {
+        BankEditDialog(
+            title = "编辑题库",
+            initialName = bank.name,
+            initialNote = bank.note,
+            confirmLabel = "保存",
+            onDismiss = { showEditBankDialog = false },
+            onConfirm = { name, note ->
+                showEditBankDialog = false
+                viewModel.launchTask {
+                    try {
+                        viewModel.updateBank(bank.id, name, note)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        viewModel.showMessage(error.message ?: "保存题库失败")
+                    }
+                }
+            },
+        )
+    }
+
+    if (showClearQuestionsConfirm) {
+        LintiConfirmationSheet(
+            title = "清空题库「${bank.name}」的全部题目？",
+            message = "将删除其中 ${bank.questionCount} 道题目及其错题、收藏、笔记与练习记录，不可撤销。",
+            confirmLabel = "清空题目",
+            danger = true,
+            onDismiss = { showClearQuestionsConfirm = false },
+            onConfirm = {
+                showClearQuestionsConfirm = false
+                viewModel.launchTask { viewModel.clearBankQuestions(bank.id) }
+            },
+        )
+    }
+
     if (showDeleteConfirm) {
         LintiConfirmationSheet(
             title = "删除题库「${bank.name}」？",
@@ -1271,6 +1380,52 @@ fun BankHomeScreen(
             },
         )
     }
+}
+
+@Composable
+internal fun BankEditDialog(
+    title: String,
+    initialName: String = "",
+    initialNote: String? = null,
+    confirmLabel: String = "保存",
+    onDismiss: () -> Unit,
+    onConfirm: (String, String?) -> Unit,
+) {
+    var name by rememberSaveable(title, initialName) { mutableStateOf(initialName) }
+    var note by rememberSaveable(title, initialNote) { mutableStateOf(initialNote.orEmpty()) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    modifier = Modifier.fillMaxWidth().testTag("bank-edit-name"),
+                    label = { Text("题库名称") },
+                    placeholder = { Text("例如：内科学复习题集") },
+                    singleLine = true,
+                )
+                OutlinedTextField(
+                    value = note,
+                    onValueChange = { note = it },
+                    modifier = Modifier.fillMaxWidth().testTag("bank-edit-note"),
+                    label = { Text("备注（可选）") },
+                    minLines = 2,
+                    maxLines = 4,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank(),
+                onClick = { onConfirm(name.trim(), note.trim().ifEmpty { null }) },
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 @Composable

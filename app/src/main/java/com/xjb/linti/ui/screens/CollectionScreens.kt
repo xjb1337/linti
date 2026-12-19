@@ -32,6 +32,8 @@ import androidx.compose.material.icons.outlined.History
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -57,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.AnswerNormalizer
+import com.xjb.linti.domain.NoteQuestionItem
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionOrigin
@@ -65,6 +68,7 @@ import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.LintiSearchField
 import com.xjb.linti.ui.components.OutlinedActionButton
@@ -320,6 +324,8 @@ fun NotesScreen(
     val scope = rememberCoroutineScope()
     val filtered = notes.filter { bankId == null || it.bankId == bankId }
     val bankName = banks.firstOrNull { it.id == bankId }?.name
+    var editingNote by remember { mutableStateOf<NoteQuestionItem?>(null) }
+    var deletingNote by remember { mutableStateOf<NoteQuestionItem?>(null) }
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("笔记", pageListState, onBack = onBack) {
@@ -412,11 +418,65 @@ fun NotesScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalLintiPalette.current.textSecondary,
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                            ) {
+                                TextButton(
+                                    onClick = { editingNote = item },
+                                    modifier = Modifier.testTag("note-edit-${item.questionId}"),
+                                ) { Text("编辑") }
+                                TextButton(
+                                    onClick = { deletingNote = item },
+                                    modifier = Modifier.testTag("note-delete-${item.questionId}"),
+                                ) { Text("删除", color = LocalLintiPalette.current.error) }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    editingNote?.let { item ->
+        var noteText by remember(item.questionId) { mutableStateOf(item.content) }
+        AlertDialog(
+            onDismissRequest = { editingNote = null },
+            title = { Text("编辑笔记") },
+            text = {
+                OutlinedTextField(
+                    value = noteText,
+                    onValueChange = { noteText = it },
+                    modifier = Modifier.fillMaxWidth().testTag("note-edit-input"),
+                    minLines = 3,
+                    maxLines = 8,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = noteText.isNotBlank(),
+                    onClick = {
+                        val text = noteText
+                        editingNote = null
+                        viewModel.launchTask { viewModel.saveNote(item.questionId, text) }
+                    },
+                ) { Text("保存") }
+            },
+            dismissButton = { TextButton(onClick = { editingNote = null }) { Text("取消") } },
+        )
+    }
+    deletingNote?.let { item ->
+        LintiConfirmationSheet(
+            title = "删除这条笔记？",
+            message = "将删除「${item.stem.take(30)}」的笔记内容，不可撤销。",
+            confirmLabel = "删除",
+            danger = true,
+            onDismiss = { deletingNote = null },
+            onConfirm = {
+                deletingNote = null
+                viewModel.launchTask { viewModel.saveNote(item.questionId, "") }
+            },
+        )
     }
 }
 

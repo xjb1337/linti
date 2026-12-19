@@ -158,8 +158,10 @@ fun HomeScreen(
     val flashcardReviews by viewModel.flashcardReviews.collectAsStateWithLifecycle()
     val dailyStudyGoal by viewModel.dailyStudyGoal.collectAsStateWithLifecycle()
     val attemptCount by viewModel.attemptCount.collectAsStateWithLifecycle()
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     var localActiveBankId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var importMethod by rememberSaveable { mutableStateOf(ImportMethod.LOCAL_ONLY) }
     val activeBank = remember(banks, activeBankId, localActiveBankId) {
         resolveActiveBank(banks, activeBankId ?: localActiveBankId)
     }
@@ -209,13 +211,20 @@ fun HomeScreen(
 
     fun handleUri(uri: Uri, kind: DocumentKind) {
         if (!canStartImport()) return
+        if (importMethod == ImportMethod.AI_ONLY && !settings.hasApiKey &&
+            kind !in setOf(DocumentKind.PDF, DocumentKind.IMAGE, DocumentKind.CAMERA)
+        ) {
+            viewModel.showMessage("请先在「AI 服务」中填写 API Key")
+            onOpenAiSettings()
+            return
+        }
         when (kind) {
             DocumentKind.IMAGE, DocumentKind.CAMERA -> {
                 viewModel.launchTask {
-                    if (viewModel.prepareImageOcr(uri, kind, ImportMethod.LOCAL_ONLY)) onImageOcr()
+                    if (viewModel.prepareImageOcr(uri, kind, importMethod)) onImageOcr()
                 }
             }
-            else -> viewModel.startImport(uri, kind, ImportMethod.LOCAL_ONLY)
+            else -> viewModel.startImport(uri, kind, importMethod)
         }
     }
 
@@ -237,7 +246,7 @@ fun HomeScreen(
                 try {
                     if (success && canStartImport()) {
                         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
-                        if (viewModel.prepareImageOcr(uri, DocumentKind.CAMERA, ImportMethod.LOCAL_ONLY)) onImageOcr()
+                        if (viewModel.prepareImageOcr(uri, DocumentKind.CAMERA, importMethod)) onImageOcr()
                     }
                 } finally {
                     photo.delete()
@@ -320,6 +329,16 @@ fun HomeScreen(
                 onSearch = onSearch,
                 onCamera = ::openCamera,
             )
+        }
+        item(key = "home-import-method") {
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = "快捷导题识别方式",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                )
+                RecognitionSegment(method = importMethod, onMethodChange = { importMethod = it })
+            }
         }
 
         // 条件待处理提醒条：仅在存在待确认 PDF / 导入中 / 待校对草稿时出现

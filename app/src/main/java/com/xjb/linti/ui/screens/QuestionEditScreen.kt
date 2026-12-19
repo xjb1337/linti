@@ -15,6 +15,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
 import com.xjb.linti.domain.QuestionImage
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +40,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.domain.Chapter
 import com.xjb.linti.domain.DraftQuestion
@@ -65,6 +67,8 @@ fun QuestionEditScreen(
     var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
     var chapterId by remember { mutableStateOf<Long?>(null) }
     var chapterMenu by remember { mutableStateOf(false) }
+    var bankId by remember { mutableStateOf<Long?>(null) }
+    var bankMenu by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -128,8 +132,13 @@ fun QuestionEditScreen(
         question = current
         draft = current?.toDraft()
         chapterId = current?.chapterId
-        chapters = current?.let { viewModel.getChapters(it.bankId) } ?: emptyList()
+        bankId = current?.bankId
         loading = false
+    }
+    val banks by viewModel.banks.collectAsStateWithLifecycle()
+    LaunchedEffect(bankId) {
+        val selected = bankId
+        chapters = if (selected != null) viewModel.getChapters(selected) else emptyList()
     }
 
     fun save() {
@@ -159,7 +168,9 @@ fun QuestionEditScreen(
         }
         scope.launch {
             saving = true
-            val saved = viewModel.saveQuestionEdit(original.merge(currentDraft).copy(chapterId = chapterId))
+            val saved = viewModel.saveQuestionEdit(
+                original.merge(currentDraft).copy(chapterId = chapterId, bankId = bankId ?: original.bankId),
+            )
             saving = false
             if (saved) {
                 viewModel.showMessage("已保存")
@@ -204,6 +215,29 @@ fun QuestionEditScreen(
                         .verticalScroll(rememberScrollState())
                         .padding(20.dp),
                 ) {
+                    if (newBankId == null) {
+                        Box {
+                            OutlinedButton(
+                                onClick = { bankMenu = true },
+                                modifier = Modifier.fillMaxWidth().testTag("question-bank-picker"),
+                            ) {
+                                Text("所属题库：" + (banks.firstOrNull { it.id == bankId }?.name ?: "当前题库"))
+                            }
+                            DropdownMenu(expanded = bankMenu, onDismissRequest = { bankMenu = false }) {
+                                banks.forEach { bank ->
+                                    DropdownMenuItem(
+                                        text = { Text(bank.name) },
+                                        onClick = {
+                                            bankId = bank.id
+                                            chapterId = null
+                                            bankMenu = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                    }
                     Box {
                         OutlinedButton(onClick = { chapterMenu = true }, modifier = Modifier.fillMaxWidth()) {
                             Text("章节：" + (chapters.firstOrNull { it.id == chapterId }?.name ?: "未分类"))

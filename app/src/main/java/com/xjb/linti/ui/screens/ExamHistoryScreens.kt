@@ -25,6 +25,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -55,6 +56,7 @@ import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.MetricItem
 import com.xjb.linti.ui.components.MetricStrip
@@ -78,6 +80,8 @@ fun ExamHistoryScreen(
     val state by viewModel.examHistory.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { viewModel.refreshExamHistory() }
     val accuracyPoints = state.accuracyPoints
+    var pendingDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("模考历史", pageListState, onBack = onBack) {
@@ -94,6 +98,11 @@ fun ExamHistoryScreen(
                 LintiPageHeader(
                     title = "模考历史",
                     onBack = onBack,
+                    actions = {
+                        if (state.entries.isNotEmpty()) {
+                            TextButton(onClick = { showClearConfirm = true }) { Text("清空") }
+                        }
+                    },
                 )
             }
             if (accuracyPoints.any { it.accuracy != null }) {
@@ -120,10 +129,41 @@ fun ExamHistoryScreen(
                     )
                 }
                 else -> items(state.entries, key = { it.sessionId }) { entry ->
-                    ExamHistoryRow(entry = entry, onClick = { onOpenSession(entry.sessionId) })
+                    ExamHistoryRow(
+                        entry = entry,
+                        onClick = { onOpenSession(entry.sessionId) },
+                        onDelete = { pendingDeleteId = entry.sessionId },
+                    )
                 }
             }
         }
+    }
+
+    pendingDeleteId?.let { sessionId ->
+        LintiConfirmationSheet(
+            title = "删除这条模考记录？",
+            message = "将删除该场成绩和原卷快照，不可撤销。",
+            confirmLabel = "删除",
+            danger = true,
+            onDismiss = { pendingDeleteId = null },
+            onConfirm = {
+                pendingDeleteId = null
+                viewModel.deleteExamHistory(sessionId)
+            },
+        )
+    }
+    if (showClearConfirm) {
+        LintiConfirmationSheet(
+            title = "清空全部模考历史？",
+            message = "将删除所有已交卷的模考成绩记录，不可撤销。",
+            confirmLabel = "全部清空",
+            danger = true,
+            onDismiss = { showClearConfirm = false },
+            onConfirm = {
+                showClearConfirm = false
+                viewModel.clearExamHistory()
+            },
+        )
     }
 }
 
@@ -331,6 +371,7 @@ private fun examAccuracyPointDescription(point: ExamAccuracyPoint): String =
 private fun ExamHistoryRow(
     entry: ExamHistoryEntry,
     onClick: () -> Unit,
+    onDelete: () -> Unit = {},
 ) {
     LintiCard(shapeRadius = 15.dp, onClick = onClick) {
         Column {
@@ -371,6 +412,12 @@ private fun ExamHistoryRow(
                     tint = LocalLintiPalette.current.primary,
                     modifier = Modifier.size(17.dp),
                 )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onDelete) { Text("删除") }
             }
         }
     }

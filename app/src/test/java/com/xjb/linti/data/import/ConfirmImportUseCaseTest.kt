@@ -202,6 +202,22 @@ class ConfirmImportUseCaseTest {
         assertTrue(failure.message.contains("待核对") || failure.message.contains("答案"))
     }
 
+    @Test
+    fun `target chapter is applied to every imported question`() = runTest {
+        val persistence = FakeImportPersistence()
+        val useCase = ConfirmImportUseCase(persistence)
+
+        val result = useCase.execute(
+            drafts = listOf(draft(), draft().copy(sourceNumber = "2")),
+            target = ConfirmTarget(bankId = 4, chapterId = 88L),
+            sourceFileName = "chapter.txt",
+            importJobId = null,
+        )
+
+        assertTrue(result is ConfirmImportResult.Success)
+        assertEquals(listOf(88L, 88L), persistence.inserted.map { it.chapterId })
+    }
+
     private fun draft(needsReview: Boolean = false) = DraftQuestion(
         sourceNumber = "1",
         type = QuestionType.SINGLE,

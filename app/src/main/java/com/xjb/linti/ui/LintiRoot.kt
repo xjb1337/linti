@@ -313,6 +313,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 val chaptersFlow = remember(viewModel, bankId) { viewModel.chaptersForBank(bankId) }
                 val questionSummaries by summariesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
                 val chapters by chaptersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                val allBanks by viewModel.banks.collectAsStateWithLifecycle()
                 val bankScope = rememberCoroutineScope()
                 BankHomeScreen(
                     viewModel = viewModel,
@@ -352,6 +353,11 @@ fun LintiRoot(viewModel: LintiViewModel) {
                             onDeleteQuestions = { ids ->
                                 viewModel.deleteQuestionsBatch(ids)
                             },
+                            onMoveToBank = { ids, targetBankId ->
+                                viewModel.moveQuestionsToBankBatch(ids, targetBankId)
+                            },
+                            availableBanks = allBanks.map { it.id to it.name },
+                            currentBankId = bankId,
                             onQuestionClick = { questionId ->
                                 navController.navigate(Routes.questionEdit(questionId))
                             },

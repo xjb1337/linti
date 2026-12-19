@@ -236,15 +236,37 @@ class LintiRepository(
     suspend fun getBank(bankId: Long): QuestionBank? =
         bankDao.getById(bankId)?.toDomain()
 
-    suspend fun createBank(name: String, note: String? = null, now: Long = System.currentTimeMillis()): Long =
-        bankDao.insert(
+    suspend fun createBank(name: String, note: String? = null, now: Long = System.currentTimeMillis()): Long {
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty()) { "题库名称不能为空" }
+        return bankDao.insert(
             com.xjb.linti.data.db.QuestionBankEntity(
-                name = name.trim(),
+                name = trimmed,
                 createdAt = now,
                 updatedAt = now,
-                note = note,
+                note = note?.trim()?.ifEmpty { null },
             ),
         )
+    }
+
+    /** 修改题库名称与备注：名称必填并去除首尾空白，保留原创建时间。 */
+    suspend fun updateBank(
+        bankId: Long,
+        name: String,
+        note: String?,
+        now: Long = System.currentTimeMillis(),
+    ) = database.withTransaction {
+        val trimmed = name.trim()
+        require(trimmed.isNotEmpty()) { "题库名称不能为空" }
+        val existing = requireNotNull(bankDao.getById(bankId)) { "题库不存在" }
+        bankDao.update(
+            existing.copy(
+                name = trimmed,
+                note = note?.trim()?.ifEmpty { null },
+                updatedAt = now,
+            ),
+        )
+    }
 
     private fun ChapterEntity.toChapter() = Chapter(id, bankId, name, sortOrder, createdAt, updatedAt)
 
@@ -435,6 +457,26 @@ class LintiRepository(
         }
     }
 
+    /** 单题/批量跨题库移动：单事务内复用 saveQuestionLocked 的完整迁移逻辑（清旧章节、移出旧真题卷并重编号、同步作答记录），结束后统一清理孤立图片。 */
+    suspend fun moveQuestionsToBank(
+        ids: Set<Long>,
+        targetBankId: Long,
+        now: Long = System.currentTimeMillis(),
+    ) {
+        if (ids.isEmpty()) return
+        val moved = database.withTransaction {
+            require(bankDao.getById(targetBankId) != null) { "目标题库不存在" }
+            val questions = getQuestionsByIds(ids.toList())
+            require(questions.size == ids.size) { "部分题目不存在" }
+            val toMove = questions.filter { it.bankId != targetBankId }
+            toMove.forEach { question ->
+                saveQuestionLocked(question.copy(bankId = targetBankId, chapterId = null, updatedAt = now))
+            }
+            toMove.isNotEmpty()
+        }
+        if (moved) cleanImages()
+    }
+
     private fun BankQuestionSummaryRow.toSummary() = BankQuestionSummary(
         id = id,
         bankId = bankId,
@@ -520,30 +562,32 @@ class LintiRepository(
     }
 
     suspend fun saveQuestion(question: Question): Long {
-        val id = database.withTransaction {
-            val old = if (question.id != 0L) questionDao.getById(question.id) else null
-            val normalized = if (old != null && old.bankId != question.bankId) question.copy(chapterId = null) else question
-            validateChapter(normalized.bankId, normalized.chapterId)
-            val savedId = if (normalized.id == 0L) questionDao.insert(normalized.toEntity()) else {
-                if (old != null && old.bankId != normalized.bankId) {
-                    pastPaperDao.paperIdsForQuestion(normalized.id).forEach { paperId ->
-                        pastPaperDao.deleteItem(paperId, normalized.id)
-                        renumberPastPaper(paperId)
-                    }
-                }
-                questionDao.update(normalized.toEntity())
-                if (old != null && old.bankId != normalized.bankId) {
-                    flashcardDao.updateBank(normalized.id, normalized.bankId)
-                    wrongDao.updateBank(normalized.id, normalized.bankId)
-                    attemptDao.updateBank(normalized.id, normalized.bankId)
-                }
-                normalized.id
-            }
-            replaceImages(savedId, normalized.images)
-            savedId
-        }
+        val id = database.withTransaction { saveQuestionLocked(question) }
         cleanImages()
         return id
+    }
+
+    private suspend fun saveQuestionLocked(question: Question): Long {
+        val old = if (question.id != 0L) questionDao.getById(question.id) else null
+        val normalized = if (old != null && old.bankId != question.bankId) question.copy(chapterId = null) else question
+        validateChapter(normalized.bankId, normalized.chapterId)
+        val savedId = if (normalized.id == 0L) questionDao.insert(normalized.toEntity()) else {
+            if (old != null && old.bankId != normalized.bankId) {
+                pastPaperDao.paperIdsForQuestion(normalized.id).forEach { paperId ->
+                    pastPaperDao.deleteItem(paperId, normalized.id)
+                    renumberPastPaper(paperId)
+                }
+            }
+            questionDao.update(normalized.toEntity())
+            if (old != null && old.bankId != normalized.bankId) {
+                flashcardDao.updateBank(normalized.id, normalized.bankId)
+                wrongDao.updateBank(normalized.id, normalized.bankId)
+                attemptDao.updateBank(normalized.id, normalized.bankId)
+            }
+            normalized.id
+        }
+        replaceImages(savedId, normalized.images)
+        return savedId
     }
 
     suspend fun cleanImages() {
@@ -1014,6 +1058,23 @@ class LintiRepository(
                     examPaperDao.hasPaper(sessionId),
             )
         }
+
+    /** 删除一条已交卷的模考历史记录（原卷快照随会话级联删除）。 */
+    suspend fun deleteExamHistory(sessionId: Long) {
+        database.withTransaction {
+            val session = sessionDao.getById(sessionId) ?: return@withTransaction
+            if (session.mode == PracticeMode.EXAM.name && session.status == SessionBackfill.COMPLETED) {
+                sessionDao.deleteById(sessionId)
+            }
+        }
+        cleanImages()
+    }
+
+    /** 清空全部已交卷的模考历史记录。 */
+    suspend fun clearExamHistory() {
+        database.withTransaction { sessionDao.deleteCompletedExamSessions() }
+        cleanImages()
+    }
 
     /**
      * 读取已交卷模考的原卷：只认 EXAM + COMPLETED 的场次，且必须有快照。

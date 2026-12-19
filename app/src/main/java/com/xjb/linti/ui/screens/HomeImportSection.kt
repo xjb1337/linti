@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -151,8 +150,6 @@ internal fun HomeImportCard(
     onClearImportError: () -> Unit,
     onPasteImport: () -> Unit = {},
     onAiQuestions: (() -> Unit)? = null,
-    onImportSharePackage: (() -> Unit)? = null,
-    shareBusy: Boolean = false,
 ) {
     UnifiedImportPanelContent(
         method = method,
@@ -168,8 +165,6 @@ internal fun HomeImportCard(
         onManualEntry = onManualEntry,
         onOpenDocumentKind = onOpenDocumentKind,
         onOpenImages = onOpenImages,
-        onImportSharePackage = onImportSharePackage,
-        shareBusy = shareBusy,
         onOpenAiSettings = onOpenAiSettings,
         onOpenOcrSource = onOpenOcrSource,
         onCancelActiveImport = onCancelActiveImport,
@@ -193,8 +188,6 @@ private fun UnifiedImportPanelContent(
     onManualEntry: () -> Unit,
     onOpenDocumentKind: (DocumentKind) -> Unit,
     onOpenImages: () -> Unit,
-    onImportSharePackage: (() -> Unit)?,
-    shareBusy: Boolean,
     onOpenAiSettings: () -> Unit,
     onOpenOcrSource: (OcrImportSource) -> Unit,
     onCancelActiveImport: () -> Unit,
@@ -314,14 +307,6 @@ private fun UnifiedImportPanelContent(
                 FormatQuickPill(Icons.AutoMirrored.Outlined.TextSnippet, "TXT") { onOpenDocumentKind(DocumentKind.TXT) }
                 FormatQuickPill(Icons.Outlined.TableChart, "CSV") { onOpenDocumentKind(DocumentKind.CSV) }
                 FormatQuickPill(Icons.Outlined.Image, "图片", onClick = onOpenImages)
-                if (onImportSharePackage != null) {
-                    FormatQuickPill(
-                        icon = Icons.Outlined.FileDownload,
-                        label = if (shareBusy) "导入中…" else "分享包",
-                        enabled = !shareBusy,
-                        onClick = onImportSharePackage,
-                    )
-                }
             }
         }
         if (method == ImportMethod.AI_ONLY && !hasApiKey) {
@@ -436,7 +421,7 @@ internal fun ImportProgressStatusBlock(
 }
 
 @Composable
-private fun RecognitionSegment(
+internal fun RecognitionSegment(
     method: ImportMethod,
     onMethodChange: (ImportMethod) -> Unit,
 ) {

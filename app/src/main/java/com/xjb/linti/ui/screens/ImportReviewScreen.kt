@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,7 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -39,7 +37,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -68,6 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.images.ImageBitmaps
 import com.xjb.linti.data.import.ConfirmImportResult
 import com.xjb.linti.data.import.SplitDraftProblem
+import com.xjb.linti.domain.Chapter
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.DuplicateDetectionResult
 import com.xjb.linti.domain.DuplicateMatch
@@ -141,6 +139,22 @@ fun ImportReviewScreen(
     }
 
     val targetBankId = state.targetBankId
+    var targetChapters by remember(targetBankId) { mutableStateOf<List<Chapter>>(emptyList()) }
+    LaunchedEffect(targetBankId) {
+        targetChapters = if (targetBankId == null) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.IO) {
+                try {
+                    viewModel.getChapters(targetBankId)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            }
+        }
+    }
     var existingStems by remember(targetBankId, loadExistingStems) {
         mutableStateOf<List<String>>(emptyList())
     }
@@ -344,6 +358,18 @@ fun ImportReviewScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
+            item(key = "review-target-bank") {
+                TargetBankSection(
+                    selectedBankId = state.targetBankId,
+                    newBankName = state.newBankName,
+                    banks = banks.map { it.id to it.name },
+                    chapters = targetChapters,
+                    selectedChapterId = state.targetChapterId,
+                    onSelectBank = viewModel::updateImportTargetBank,
+                    onNewBankNameChange = viewModel::updateImportNewBankName,
+                    onSelectChapter = viewModel::updateImportTargetChapter,
+                )
+            }
             item {
                 MetricStrip(
                     items = listOf(
@@ -531,15 +557,6 @@ fun ImportReviewScreen(
                 }
             }
 
-            item {
-                TargetBankSection(
-                    selectedBankId = state.targetBankId,
-                    newBankName = state.newBankName,
-                    banks = banks.map { it.id to it.name },
-                    onSelectBank = viewModel::updateImportTargetBank,
-                    onNewBankNameChange = viewModel::updateImportNewBankName,
-                )
-            }
         }
 
         if (batchMode) {
@@ -985,55 +1002,100 @@ private fun TargetBankSection(
     selectedBankId: Long?,
     newBankName: String,
     banks: List<Pair<Long, String>>,
+    chapters: List<Chapter>,
+    selectedChapterId: Long?,
     onSelectBank: (Long?) -> Unit,
     onNewBankNameChange: (String) -> Unit,
+    onSelectChapter: (Long?) -> Unit,
 ) {
+    val palette = LocalLintiPalette.current
+    var showBankSheet by remember { mutableStateOf(false) }
+    var showChapterSheet by remember { mutableStateOf(false) }
+    val selectedBankName = selectedBankId?.let { id -> banks.firstOrNull { it.first == id }?.second } ?: "新建题库"
+    val selectedChapterName = selectedChapterId?.let { id -> chapters.firstOrNull { it.id == id }?.name } ?: "未分类"
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SectionHeader(title = "目标题库")
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-        ) {
-            banks.forEach { (id, name) ->
-                FilterChip(
-                    selected = selectedBankId == id,
-                    onClick = { onSelectBank(id) },
-                    label = {
-                        Text(
-                            text = name,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    },
-                )
-            }
-            FilterChip(
-                selected = selectedBankId == null,
-                onClick = { onSelectBank(null) },
-                label = { Text("新建题库") },
-                leadingIcon = {
-                    Icon(
-                        Icons.Outlined.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
+        SectionHeader(title = "入库到")
+        LintiCard(shapeRadius = 18.dp) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("目标题库", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
+                    OutlinedActionButton(
+                        text = selectedBankName,
+                        onClick = { showBankSheet = true },
+                        modifier = Modifier.weight(1f).testTag("review-target-bank-trigger"),
+                        icon = Icons.Outlined.ExpandMore,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     )
-                },
-            )
+                }
+                if (selectedBankId == null) {
+                    OutlinedTextField(
+                        value = newBankName,
+                        onValueChange = onNewBankNameChange,
+                        modifier = Modifier.fillMaxWidth().testTag("review-new-bank-name"),
+                        label = { Text("新题库名称") },
+                        placeholder = { Text("例如：内科学复习题集") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    Text(
+                        text = "将新建「${newBankName.trim().ifBlank { "新题库" }}」并存入本次题目，不会追加到已有题库。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                    )
+                } else {
+                    Text(
+                        text = "将追加到已有题库「$selectedBankName」的现有题目中。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Text("目标章节", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                        OutlinedActionButton(
+                            text = selectedChapterName,
+                            onClick = { showChapterSheet = true },
+                            modifier = Modifier.weight(1f).testTag("review-target-chapter-trigger"),
+                            icon = Icons.Outlined.ExpandMore,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        )
+                    }
+                }
+            }
         }
-        if (selectedBankId == null) {
-            OutlinedTextField(
-                value = newBankName,
-                onValueChange = onNewBankNameChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("新题库名称") },
-                placeholder = { Text("例如：内科学复习题集") },
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium,
-                shape = RoundedCornerShape(12.dp),
-            )
-        }
+    }
+
+    if (showBankSheet) {
+        LintiChoiceSheet(
+            title = "选择目标题库",
+            values = listOf<Long?>(null) + banks.map { it.first },
+            selected = selectedBankId,
+            label = { id ->
+                if (id == null) "新建题库" else banks.firstOrNull { it.first == id }?.second ?: "题库"
+            },
+            onSelect = onSelectBank,
+            onDismiss = { showBankSheet = false },
+        )
+    }
+    if (showChapterSheet) {
+        LintiChoiceSheet(
+            title = "选择目标章节",
+            values = listOf<Long?>(null) + chapters.map { it.id },
+            selected = selectedChapterId,
+            label = { id ->
+                if (id == null) "未分类" else chapters.firstOrNull { it.id == id }?.name ?: "章节"
+            },
+            onSelect = onSelectChapter,
+            onDismiss = { showChapterSheet = false },
+        )
     }
 }
 

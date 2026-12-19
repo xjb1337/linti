@@ -547,6 +547,12 @@ interface QuizSessionDao {
 
     @Query("DELETE FROM quiz_sessions")
     suspend fun deleteAll()
+
+    @Query("DELETE FROM quiz_sessions WHERE id = :sessionId")
+    suspend fun deleteById(sessionId: Long)
+
+    @Query("DELETE FROM quiz_sessions WHERE mode = 'EXAM' AND status = 'COMPLETED'")
+    suspend fun deleteCompletedExamSessions()
 }
 
 @Dao

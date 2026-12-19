@@ -97,6 +97,7 @@ data class ImportUiState(
     val warnings: List<String> = emptyList(),
     val failedCount: Int = 0,
     val targetBankId: Long? = null,
+    val targetChapterId: Long? = null,
     val newBankName: String = "",
     val isConfirming: Boolean = false,
     val confirmedBankId: Long? = null,
@@ -112,6 +113,7 @@ data class ImportUiState(
     val originalPreviewPath: String? = null,
     val originalPreviewPaths: List<String> = emptyList(),
     val pdfPreviewPath: String? = null,
+    val isManualEntry: Boolean = false,
 ) {
     val recognizedCount: Int get() = drafts.size
     val pendingCount: Int get() = drafts.count { it.needsReview }

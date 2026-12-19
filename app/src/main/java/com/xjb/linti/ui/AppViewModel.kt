@@ -270,6 +270,7 @@ class LintiViewModel(
     fun confirmAllValidImportDrafts(): Int = importOcr.confirmAllValidImportDrafts()
     fun resolveSplitConflict(index: Int, useExternalAnswer: Boolean) = importOcr.resolveSplitConflict(index, useExternalAnswer)
     fun updateImportTargetBank(bankId: Long?) = importOcr.updateImportTargetBank(bankId)
+    fun updateImportTargetChapter(chapterId: Long?) = importOcr.updateImportTargetChapter(chapterId)
     fun updateImportNewBankName(name: String) = importOcr.updateImportNewBankName(name)
     fun selectSplitQuestionFile(uri: Uri?) = importOcr.selectSplitQuestionFile(uri)
     fun selectSplitAnswerFile(uri: Uri?) = importOcr.selectSplitAnswerFile(uri)
@@ -382,6 +383,8 @@ class LintiViewModel(
     fun submitQuiz(sessionToken: Long, autoSubmitted: Boolean = false) = quizExam.submitQuiz(sessionToken, autoSubmitted)
     fun clearLastResult() = quizExam.clearLastResult()
     fun refreshExamHistory() = quizExam.refreshExamHistory()
+    fun deleteExamHistory(sessionId: Long) = quizExam.deleteExamHistory(sessionId)
+    fun clearExamHistory() = quizExam.clearExamHistory()
     fun loadExamHistoryDetail(sessionId: Long) = quizExam.loadExamHistoryDetail(sessionId)
     fun loadExamPaperReview(sessionId: Long) = quizExam.loadExamPaperReview(sessionId)
     fun outcomeFor(questionId: Long): QuestionOutcome = quizExam.outcomeFor(questionId)
@@ -439,6 +442,17 @@ class LintiViewModel(
         repository.updatePastPaper(paperId, year, name, source, note)
     suspend fun deletePastPaper(paperId: Long) = repository.deletePastPaper(paperId)
 
+    suspend fun createBank(name: String, note: String? = null): Long {
+        val id = repository.createBank(name, note)
+        _message.value = "题库「${name.trim()}」已创建"
+        return id
+    }
+
+    suspend fun updateBank(bankId: Long, name: String, note: String?) {
+        repository.updateBank(bankId, name, note)
+        _message.value = "题库已更新"
+    }
+
     suspend fun deleteBank(bankId: Long) {
         quizExam.clearIfBank(bankId)
         repository.deleteBank(bankId)
@@ -447,6 +461,11 @@ class LintiViewModel(
         }
         if (_questionCollection.value?.bankId == bankId) _questionCollection.value = null
         _message.value = "题库已删除"
+    }
+
+    suspend fun clearBankQuestions(bankId: Long) {
+        repository.deleteQuestionsInBank(bankId)
+        _message.value = "已清空题库内的全部题目"
     }
 
     suspend fun addQuestionsToPastPaper(paperId: Long, ids: List<Long>) = repository.addQuestionsToPastPaper(paperId, ids)
@@ -497,6 +516,23 @@ class LintiViewModel(
             }
         }
     }
+
+    fun moveQuestionsToBankBatch(ids: Set<Long>, bankId: Long) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                repository.moveQuestionsToBank(ids, bankId)
+                _message.value = "已将 ${ids.size} 道题目移到其他题库"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("AppViewModel", "moveQuestionsToBankBatch failed", error)
+                _message.value = "移动题目失败：${error.message ?: "请重试"}"
+            }
+        }
+    }
+
+    suspend fun moveQuestionsToBank(ids: Set<Long>, bankId: Long) = repository.moveQuestionsToBank(ids, bankId)
 
     suspend fun questionForEdit(questionId: Long): Question? = withContext(Dispatchers.IO) {
         repository.getQuestion(questionId)

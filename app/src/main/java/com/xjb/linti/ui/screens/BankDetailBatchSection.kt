@@ -93,6 +93,9 @@ fun BankDetailBatchSection(
     onMoveToChapter: (Set<Long>, Long?) -> Unit,
     onDeleteQuestions: (Set<Long>) -> Unit,
     onQuestionClick: ((Long) -> Unit)? = null,
+    onMoveToBank: (Set<Long>, Long) -> Unit = { _, _ -> },
+    availableBanks: List<Pair<Long, String>> = emptyList(),
+    currentBankId: Long? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
@@ -105,6 +108,7 @@ fun BankDetailBatchSection(
     }
     var visibleLimit by remember(activeFilter) { mutableIntStateOf(DEFAULT_VISIBLE_PAGE_SIZE) }
     var showMoveSheet by remember { mutableStateOf(false) }
+    var showMoveBankSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val counts = remember(questions) {
@@ -258,6 +262,15 @@ fun BankDetailBatchSection(
                             )
                         }
                     }
+                    OutlinedActionButton(
+                        text = "移到其他题库",
+                        icon = Icons.AutoMirrored.Outlined.DriveFileMove,
+                        enabled = selectedIds.isNotEmpty(),
+                        onClick = { showMoveBankSheet = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("bank-batch-move-bank-btn"),
+                    )
                 }
             }
         } else if (filtered.isNotEmpty()) {
@@ -379,6 +392,48 @@ fun BankDetailBatchSection(
             },
             onDismiss = { showDeleteConfirm = false },
         )
+    }
+
+    if (showMoveBankSheet) {
+        val targets = availableBanks.filter { it.first != currentBankId }
+        LintiSheet(
+            title = "移到其他题库（已选 ${selectedIds.size} 题）",
+            onDismiss = { showMoveBankSheet = false },
+        ) {
+            LintiCard(
+                shapeRadius = 16.dp,
+                containerColor = palette.background,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    if (targets.isEmpty()) {
+                        Text(
+                            text = "暂无其他题库，请先在题库页新建题库。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(16.dp),
+                        )
+                    }
+                    targets.forEach { (id, name) ->
+                        ChapterOptionRow(
+                            name = name,
+                            tag = "bank-target-option-$id",
+                            onClick = {
+                                val ids = selectedIds
+                                showMoveBankSheet = false
+                                selectedIds = emptySet()
+                                batchMode = false
+                                onMoveToBank(ids, id)
+                            },
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

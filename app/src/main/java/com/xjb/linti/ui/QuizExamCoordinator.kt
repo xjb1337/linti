@@ -1201,6 +1201,40 @@ internal class QuizExamCoordinator(
         }
     }
 
+    fun deleteExamHistory(sessionId: Long) {
+        scope.launch {
+            try {
+                repository.deleteExamHistory(sessionId)
+                _examHistory.value = ExamHistoryState(entries = repository.getExamHistory())
+                if (_examHistoryDetail.value.sessionId == sessionId) {
+                    _examHistoryDetail.value = ExamHistoryDetailState()
+                }
+                onMessage("已删除该条模考记录")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("QuizExamCoordinator", "deleteExamHistory failed: sessionId=$sessionId", error)
+                onMessage("删除模考记录失败：${error.message ?: "请重试"}")
+            }
+        }
+    }
+
+    fun clearExamHistory() {
+        scope.launch {
+            try {
+                repository.clearExamHistory()
+                _examHistory.value = ExamHistoryState(entries = repository.getExamHistory())
+                _examHistoryDetail.value = ExamHistoryDetailState()
+                onMessage("已清空模考历史")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("QuizExamCoordinator", "clearExamHistory failed", error)
+                onMessage("清空模考历史失败：${error.message ?: "请重试"}")
+            }
+        }
+    }
+
     fun loadExamHistoryDetail(sessionId: Long) {
         val current = _examHistoryDetail.value
         if (current.sessionId == sessionId && current.loading) return

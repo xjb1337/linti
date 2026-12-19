@@ -228,7 +228,17 @@ internal fun QuestionDraftEditor(
                 value = draft.knowledgePoint.orEmpty(),
                 onValueChange = { onChange(draft.copy(knowledgePoint = it.ifBlank { null })) },
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("知识点 / 标签") },
+                label = { Text("知识点") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodySmall,
+                shape = RoundedCornerShape(10.dp),
+            )
+            OutlinedTextField(
+                value = draft.tags.orEmpty(),
+                onValueChange = { onChange(draft.copy(tags = it.ifBlank { null })) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("标签") },
+                placeholder = { Text("多个标签用逗号或空格分隔") },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodySmall,
                 shape = RoundedCornerShape(10.dp),

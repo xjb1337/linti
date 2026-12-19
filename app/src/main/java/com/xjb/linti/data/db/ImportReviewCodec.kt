@@ -27,6 +27,8 @@ data class ImportReviewSnapshot(
     val originalPreviewPath: String? = null,
     val originalPreviewPaths: List<String> = emptyList(),
     val pdfPreviewPath: String? = null,
+    val targetChapterId: Long? = null,
+    val isManualEntry: Boolean = false,
 )
 
 /** 校对草稿会话的 JSON 编解码，用于未入库前退出后的断点恢复与重复编辑。 */
@@ -38,6 +40,7 @@ object ImportReviewCodec {
             .put("kind", snapshot.kind?.storageValue ?: JSONObject.NULL)
             .put("failedCount", snapshot.failedCount)
             .put("targetBankId", snapshot.targetBankId ?: JSONObject.NULL)
+            .put("targetChapterId", snapshot.targetChapterId ?: JSONObject.NULL)
             .put("newBankName", snapshot.newBankName)
             .put("isSplitFile", snapshot.isSplitFile)
             .put("answerFileName", snapshot.answerFileName)
@@ -46,6 +49,7 @@ object ImportReviewCodec {
             .put("originalPreviewPath", snapshot.originalPreviewPath ?: JSONObject.NULL)
             .put("originalPreviewPaths", JSONArray(snapshot.originalPreviewPaths))
             .put("pdfPreviewPath", snapshot.pdfPreviewPath ?: JSONObject.NULL)
+            .put("isManualEntry", snapshot.isManualEntry)
             .put("warnings", JSONArray(snapshot.warnings))
             .put("drafts", JSONArray().apply { snapshot.drafts.forEach { put(encodeDraft(it)) } })
             .put("splitProblems", encodeSplitProblems(snapshot.splitProblems))
@@ -72,6 +76,7 @@ object ImportReviewCodec {
         }
         val kindStorage = root.optString("kind", "").takeIf { it.isNotBlank() && !root.isNull("kind") }
         val targetBankId = if (root.isNull("targetBankId")) null else root.optLong("targetBankId").takeIf { it > 0 }
+        val targetChapterId = if (root.isNull("targetChapterId")) null else root.optLong("targetChapterId").takeIf { it > 0 }
         val previewPathsArray = root.optJSONArray("originalPreviewPaths")
         val previewPaths = buildList {
             if (previewPathsArray != null) {
@@ -89,6 +94,7 @@ object ImportReviewCodec {
             warnings = warnings,
             failedCount = root.optInt("failedCount", 0),
             targetBankId = targetBankId,
+            targetChapterId = targetChapterId,
             newBankName = root.optString("newBankName", ""),
             isSplitFile = root.optBoolean("isSplitFile", false),
             answerFileName = root.optString("answerFileName", ""),
@@ -99,6 +105,7 @@ object ImportReviewCodec {
             originalPreviewPath = singlePreview ?: previewPaths.firstOrNull(),
             originalPreviewPaths = previewPaths.ifEmpty { listOfNotNull(singlePreview) },
             pdfPreviewPath = root.optString("pdfPreviewPath", "").takeIf { it.isNotBlank() && !root.isNull("pdfPreviewPath") },
+            isManualEntry = root.optBoolean("isManualEntry", false),
         )
     }.getOrNull()
 

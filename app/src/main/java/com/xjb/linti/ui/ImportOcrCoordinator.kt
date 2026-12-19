@@ -226,7 +226,6 @@ internal class ImportOcrCoordinator(
                         _importProgress.update { state -> state.copy(progressText = progress) }
                     }
                 }
-                val banks = repository.getBanks()
                 val now = System.currentTimeMillis()
                 val job = ImportJob(
                     fileName = PASTE_IMPORT_LABEL,
@@ -255,8 +254,8 @@ internal class ImportOcrCoordinator(
                         drafts = run.questions,
                         warnings = run.warnings,
                         failedCount = run.failedCount,
-                        targetBankId = banks.firstOrNull()?.id,
-                        newBankName = if (banks.isEmpty()) "粘贴导入题库" else "",
+                        targetBankId = null,
+                        newBankName = defaultImportBankName(PASTE_IMPORT_LABEL),
                     )
                     val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
                     builtState = reviewState.copy(jobId = jobId)
@@ -317,6 +316,17 @@ internal class ImportOcrCoordinator(
             return false
         }
         val validTargetBankId = snapshot.targetBankId?.takeIf { id -> repository.getBank(id) != null }
+        val validTargetChapterId = snapshot.targetChapterId?.takeIf { chapterId ->
+            validTargetBankId != null && runCatching {
+                repository.getChapters(validTargetBankId).any { it.id == chapterId }
+            }.getOrDefault(false)
+        }
+        val restoredNewBankName = snapshot.newBankName.ifBlank {
+            if (validTargetBankId == null) defaultImportBankName(snapshot.fileName) else ""
+        }
+        if (snapshot.targetBankId != null && validTargetBankId == null) {
+            onMessage("原目标题库已不存在，已改为新建题库「$restoredNewBankName」")
+        }
         val ocrSource = snapshot.ocrSourceName?.let { name ->
             runCatching { OcrImportSource.valueOf(name) }.getOrNull()
         }
@@ -329,7 +339,8 @@ internal class ImportOcrCoordinator(
             warnings = snapshot.warnings,
             failedCount = snapshot.failedCount,
             targetBankId = validTargetBankId,
-            newBankName = snapshot.newBankName,
+            targetChapterId = validTargetChapterId,
+            newBankName = restoredNewBankName,
             isSplitFile = snapshot.isSplitFile,
             answerFileName = snapshot.answerFileName,
             splitProblems = snapshot.splitProblems,
@@ -339,6 +350,7 @@ internal class ImportOcrCoordinator(
             originalPreviewPath = snapshot.originalPreviewPath ?: snapshot.originalPreviewPaths.firstOrNull(),
             originalPreviewPaths = snapshot.originalPreviewPaths.ifEmpty { listOfNotNull(snapshot.originalPreviewPath) },
             pdfPreviewPath = snapshot.pdfPreviewPath,
+            isManualEntry = snapshot.isManualEntry,
         )
         return true
     }
@@ -368,6 +380,7 @@ internal class ImportOcrCoordinator(
         warnings = warnings,
         failedCount = failedCount,
         targetBankId = targetBankId,
+        targetChapterId = targetChapterId,
         newBankName = newBankName,
         isSplitFile = isSplitFile,
         answerFileName = answerFileName,
@@ -378,6 +391,7 @@ internal class ImportOcrCoordinator(
         originalPreviewPath = originalPreviewPath ?: originalPreviewPaths.firstOrNull(),
         originalPreviewPaths = originalPreviewPaths.ifEmpty { listOfNotNull(originalPreviewPath) },
         pdfPreviewPath = pdfPreviewPath,
+        isManualEntry = isManualEntry,
     )
 
     private fun schedulePersistReviewDraft() {
@@ -445,7 +459,6 @@ internal class ImportOcrCoordinator(
                         stagedImages = result.questions.flatMap { it.images }
                     }
                 } ?: error("无法打开所选文件")
-                val banks = repository.getBanks()
                 val now = System.currentTimeMillis()
                 val job = ImportJob(
                     fileName = fileName,
@@ -474,8 +487,8 @@ internal class ImportOcrCoordinator(
                         drafts = run.questions,
                         warnings = run.warnings,
                         failedCount = run.failedCount,
-                        targetBankId = banks.firstOrNull()?.id,
-                        newBankName = if (banks.isEmpty()) "导入题库" else "",
+                        targetBankId = null,
+                        newBankName = defaultImportBankName(fileName),
                     )
                     val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
                     builtState = reviewState.copy(jobId = jobId)
@@ -515,9 +528,9 @@ internal class ImportOcrCoordinator(
     }
 
     suspend fun startManualEntry(): Boolean {
-        val banks = repository.getBanks()
         clearImport()
-        _importState.value = ImportUiState(
+        val warnings = listOf("手动录入仅保存在本机，确认入库前请逐项核对")
+        val state = ImportUiState(
             fileName = "手动录入",
             method = ImportMethod.LOCAL_ONLY,
             drafts = listOf(
@@ -539,10 +552,26 @@ internal class ImportOcrCoordinator(
                     sourceFileName = "手动录入",
                 ),
             ),
-            warnings = listOf("手动录入仅保存在本机，确认入库前请逐项核对"),
-            targetBankId = banks.firstOrNull()?.id,
-            newBankName = if (banks.isEmpty()) "手动录入题库" else "",
+            warnings = warnings,
+            targetBankId = null,
+            newBankName = defaultImportBankName("手动录入"),
+            isManualEntry = true,
         )
+        val job = ImportJob(
+            fileName = "手动录入",
+            mimeType = null,
+            kind = DocumentKind.TXT.storageValue,
+            method = ImportMethod.LOCAL_ONLY,
+            status = ImportStatus.REVIEW,
+            recognizedCount = 1,
+            confirmedCount = 0,
+            pendingCount = 1,
+            failedCount = 0,
+            createdAt = System.currentTimeMillis(),
+            warnings = warnings,
+        )
+        val jobId = repository.insertImportReview(job, state.toReviewSnapshot())
+        _importState.value = state.copy(jobId = jobId)
         return true
     }
 
@@ -683,7 +712,23 @@ internal class ImportOcrCoordinator(
     }
 
     fun updateImportTargetBank(bankId: Long?) {
-        _importState.update { it.copy(targetBankId = bankId) }
+        _importState.update { state ->
+            if (state.targetBankId == bankId) return@update state
+            if (bankId == null) {
+                state.copy(
+                    targetBankId = null,
+                    targetChapterId = null,
+                    newBankName = state.newBankName.ifBlank { defaultImportBankName(state.fileName) },
+                )
+            } else {
+                state.copy(targetBankId = bankId, targetChapterId = null)
+            }
+        }
+        schedulePersistReviewDraft()
+    }
+
+    fun updateImportTargetChapter(chapterId: Long?) {
+        _importState.update { it.copy(targetChapterId = chapterId) }
         schedulePersistReviewDraft()
     }
 
@@ -810,7 +855,6 @@ internal class ImportOcrCoordinator(
                     return false
                 }
                 is SplitImportOutcome.Success -> {
-                    val banks = repository.getBanks()
                     if (splitMatchGeneration.get() != generation) return false
                     val job = ImportJob(
                         fileName = "${slots.question.fileName} ＋ ${slots.answer.fileName}",
@@ -835,8 +879,8 @@ internal class ImportOcrCoordinator(
                         drafts = drafts,
                         warnings = outcome.warnings,
                         failedCount = 0,
-                        targetBankId = banks.firstOrNull()?.id,
-                        newBankName = if (banks.isEmpty()) "导入题库" else "",
+                        targetBankId = null,
+                        newBankName = defaultImportBankName(slots.question.fileName),
                         isSplitFile = true,
                         answerFileName = slots.answer.fileName,
                         splitProblems = outcome.problems,
@@ -874,6 +918,7 @@ internal class ImportOcrCoordinator(
                 target = ConfirmTarget(
                     bankId = state.targetBankId,
                     newBankName = state.newBankName,
+                    chapterId = state.targetChapterId,
                 ),
                 sourceFileName = state.fileName,
                 importJobId = state.jobId,
@@ -1936,7 +1981,12 @@ internal class ImportOcrCoordinator(
             deleteOcrPreviewFiles()
             _importState.value = ImportUiState()
         } else if (state.jobId != null && state.drafts.isNotEmpty()) {
-            schedulePersistReviewDraft()
+            if (state.isManualEntry && !state.hasManualEntryContent()) {
+                // 手动录入尚未填写任何内容，直接退出时经 draftPersistMutex 串行清理空白草稿，避免竞态与污染待校对列表。
+                deleteImportJob(state.jobId)
+            } else {
+                schedulePersistReviewDraft()
+            }
             _importState.value = ImportUiState()
         } else if (state.ocrSource != null || state.drafts.any { it.images.isNotEmpty() }) {
             clearImport()
@@ -2070,7 +2120,6 @@ internal class ImportOcrCoordinator(
         val allWarnings = (
             if (usedAi) (extraWarnings + aiExtraWarnings) else (parse.warnings + aiExtraWarnings)
             ).distinct()
-        val banks = repository.getBanks()
         val job = ImportJob(
             fileName = fileName,
             mimeType = null,
@@ -2091,8 +2140,8 @@ internal class ImportOcrCoordinator(
             drafts = resolvedDrafts,
             warnings = allWarnings,
             failedCount = 0,
-            targetBankId = banks.firstOrNull()?.id,
-            newBankName = if (banks.isEmpty()) "导入题库" else "",
+            targetBankId = null,
+            newBankName = defaultImportBankName(fileName),
             ocrSource = source,
             requiresValidAnswers = true,
             sourcePages = sourcePages,
@@ -2205,6 +2254,29 @@ internal class ImportOcrCoordinator(
         const val PASTE_IMPORT_FILE_NAME = "paste_import.txt"
         const val TAG = "ImportOcrCoordinator"
     }
+}
+
+/**
+ * 按导入来源文件名/标签生成默认的新题库名：去掉目录与扩展名，保留可读的原始名称。
+ * 例如「病理学 第1-3章.pdf」→「病理学 第1-3章」；没有可用名称时回退为「导入题库」。
+ */
+internal fun defaultImportBankName(sourceName: String): String {
+    val leaf = sourceName.substringAfterLast('/').substringAfterLast('\\').trim()
+    val extension = leaf.substringAfterLast('.', "")
+    val stem = if (extension.isNotEmpty() && extension.length <= 8 && extension.all { it.isLetterOrDigit() }) {
+        leaf.dropLast(extension.length + 1)
+    } else {
+        leaf
+    }
+    return stem.trim().take(40).ifBlank { "导入题库" }
+}
+
+/** 手动录入是否已有实际输入（用于决定离开时是否保留待校对草稿）。 */
+internal fun ImportUiState.hasManualEntryContent(): Boolean = drafts.any { draft ->
+    draft.stem.isNotBlank() || draft.answer.isNotBlank() || draft.explanation.isNotBlank() ||
+        !draft.tags.isNullOrBlank() || !draft.knowledgePoint.isNullOrBlank() ||
+        draft.options.any { it.text.isNotBlank() } || draft.acceptedAnswers.any { it.isNotEmpty() } ||
+        draft.images.isNotEmpty()
 }
 
 internal fun adaptDraftToType(draft: DraftQuestion, targetType: QuestionType): DraftQuestion {
