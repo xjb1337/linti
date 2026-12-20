@@ -46,6 +46,7 @@ import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.MetricItem
 import com.xjb.linti.ui.components.MetricStrip
 import com.xjb.linti.ui.components.SectionHeader
@@ -229,6 +230,64 @@ fun StatsScreen(
                                         }
                                     },
                                 )
+                            }
+                        }
+                    }
+                }
+            }
+            if (activeBankId != null && !snapshot?.weakChapters.isNullOrEmpty()) {
+                item(key = "stats-weak-chapters-card") {
+                    val weakChapters = snapshot?.weakChapters.orEmpty()
+                    LintiCard(
+                        modifier = Modifier.fillMaxWidth().testTag("stats-weak-chapters-card"),
+                        shapeRadius = 20.dp,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = "薄弱章节",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.textPrimary,
+                            )
+                            weakChapters.forEachIndexed { index, metric ->
+                                if (index > 0) ThinDivider()
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().testTag("stats-weak-chapter-${metric.chapterId}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = metric.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "正确率 ${(metric.accuracy * 100).toInt()}% · 已练 ${metric.answered}/${metric.total}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary,
+                                        )
+                                    }
+                                    OutlinedActionButton(
+                                        text = "突击 15 题",
+                                        onClick = {
+                                            scope.launch {
+                                                val result = viewModel.startChapterDrill(
+                                                    bankId = activeBankId,
+                                                    chapterId = metric.chapterId,
+                                                    count = 15,
+                                                )
+                                                if (result.started) onQuiz()
+                                                else viewModel.showMessage(result.message ?: "无法发起章节突击")
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("stats-chapter-drill-${metric.chapterId}"),
+                                    )
+                                }
                             }
                         }
                     }

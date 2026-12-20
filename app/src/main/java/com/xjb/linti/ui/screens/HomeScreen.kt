@@ -55,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -163,6 +164,19 @@ fun HomeScreen(
     val lastPractice by viewModel.lastPracticeSession.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val dailyNewCards by viewModel.dailyNewCards.collectAsStateWithLifecycle()
+    var reviewClockTick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(60_000L)
+            reviewClockTick++
+        }
+    }
+    val todayReviewFlow = remember(dailyNewCards, reviewClockTick) {
+        viewModel.observeTodayReviewSummary(dailyNewCards)
+    }
+    val todayReview by todayReviewFlow.collectAsStateWithLifecycle(
+        initialValue = com.xjb.linti.domain.TodayReviewSummary(),
+    )
     val flashcardReviews by viewModel.flashcardReviews.collectAsStateWithLifecycle()
     val dailyStudyGoal by viewModel.dailyStudyGoal.collectAsStateWithLifecycle()
     val attemptCount by viewModel.attemptCount.collectAsStateWithLifecycle()
@@ -502,6 +516,46 @@ fun HomeScreen(
                     onOpenStats = onStats,
                     onOpenBankDetail = { onOpenBank(activeBank.id) },
                 )
+            }
+
+            if (todayReview.distinctTotal > 0) {
+                item(key = "home-today-review") {
+                    LintiCard(
+                        shapeRadius = 16.dp,
+                        onClick = {
+                            if (todayReview.pendingWrongIds.isNotEmpty()) {
+                                viewModel.launchTask {
+                                    val result = viewModel.startWrongQuiz(questionIds = todayReview.pendingWrongIds)
+                                    if (result.started) onQuiz()
+                                    else viewModel.showMessage(result.message ?: "暂无可复习错题")
+                                }
+                            } else {
+                                onFlashcards()
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("home-today-review-card"),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "今日待复习 ${todayReview.distinctTotal} 题 · 错题 ${todayReview.pendingWrongIds.size} / 闪卡 ${todayReview.dueFlashcardIds.size}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = if (todayReview.pendingWrongIds.isNotEmpty()) "去复习" else "看闪卡",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.primary,
+                            )
+                        }
+                    }
+                }
             }
 
             // 核心训练 2×2 卡片（无重复入口：章节 / 模拟考 / 闪卡 / 错题本）

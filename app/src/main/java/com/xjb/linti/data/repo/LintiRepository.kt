@@ -70,6 +70,8 @@ import com.xjb.linti.domain.HighlightColor
 import com.xjb.linti.domain.HighlightSpan
 import com.xjb.linti.domain.HighlightSpans
 import com.xjb.linti.domain.MistakeReason
+import com.xjb.linti.domain.TodayReviewSummary
+import com.xjb.linti.domain.WeakChapterMetric
 import com.xjb.linti.domain.QuestionDeduplicator
 import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.computeRecentHistory
@@ -164,6 +166,7 @@ data class StudyStatsData(
     val heatmap84Days: List<DailyStudyPoint> = emptyList(),
     val typeStats: List<QuestionTypeStat>,
     val weakTags: List<WeakTagStat>,
+    val weakChapters: List<WeakChapterMetric> = emptyList(),
 )
 
 data class BankQuestionSummary(
@@ -1283,6 +1286,34 @@ class LintiRepository(
         today = today,
     )
 
+    fun observeTodayReviewSummary(
+        now: () -> Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+        dailyNewCards: () -> Int? = { null },
+    ): Flow<TodayReviewSummary> = combine(
+        wrongDao.observeRows(),
+        questionDao.observeAll(),
+        flashcardDao.observeAll(),
+    ) { wrongRows, questionEntities, reviewEntities ->
+        val pendingWrongIds = wrongRows.asSequence()
+            .filter { it.pendingReview }
+            .map { it.questionId }
+            .toSet()
+        val questions = questionEntities.map { it.toDomain() }
+        val reviews = reviewEntities.map { it.toReview() }
+        val queue = FlashcardSchedule.queue(
+            questions = questions,
+            reviews = reviews,
+            dailyNewLimit = dailyNewCards(),
+            clock = QuizClock { now() },
+            zone = zone,
+        )
+        TodayReviewSummary(
+            dueFlashcardIds = queue.questions.map { it.id }.toSet(),
+            pendingWrongIds = pendingWrongIds,
+        )
+    }.flowOn(Dispatchers.IO)
+
     suspend fun studyStatsData(
         bankId: Long?,
         today: LocalDate,
@@ -1292,6 +1323,10 @@ class LintiRepository(
         val sessions = getLegacySessionRecords()
         val questions = if (bankId == null) getAllQuestions() else getQuestions(bankId)
         val wrongRows = getWrongRows()
+        val weakChapters = if (bankId == null) emptyList() else {
+            val chapters = chapterDao.getByBank(bankId).map { it.toChapter() }
+            StudyStatsCalculator.computeWeakChapters(bankId, chapters, questions, attempts)
+        }
         val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
         val aggregate = StudyStatsCalculator.aggregateForScope(
             attempts = attempts,
@@ -1313,6 +1348,7 @@ class LintiRepository(
             heatmap84Days = StudyStatsCalculator.dailyTrend(attempts, sessions, 84, today, zone, bankId),
             typeStats = StudyStatsCalculator.typeBreakdown(attempts, questions, bankId),
             weakTags = StudyStatsCalculator.weakTags(attempts, questions, bankId),
+            weakChapters = weakChapters,
         )
     }
 

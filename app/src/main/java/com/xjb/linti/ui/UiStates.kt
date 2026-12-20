@@ -28,6 +28,7 @@ import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuestionTypeStat
 import com.xjb.linti.domain.QuizQuestion
 import com.xjb.linti.domain.QuizSession
+import com.xjb.linti.domain.WeakChapterMetric
 import com.xjb.linti.domain.WeakTagStat
 import com.xjb.linti.domain.recentExamAccuracyPoints
 
@@ -367,6 +368,7 @@ data class StudyStatsSnapshot(
     val heatmap84Days: List<DailyStudyPoint> = emptyList(),
     val typeStats: List<QuestionTypeStat>,
     val weakTags: List<WeakTagStat>,
+    val weakChapters: List<WeakChapterMetric> = emptyList(),
 )
 
 data class AiExplanationRequestState(

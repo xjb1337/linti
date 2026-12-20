@@ -16,6 +16,7 @@ import com.xjb.linti.domain.EssayAnswer
 import com.xjb.linti.domain.ExamBuildResult
 import com.xjb.linti.domain.ExamBuilder
 import com.xjb.linti.domain.ExamConfig
+import com.xjb.linti.domain.GroupSelector
 import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.ExamEligibility
 import com.xjb.linti.domain.ExamNavigationEvent
@@ -354,6 +355,56 @@ internal class QuizExamCoordinator(
             questions = repository.getAllQuestions(),
             chapters = repository.getAllChapters(),
         )
+    }
+
+    suspend fun startChapterDrill(
+        bankId: Long,
+        chapterId: Long,
+        count: Int = 15,
+        random: Random = Random.Default,
+    ): QuizStartResult {
+        val allQuestions = repository.getQuestions(bankId)
+        val candidates = TopicPractice.eligibleQuestions(
+            allQuestions = allQuestions,
+            bankIds = setOf(bankId),
+            types = QuestionType.entries.toSet(),
+            chapterIds = setOf(chapterId),
+        )
+        val masteredIds = repository.getMasteredQuestionIds()
+        val filtered = filterMasteredQuestions(candidates, masteredIds)
+        if (filtered.isEmpty()) return QuizStartResult(false, if (candidates.isEmpty()) "该章节暂无可练题" else MASTERED_EMPTY_MESSAGE)
+        val wrongIds = repository.getPendingWrongRows(bankId = bankId).map { it.wrongItem.questionId }.toSet()
+        val takeCount = minOf(count.coerceAtLeast(1), filtered.size)
+        val wrongCandidates = filtered.filter { it.id in wrongIds }
+        val restCandidates = filtered.filterNot { it.id in wrongIds }
+        val drawn = if (wrongCandidates.size >= takeCount) {
+            GroupSelector.drawGroupedQuestions(wrongCandidates, takeCount, random)
+        } else {
+            val fromWrong = GroupSelector.drawGroupedQuestions(wrongCandidates, wrongCandidates.size, random)
+            val remaining = (takeCount - fromWrong.size).coerceAtLeast(0)
+            val fromRest = if (remaining > 0) {
+                GroupSelector.drawGroupedQuestions(restCandidates, minOf(remaining, restCandidates.size), random)
+            } else {
+                emptyList()
+            }
+            fromWrong + fromRest
+        }
+        if (drawn.isEmpty()) return QuizStartResult(false, "该章节暂无可练题")
+        val bankName = repository.getBank(bankId)?.name?.let { "$it · 章节突击" } ?: "章节突击"
+        val quizQuestions = buildPracticeQuestions(drawn)
+        startQuiz(
+            bankId = bankId,
+            bankName = bankName,
+            mode = PracticeMode.TOPIC,
+            questions = quizQuestions,
+            config = ExamConfig(passScore = 0.0),
+            bookmarkedIds = repository.getFavoriteIdsForBank(bankId),
+            attemptStats = attemptStatsFor(quizQuestions),
+            masteredIds = masteredIds,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
+        )
+        return QuizStartResult(true)
     }
 
     suspend fun startTopicQuiz(

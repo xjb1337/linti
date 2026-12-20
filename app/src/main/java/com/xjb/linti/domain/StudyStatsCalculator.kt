@@ -64,6 +64,15 @@ data class WeakTagStat(
         get() = if (answeredCount == 0) 0.0 else correctCount.toDouble() / answeredCount
 }
 
+data class WeakChapterMetric(
+    val chapterId: Long,
+    val name: String,
+    val accuracy: Double,
+    val answered: Int,
+    val total: Int,
+    val weakScore: Double,
+)
+
 object StudyStatsCalculator {
     private const val COMPLETED = "COMPLETED"
     const val DEFAULT_MIN_WEAK_TAG_ATTEMPTS = 2
@@ -253,6 +262,56 @@ object StudyStatsCalculator {
                 .thenByDescending { it.answeredCount }
                 .thenBy { it.tag },
         ).take(limit)
+    }
+
+    /**
+     * 薄弱章节评分（仅限指定 `bankId`，排除 `ESSAY` 题，只列 `total >= 1` 的章节）：
+     * - `accuracy` = 该章 attempts 中 `(!answerViewed && isCorrect)` 占比（无 attempt 时 0.0）
+     * - `unansweredRatio` = `(total - answered) / total`
+     * - `sampleWeight` = `min(1.0, attemptCount / 3.0)`
+     * - `weakScore` = `((1 - accuracy) * 0.65 + unansweredRatio * 0.35) * sampleWeight`
+     */
+    fun computeWeakChapters(
+        bankId: Long,
+        chapters: List<Chapter>,
+        questions: List<Question>,
+        attempts: List<AttemptStatRecord>,
+        limit: Int = 5,
+    ): List<WeakChapterMetric> {
+        if (limit <= 0) return emptyList()
+        val scopedQuestions = questions.filter { it.bankId == bankId && it.type != QuestionType.ESSAY && it.chapterId != null }
+        val byChapter = scopedQuestions.groupBy { it.chapterId!! }
+        val attemptsByQuestion = attempts.filter { it.bankId == bankId }.groupBy { it.questionId }
+        return chapters
+            .filter { it.bankId == bankId }
+            .mapNotNull { chapter ->
+                val chQuestions = byChapter[chapter.id].orEmpty()
+                val total = chQuestions.size
+                if (total < 1) return@mapNotNull null
+                val chAttempts = chQuestions.flatMap { q -> attemptsByQuestion[q.id].orEmpty() }
+                val answered = chQuestions.count { q -> !attemptsByQuestion[q.id].isNullOrEmpty() }
+                val attemptCount = chAttempts.size
+                val accuracy = if (attemptCount == 0) 0.0 else {
+                    chAttempts.count { !it.answerViewed && it.isCorrect }.toDouble() / attemptCount
+                }
+                val unansweredRatio = (total - answered).toDouble() / total
+                val sampleWeight = minOf(1.0, attemptCount / 3.0)
+                val weakScore = ((1.0 - accuracy) * 0.65 + unansweredRatio * 0.35) * sampleWeight
+                WeakChapterMetric(
+                    chapterId = chapter.id,
+                    name = chapter.name,
+                    accuracy = accuracy,
+                    answered = answered,
+                    total = total,
+                    weakScore = weakScore,
+                )
+            }
+            .sortedWith(
+                compareByDescending<WeakChapterMetric> { it.weakScore }
+                    .thenBy { it.accuracy }
+                    .thenBy { it.chapterId },
+            )
+            .take(limit)
     }
 
     fun answeredQuestionIds(

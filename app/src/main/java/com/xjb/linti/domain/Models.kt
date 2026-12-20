@@ -359,6 +359,14 @@ data class WrongQuestionItem(
     val knowledgePoint: String? = null,
 )
 
+data class TodayReviewSummary(
+    val dueFlashcardIds: Set<Long> = emptySet(),
+    val pendingWrongIds: Set<Long> = emptySet(),
+) {
+    val distinctTotal: Int get() = (dueFlashcardIds + pendingWrongIds).size
+    val overlapCount: Int get() = dueFlashcardIds.intersect(pendingWrongIds).size
+}
+
 private val KNOWLEDGE_TAG_SPLIT = Regex("[,，、;；|/\\n]+")
 
 fun parseKnowledgeTags(knowledgePoint: String?, tags: String?): List<String> =

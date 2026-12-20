@@ -148,6 +148,9 @@ interface QuestionDao {
     @Query("SELECT * FROM questions WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): QuestionEntity?
 
+    @Query("SELECT * FROM questions ORDER BY id ASC")
+    fun observeAll(): Flow<List<QuestionEntity>>
+
     @Query("SELECT * FROM questions WHERE bank_id = :bankId ORDER BY id ASC")
     suspend fun getByBank(bankId: Long): List<QuestionEntity>
 

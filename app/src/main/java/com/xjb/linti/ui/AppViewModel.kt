@@ -422,6 +422,19 @@ class LintiViewModel(
         random: Random = Random.Default,
         chapterIds: Set<Long?>? = null,
     ): QuizStartResult = quizExam.startTopicQuiz(bankIds, types, count, random, chapterIds)
+
+    suspend fun startChapterDrill(
+        bankId: Long,
+        chapterId: Long,
+        count: Int = 15,
+    ): QuizStartResult = quizExam.startChapterDrill(bankId, chapterId, count)
+
+    fun observeTodayReviewSummary(dailyNewCards: Int?) =
+        repository.observeTodayReviewSummary(
+            now = { clock.nowMillis() },
+            zone = flashcardZone,
+            dailyNewCards = { dailyNewCards },
+        )
     suspend fun startWeakPointQuiz(
         bankId: Long? = null,
         type: QuestionType? = null,
@@ -755,6 +768,7 @@ class LintiViewModel(
             heatmap84Days = data.heatmap84Days,
             typeStats = data.typeStats,
             weakTags = data.weakTags,
+            weakChapters = data.weakChapters,
         )
     }
 
