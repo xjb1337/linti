@@ -491,7 +491,15 @@ class LintiRepository(
             require(questions.size == ids.size) { "部分题目不存在" }
             val toMove = questions.filter { it.bankId != targetBankId }
             toMove.forEach { question ->
-                saveQuestionLocked(question.copy(bankId = targetBankId, chapterId = null, updatedAt = now))
+                saveQuestionLocked(
+                    question.copy(
+                        bankId = targetBankId,
+                        chapterId = null,
+                        groupId = null,
+                        groupOrder = 0,
+                        updatedAt = now,
+                    ),
+                )
             }
             toMove.isNotEmpty()
         }
@@ -575,7 +583,12 @@ class LintiRepository(
     suspend fun getAllQuestions(): List<Question> = attachImages(questionDao.getAll())
     suspend fun getQuestion(questionId: Long): Question? = questionDao.getById(questionId)?.let { attachImages(listOf(it)).first() }
     fun observeQuestion(questionId: Long): Flow<Question?> = combine(questionDao.observeById(questionId), imageDao.observeByQuestion(questionId)) { row, images ->
-        row?.let { attachImages(listOf(it), images).first() }
+        row?.let {
+            val groups = it.groupId?.let { gid ->
+                questionGroupDao.getByIds(listOf(gid)).associateBy { g -> g.id }
+            }.orEmpty()
+            attachImages(listOf(it), images, groups).first()
+        }
     }
 
     suspend fun getQuestionsByIds(ids: List<Long>): List<Question> {
@@ -616,7 +629,11 @@ class LintiRepository(
 
     private suspend fun saveQuestionLocked(question: Question): Long {
         val old = if (question.id != 0L) questionDao.getById(question.id) else null
-        val normalized = if (old != null && old.bankId != question.bankId) question.copy(chapterId = null) else question
+        val normalized = if (old != null && old.bankId != question.bankId) {
+            question.copy(chapterId = null, groupId = null, groupOrder = 0)
+        } else {
+            question
+        }
         validateChapter(normalized.bankId, normalized.chapterId)
         val savedId = if (normalized.id == 0L) questionDao.insert(normalized.toEntity()) else {
             if (old != null && old.bankId != normalized.bankId) {
@@ -974,11 +991,21 @@ class LintiRepository(
             .flatMap { attemptDao.statsFor(it) }
             .associateBy { it.questionId }
 
-    suspend fun findRelatedQuestions(question: Question, limit: Int = 15): List<Question> {
+    suspend fun findRelatedQuestions(
+        question: Question,
+        limit: Int = 15,
+        excludeIds: Set<Long> = emptySet(),
+    ): List<Question> {
         if (limit <= 0) return emptyList()
-        val bankQuestions = getQuestions(question.bankId)
+        val bankQuestions = withContext(Dispatchers.IO) {
+            questionDao.getByBank(question.bankId).map { it.toDomain() }
+        }
         return withContext(Dispatchers.Default) {
-            rankRelatedQuestions(target = question, candidates = bankQuestions, limit = limit)
+            rankRelatedQuestions(
+                target = question,
+                candidates = if (excludeIds.isEmpty()) bankQuestions else bankQuestions.filterNot { it.id in excludeIds },
+                limit = limit,
+            )
         }
     }
 
@@ -1290,13 +1317,19 @@ class LintiRepository(
         now: () -> Long,
         zone: ZoneId = ZoneId.systemDefault(),
         dailyNewCards: () -> Int? = { null },
+        excludeMastered: () -> Boolean = { false },
+        clockTicker: Flow<Long> = kotlinx.coroutines.flow.flowOf(0L),
     ): Flow<TodayReviewSummary> = combine(
         wrongDao.observeRows(),
         questionDao.observeAll(),
         flashcardDao.observeAll(),
-    ) { wrongRows, questionEntities, reviewEntities ->
+        masteredQuestionDao.observeAllIds(),
+        clockTicker,
+    ) { wrongRows, questionEntities, reviewEntities, masteredIdList, _ ->
+        val skipMastered = excludeMastered()
+        val masteredIds = if (skipMastered) masteredIdList.toSet() else emptySet()
         val pendingWrongIds = wrongRows.asSequence()
-            .filter { it.pendingReview }
+            .filter { it.pendingReview && it.questionId !in masteredIds }
             .map { it.questionId }
             .toSet()
         val questions = questionEntities.map { it.toDomain() }
@@ -1325,7 +1358,13 @@ class LintiRepository(
         val wrongRows = getWrongRows()
         val weakChapters = if (bankId == null) emptyList() else {
             val chapters = chapterDao.getByBank(bankId).map { it.toChapter() }
-            StudyStatsCalculator.computeWeakChapters(bankId, chapters, questions, attempts)
+            StudyStatsCalculator.computeWeakChapters(
+                bankId = bankId,
+                chapters = chapters,
+                questions = questions,
+                attempts = attempts,
+                legacySessions = sessions,
+            )
         }
         val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
         val aggregate = StudyStatsCalculator.aggregateForScope(

@@ -319,6 +319,12 @@ class LintiViewModel(
         repository.restoreMasteredQuestions(ids)
         showMessage("已恢复 ${ids.size} 题")
     }
+    fun restoreMasteredQuestionsBatch(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            restoreMasteredQuestions(ids)
+        }
+    }
     fun setMasteryThreshold(value: Int?) = container.quizPreferences.setMasteryThreshold(value)
     fun setDailyNewCards(value: Int?) = container.quizPreferences.setDailyNewCards(value)
     fun setDailyStudyGoal(value: Int?) = container.quizPreferences.setDailyStudyGoal(value)
@@ -429,12 +435,29 @@ class LintiViewModel(
         count: Int = 15,
     ): QuizStartResult = quizExam.startChapterDrill(bankId, chapterId, count)
 
-    fun observeTodayReviewSummary(dailyNewCards: Int?) =
-        repository.observeTodayReviewSummary(
-            now = { clock.nowMillis() },
-            zone = flashcardZone,
-            dailyNewCards = { dailyNewCards },
-        )
+    fun launchChapterDrill(
+        bankId: Long,
+        chapterId: Long,
+        count: Int = 15,
+        onStarted: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            val result = quizExam.startChapterDrill(bankId, chapterId, count)
+            if (result.started) onStarted()
+            else showMessage(result.message ?: "无法发起章节突击")
+        }
+    }
+
+    fun observeTodayReviewSummary(
+        dailyNewCards: Int?,
+        clockTicker: kotlinx.coroutines.flow.Flow<Long> = kotlinx.coroutines.flow.flowOf(0L),
+    ) = repository.observeTodayReviewSummary(
+        now = { clock.nowMillis() },
+        zone = flashcardZone,
+        dailyNewCards = { dailyNewCards },
+        excludeMastered = { container.quizPreferences.skipMasteredInPractice.value },
+        clockTicker = clockTicker,
+    )
     suspend fun startWeakPointQuiz(
         bankId: Long? = null,
         type: QuestionType? = null,
@@ -475,7 +498,12 @@ class LintiViewModel(
     fun toggleCurrentMastered() = quizExam.toggleCurrentMastered()
     suspend fun findRelatedQuestionIds(questionId: Long, limit: Int = 15): List<Long> {
         val question = repository.getQuestion(questionId) ?: return emptyList()
-        return repository.findRelatedQuestions(question, limit).map { it.id }
+        val excludeIds = if (container.quizPreferences.skipMasteredInPractice.value) {
+            repository.getMasteredQuestionIds()
+        } else {
+            emptySet()
+        }
+        return repository.findRelatedQuestions(question, limit, excludeIds).map { it.id }
     }
     fun startRelatedQuiz(bankId: Long, relatedIds: List<Long>) {
         if (relatedIds.isEmpty()) return

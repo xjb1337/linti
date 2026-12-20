@@ -100,4 +100,41 @@ object GroupSelector {
         // 组级再次打乱，组内绝不打乱，保持 groupOrder 递增。
         return chosen.shuffled(random).flatMap { it.questions }
     }
+
+    /**
+     * 错题优先的整组抽取：同组内只要有任意 1 题在 `wrongQuestionIds` 中，整组进入优先队列；
+     * 组内永不拆散且保持 `groupOrder` 递增。
+     */
+    fun drawGroupedWithWrongFirst(
+        candidates: List<Question>,
+        wrongQuestionIds: Set<Long>,
+        count: Int,
+        random: Random = Random.Default,
+    ): List<Question> {
+        if (candidates.isEmpty() || count <= 0) return emptyList()
+        val allBuckets = buckets(candidates)
+        val wrongBuckets = allBuckets
+            .filter { bucket -> bucket.questions.any { it.id in wrongQuestionIds } }
+            .shuffled(random)
+        val wrongSet = wrongBuckets.toSet()
+        val restBuckets = allBuckets
+            .filterNot { it in wrongSet }
+            .shuffled(random)
+        val chosen = mutableListOf<Question>()
+        var remaining = count
+        (wrongBuckets + restBuckets).forEach { bucket ->
+            if (remaining <= 0) return@forEach
+            if (bucket.questions.size <= remaining) {
+                chosen += bucket.questions
+                remaining -= bucket.questions.size
+            }
+        }
+        return chosen
+    }
+
+    /**
+     * 保留首次出现顺序，将同一 `groupId` 的题目聚合连续排列并按 `groupOrder`、`id` 升序。
+     */
+    fun orderPreservingGroups(questions: List<Question>): List<Question> =
+        buckets(questions).flatMap { it.questions }
 }

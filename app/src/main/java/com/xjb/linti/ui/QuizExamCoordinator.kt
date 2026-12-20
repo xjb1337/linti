@@ -314,6 +314,8 @@ internal class QuizExamCoordinator(
             config = ExamConfig(passScore = 0.0),
             attemptStats = attemptStatsFor(quizQuestions),
             masteredIds = masteredIds,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -345,6 +347,8 @@ internal class QuizExamCoordinator(
             config = ExamConfig(passScore = 0.0),
             attemptStats = attemptStatsFor(quizQuestions),
             masteredIds = masteredIds,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -375,20 +379,12 @@ internal class QuizExamCoordinator(
         if (filtered.isEmpty()) return QuizStartResult(false, if (candidates.isEmpty()) "该章节暂无可练题" else MASTERED_EMPTY_MESSAGE)
         val wrongIds = repository.getPendingWrongRows(bankId = bankId).map { it.wrongItem.questionId }.toSet()
         val takeCount = minOf(count.coerceAtLeast(1), filtered.size)
-        val wrongCandidates = filtered.filter { it.id in wrongIds }
-        val restCandidates = filtered.filterNot { it.id in wrongIds }
-        val drawn = if (wrongCandidates.size >= takeCount) {
-            GroupSelector.drawGroupedQuestions(wrongCandidates, takeCount, random)
-        } else {
-            val fromWrong = GroupSelector.drawGroupedQuestions(wrongCandidates, wrongCandidates.size, random)
-            val remaining = (takeCount - fromWrong.size).coerceAtLeast(0)
-            val fromRest = if (remaining > 0) {
-                GroupSelector.drawGroupedQuestions(restCandidates, minOf(remaining, restCandidates.size), random)
-            } else {
-                emptyList()
-            }
-            fromWrong + fromRest
-        }
+        val drawn = GroupSelector.drawGroupedWithWrongFirst(
+            candidates = filtered,
+            wrongQuestionIds = wrongIds,
+            count = takeCount,
+            random = random,
+        )
         if (drawn.isEmpty()) return QuizStartResult(false, "该章节暂无可练题")
         val bankName = repository.getBank(bankId)?.name?.let { "$it · 章节突击" } ?: "章节突击"
         val quizQuestions = buildPracticeQuestions(drawn)
@@ -440,6 +436,8 @@ internal class QuizExamCoordinator(
             config = ExamConfig(passScore = 0.0),
             attemptStats = attemptStatsFor(quizQuestions),
             masteredIds = masteredIds,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -481,6 +479,8 @@ internal class QuizExamCoordinator(
             config = ExamConfig(passScore = 0.0),
             attemptStats = attemptStatsFor(quizQuestions),
             masteredIds = masteredIds,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -524,7 +524,7 @@ internal class QuizExamCoordinator(
         }
         if (allQuestions.isEmpty()) return QuizStartResult(false, "当前筛选没有可练题")
         val masteredIds = repository.getMasteredQuestionIds()
-        val questions = filterMasteredQuestions(allQuestions, masteredIds)
+        val questions = GroupSelector.orderPreservingGroups(filterMasteredQuestions(allQuestions, masteredIds))
         if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
         val bankName = repository.getBank(bankId)?.name?.let { "$it · 筛选练习" } ?: "筛选练习"
         val quizQuestions = buildPracticeQuestions(questions)
@@ -537,6 +537,8 @@ internal class QuizExamCoordinator(
             bookmarkedIds = repository.getFavoriteIdsForBank(bankId),
             attemptStats = attemptStatsFor(quizQuestions),
             masteredIds = masteredIds,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -1092,6 +1094,8 @@ internal class QuizExamCoordinator(
             startIndex = descriptor.resumeIndexIn(quizQuestions),
             attemptStats = attemptStatsFor(quizQuestions),
             masteredIds = masteredIds,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -1233,7 +1237,10 @@ internal class QuizExamCoordinator(
         }
         scope.launch {
             val saved = try {
-                repository.setMistakeReason(questionId, reason)
+                // 串行等待同题的 commitPracticeAnswer 落库，避免 UPDATE 早于 INSERT 导致错因静默丢失
+                sequenceProgressMutex.withLock {
+                    repository.setMistakeReason(questionId, reason)
+                }
                 true
             } catch (e: CancellationException) {
                 throw e

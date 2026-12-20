@@ -267,7 +267,11 @@ fun StatsScreen(
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
-                                            text = "正确率 ${(metric.accuracy * 100).toInt()}% · 已练 ${metric.answered}/${metric.total}",
+                                            text = if (metric.attemptCount == 0) {
+                                                "尚未作答 · 已练 ${metric.answered}/${metric.total}"
+                                            } else {
+                                                "正确率 ${(metric.accuracy * 100).toInt()}% · 已练 ${metric.answered}/${metric.total}"
+                                            },
                                             style = MaterialTheme.typography.labelSmall,
                                             color = palette.textSecondary,
                                         )
@@ -275,15 +279,12 @@ fun StatsScreen(
                                     OutlinedActionButton(
                                         text = "突击 15 题",
                                         onClick = {
-                                            scope.launch {
-                                                val result = viewModel.startChapterDrill(
-                                                    bankId = activeBankId,
-                                                    chapterId = metric.chapterId,
-                                                    count = 15,
-                                                )
-                                                if (result.started) onQuiz()
-                                                else viewModel.showMessage(result.message ?: "无法发起章节突击")
-                                            }
+                                            viewModel.launchChapterDrill(
+                                                bankId = activeBankId,
+                                                chapterId = metric.chapterId,
+                                                count = 15,
+                                                onStarted = onQuiz,
+                                            )
                                         },
                                         modifier = Modifier.testTag("stats-chapter-drill-${metric.chapterId}"),
                                     )

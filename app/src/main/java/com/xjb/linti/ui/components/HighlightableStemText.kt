@@ -1,5 +1,7 @@
 package com.xjb.linti.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -8,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BorderColor
@@ -16,15 +19,20 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -43,21 +51,30 @@ fun HighlightableStemText(
     style: TextStyle,
     onAddHighlight: (Int, Int, HighlightColor) -> Unit,
     onClearHighlights: () -> Unit,
+    onClearSheetVisibilityChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
     var highlightMode by remember { mutableStateOf(false) }
+    var selectedColor by remember { mutableStateOf(HighlightColor.YELLOW) }
     var activeStart by remember { mutableStateOf<Int?>(null) }
     var activeEnd by remember { mutableStateOf<Int?>(null) }
     var showClearSheet by remember { mutableStateOf(false) }
     var layoutResult by remember { mutableStateOf<TextLayoutResult?>(null) }
 
+    LaunchedEffect(showClearSheet) {
+        onClearSheetVisibilityChange(showClearSheet)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onClearSheetVisibilityChange(false) }
+    }
+
     val safeSpans = remember(spans, stem.length) { HighlightSpans.trimToLength(spans, stem.length) }
-    val previewSpan = remember(activeStart, activeEnd, stem.length) {
+    val previewSpan = remember(activeStart, activeEnd, stem.length, selectedColor) {
         val s = activeStart
         val e = activeEnd
         if (s != null && e != null && s != e) {
-            HighlightSpan(minOf(s, e).coerceIn(0, stem.length), maxOf(s, e).coerceIn(0, stem.length), HighlightColor.YELLOW)
+            HighlightSpan(minOf(s, e).coerceIn(0, stem.length), maxOf(s, e).coerceIn(0, stem.length), selectedColor)
         } else {
             null
         }
@@ -90,6 +107,33 @@ fun HighlightableStemText(
                     color = palette.warning,
                     modifier = Modifier.weight(1f),
                 )
+                HighlightColor.entries.forEach { colorOption ->
+                    val swatch = when (colorOption) {
+                        HighlightColor.YELLOW -> palette.warning
+                        HighlightColor.GREEN -> palette.success
+                        HighlightColor.BLUE -> palette.primary
+                    }
+                    val chosen = selectedColor == colorOption
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .clickable { selectedColor = colorOption }
+                            .semantics {
+                                contentDescription = "高亮颜色 ${colorOption.name}"
+                                role = Role.Button
+                            }
+                            .testTag("quiz-highlight-color-${colorOption.name.lowercase()}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(if (chosen) 20.dp else 14.dp)
+                                .clip(CircleShape)
+                                .background(swatch.copy(alpha = if (chosen) 0.9f else 0.45f)),
+                        )
+                    }
+                }
             }
             IconButton(
                 onClick = { highlightMode = !highlightMode },
@@ -110,7 +154,7 @@ fun HighlightableStemText(
         val textModifier = if (highlightMode) {
             Modifier
                 .fillMaxWidth()
-                .pointerInput(stem) {
+                .pointerInput(stem, selectedColor) {
                     detectDragGestures(
                         onDragStart = { offset ->
                             val idx = layoutResult?.getOffsetForPosition(offset) ?: return@detectDragGestures
@@ -128,7 +172,7 @@ fun HighlightableStemText(
                             activeStart = null
                             activeEnd = null
                             if (s != null && e != null && s != e) {
-                                onAddHighlight(minOf(s, e), maxOf(s, e), HighlightColor.YELLOW)
+                                onAddHighlight(minOf(s, e), maxOf(s, e), selectedColor)
                             }
                         },
                         onDragCancel = {

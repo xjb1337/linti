@@ -7,6 +7,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.xjb.linti.data.db.ChapterEntity
 import com.xjb.linti.data.db.FlashcardReviewEntity
 import com.xjb.linti.data.db.LintiDatabase
+import com.xjb.linti.data.db.MasteredQuestionEntity
 import com.xjb.linti.data.db.QuestionBankEntity
 import com.xjb.linti.data.db.QuestionEntity
 import com.xjb.linti.data.db.WrongItemEntity
@@ -110,6 +111,18 @@ class TodayReviewAndWeakChaptersTest {
             assertEquals(setOf(1L, 3L), s2.dueFlashcardIds)
             assertEquals(3, s2.distinctTotal)
             assertTrue(s2.pendingWrongIds == setOf(1L, 2L))
+
+            // 已斩题在 excludeMastered = true 时从待复习错题中排除
+            db.masteredQuestionDao().upsert(MasteredQuestionEntity(questionId = 2L, masteredAt = day2Start))
+            val s3 = repo.observeTodayReviewSummary(
+                now = { day2Start + 1000 },
+                zone = zone,
+                dailyNewCards = { 0 },
+                excludeMastered = { true },
+            ).first()
+            assertEquals(setOf(1L), s3.pendingWrongIds)
+            assertEquals(setOf(1L, 3L), s3.dueFlashcardIds)
+            assertEquals(2, s3.distinctTotal)
         } finally {
             db.close()
         }

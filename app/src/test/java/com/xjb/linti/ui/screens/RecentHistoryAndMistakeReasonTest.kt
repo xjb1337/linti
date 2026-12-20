@@ -2,10 +2,12 @@ package com.xjb.linti.ui.screens
 
 import android.os.Looper
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.xjb.linti.data.db.FavoriteEntity
 import com.xjb.linti.data.db.QuestionAttemptEntity
 import com.xjb.linti.data.db.WrongItemEntity
 import com.xjb.linti.domain.AttemptHistoryPoint
 import com.xjb.linti.domain.MistakeReason
+import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.WrongItemState
 import com.xjb.linti.domain.WrongItemStateMachine
 import com.xjb.linti.domain.computeRecentHistory
@@ -106,5 +108,62 @@ class RecentHistoryAndMistakeReasonTest {
             Thread.sleep(20)
         }
         assertNull(fixture.db.wrongItemDao().getByQuestion(1L)?.mistakeReason)
+    }
+
+    @Test
+    fun wrongFavoriteTopicFilteredAndResumeEntriesLoadRecentHistoryAndMistakeReasons() = runBlocking {
+        fixture.db.questionAttemptDao().insertAll(
+            listOf(
+                QuestionAttemptEntity(questionId = 1, bankId = 1, mode = "SEQUENCE", answer = "A", isCorrect = false, answerViewed = false, answeredAt = 10),
+                QuestionAttemptEntity(questionId = 1, bankId = 1, mode = "SEQUENCE", answer = "AC", isCorrect = true, answerViewed = false, answeredAt = 20),
+            ),
+        )
+        fixture.db.wrongItemDao().upsert(
+            WrongItemEntity(
+                questionId = 1, bankId = 1, wrongCount = 1, lastWrongAt = 10,
+                corrected = false, pendingReview = true, mistakeReason = MistakeReason.KNOWLEDGE_GAP.name,
+            ),
+        )
+        fixture.db.favoriteDao().upsert(FavoriteEntity(questionId = 1L, createdAt = 30L))
+
+        assertTrue(fixture.viewModel.startWrongQuiz(bankId = 1L).started)
+        assertEquals(listOf(false, true), fixture.viewModel.quizState.value.recentHistory[1L])
+        assertEquals(MistakeReason.KNOWLEDGE_GAP, fixture.viewModel.quizState.value.mistakeReasons[1L])
+
+        assertTrue(fixture.viewModel.startFavoriteQuiz(bankId = 1L).started)
+        assertEquals(listOf(false, true), fixture.viewModel.quizState.value.recentHistory[1L])
+        assertEquals(MistakeReason.KNOWLEDGE_GAP, fixture.viewModel.quizState.value.mistakeReasons[1L])
+
+        assertTrue(fixture.viewModel.startTopicQuiz(setOf(1L), QuestionType.entries.toSet(), count = 10).started)
+        assertEquals(listOf(false, true), fixture.viewModel.quizState.value.recentHistory[1L])
+        assertEquals(MistakeReason.KNOWLEDGE_GAP, fixture.viewModel.quizState.value.mistakeReasons[1L])
+
+        assertTrue(fixture.viewModel.startWeakPointQuiz(bankId = 1L, maxCount = 10).started)
+        assertEquals(listOf(false, true), fixture.viewModel.quizState.value.recentHistory[1L])
+        assertEquals(MistakeReason.KNOWLEDGE_GAP, fixture.viewModel.quizState.value.mistakeReasons[1L])
+
+        assertTrue(fixture.viewModel.startFilteredBankQuiz(1L, listOf(1L)).started)
+        assertEquals(listOf(false, true), fixture.viewModel.quizState.value.recentHistory[1L])
+        assertEquals(MistakeReason.KNOWLEDGE_GAP, fixture.viewModel.quizState.value.mistakeReasons[1L])
+
+        assertTrue(fixture.viewModel.resumeLastPractice().started)
+        assertEquals(listOf(false, true), fixture.viewModel.quizState.value.recentHistory[1L])
+        assertEquals(MistakeReason.KNOWLEDGE_GAP, fixture.viewModel.quizState.value.mistakeReasons[1L])
+    }
+
+    @Test
+    fun setMistakeReasonRightAfterWrongCommitPersistsReliably() = runBlocking {
+        assertTrue(fixture.viewModel.startSequenceQuiz(1).started)
+        // 多选题 1 正确答案为 AC，仅选 A 并提交触发答错入错题本，紧接着立刻标注错因
+        fixture.viewModel.selectAnswer(1L, "A")
+        fixture.viewModel.commitAnswer(1L)
+        fixture.viewModel.setMistakeReason(1L, MistakeReason.MISREAD)
+
+        repeat(50) {
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (fixture.db.wrongItemDao().getByQuestion(1L)?.mistakeReason == MistakeReason.MISREAD.name) return@repeat
+            Thread.sleep(20)
+        }
+        assertEquals(MistakeReason.MISREAD.name, fixture.db.wrongItemDao().getByQuestion(1L)?.mistakeReason)
     }
 }

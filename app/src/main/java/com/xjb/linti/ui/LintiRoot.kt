@@ -492,9 +492,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                             currentBankId = bankId,
                             masteredIds = masteredIds,
                             onRestoreMastered = { ids ->
-                                bankScope.launch(Dispatchers.Main.immediate) {
-                                    viewModel.restoreMasteredQuestions(ids)
-                                }
+                                viewModel.restoreMasteredQuestionsBatch(ids)
                             },
                             onQuestionClick = { questionId ->
                                 navController.navigate(Routes.questionEdit(questionId))

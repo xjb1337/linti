@@ -9,6 +9,7 @@ import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.DraftQuestion
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import kotlinx.coroutines.CancellationException
@@ -326,7 +327,13 @@ class OpenAiCompatibleAiClient(
                 },
             )
         }
-        return parsed
+        val orderCounters = mutableMapOf<String, Int>()
+        return parsed.map { draft ->
+            val key = draft.draftGroupKey ?: return@map draft
+            val order = orderCounters.getOrDefault(key, 0)
+            orderCounters[key] = order + 1
+            draft.copy(groupOrder = order)
+        }
     }
 
     private fun toDraftQuestion(item: JSONObject): DraftQuestion? {
@@ -334,17 +341,16 @@ class OpenAiCompatibleAiClient(
         if (stem.isBlank()) return null
         val rawAnswer = redactKey(item.optString("answer").trim())
         val type = parseType(item.optString("type"), rawAnswer)
-        val optionsArray = item.optJSONArray("options") ?: JSONArray()
-        val options = buildList {
-            for (optionIndex in 0 until optionsArray.length()) {
-                val option = optionsArray.optJSONObject(optionIndex) ?: continue
-                val label = option.optString("label").trim().uppercase()
-                val text = redactKey(option.optString("text").trim())
-                if (label.isNotBlank() && text.isNotBlank()) {
-                    add(QuestionOption(label.take(1), text))
-                }
-            }
-        }
+        val options = parseOptionsArray(item.optJSONArray("options"))
+        val rawGroupKey = if (item.isNull("groupKey")) "" else redactKey(item.optString("groupKey").trim())
+        val rawGroupType = if (item.isNull("groupType")) "" else item.optString("groupType").trim().uppercase()
+        val parsedGroupType = QuestionGroupType.entries.firstOrNull { it.name == rawGroupType }
+        val rawSharedStem = if (item.isNull("sharedStem")) "" else redactKey(item.optString("sharedStem").trim())
+        val rawSharedOptions = parseOptionsArray(item.optJSONArray("sharedOptions"))
+        val validGroup = rawGroupKey.isNotBlank() && parsedGroupType != null && (
+            (parsedGroupType == QuestionGroupType.SHARED_STEM && rawSharedStem.isNotBlank()) ||
+                (parsedGroupType == QuestionGroupType.SHARED_OPTIONS && rawSharedOptions.size >= 2)
+            )
         val normalizedAnswer = AnswerNormalizer.normalizeForStorage(type, rawAnswer)
         val returnedReasons = item.optJSONArray("reviewReasons")?.let { reasons ->
             buildList {
@@ -374,7 +380,25 @@ class OpenAiCompatibleAiClient(
             needsReview = true,
             reviewReasons = (returnedReasons + "AI 识别结果，请人工确认").distinct(),
             rawSnippet = redactKey(item.toString()),
+            draftGroupKey = if (validGroup) rawGroupKey else null,
+            groupType = if (validGroup) parsedGroupType else null,
+            sharedStem = if (validGroup) rawSharedStem.takeIf { it.isNotBlank() } else null,
+            sharedOptions = if (validGroup && parsedGroupType == QuestionGroupType.SHARED_OPTIONS) rawSharedOptions else emptyList(),
         )
+    }
+
+    private fun parseOptionsArray(optionsArray: JSONArray?): List<QuestionOption> {
+        if (optionsArray == null) return emptyList()
+        return buildList {
+            for (optionIndex in 0 until optionsArray.length()) {
+                val option = optionsArray.optJSONObject(optionIndex) ?: continue
+                val label = option.optString("label").trim().uppercase()
+                val text = redactKey(option.optString("text").trim())
+                if (label.isNotBlank() && text.isNotBlank()) {
+                    add(QuestionOption(label.take(1), text))
+                }
+            }
+        }
     }
 
     private fun redactKey(value: String): String =
@@ -410,7 +434,9 @@ class OpenAiCompatibleAiClient(
 {"questions": [ ... ]}
 不得编造答案。每个元素字段：sourceNumber, type(SINGLE/MULTI/JUDGE/FILL/ESSAY), stem,
 options(label/text 数组，最多 A-H), answer, explanation, tags, confidence(0-1),
-needsReview, reviewReasons。
+needsReview, reviewReasons，以及可选题组字段：
+groupKey(同组唯一标识字符串), groupType(SHARED_STEM/SHARED_OPTIONS), sharedStem(共享题干/材料), sharedOptions(B型配伍题共享备选答案 label/text 数组)。
+普通单题请省略题组字段或置 null。
 多选答案使用排序后的字母串，判断题答案用 true/false，填空题与问答题保留答案原文或要点；
 如果原文中没有给出答案，请将 answer 留空字符串并在 reviewReasons 中说明「缺少答案」。
 无法确定的题目仍需输出，并在 reviewReasons 中说明。

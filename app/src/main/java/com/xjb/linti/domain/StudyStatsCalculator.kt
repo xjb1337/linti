@@ -71,6 +71,7 @@ data class WeakChapterMetric(
     val answered: Int,
     val total: Int,
     val weakScore: Double,
+    val attemptCount: Int = 0,
 )
 
 object StudyStatsCalculator {
@@ -277,11 +278,19 @@ object StudyStatsCalculator {
         questions: List<Question>,
         attempts: List<AttemptStatRecord>,
         limit: Int = 5,
+        legacySessions: List<LegacySessionRecord> = emptyList(),
     ): List<WeakChapterMetric> {
         if (limit <= 0) return emptyList()
         val scopedQuestions = questions.filter { it.bankId == bankId && it.type != QuestionType.ESSAY && it.chapterId != null }
         val byChapter = scopedQuestions.groupBy { it.chapterId!! }
-        val attemptsByQuestion = attempts.filter { it.bankId == bankId }.groupBy { it.questionId }
+        val scopedAttempts = attempts.filter { it.bankId == bankId }
+        val attemptsByQuestion = scopedAttempts.groupBy { it.questionId }
+        val backfilledSessionIds = attempts.mapNotNull { it.sessionId }.toSet()
+        val legacyAnsweredIds = legacySessions
+            .asSequence()
+            .filter { it.status == COMPLETED && it.id !in backfilledSessionIds && (it.bankId == null || it.bankId == bankId) }
+            .flatMap { it.answeredQuestionIds.asSequence() }
+            .toSet()
         return chapters
             .filter { it.bankId == bankId }
             .mapNotNull { chapter ->
@@ -289,7 +298,9 @@ object StudyStatsCalculator {
                 val total = chQuestions.size
                 if (total < 1) return@mapNotNull null
                 val chAttempts = chQuestions.flatMap { q -> attemptsByQuestion[q.id].orEmpty() }
-                val answered = chQuestions.count { q -> !attemptsByQuestion[q.id].isNullOrEmpty() }
+                val answered = chQuestions.count { q ->
+                    !attemptsByQuestion[q.id].isNullOrEmpty() || q.id in legacyAnsweredIds
+                }
                 val attemptCount = chAttempts.size
                 val accuracy = if (attemptCount == 0) 0.0 else {
                     chAttempts.count { !it.answerViewed && it.isCorrect }.toDouble() / attemptCount
@@ -304,6 +315,7 @@ object StudyStatsCalculator {
                     answered = answered,
                     total = total,
                     weakScore = weakScore,
+                    attemptCount = attemptCount,
                 )
             }
             .sortedWith(

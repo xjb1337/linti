@@ -55,7 +55,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -164,15 +163,18 @@ fun HomeScreen(
     val lastPractice by viewModel.lastPracticeSession.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val dailyNewCards by viewModel.dailyNewCards.collectAsStateWithLifecycle()
-    var reviewClockTick by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            kotlinx.coroutines.delay(60_000L)
-            reviewClockTick++
+    val reviewClockTicker = remember {
+        kotlinx.coroutines.flow.flow {
+            var tick = 0L
+            emit(tick)
+            while (true) {
+                kotlinx.coroutines.delay(60_000L)
+                emit(++tick)
+            }
         }
     }
-    val todayReviewFlow = remember(dailyNewCards, reviewClockTick) {
-        viewModel.observeTodayReviewSummary(dailyNewCards)
+    val todayReviewFlow = remember(dailyNewCards) {
+        viewModel.observeTodayReviewSummary(dailyNewCards, reviewClockTicker)
     }
     val todayReview by todayReviewFlow.collectAsStateWithLifecycle(
         initialValue = com.xjb.linti.domain.TodayReviewSummary(),

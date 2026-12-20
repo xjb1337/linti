@@ -73,7 +73,9 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -82,7 +84,6 @@ import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.ui.theme.LintiMotion
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -199,14 +200,19 @@ fun QuizScreen(
     var scratchpadByQuestion by rememberSaveable(quiz.sessionToken, stateSaver = ScratchpadMapSaver) {
         mutableStateOf(emptyMap<Long, List<StrokePath>>())
     }
+    var highlightClearSheetOpen by remember { mutableStateOf(false) }
+    var hasInputFocus by remember { mutableStateOf(false) }
     var noteRefresh by remember { mutableIntStateOf(0) }
     var autoNextCancelToken by remember(quiz.sessionToken) { mutableIntStateOf(0) }
     val isSubmitting = submittingToken == quiz.sessionToken
     var isLeaving by remember { mutableStateOf(false) }
     val hasOpenOverlay = showSettings || showAnswerSheet || showSubmitConfirm ||
         showExitConfirm || showRetryConfirm || noteDialogFor != null ||
-        showNoteDiscardConfirm || showScratchpad
+        showNoteDiscardConfirm || showScratchpad || highlightClearSheetOpen || hasInputFocus
     val volumeNavEnabled = quiz.active && quiz.currentQuestion != null && volumeKeyNavigation && !hasOpenOverlay
+    LaunchedEffect(quiz.currentIndex, quiz.sessionToken) {
+        hasInputFocus = false
+    }
     val onNextQuestion by rememberUpdatedState(viewModel::nextQuestion)
     val onPrevQuestion by rememberUpdatedState(viewModel::previousQuestion)
     val volumeRegistration = remember {
@@ -376,54 +382,149 @@ fun QuizScreen(
             progressDescription = "答题进度 ${quiz.currentIndex + 1}/${questions.size}",
         )
         Box(modifier = Modifier.weight(1f)) {
-            HorizontalPager(
-                state = pagerState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(quiz.sessionToken) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                if (event.changes.any { it.pressed }) {
-                                    autoNextCancelToken++
+            val visibleQuestion = questions.getOrNull(pagerState.currentPage) ?: quiz.currentQuestion
+            val sharedGroupKey = visibleQuestion?.groupId ?: visibleQuestion?.questionId ?: 0L
+            var splitFraction by rememberSaveable(quiz.sessionToken, sharedGroupKey) {
+                mutableFloatStateOf(0.36f)
+            }
+            val pagerBlock: @Composable (Modifier) -> Unit = { pagerMod ->
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = pagerMod
+                        .pointerInput(quiz.sessionToken) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    if (event.changes.any { it.pressed }) {
+                                        autoNextCancelToken++
+                                    }
+                                }
+                            }
+                        },
+                    key = { questions[it].questionId },
+                    beyondViewportPageCount = 1,
+                ) { page ->
+                    val question = questions[page]
+                    QuizQuestionPage(
+                        question = question,
+                        pageNumber = page + 1,
+                        totalQuestions = questions.size,
+                        isCurrentPage = page == pagerState.currentPage,
+                        consecutiveCorrect = if (quiz.mode != PracticeMode.EXAM) consecutiveCorrect else 0,
+                        quiz = quiz,
+                        viewModel = viewModel,
+                        fontScale = fontScale.factor,
+                        noteRefresh = noteRefresh,
+                        eliminatedKeys = eliminatedByQuestion[question.questionId].orEmpty(),
+                        onSelectOption = { optionKey ->
+                            viewModel.selectAnswer(question.questionId, optionKey)
+                        },
+                        onToggleEliminate = { optionKey ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.toggleEliminated(question.questionId, optionKey)
+                        },
+                        onOpenNote = { noteDialogFor = question.questionId },
+                        onNoteSaved = {
+                            autoNextCancelToken++
+                            noteRefresh++
+                        },
+                        onHighlightClearSheetChange = { open -> highlightClearSheetOpen = open },
+                        onInputFocusChanged = { focused -> hasInputFocus = focused },
+                        allCommitted = quiz.committedIds.size == questions.size,
+                        isLast = page == questions.lastIndex,
+                        correctCount = correctCount,
+                        wrongCount = wrongCount,
+                        totalCount = quiz.committedIds.size,
+                        onWrongBook = { onWrongBook(quiz.bankId) },
+                        onBackToBank = { handleBack() },
+                    )
+                }
+            }
+            if (visibleQuestion != null && !visibleQuestion.sharedStem.isNullOrBlank()) {
+                val groupMembers = remember(questions, visibleQuestion.groupId) {
+                    val gid = visibleQuestion.groupId ?: return@remember emptyList<QuizQuestion>()
+                    questions.filter { it.groupId == gid }
+                }
+                val groupPosition = remember(groupMembers, visibleQuestion.questionId) {
+                    val idx = groupMembers.indexOfFirst { it.questionId == visibleQuestion.questionId }
+                    if (idx >= 0) "${idx + 1}/${groupMembers.size}" else null
+                }
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        key(quiz.sessionToken, sharedGroupKey) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(splitFraction.coerceIn(0.20f, 0.65f))
+                                    .background(palette.surfaceContainer.copy(alpha = 0.65f))
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                                    .testTag("quiz-shared-stem-pane"),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val badge = if (visibleQuestion.groupType == QuestionGroupType.SHARED_OPTIONS) "共用备选答案" else "共用题干"
+                                    StatusPill(
+                                        text = if (groupPosition != null) "$badge $groupPosition" else badge,
+                                        color = palette.primary,
+                                        background = palette.primaryPale,
+                                    )
+                                }
+                                SelectionContainer {
+                                    Text(
+                                        text = visibleQuestion.sharedStem.orEmpty(),
+                                        style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale.factor),
+                                        color = palette.textPrimary,
+                                    )
+                                }
+                                if (visibleQuestion.groupType == QuestionGroupType.SHARED_OPTIONS &&
+                                    visibleQuestion.sharedOptions.isNotEmpty() &&
+                                    visibleQuestion.type != QuestionType.SINGLE &&
+                                    visibleQuestion.type != QuestionType.MULTI
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        visibleQuestion.sharedOptions.forEach { opt ->
+                                            Text(
+                                                text = "${opt.label}. ${opt.text}",
+                                                style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale.factor),
+                                                color = palette.textSecondary,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
-                    },
-                key = { questions[it].questionId },
-                beyondViewportPageCount = 1,
-            ) { page ->
-                val question = questions[page]
-                QuizQuestionPage(
-                    question = question,
-                    pageNumber = page + 1,
-                    totalQuestions = questions.size,
-                    consecutiveCorrect = if (quiz.mode != PracticeMode.EXAM) consecutiveCorrect else 0,
-                    quiz = quiz,
-                    viewModel = viewModel,
-                    fontScale = fontScale.factor,
-                    noteRefresh = noteRefresh,
-                    eliminatedKeys = eliminatedByQuestion[question.questionId].orEmpty(),
-                    onSelectOption = { optionKey ->
-                        viewModel.selectAnswer(question.questionId, optionKey)
-                    },
-                    onToggleEliminate = { optionKey ->
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.toggleEliminated(question.questionId, optionKey)
-                    },
-                    onOpenNote = { noteDialogFor = question.questionId },
-                    onNoteSaved = {
-                        autoNextCancelToken++
-                        noteRefresh++
-                    },
-                    allCommitted = quiz.committedIds.size == questions.size,
-                    isLast = page == questions.lastIndex,
-                    correctCount = correctCount,
-                    wrongCount = wrongCount,
-                    totalCount = quiz.committedIds.size,
-                    onWrongBook = { onWrongBook(quiz.bankId) },
-                    onBackToBank = { handleBack() },
-                )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .pointerInput(totalHeightPx) {
+                                    detectVerticalDragGestures { _, dragAmount ->
+                                        splitFraction = (splitFraction + dragAmount / totalHeightPx).coerceIn(0.20f, 0.65f)
+                                    }
+                                }
+                                .semantics { contentDescription = "调整题干区大小" }
+                                .testTag("quiz-shared-stem-divider"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(42.dp)
+                                    .height(4.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.line),
+                            )
+                        }
+                        pagerBlock(
+                            Modifier
+                                .fillMaxWidth()
+                                .weight(1f - splitFraction.coerceIn(0.20f, 0.65f)),
+                        )
+                    }
+                }
+            } else {
+                pagerBlock(Modifier.fillMaxSize())
             }
             val currentQid = quiz.currentQuestion?.questionId
             if (showScratchpad && currentQid != null) {
@@ -897,6 +998,7 @@ private fun QuizQuestionPage(
     question: QuizQuestion,
     pageNumber: Int,
     totalQuestions: Int,
+    isCurrentPage: Boolean,
     consecutiveCorrect: Int,
     quiz: QuizUiState,
     viewModel: LintiViewModel,
@@ -907,6 +1009,8 @@ private fun QuizQuestionPage(
     onToggleEliminate: (String) -> Unit,
     onOpenNote: () -> Unit,
     onNoteSaved: () -> Unit,
+    onHighlightClearSheetChange: (Boolean) -> Unit,
+    onInputFocusChanged: (Boolean) -> Unit,
     allCommitted: Boolean,
     isLast: Boolean,
     correctCount: Int,
@@ -930,27 +1034,20 @@ private fun QuizQuestionPage(
     } else {
         QuestionOutcome.UNANSWERED
     }
-    val hasSharedHeader = !question.sharedStem.isNullOrBlank() ||
-        (question.groupType == QuestionGroupType.SHARED_OPTIONS && question.sharedOptions.isNotEmpty())
-    val groupMembers = remember(quiz.questions, question.groupId) {
-        val gid = question.groupId ?: return@remember emptyList<QuizQuestion>()
-        quiz.questions.filter { it.groupId == gid }
+    val groupPosition = remember(quiz.questions, question.groupId, question.questionId) {
+        val gid = question.groupId ?: return@remember null
+        val members = quiz.questions.filter { it.groupId == gid }
+        val idx = members.indexOfFirst { it.questionId == question.questionId }
+        if (idx >= 0) "${idx + 1}/${members.size}" else null
     }
-    val groupPosition = remember(groupMembers, question.questionId) {
-        val idx = groupMembers.indexOfFirst { it.questionId == question.questionId }
-        if (idx >= 0) "${idx + 1}/${groupMembers.size}" else null
-    }
-    var splitFraction by rememberSaveable(quiz.sessionToken, question.groupId ?: question.questionId) {
-        mutableFloatStateOf(0.36f)
-    }
-    val bodyContent: @Composable (Modifier) -> Unit = { bodyMod ->
-        Column(
-            modifier = bodyMod
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Row(
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -960,6 +1057,13 @@ private fun QuizQuestionPage(
                 color = palette.primary,
                 background = palette.primaryPale,
             )
+            if (question.groupType == QuestionGroupType.SHARED_OPTIONS && question.sharedStem.isNullOrBlank()) {
+                StatusPill(
+                    text = if (groupPosition != null) "共用备选答案 $groupPosition" else "共用备选答案",
+                    color = palette.primary,
+                    background = palette.primaryPale,
+                )
+            }
             if (question.origin == com.xjb.linti.domain.QuestionOrigin.AI_GENERATED) {
                 StatusPill("AI 出题", color = palette.aiAccent, background = palette.aiSoft)
             }
@@ -1028,8 +1132,10 @@ private fun QuizQuestionPage(
                 }
             }
         }
-        val stemHighlights by viewModel.observeQuestionHighlights(question.questionId)
-            .collectAsStateWithLifecycle(initialValue = emptyList())
+        val highlightsFlow = remember(question.questionId) {
+            viewModel.observeQuestionHighlights(question.questionId)
+        }
+        val stemHighlights by highlightsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
         HighlightableStemText(
             stem = question.stem,
             spans = stemHighlights,
@@ -1038,6 +1144,7 @@ private fun QuizQuestionPage(
                 viewModel.addQuestionHighlight(question.questionId, question.stem.length, start, end, color)
             },
             onClearHighlights = { viewModel.clearQuestionHighlights(question.questionId) },
+            onClearSheetVisibilityChange = onHighlightClearSheetChange,
         )
         QuestionImages(question.images)
         when (question.type) {
@@ -1117,7 +1224,9 @@ private fun QuizQuestionPage(
                             }
                         },
                     ),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { onInputFocusChanged(it.isFocused) },
                 )
                 if (quiz.mode == PracticeMode.EXAM && !reveal && viewModel.needsConfirm(question.questionId)) {
                     PrimaryActionButton(
@@ -1141,6 +1250,7 @@ private fun QuizQuestionPage(
                     onAnswer = { viewModel.setFillAnswer(question.questionId, it) },
                     onReveal = { viewModel.revealEssay(question.questionId) },
                     onAssess = { viewModel.assessEssay(question.questionId, it) },
+                    onInputFocusChanged = onInputFocusChanged,
                 )
             }
         }
@@ -1163,7 +1273,7 @@ private fun QuizQuestionPage(
                     onSelectMistakeReason = { reason ->
                         viewModel.setMistakeReason(question.questionId, reason)
                     },
-                    showRelatedQuizButton = quiz.mode != PracticeMode.EXAM,
+                    showRelatedQuizButton = quiz.mode != PracticeMode.EXAM && isCurrentPage,
                     onOpenNote = onOpenNote,
                 )
                 if (quiz.mode != PracticeMode.EXAM) {
@@ -1185,81 +1295,6 @@ private fun QuizQuestionPage(
             )
         }
     }
-    }
-    if (hasSharedHeader) {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-            Column(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(splitFraction.coerceIn(0.20f, 0.65f))
-                        .background(palette.surfaceContainer.copy(alpha = 0.65f))
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 12.dp)
-                        .testTag("quiz-shared-stem-pane"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val badge = if (question.groupType == QuestionGroupType.SHARED_OPTIONS) "共用备选答案" else "共用题干"
-                        StatusPill(
-                            text = if (groupPosition != null) "$badge $groupPosition" else badge,
-                            color = palette.primary,
-                            background = palette.primaryPale,
-                        )
-                    }
-                    if (!question.sharedStem.isNullOrBlank()) {
-                        SelectionContainer {
-                            Text(
-                                text = question.sharedStem,
-                                style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
-                                color = palette.textPrimary,
-                            )
-                        }
-                    }
-                    if (question.groupType == QuestionGroupType.SHARED_OPTIONS && question.sharedOptions.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            question.sharedOptions.forEach { opt ->
-                                Text(
-                                    text = "${opt.label}. ${opt.text}",
-                                    style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale),
-                                    color = palette.textSecondary,
-                                )
-                            }
-                        }
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .pointerInput(totalHeightPx) {
-                            detectVerticalDragGestures { _, dragAmount ->
-                                splitFraction = (splitFraction + dragAmount / totalHeightPx).coerceIn(0.20f, 0.65f)
-                            }
-                        }
-                        .semantics { contentDescription = "调整题干区大小" }
-                        .testTag("quiz-shared-stem-divider"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(42.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(palette.line),
-                    )
-                }
-                bodyContent(
-                    Modifier
-                        .fillMaxWidth()
-                        .weight(1f - splitFraction.coerceIn(0.20f, 0.65f)),
-                )
-            }
-        }
-    } else {
-        bodyContent(Modifier.fillMaxSize())
-    }
 }
 
 @Composable
@@ -1267,6 +1302,7 @@ internal fun EssayAnswerContent(
     answer: String, reference: String, shown: Boolean, assessed: Boolean, reciting: Boolean, correct: Boolean = false,
     fontScale: Float = 1f,
     onAnswer: (String) -> Unit, onReveal: () -> Unit, onAssess: (Boolean) -> Unit,
+    onInputFocusChanged: (Boolean) -> Unit = {},
 ) {
     val palette = LocalLintiPalette.current
     if (!reciting) {
@@ -1277,7 +1313,9 @@ internal fun EssayAnswerContent(
             readOnly = shown,
             minLines = 2,
             shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { onInputFocusChanged(it.isFocused) },
             textStyle = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
         )
     }

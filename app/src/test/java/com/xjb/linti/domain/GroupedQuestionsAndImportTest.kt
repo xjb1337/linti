@@ -4,6 +4,7 @@ import com.xjb.linti.data.import.ConfirmImportResult
 import com.xjb.linti.data.import.ConfirmImportUseCase
 import com.xjb.linti.data.import.ConfirmTarget
 import com.xjb.linti.data.import.LocalQuestionParser
+import com.xjb.linti.data.import.OpenAiCompatibleAiClient
 import com.xjb.linti.data.repo.LintiRepository
 import android.content.Context
 import androidx.room.Room
@@ -147,5 +148,110 @@ class GroupedQuestionsAndImportTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun localParserStripsGroupHeadersFromPreviousQuestionAndValidatesSharedOptionsAndMaterial() {
+        val raw = """
+            1. 独立普通题的题干内容？
+            A. 普通甲
+            B. 普通乙
+            答案：A
+            解析：普通解析。
+
+            （2~3题共用备选答案）
+            A. 阿司匹林
+            B. 氯吡格雷
+            C. 肝素
+            2. 环氧酶抑制剂是？
+            答案：A
+            3. P2Y12受体拮抗剂是？
+            答案：B
+
+            材料如下：
+            患者女，42岁，持续发热1周。
+            4. 首选检查？
+            A. 血培养
+            B. 脑电图
+            答案：A
+            5. 最可能病因？
+            A. 细菌感染
+            B. 过敏
+            答案：A
+            6. 首选药物？
+            A. 抗生素
+            B. 激素
+            答案：A
+        """.trimIndent()
+        val parsed = LocalQuestionParser().parse(raw)
+        assertEquals(6, parsed.questions.size)
+
+        val q1 = parsed.questions[0]
+        assertEquals(null, q1.draftGroupKey)
+        assertTrue(!q1.explanation.contains("共用备选答案"))
+        assertTrue(!q1.stem.contains("共用备选答案"))
+
+        val q2 = parsed.questions[1]
+        val q3 = parsed.questions[2]
+        assertEquals(QuestionGroupType.SHARED_OPTIONS, q2.groupType)
+        assertEquals(q2.draftGroupKey, q3.draftGroupKey)
+        assertEquals(3, q2.sharedOptions.size)
+        assertTrue("B型配伍题不应误报选项不足: ${q2.reviewReasons}", q2.reviewReasons.none { "选项不足" in it })
+        assertTrue("B型配伍题不应误报选项不足: ${q3.reviewReasons}", q3.reviewReasons.none { "选项不足" in it })
+
+        val matQuestions = parsed.questions.subList(3, 6)
+        assertEquals(1, matQuestions.map { it.draftGroupKey }.distinct().size)
+        assertTrue(matQuestions.all { it.groupType == QuestionGroupType.SHARED_STEM && it.sharedStem?.contains("持续发热") == true })
+        assertEquals(listOf(0, 1, 2), matQuestions.map { it.groupOrder })
+    }
+
+    @Test
+    fun aiClientParsesGroupSchemaFieldsAndAssignsOrder() {
+        val client = OpenAiCompatibleAiClient(baseUrl = "https://example.com/v1", apiKey = "sk-test-key")
+        val content = """
+            {"questions":[
+              {"sourceNumber":"1","type":"SINGLE","stem":"子题1","options":[],"answer":"A","explanation":"","groupKey":"g1","groupType":"SHARED_OPTIONS","sharedStem":"配伍提示","sharedOptions":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}]},
+              {"sourceNumber":"2","type":"SINGLE","stem":"子题2","options":[],"answer":"B","explanation":"","groupKey":"g1","groupType":"SHARED_OPTIONS","sharedStem":"配伍提示","sharedOptions":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}]},
+              {"sourceNumber":"3","type":"SINGLE","stem":"非法组降级单题","options":[{"label":"A","text":"对"},{"label":"B","text":"错"}],"answer":"A","explanation":"","groupKey":"bad","groupType":"UNKNOWN"}
+            ]}
+        """.trimIndent()
+        val drafts = client.parseQuestionArray(content)
+        assertEquals(3, drafts.size)
+        assertEquals("g1", drafts[0].draftGroupKey)
+        assertEquals(QuestionGroupType.SHARED_OPTIONS, drafts[0].groupType)
+        assertEquals(2, drafts[0].sharedOptions.size)
+        assertEquals(0, drafts[0].groupOrder)
+        assertEquals(1, drafts[1].groupOrder)
+        assertEquals(null, drafts[2].draftGroupKey)
+        assertEquals(null, drafts[2].groupType)
+    }
+
+    @Test
+    fun groupSelectorWrongFirstAndOrderPreservingKeepGroupsIntact() {
+        val questions = listOf(
+            q(1, groupId = 10, groupOrder = 0),
+            q(2, groupId = 10, groupOrder = 1),
+            q(3, groupId = 10, groupOrder = 2),
+            q(4, groupId = null),
+            q(5, groupId = null),
+        )
+        // 仅同组第 2 题为错题：整组应一起优先抽出且不拆散
+        val drawn = GroupSelector.drawGroupedWithWrongFirst(
+            candidates = questions,
+            wrongQuestionIds = setOf(2L),
+            count = 4,
+            random = Random(7),
+        )
+        assertEquals(listOf(1L, 2L, 3L), drawn.take(3).map { it.id })
+        assertEquals(4, drawn.size)
+
+        // 乱序输入按组重排连续且 groupOrder 递增
+        val unordered = listOf(
+            q(3, groupId = 10, groupOrder = 2),
+            q(4, groupId = null),
+            q(1, groupId = 10, groupOrder = 0),
+            q(2, groupId = 10, groupOrder = 1),
+        )
+        assertEquals(listOf(1L, 2L, 3L, 4L), GroupSelector.orderPreservingGroups(unordered).map { it.id })
     }
 }

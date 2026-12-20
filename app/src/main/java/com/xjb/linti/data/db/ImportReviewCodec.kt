@@ -4,6 +4,7 @@ import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.import.SplitDraftProblem
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.ImportMethod
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import org.json.JSONArray
@@ -141,9 +142,15 @@ object ImportReviewCodec {
         .put("rawSnippet", draft.rawSnippet ?: JSONObject.NULL)
         .put("acceptedAnswers", JSONArray(JsonCodec.encodeAnswerAlternatives(draft.acceptedAnswers)))
         .put("images", JsonCodec.encodeImages(draft.images))
+        .put("draftGroupKey", draft.draftGroupKey ?: JSONObject.NULL)
+        .put("groupType", draft.groupType?.name ?: JSONObject.NULL)
+        .put("sharedStem", draft.sharedStem ?: JSONObject.NULL)
+        .put("sharedOptions", JSONArray(JsonCodec.encodeOptions(draft.sharedOptions)))
+        .put("groupOrder", draft.groupOrder)
 
     private fun decodeDraft(obj: JSONObject): DraftQuestion {
         val explicitTypeStr = obj.optString("explicitType", "").takeIf { it.isNotBlank() && !obj.isNull("explicitType") }
+        val groupTypeStr = obj.optString("groupType", "").takeIf { it.isNotBlank() && !obj.isNull("groupType") }
         val reasonsArray = obj.optJSONArray("reviewReasons")
         val reasons = buildList {
             if (reasonsArray != null) {
@@ -171,6 +178,11 @@ object ImportReviewCodec {
             rawSnippet = obj.optString("rawSnippet", "").takeIf { it.isNotBlank() && !obj.isNull("rawSnippet") },
             acceptedAnswers = JsonCodec.decodeAnswerAlternatives(acceptedJson),
             images = images,
+            draftGroupKey = obj.optString("draftGroupKey", "").takeIf { it.isNotBlank() && !obj.isNull("draftGroupKey") },
+            groupType = groupTypeStr?.let { name -> QuestionGroupType.entries.firstOrNull { it.name == name } },
+            sharedStem = obj.optString("sharedStem", "").takeIf { it.isNotBlank() && !obj.isNull("sharedStem") },
+            sharedOptions = decodeOptionsRaw(obj.optJSONArray("sharedOptions")),
+            groupOrder = obj.optInt("groupOrder", 0).coerceAtLeast(0),
         )
     }
 

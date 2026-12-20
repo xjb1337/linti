@@ -146,4 +146,21 @@ class QuestionGroupBackupAndShareTest {
         assertTrue(v1Decoded.questionGroups.isEmpty())
         assertNull(v1Decoded.questions.single().groupRefId)
     }
+
+    @Test
+    fun movingGroupedQuestionToAnotherBankClearsGroupIdSoBackupRestoresCleanly() = runBlocking {
+        db.questionBankDao().insert(QuestionBankEntity(id = 2, name = "目标题库", createdAt = 2, updatedAt = 2))
+        repository.moveQuestionsToBank(setOf(1L), targetBankId = 2L, now = 500)
+
+        val moved = db.questionDao().getById(1L)!!
+        assertEquals(2L, moved.bankId)
+        assertNull(moved.groupId)
+        assertEquals(0, moved.groupOrder)
+
+        val backup = repository.exportBackupJson(999)
+        repository.restoreBackupJson(backup)
+        val restored = db.questionDao().getAll().single()
+        assertEquals(2L, restored.bankId)
+        assertNull(restored.groupId)
+    }
 }

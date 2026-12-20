@@ -16,6 +16,7 @@ import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.ImportJob
 import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.domain.ImportStatus
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionImage
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
@@ -64,6 +65,28 @@ class ImportReviewDraftPersistenceTest {
     }
 
     @Test
+    fun migrate13Through16PreservesImportReviewDrafts() {
+        val name = "import-review-13-16.db"
+        helper.createDatabase(name, 13).use { db ->
+            db.execSQL(
+                "INSERT INTO import_jobs (id, file_name, kind, method, status, recognized_count, confirmed_count, pending_count, failed_count, created_at, warnings_json) " +
+                    "VALUES (1, 'a.docx', 'docx', 'AI', 'REVIEW', 2, 1, 1, 0, 100, '[]')",
+            )
+        }
+        helper.runMigrationsAndValidate(name, 14, true, MIGRATION_13_14).use { db ->
+            db.execSQL("INSERT INTO import_review_drafts (job_id, payload_json, updated_at) VALUES (1, '{}', 200)")
+        }
+        helper.runMigrationsAndValidate(name, 16, true, MIGRATION_14_15, MIGRATION_15_16).use { db ->
+            db.query("SELECT job_id, updated_at FROM import_review_drafts WHERE job_id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(1L, c.getLong(0))
+                assertEquals(200L, c.getLong(1))
+            }
+            db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
+        }
+    }
+
+    @Test
     fun codecRoundTripsDraftsAndSplitProblems() {
         val imageFileName = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png"
         val snapshot = ImportReviewSnapshot(
@@ -83,6 +106,11 @@ class ImportReviewDraftPersistenceTest {
                     reviewReasons = listOf("AI 识别结果，请人工确认"),
                     sourceFileName = "exam.pdf",
                     images = listOf(QuestionImage(imageFileName, 100, 80)),
+                    draftGroupKey = "grp-1",
+                    groupType = QuestionGroupType.SHARED_OPTIONS,
+                    sharedStem = "共用材料",
+                    sharedOptions = listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙")),
+                    groupOrder = 1,
                 ),
             ),
             warnings = listOf("提示"),
