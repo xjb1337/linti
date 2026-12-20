@@ -19,7 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 
 /**
- * 统一覆盖 LintiDatabase 全部 schema 迁移路径（1→2 … 12→13 及 1→14 全链 Room 打开；
+ * 统一覆盖 LintiDatabase 全部 schema 迁移路径（1→2 … 13→14 及 1→15 全链 Room 打开；
  * 13→14 另由 ImportReviewDraftPersistenceTest 覆盖）。
  */
 @RunWith(AndroidJUnit4::class)
@@ -125,7 +125,7 @@ class LintiDatabaseMigrationTest {
 
     @Test
     fun migrate4To5AndFullChainToLatestPreservesData() = runBlocking {
-        val name = "linti-migration-4-5-to-14.db"
+        val name = "linti-migration-4-5-to-15.db"
         val tables = listOf("question_banks", "questions", "wrong_items", "quiz_sessions", "question_attempts", "exam_papers", "exam_paper_chunks")
         val before = mutableMapOf<String, List<Map<String, String?>>>()
         helper.createDatabase(name, 4).use { db ->
@@ -150,7 +150,7 @@ class LintiDatabaseMigrationTest {
             .addMigrations(
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                 MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14,
+                MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15,
             ).allowMainThreadQueries().build()
         try {
             assertEquals("虚构题", room.questionDao().getById(1)!!.stem)
@@ -317,6 +317,56 @@ class LintiDatabaseMigrationTest {
             db.execSQL("INSERT INTO question_images (question_id, position, file_name, width, height) VALUES (1, 0, 'example.png', 4, 3)")
             db.execSQL("DELETE FROM questions WHERE id = 1")
             db.query("SELECT * FROM question_images").use { assertEquals(0, it.count) }
+            db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
+        }
+    }
+
+    @Test
+    fun migrate14To15AddsMasteredQuestionsAndMistakeReason() {
+        val name = "linti-migration-14-15.db"
+        helper.createDatabase(name, 14).use { db ->
+            db.execSQL("INSERT INTO question_banks (id, name, created_at, updated_at) VALUES (1, '虚构题库', 1, 2)")
+            db.execSQL("INSERT INTO questions (id, bank_id, source_number, type, stem, options_json, answer, explanation, confidence, needs_review, review_reasons_json, source_file_name, created_at, updated_at) VALUES (1, 1, '1', 'SINGLE', '虚构题', '[]', 'A', '', 1, 0, '[]', '虚构来源', 1, 2)")
+            db.execSQL("INSERT INTO wrong_items (question_id, bank_id, wrong_count, last_wrong_at, corrected, pending_review) VALUES (1, 1, 2, 10, 0, 1)")
+        }
+        helper.runMigrationsAndValidate(name, 15, true, MIGRATION_14_15).use { db ->
+            db.execSQL("PRAGMA foreign_keys = ON")
+            db.query("SELECT stem FROM questions WHERE id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("虚构题", c.getString(0))
+            }
+            db.query("SELECT wrong_count, last_wrong_at, pending_review FROM wrong_items WHERE question_id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(2, c.getInt(0))
+                assertEquals(10L, c.getLong(1))
+                assertEquals(1, c.getInt(2))
+            }
+            db.query("SELECT mistake_reason FROM wrong_items WHERE question_id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertTrue(c.isNull(0))
+            }
+            db.query("SELECT COUNT(*) FROM mastered_questions").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(0, c.getInt(0))
+            }
+            db.execSQL("INSERT INTO mastered_questions (question_id, mastered_at) VALUES (1, 123)")
+            db.query("SELECT mastered_at FROM mastered_questions WHERE question_id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(123L, c.getLong(0))
+            }
+            assertTrue(runCatching { db.execSQL("INSERT INTO mastered_questions (question_id, mastered_at) VALUES (999, 1)") }.isFailure)
+            db.execSQL("DELETE FROM questions WHERE id = 1")
+            db.query("SELECT COUNT(*) FROM mastered_questions").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(0, c.getInt(0))
+            }
+            db.query("PRAGMA index_list('question_attempts')").use { c ->
+                val names = buildList { while (c.moveToNext()) add(c.getString(1)) }
+                assertTrue(
+                    "missing composite index: $names",
+                    "index_question_attempts_question_id_answered_at" in names,
+                )
+            }
             db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
         }
     }

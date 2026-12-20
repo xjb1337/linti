@@ -15,6 +15,13 @@ data class QuestionOption(
 
 enum class QuestionOrigin { IMPORTED, AI_GENERATED }
 
+enum class MistakeReason(val label: String) {
+    CARELESS("粗心马虎"),
+    KNOWLEDGE_GAP("知识盲区"),
+    MISREAD("审题偏差"),
+    CONFUSED("选项混淆"),
+}
+
 data class QuestionImage(val fileName: String, val width: Int, val height: Int)
 
 data class Question(

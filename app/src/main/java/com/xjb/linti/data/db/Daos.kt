@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import com.xjb.linti.data.repo.LintiRepository
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -489,6 +490,37 @@ interface WrongItemDao {
     suspend fun updateBank(questionId: Long, bankId: Long)
 
     @Query("DELETE FROM wrong_items")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface MasteredQuestionDao {
+    @Query("SELECT question_id FROM mastered_questions ORDER BY question_id")
+    fun observeAllIds(): Flow<List<Long>>
+
+    @Query("SELECT question_id FROM mastered_questions ORDER BY question_id")
+    suspend fun getAllIds(): List<Long>
+
+    @Query("SELECT * FROM mastered_questions ORDER BY question_id")
+    suspend fun getAll(): List<MasteredQuestionEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: MasteredQuestionEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<MasteredQuestionEntity>)
+
+    @Query("DELETE FROM mastered_questions WHERE question_id = :questionId")
+    suspend fun delete(questionId: Long)
+
+    @Query("DELETE FROM mastered_questions WHERE question_id IN (:questionIds)")
+    suspend fun deleteByIdsChunk(questionIds: List<Long>)
+
+    suspend fun deleteByIds(ids: Collection<Long>) {
+        ids.distinct().chunked(LintiRepository.SQL_IN_CHUNK_SIZE).forEach { deleteByIdsChunk(it) }
+    }
+
+    @Query("DELETE FROM mastered_questions")
     suspend fun deleteAll()
 }
 

@@ -11,6 +11,7 @@ import com.xjb.linti.data.db.FavoriteEntity
 import com.xjb.linti.data.db.ImportJobEntity
 import com.xjb.linti.data.db.ImportReviewCodec
 import com.xjb.linti.data.db.ImportReviewSnapshot
+import com.xjb.linti.data.db.MasteredQuestionEntity
 import com.xjb.linti.data.db.NoteEntity
 import com.xjb.linti.data.db.PastPaperEntity
 import com.xjb.linti.data.db.PastPaperItemEntity
@@ -21,6 +22,7 @@ import com.xjb.linti.data.db.QuestionEntity
 import com.xjb.linti.data.db.QuestionImageEntity
 import com.xjb.linti.data.db.QuizSessionEntity
 import com.xjb.linti.data.db.WrongItemEntity
+import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.ImportStatus
 import org.json.JSONArray
 import org.json.JSONObject
@@ -39,6 +41,7 @@ data class BackupPayload(
     val favorites: List<FavoriteEntity> = emptyList(),
     val notes: List<NoteEntity> = emptyList(),
     val wrongItems: List<WrongItemEntity> = emptyList(),
+    val masteredQuestions: List<MasteredQuestionEntity> = emptyList(),
     val flashcardReviews: List<FlashcardReviewEntity> = emptyList(),
     val progress: List<PracticeProgressEntity> = emptyList(),
     val sessions: List<QuizSessionEntity> = emptyList(),
@@ -53,7 +56,7 @@ data class BackupPayload(
 data class BackupImportReview(val jobId: Long, val updatedAt: Long, val snapshot: ImportReviewSnapshot)
 
 object BackupCodec {
-    const val CURRENT_VERSION = 14
+    const val CURRENT_VERSION = 15
     const val FIRST_ZIP_VERSION = 12
 
     fun encode(payload: BackupPayload): String = JSONObject()
@@ -81,7 +84,14 @@ object BackupCodec {
         }
         .put("favorites", JSONArray().apply { payload.favorites.forEach { put(favoriteJson(it)) } })
         .put("notes", JSONArray().apply { payload.notes.forEach { put(noteJson(it)) } })
-        .put("wrongItems", JSONArray().apply { payload.wrongItems.forEach { put(wrongJson(it)) } })
+        .put("wrongItems", JSONArray().apply { payload.wrongItems.forEach { put(wrongJson(it, payload.version)) } })
+        .apply {
+            if (payload.version >= 15) {
+                put("masteredQuestions", JSONArray().apply {
+                    payload.masteredQuestions.forEach { put(masteredQuestionJson(it)) }
+                })
+            }
+        }
         .put("flashcardReviews", JSONArray().apply { payload.flashcardReviews.forEach { put(flashcardJson(it)) } })
         .put("progress", JSONArray().apply { payload.progress.forEach { put(progressJson(it)) } })
         .put("sessions", JSONArray().apply { payload.sessions.forEach { put(sessionJson(it)) } })
@@ -102,7 +112,7 @@ object BackupCodec {
         val root = JSONObject(json)
         val version = root.optInt("version", -1)
         require(version in 1..CURRENT_VERSION) { "不支持的备份版本：$version" }
-        if (version >= 8) validateCurrentShape(root)
+        if (version >= 8) validateCurrentShape(root, version)
         // v3 起原卷快照必须是显式数组（允许空数组），每个元素必须是 JSON 对象：
         // null、字符串、数字或嵌套数组一律报错，不跳过；v1/v2 备份没有原卷快照，
         // 恢复后旧成绩照常可看，没有原卷
@@ -133,6 +143,9 @@ object BackupCodec {
         val examDraftChunks = if (version >= 14) {
             root.requiredArray("examDraftChunks").requiredObjects("examDraftChunks").map(::examDraftChunkFromJson)
         } else emptyList()
+        val masteredQuestions = if (version >= 15) {
+            root.requiredArray("masteredQuestions").requiredObjects("masteredQuestions").map(::masteredQuestionFromJson)
+        } else emptyList()
         return BackupPayload(
             version = version,
             exportedAt = root.optLong("exportedAt", 0),
@@ -162,6 +175,7 @@ object BackupCodec {
             examDrafts = examDrafts,
             examDraftChunks = examDraftChunks,
             importReviewDrafts = importReviews,
+            masteredQuestions = masteredQuestions,
         )
     }
 
@@ -188,7 +202,7 @@ object BackupCodec {
         val nullableStrings: String = "", val nullableNumbers: String = "", val nullableBooleans: String = "",
     )
 
-    private fun validateCurrentShape(root: JSONObject) {
+    private fun validateCurrentShape(root: JSONObject, version: Int) {
         require(root.opt("version") is Number && root.opt("exportedAt") is Number) { "备份头部无效" }
         val fields = mapOf(
             "banks" to BackupFields(strings = "name", numbers = "id createdAt updatedAt", nullableStrings = "note"),
@@ -217,7 +231,16 @@ object BackupCodec {
                 booleans = "isCorrect answerViewed", nullableStrings = "submissionId", nullableNumbers = "sessionId"),
             "pastPapers" to BackupFields(strings = "name sourceCategory", numbers = "id bankId year createdAt updatedAt", nullableStrings = "sourceNote"),
             "pastPaperItems" to BackupFields(strings = "originalNumber", numbers = "paperId questionId position"),
-        )
+        ).toMutableMap()
+        if (version >= 15) {
+            fields["wrongItems"] = BackupFields(
+                numbers = "questionId bankId wrongCount lastWrongAt correctStreak",
+                booleans = "corrected pendingReview",
+                nullableNumbers = "masteredAt",
+                nullableStrings = "mistakeReason",
+            )
+            fields["masteredQuestions"] = BackupFields(numbers = "questionId masteredAt")
+        }
         fields.forEach { (arrayName, spec) ->
             root.requiredArray(arrayName).requiredObjects(arrayName).forEach { obj ->
                 fun checkFields(names: String, nullable: Boolean, valid: (Any?) -> Boolean) {
@@ -426,7 +449,7 @@ object BackupCodec {
         updatedAt = json.optLong("updatedAt"),
     )
 
-    private fun wrongJson(item: WrongItemEntity) = JSONObject()
+    private fun wrongJson(item: WrongItemEntity, version: Int) = JSONObject()
         .put("questionId", item.questionId)
         .put("bankId", item.bankId)
         .put("wrongCount", item.wrongCount)
@@ -435,6 +458,7 @@ object BackupCodec {
         .put("pendingReview", item.pendingReview)
         .put("correctStreak", item.correctStreak)
         .putNullable("masteredAt", item.masteredAt)
+        .apply { if (version >= 15) putNullable("mistakeReason", item.mistakeReason) }
 
     private fun wrongFromJson(json: JSONObject, version: Int): WrongItemEntity {
         if (version < 5) return WrongItemEntity(
@@ -457,11 +481,27 @@ object BackupCodec {
         val masteredAt = if (json.isNull("masteredAt")) null else integer("masteredAt").also { require(it >= 0) }
         require(json.opt("corrected") is Boolean && json.opt("pendingReview") is Boolean) { "备份错题状态无效" }
         require(json.getBoolean("corrected") == (masteredAt != null) && json.getBoolean("pendingReview") == (masteredAt == null)) { "备份错题状态不一致" }
+        val mistakeReason = if (version >= 15) json.nullableString("mistakeReason") else null
+        if (mistakeReason != null) {
+            require(MistakeReason.entries.any { it.name == mistakeReason }) { "备份错题错因无效" }
+        }
         return WrongItemEntity(
             questionId = questionId, bankId = bankId, wrongCount = wrongCount.toInt(), lastWrongAt = lastWrongAt,
             corrected = masteredAt != null, pendingReview = masteredAt == null,
             correctStreak = streak.toInt(), masteredAt = masteredAt,
+            mistakeReason = mistakeReason,
         )
+    }
+
+    private fun masteredQuestionJson(item: MasteredQuestionEntity) = JSONObject()
+        .put("questionId", item.questionId)
+        .put("masteredAt", item.masteredAt)
+
+    private fun masteredQuestionFromJson(json: JSONObject): MasteredQuestionEntity {
+        val questionId = json.backupLong("questionId")
+        val masteredAt = json.backupLong("masteredAt")
+        require(questionId > 0 && masteredAt >= 0) { "备份已斩题记录无效" }
+        return MasteredQuestionEntity(questionId = questionId, masteredAt = masteredAt)
     }
 
     private fun flashcardJson(review: FlashcardReviewEntity) = JSONObject()

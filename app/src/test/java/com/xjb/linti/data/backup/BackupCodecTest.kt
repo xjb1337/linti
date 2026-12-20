@@ -6,6 +6,7 @@ import com.xjb.linti.data.db.ExamDraftChunkEntity
 import com.xjb.linti.data.db.ExamDraftEntity
 import com.xjb.linti.data.db.FavoriteEntity
 import com.xjb.linti.data.db.ImportJobEntity
+import com.xjb.linti.data.db.MasteredQuestionEntity
 import com.xjb.linti.data.db.NoteEntity
 import com.xjb.linti.data.db.PracticeProgressEntity
 import com.xjb.linti.data.db.QuestionAttemptEntity
@@ -21,7 +22,7 @@ import org.junit.Test
 
 class BackupCodecTest {
     @Test
-    fun `round trips exam drafts in version fourteen`() {
+    fun `round trips exam drafts in version fifteen`() {
         val payload = BackupPayload(
             exportedAt = 10,
             examDrafts = listOf(ExamDraftEntity("draft-1", 1, 7)),
@@ -30,7 +31,7 @@ class BackupCodecTest {
 
         val decoded = BackupCodec.decode(BackupCodec.encode(payload))
 
-        assertEquals(14, BackupCodec.CURRENT_VERSION)
+        assertEquals(15, BackupCodec.CURRENT_VERSION)
         assertEquals(payload.examDrafts, decoded.examDrafts)
         assertEquals(payload.examDraftChunks, decoded.examDraftChunks)
     }
@@ -122,6 +123,52 @@ class BackupCodecTest {
         assertEquals(true, decoded.sessions.single().passed)
         assertNull(decoded.questions.single().tags)
         assertNull(decoded.questions.single().rawSnippet)
+    }
+
+    @Test
+    fun `round trips mastered questions and mistake reason in version fifteen`() {
+        val payload = BackupPayload(
+            exportedAt = 1,
+            banks = listOf(QuestionBankEntity(1, "题库甲", 1, 1, null)),
+            questions = listOf(
+                QuestionEntity(
+                    id = 2, bankId = 1, sourceNumber = "1", type = "SINGLE", stem = "题干",
+                    optionsJson = "[]", answer = "A", explanation = "", sourceFileName = "a.txt",
+                    createdAt = 1, updatedAt = 1,
+                ),
+            ),
+            wrongItems = listOf(WrongItemEntity(2, 1, 1, 1, false, true, mistakeReason = "CARELESS")),
+            masteredQuestions = listOf(MasteredQuestionEntity(2, 5)),
+        )
+
+        val decoded = BackupCodec.decode(BackupCodec.encode(payload))
+
+        assertEquals("CARELESS", decoded.wrongItems.single().mistakeReason)
+        assertEquals(listOf(MasteredQuestionEntity(2, 5)), decoded.masteredQuestions)
+    }
+
+    @Test
+    fun `version fourteen backups without new fields still decode`() {
+        val payload = BackupPayload(
+            version = 14,
+            exportedAt = 1,
+            banks = listOf(QuestionBankEntity(1, "题库甲", 1, 1, null)),
+            questions = listOf(
+                QuestionEntity(
+                    id = 2, bankId = 1, sourceNumber = "1", type = "SINGLE", stem = "题干",
+                    optionsJson = "[]", answer = "A", explanation = "", sourceFileName = "a.txt",
+                    createdAt = 1, updatedAt = 1,
+                ),
+            ),
+            wrongItems = listOf(WrongItemEntity(2, 1, 1, 1, false, true)),
+        )
+
+        val encoded = BackupCodec.encode(payload)
+        assertFalse(encoded.contains("masteredQuestions"))
+        assertFalse(encoded.contains("mistakeReason"))
+        val decoded = BackupCodec.decode(encoded)
+        assertTrue(decoded.masteredQuestions.isEmpty())
+        assertNull(decoded.wrongItems.single().mistakeReason)
     }
 
     @Test(expected = IllegalArgumentException::class)

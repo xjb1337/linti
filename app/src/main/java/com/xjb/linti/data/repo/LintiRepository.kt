@@ -43,6 +43,7 @@ import com.xjb.linti.data.db.LegacyProgressRow
 import com.xjb.linti.data.db.LegacyQuestionRow
 import com.xjb.linti.data.db.LegacySessionRow
 import com.xjb.linti.data.db.LintiDatabase
+import com.xjb.linti.data.db.MasteredQuestionEntity
 import com.xjb.linti.data.db.NoteEntity
 import com.xjb.linti.data.db.PastPaperEntity
 import com.xjb.linti.data.db.PastPaperItemEntity
@@ -182,6 +183,7 @@ class LintiRepository(
     private val favoriteDao = database.favoriteDao()
     private val noteDao = database.noteDao()
     private val wrongDao = database.wrongItemDao()
+    private val masteredQuestionDao = database.masteredQuestionDao()
     private val flashcardDao = database.flashcardReviewDao()
     private val progressDao = database.practiceProgressDao()
     private val sessionDao = database.quizSessionDao()
@@ -1182,6 +1184,7 @@ class LintiRepository(
                     favorites = favoriteDao.getAll(),
                     notes = noteDao.getAll(),
                     wrongItems = wrongDao.getAll(),
+                    masteredQuestions = masteredQuestionDao.getAll(),
                     flashcardReviews = flashcardDao.getAll(),
                     progress = progressDao.getAll(),
                     sessions = sessionDao.getAll(),
@@ -1477,6 +1480,8 @@ class LintiRepository(
                 require(id in questionsById && images.size <= QuestionImageStore.MAX_IMAGES &&
                     images.map { it.position }.sorted() == images.indices.toList()) { "备份图片顺序或题目引用无效" }
             }
+            require(payload.masteredQuestions.map { it.questionId }.distinct().size == payload.masteredQuestions.size &&
+                payload.masteredQuestions.all { it.questionId in questionsById && it.masteredAt >= 0 }) { "备份已斩题引用无效" }
             require(payload.aiExplanations.map { it.questionId }.distinct().size == payload.aiExplanations.size &&
                 payload.aiExplanations.all { it.questionId in questionsById }) { "备份 AI 解析题目引用无效" }
             require(payload.flashcardReviews.map { it.questionId }.distinct().size == payload.flashcardReviews.size) { "备份闪卡引用重复" }
@@ -1524,6 +1529,7 @@ class LintiRepository(
             noteDao.deleteAll()
             favoriteDao.deleteAll()
             importJobDao.deleteAll()
+            masteredQuestionDao.deleteAll()
             questionDao.deleteAll()
             bankDao.deleteAll()
 
@@ -1545,6 +1551,9 @@ class LintiRepository(
             }
             val restoredQuestionIds = if (restoredQuestions.isNotEmpty()) questionDao.insertAll(restoredQuestions) else emptyList()
             val questionIds = restoredQuestions.map { it.id }.zip(restoredQuestionIds).toMap()
+            if (payload.masteredQuestions.isNotEmpty()) {
+                masteredQuestionDao.insertAll(payload.masteredQuestions.map { it.copy(questionId = questionIds.getValue(it.questionId)) })
+            }
             if (payload.questionImages.isNotEmpty()) imageDao.insertAll(payload.questionImages.map {
                 it.copy(questionId = questionIds.getValue(it.questionId))
             })
@@ -1725,7 +1734,7 @@ class LintiRepository(
         }
     }
 
-    private companion object {
+    internal companion object {
         const val SQL_IN_CHUNK_SIZE = 500
     }
 }

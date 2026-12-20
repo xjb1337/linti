@@ -71,6 +71,15 @@ data class QuestionEntity(
 )
 
 @Entity(
+    tableName = "mastered_questions",
+    foreignKeys = [ForeignKey(entity = QuestionEntity::class, parentColumns = ["id"], childColumns = ["question_id"], onDelete = ForeignKey.CASCADE)],
+)
+data class MasteredQuestionEntity(
+    @PrimaryKey @ColumnInfo(name = "question_id") val questionId: Long,
+    @ColumnInfo(name = "mastered_at") val masteredAt: Long,
+)
+
+@Entity(
     tableName = "question_images",
     primaryKeys = ["question_id", "position"],
     foreignKeys = [ForeignKey(entity = QuestionEntity::class, parentColumns = ["id"], childColumns = ["question_id"], onDelete = ForeignKey.CASCADE)],
@@ -256,6 +265,7 @@ data class WrongItemEntity(
     @ColumnInfo(name = "pending_review") val pendingReview: Boolean,
     @ColumnInfo(name = "correct_streak", defaultValue = "0") val correctStreak: Int = 0,
     @ColumnInfo(name = "mastered_at") val masteredAt: Long? = null,
+    @ColumnInfo(name = "mistake_reason") val mistakeReason: String? = null,
 )
 
 @Entity(
@@ -437,6 +447,7 @@ data class ExamPaperChunkEntity(
         Index("question_id"),
         Index("bank_id"),
         Index("answered_at"),
+        Index(value = ["question_id", "answered_at"]),
         Index(value = ["submission_id"], unique = true),
     ],
 )
