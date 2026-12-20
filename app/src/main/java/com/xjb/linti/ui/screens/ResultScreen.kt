@@ -2,6 +2,7 @@ package com.xjb.linti.ui.screens
 
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -86,6 +87,7 @@ fun ResultScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
                 bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),

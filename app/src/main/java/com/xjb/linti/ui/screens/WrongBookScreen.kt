@@ -52,6 +52,7 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.formatDateTime
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.launch
@@ -209,7 +210,7 @@ internal fun WrongBookContent(
     LintiCollapsingPage("错题本", pageListState, onBack = onBack) {
         LazyColumn(
             state = pageListState,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item { LintiPageHeader(title = "错题本", subtitle = selectedBankName ?: "全部题库", onBack = onBack) }

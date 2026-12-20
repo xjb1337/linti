@@ -22,6 +22,7 @@ import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 @Composable
@@ -36,7 +37,7 @@ fun StudySettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     LintiCollapsingPage("练习设置", pageListState, onBack = onBack) {
         LazyColumn(
             state = pageListState,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {

@@ -1,5 +1,6 @@
 package com.xjb.linti.ui.screens
 
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -90,6 +91,7 @@ fun ExamHistoryScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
                 bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(11.dp),
@@ -448,6 +450,7 @@ fun ExamHistoryDetailScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
                 bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -106,6 +106,7 @@ import com.xjb.linti.ui.components.StudyFeature
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatRelativeDay
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -322,6 +323,7 @@ fun BanksScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
                 bottom = 24.dp + LocalFloatingBottomBarPadding.current,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -1007,6 +1009,7 @@ fun BankHomeScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
                 bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),

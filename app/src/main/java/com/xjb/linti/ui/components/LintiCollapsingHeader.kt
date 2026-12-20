@@ -2,6 +2,7 @@ package com.xjb.linti.ui.components
 
 import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,23 +35,26 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.domain.LiquidGlassLevel
 import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
-import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalHazeState
-import com.xjb.linti.ui.theme.LocalLiquidGlassLevel
+import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.LocalLiquidGlassLevel
+import com.xjb.linti.ui.theme.LocalUnconsumedTopInset
 import com.xjb.linti.ui.theme.isRobolectricEnvironment
-import com.xjb.linti.ui.theme.lintiGlass
+import com.xjb.linti.ui.theme.lintiTopBarGlass
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
 
@@ -65,18 +70,64 @@ fun LintiCollapsingPage(
     val palette = LocalLintiPalette.current
     val glassLevel = LocalLiquidGlassLevel.current
     val isDark = palette.background.luminance() < 0.25f
-    val collapsed by remember(state) { derivedStateOf { state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > 90 } }
+    val topInset = LocalEdgeToEdgeTopPadding.current
+    val density = LocalDensity.current
+    val collapseThresholdPx = with(density) { 36.dp.roundToPx() }
+    val statusVeilRangePx = with(density) { 24.dp.toPx().coerceAtLeast(1f) }
+    val collapsed by remember(state, collapseThresholdPx) {
+        derivedStateOf {
+            state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > collapseThresholdPx
+        }
+    }
+    val statusVeilAlpha by remember(state, statusVeilRangePx) {
+        derivedStateOf {
+            if (state.firstVisibleItemIndex > 0) 1f
+            else (state.firstVisibleItemScrollOffset / statusVeilRangePx).coerceIn(0f, 1f)
+        }
+    }
+    val preCollapseVeilFactor by animateFloatAsState(
+        targetValue = if (collapsed) 0f else 1f,
+        animationSpec = tween(LintiMotion.TransitionMillis),
+        label = "status-veil-crossfade",
+    )
+    val effectiveStatusVeilAlpha = statusVeilAlpha * preCollapseVeilFactor
     val pageHazeState = remember { HazeState() }
     val pageHazeEnabled = glassLevel != LiquidGlassLevel.NONE &&
         !isRobolectricEnvironment() &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val hairlineAlpha = when {
+        glassLevel == LiquidGlassLevel.NONE -> 0.65f
+        isDark -> 0.36f
+        else -> 0.45f
+    }
+
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier
                 .fillMaxSize()
                 .then(if (pageHazeEnabled) Modifier.haze(pageHazeState) else Modifier),
         ) {
-            CompositionLocalProvider(LocalLintiHeaderScroll provides null) { content() }
+            CompositionLocalProvider(
+                LocalLintiHeaderScroll provides null,
+                LocalUnconsumedTopInset provides 0.dp,
+            ) {
+                content()
+            }
+        }
+        if (topInset > 0.dp && effectiveStatusVeilAlpha > 0.01f) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(topInset + 14.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to palette.backgroundTop.copy(alpha = 0.94f * effectiveStatusVeilAlpha),
+                            0.65f to palette.backgroundTop.copy(alpha = 0.62f * effectiveStatusVeilAlpha),
+                            1f to Color.Transparent,
+                        ),
+                    ),
+            )
         }
         CompositionLocalProvider(LocalHazeState provides pageHazeState) {
             AnimatedVisibility(
@@ -88,10 +139,19 @@ fun LintiCollapsingPage(
                 Column(
                     Modifier
                         .fillMaxWidth()
-                        .lintiGlass(shape = RectangleShape, level = glassLevel, palette = palette, isDark = isDark),
+                        .testTag("linti-collapsing-top-bar")
+                        .lintiTopBarGlass(level = glassLevel, palette = palette, isDark = isDark),
                 ) {
+                    if (topInset > 0.dp) {
+                        Spacer(Modifier.height(topInset))
+                    }
                     LintiCompactHeader(title, onBack, actions = actions)
-                    Box(Modifier.fillMaxWidth().height(LintiBorders.hairline).background(palette.line.copy(alpha = 0.8f)))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(LintiBorders.hairline)
+                            .background(palette.line.copy(alpha = hairlineAlpha)),
+                    )
                 }
             }
         }

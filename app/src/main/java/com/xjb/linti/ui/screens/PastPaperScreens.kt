@@ -60,6 +60,8 @@ import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.StatusPill
+import androidx.compose.foundation.layout.PaddingValues
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.launch
 
@@ -128,7 +130,12 @@ fun PastPaperListContent(papers: List<PastPaper>, onBack: () -> Unit, onCreate: 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("真题", pageListState, onBack = onBack,
         actions = { TextButton(onClick = onCreate) { Text("新建") } }) {
-        LazyColumn(state = pageListState, modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(
+            state = pageListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             item {
                 LintiPageHeader(title = "真题", onBack = onBack, modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp),
                     actions = { TextButton(onClick = onCreate) { Text("新建") } })

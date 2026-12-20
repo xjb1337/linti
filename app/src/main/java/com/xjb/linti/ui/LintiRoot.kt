@@ -6,8 +6,10 @@ import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.BackdropBlurController
 import com.xjb.linti.ui.theme.LocalBackdropBlurController
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
 import com.xjb.linti.ui.theme.LocalHazeState
+import com.xjb.linti.ui.theme.LocalUnconsumedTopInset
 import com.xjb.linti.ui.theme.isRobolectricEnvironment
 import com.xjb.linti.domain.BottomBarStyle
 import com.xjb.linti.domain.LiquidGlassLevel
@@ -21,7 +23,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -43,6 +48,7 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NamedNavArgument
@@ -116,11 +122,24 @@ fun LintiRoot(viewModel: LintiViewModel) {
     fun NavGraphBuilder.page(
         route: String,
         arguments: List<NamedNavArgument> = emptyList(),
+        edgeToEdgeTop: Boolean = false,
         content: @Composable (NavBackStackEntry) -> Unit,
     ) {
         composable(route = route, arguments = arguments) { entry ->
-            Box(Modifier.fillMaxSize()) {
-                content(entry)
+            if (edgeToEdgeTop) {
+                Box(Modifier.fillMaxSize()) {
+                    content(entry)
+                }
+            } else {
+                val topInset = LocalEdgeToEdgeTopPadding.current
+                CompositionLocalProvider(
+                    LocalEdgeToEdgeTopPadding provides 0.dp,
+                    LocalUnconsumedTopInset provides 0.dp,
+                ) {
+                    Box(Modifier.fillMaxSize().padding(top = topInset)) {
+                        content(entry)
+                    }
+                }
             }
         }
     }
@@ -201,7 +220,17 @@ fun LintiRoot(viewModel: LintiViewModel) {
             }
         },
     ) { innerPadding ->
+        val layoutDirection = LocalLayoutDirection.current
+        val topInset = innerPadding.calculateTopPadding()
+        val nonTopPadding = PaddingValues(
+            start = innerPadding.calculateStartPadding(layoutDirection),
+            top = 0.dp,
+            end = innerPadding.calculateEndPadding(layoutDirection),
+            bottom = innerPadding.calculateBottomPadding(),
+        )
         CompositionLocalProvider(
+            LocalEdgeToEdgeTopPadding provides topInset,
+            LocalUnconsumedTopInset provides topInset,
             LocalAiExplanationSettings provides { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
             LocalAiFollowUpCoordinator provides viewModel.aiFollowUpCoordinator,
         ) {
@@ -286,7 +315,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .padding(nonTopPadding)
                 .consumeWindowInsets(innerPadding),
         ) {
             page(Routes.Home) {
@@ -318,7 +347,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onSplitImport = { navController.navigate(Routes.SplitImport) },
                 )
             }
-            page(Routes.Banks) {
+            page(Routes.Banks, edgeToEdgeTop = true) {
                 BanksScreen(
                     viewModel = viewModel,
                     onOpenBank = { navController.navigate(Routes.bank(it)) },
@@ -334,38 +363,38 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onSelectActiveBank = viewModel::setActiveBankId,
                 )
             }
-            page(Routes.Settings) {
+            page(Routes.Settings, edgeToEdgeTop = true) {
                 SettingsScreen(
                     viewModel = viewModel,
                     onNavigate = { navController.navigate(it) },
                 )
             }
-            page(Routes.SettingsStats) {
+            page(Routes.SettingsStats, edgeToEdgeTop = true) {
                 StatsScreen(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
                     onQuiz = { navController.navigate(Routes.Quiz) },
                 )
             }
-            page(Routes.SettingsAppearance) {
+            page(Routes.SettingsAppearance, edgeToEdgeTop = true) {
                 AppearanceSettingsScreen(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
                 )
             }
-            page(Routes.SettingsStudy) {
+            page(Routes.SettingsStudy, edgeToEdgeTop = true) {
                 StudySettingsScreen(viewModel, onBack = { navController.popBackStack() })
             }
-            page(Routes.SettingsAi) {
+            page(Routes.SettingsAi, edgeToEdgeTop = true) {
                 AiServiceSettingsScreen(viewModel, onBack = { navController.popBackStack() })
             }
-            page(Routes.SettingsOcr) {
+            page(Routes.SettingsOcr, edgeToEdgeTop = true) {
                 OcrSettingsScreen(viewModel, onBack = { navController.popBackStack() })
             }
-            page(Routes.SettingsData) {
+            page(Routes.SettingsData, edgeToEdgeTop = true) {
                 DataSettingsScreen(viewModel, onBack = { navController.popBackStack() })
             }
-            page(Routes.SettingsAbout) {
+            page(Routes.SettingsAbout, edgeToEdgeTop = true) {
                 AboutSettingsScreen(viewModel, onBack = { navController.popBackStack() })
             }
             page(Routes.Review) {
@@ -438,6 +467,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             page(
                 route = Routes.BankPattern,
                 arguments = listOf(navArgument("bankId") { type = NavType.LongType }),
+                edgeToEdgeTop = true,
             ) { entry ->
                 val bankId = entry.arguments?.getLong("bankId") ?: return@page
                 val summariesFlow = remember(viewModel, bankId) { viewModel.observeBankQuestionSummaries(bankId) }
@@ -512,7 +542,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 val bankId = entry.arguments?.getLong("bankId") ?: return@page
                 AiQuestionScreen(viewModel, bankId, onBack = { navController.popBackStack() }, onSettings = { navController.navigate(Routes.SettingsAi) })
             }
-            page(route = Routes.PastPapersPattern, arguments = listOf(navArgument("bankId") { type = NavType.LongType })) { entry ->
+            page(route = Routes.PastPapersPattern, arguments = listOf(navArgument("bankId") { type = NavType.LongType }), edgeToEdgeTop = true) { entry ->
                 val bankId = entry.arguments?.getLong("bankId") ?: return@page
                 PastPapersScreen(viewModel, bankId, onBack = { navController.popBackStack() }, onQuiz = { navController.navigate(Routes.Quiz) })
             }
@@ -523,6 +553,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             page(
                 route = Routes.WrongBookPattern,
                 arguments = listOf(navArgument("bankId") { type = NavType.LongType }),
+                edgeToEdgeTop = true,
             ) { entry ->
                 WrongBookScreen(
                     viewModel = viewModel,
@@ -550,6 +581,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             page(
                 route = Routes.TopicSetupPattern,
                 arguments = listOf(navArgument("bankId") { type = NavType.LongType }),
+                edgeToEdgeTop = true,
             ) { entry ->
                 val bankId = entry.arguments?.getLong("bankId") ?: -1L
                 TopicPracticeSetupScreen(
@@ -562,6 +594,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             page(
                 route = Routes.FavoritesPattern,
                 arguments = listOf(navArgument("bankId") { type = NavType.LongType }),
+                edgeToEdgeTop = true,
             ) { entry ->
                 FavoritesScreen(
                     viewModel = viewModel,
@@ -573,6 +606,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             page(
                 route = Routes.NotesPattern,
                 arguments = listOf(navArgument("bankId") { type = NavType.LongType }),
+                edgeToEdgeTop = true,
             ) { entry ->
                 NotesScreen(
                     viewModel = viewModel,
@@ -584,6 +618,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             page(
                 route = Routes.SearchPattern,
                 arguments = listOf(navArgument("bankId") { type = NavType.LongType }),
+                edgeToEdgeTop = true,
             ) { entry ->
                 SearchScreen(
                     viewModel = viewModel,
@@ -605,6 +640,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             page(
                 route = Routes.RecitePattern,
                 arguments = listOf(navArgument("bankId") { type = NavType.LongType }),
+                edgeToEdgeTop = true,
             ) { entry ->
                 ReciteScreen(
                     viewModel = viewModel,
@@ -628,7 +664,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onToggleEyeCarePaper = { viewModel.setEyeCarePaperMode(!eyeCarePaperMode) },
                 )
             }
-            page(Routes.Result) {
+            page(Routes.Result, edgeToEdgeTop = true) {
                 ResultScreen(
                     viewModel = viewModel,
                     onClose = {
@@ -650,7 +686,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     },
                 )
             }
-            page(Routes.ExamHistory) {
+            page(Routes.ExamHistory, edgeToEdgeTop = true) {
                 ExamHistoryScreen(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
@@ -662,6 +698,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             page(
                 route = Routes.ExamHistoryDetailPattern,
                 arguments = listOf(navArgument("sessionId") { type = NavType.LongType }),
+                edgeToEdgeTop = true,
             ) { entry ->
                 ExamHistoryDetailScreen(
                     viewModel = viewModel,

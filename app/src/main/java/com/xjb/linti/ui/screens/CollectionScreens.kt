@@ -76,6 +76,7 @@ import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.formatDateTime
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -191,6 +192,7 @@ fun FavoritesScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
                 bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(11.dp),
@@ -334,6 +336,7 @@ fun NotesScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
                 bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(11.dp),
@@ -533,6 +536,7 @@ fun SearchScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
                 bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(11.dp),

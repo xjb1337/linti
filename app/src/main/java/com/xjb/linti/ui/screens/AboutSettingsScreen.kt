@@ -30,6 +30,7 @@ import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.SettingSwitchRow
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 @Composable
@@ -41,7 +42,7 @@ fun AboutSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     LintiCollapsingPage("关于与更新", pageListState, onBack = onBack) {
         LazyColumn(
             state = pageListState,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {

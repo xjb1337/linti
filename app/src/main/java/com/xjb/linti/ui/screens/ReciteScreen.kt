@@ -63,6 +63,7 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 @Composable
@@ -120,6 +121,7 @@ fun ReciteScreen(
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
                 bottom = 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),

@@ -23,8 +23,10 @@ import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.domain.LiquidGlassLevel
+import dev.chrisbanes.haze.HazeProgressive
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -33,6 +35,8 @@ import dev.chrisbanes.haze.hazeChild
 val LocalHazeState = staticCompositionLocalOf<HazeState?> { null }
 val LocalLiquidGlassLevel = staticCompositionLocalOf { LiquidGlassLevel.STANDARD }
 val LocalFloatingBottomBarPadding = staticCompositionLocalOf { 0.dp }
+val LocalEdgeToEdgeTopPadding = staticCompositionLocalOf { 0.dp }
+val LocalUnconsumedTopInset = staticCompositionLocalOf { 0.dp }
 
 class BackdropBlurController {
     private var count by mutableIntStateOf(0)
@@ -146,6 +150,91 @@ fun Modifier.lintiGlass(
                 glass = glass.agslEdgeRefraction(shape, isDark)
             }
             glass.specularBorder(shape, isDark, double = true)
+        }
+    }
+}
+
+/**
+ * 贯通状态栏的折叠顶栏专用渐进雾化材质：
+ * 相比悬浮胶囊的 `lintiGlass`，去掉四周高光描边与 AGSL 折射，并提高模糊半径与前景色遮盖，
+ * 同时叠加顶部向下渐弱的渐变面纱，避免状态栏边缘深色卡片穿帮或底层标题透字重影。
+ */
+@Composable
+fun Modifier.lintiTopBarGlass(
+    level: LiquidGlassLevel,
+    palette: LintiPalette,
+    isDark: Boolean,
+    useHaze: Boolean = true,
+): Modifier {
+    val hazeState = LocalHazeState.current
+    val hazeUsable = useHaze &&
+        hazeState != null &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        !isRobolectricEnvironment()
+    val barBase = lerp(palette.backgroundTop, palette.surface, if (isDark) 0.38f else 0.52f)
+    val topScrim = Brush.verticalGradient(
+        0f to palette.backgroundTop.copy(alpha = if (level == LiquidGlassLevel.EXTREME) 0.46f else 0.54f),
+        0.52f to barBase.copy(alpha = if (level == LiquidGlassLevel.EXTREME) 0.12f else 0.16f),
+        1f to Color.Transparent,
+    )
+
+    return when (level) {
+        LiquidGlassLevel.NONE -> this.background(barBase.copy(alpha = 0.98f))
+
+        LiquidGlassLevel.STANDARD -> if (hazeUsable) {
+            this
+                .hazeChild(
+                    state = hazeState,
+                    style = HazeStyle(
+                        backgroundColor = barBase,
+                        tints = listOf(HazeTint(barBase.copy(alpha = if (isDark) 0.74f else 0.78f))),
+                        blurRadius = 26.dp,
+                        noiseFactor = 0.03f,
+                        fallbackTint = HazeTint(barBase.copy(alpha = if (isDark) 0.92f else 0.94f)),
+                    ),
+                ) {
+                    progressive = HazeProgressive.verticalGradient(
+                        startIntensity = 1f,
+                        endIntensity = 0.78f,
+                        preferPerformance = true,
+                    )
+                }
+                .background(topScrim)
+        } else {
+            this.background(
+                Brush.verticalGradient(
+                    0f to palette.backgroundTop.copy(alpha = 0.97f),
+                    1f to barBase.copy(alpha = if (isDark) 0.91f else 0.93f),
+                ),
+            )
+        }
+
+        LiquidGlassLevel.EXTREME -> if (hazeUsable) {
+            this
+                .hazeChild(
+                    state = hazeState,
+                    style = HazeStyle(
+                        backgroundColor = barBase,
+                        tints = listOf(HazeTint(barBase.copy(alpha = if (isDark) 0.64f else 0.68f))),
+                        blurRadius = 32.dp,
+                        noiseFactor = 0.04f,
+                        fallbackTint = HazeTint(barBase.copy(alpha = if (isDark) 0.88f else 0.90f)),
+                    ),
+                ) {
+                    progressive = HazeProgressive.verticalGradient(
+                        startIntensity = 1f,
+                        endIntensity = 0.70f,
+                        preferPerformance = true,
+                    )
+                }
+                .background(topScrim)
+        } else {
+            this.background(
+                Brush.verticalGradient(
+                    0f to palette.backgroundTop.copy(alpha = 0.95f),
+                    1f to barBase.copy(alpha = if (isDark) 0.86f else 0.88f),
+                ),
+            )
         }
     }
 }

@@ -68,6 +68,7 @@ import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.nav.Routes
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalLintiFilledIcons
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
 
 @Composable
@@ -94,7 +95,12 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
         LazyColumn(
             state = pageListState,
             modifier = Modifier.testTag("settings-list"),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 28.dp + LocalFloatingBottomBarPadding.current),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
+                bottom = 28.dp + LocalFloatingBottomBarPadding.current,
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             item {

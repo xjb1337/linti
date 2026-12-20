@@ -87,6 +87,7 @@ import com.xjb.linti.ui.theme.LintiElevation
 import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.LocalUnconsumedTopInset
 
 @Composable
 fun LintiPageHeader(
@@ -99,9 +100,10 @@ fun LintiPageHeader(
 ) {
     val palette = LocalLintiPalette.current
     val collapsed = LocalLintiHeaderScroll.current?.collapsed == true
+    val unconsumedTopInset = LocalUnconsumedTopInset.current
     AnimatedContent(
         targetState = collapsed,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().padding(top = unconsumedTopInset),
         transitionSpec = { fadeIn(tween(LintiMotion.TransitionMillis)) togetherWith fadeOut(tween(LintiMotion.TransitionMillis)) },
         label = "page header",
     ) { compact ->

@@ -64,6 +64,34 @@ class LiquidGlassTest {
     }
 
     @Test
+    fun topBarGlassAllLevelsRenderWithoutThrowingUnderRobolectric() {
+        compose.setContent {
+            LintiTheme {
+                CompositionLocalProvider(LocalHazeState provides HazeState()) {
+                    Box(Modifier.size(200.dp)) {
+                        Box(
+                            Modifier.size(160.dp, 60.dp).testTag("topbar-none")
+                                .lintiTopBarGlass(LiquidGlassLevel.NONE, DefaultLightPalette, false),
+                        )
+                        Box(
+                            Modifier.size(160.dp, 60.dp).testTag("topbar-standard")
+                                .lintiTopBarGlass(LiquidGlassLevel.STANDARD, DefaultLightPalette, false),
+                        )
+                        Box(
+                            Modifier.size(160.dp, 60.dp).testTag("topbar-extreme-dark")
+                                .lintiTopBarGlass(LiquidGlassLevel.EXTREME, DefaultDarkPalette, true),
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("topbar-none").assertIsDisplayed()
+        compose.onNodeWithTag("topbar-standard").assertIsDisplayed()
+        compose.onNodeWithTag("topbar-extreme-dark").assertIsDisplayed()
+    }
+
+    @Test
     fun backdropBlurControllerTracksOverlayReferences() {
         val controller = BackdropBlurController()
         assertEquals(0, controller.activeOverlayCount)

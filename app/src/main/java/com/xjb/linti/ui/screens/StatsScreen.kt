@@ -54,6 +54,7 @@ import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StudyHeatmapChart
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.launch
 
@@ -92,7 +93,7 @@ fun StatsScreen(
         LazyColumn(
             state = pageListState,
             modifier = Modifier.testTag("stats-list"),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
