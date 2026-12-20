@@ -80,6 +80,11 @@ data class Question(
     val sourceExcerpt: String? = null,
     val acceptedAnswers: List<List<String>> = emptyList(),
     val images: List<QuestionImage> = emptyList(),
+    val groupId: Long? = null,
+    val groupOrder: Int = 0,
+    val sharedStem: String? = null,
+    val groupType: QuestionGroupType? = null,
+    val sharedOptions: List<QuestionOption> = emptyList(),
 )
 
 data class DraftQuestion(
@@ -101,6 +106,11 @@ data class DraftQuestion(
     val rawSnippet: String? = null,
     val acceptedAnswers: List<List<String>> = emptyList(),
     val images: List<QuestionImage> = emptyList(),
+    val draftGroupKey: String? = null,
+    val groupType: QuestionGroupType? = null,
+    val sharedStem: String? = null,
+    val sharedOptions: List<QuestionOption> = emptyList(),
+    val groupOrder: Int = 0,
 )
 
 data class ParseResult(
@@ -267,6 +277,11 @@ data class QuizQuestion(
     val origin: QuestionOrigin = QuestionOrigin.IMPORTED,
     val acceptedAnswers: List<List<String>> = emptyList(),
     val images: List<QuestionImage> = emptyList(),
+    val groupId: Long? = null,
+    val groupOrder: Int = 0,
+    val sharedStem: String? = null,
+    val groupType: QuestionGroupType? = null,
+    val sharedOptions: List<QuestionOption> = emptyList(),
 )
 
 data class ExamBuildResult(

@@ -536,7 +536,33 @@ class LintiRepository(
     private suspend fun attachImages(rows: List<QuestionEntity>): List<Question> {
         if (rows.isEmpty()) return emptyList()
         val images = rows.map { it.id }.distinct().chunked(SQL_IN_CHUNK_SIZE).flatMap { imageDao.getByQuestionIds(it) }
-        return attachImages(rows, images)
+        val groupIds = rows.mapNotNull { it.groupId }.distinct()
+        val groupsById = if (groupIds.isEmpty()) emptyMap() else {
+            groupIds.chunked(SQL_IN_CHUNK_SIZE)
+                .flatMap { questionGroupDao.getByIds(it) }
+                .associateBy { it.id }
+        }
+        return attachImages(rows, images, groupsById)
+    }
+
+    private fun attachImages(
+        rows: List<QuestionEntity>,
+        images: List<QuestionImageEntity>,
+        groupsById: Map<Long, QuestionGroupEntity>,
+    ): List<Question> {
+        val byQuestion = images.groupBy { it.questionId }
+        return rows.map { row ->
+            val group = row.groupId?.let { groupsById[it] }
+            row.toDomain().copy(
+                images = byQuestion[row.id].orEmpty().sortedBy { it.position }
+                    .map { QuestionImage(it.fileName, it.width, it.height) },
+                sharedStem = group?.sharedStem?.takeIf { it.isNotBlank() },
+                groupType = group?.groupType?.let { typeName ->
+                    QuestionGroupType.entries.firstOrNull { it.name == typeName }
+                },
+                sharedOptions = group?.sharedOptionsJson?.let { JsonCodec.decodeOptions(it) }.orEmpty(),
+            )
+        }
     }
 
     suspend fun getQuestions(bankId: Long): List<Question> = attachImages(questionDao.getByBank(bankId))
@@ -1829,6 +1855,22 @@ class LintiRepository(
 
     override suspend fun createImportBank(name: String, now: Long): Long =
         createBank(name = name, now = now)
+
+    override suspend fun createImportGroup(
+        bankId: Long,
+        groupType: QuestionGroupType,
+        sharedStem: String,
+        sharedOptions: List<com.xjb.linti.domain.QuestionOption>,
+        now: Long,
+    ): Long = questionGroupDao.insert(
+        QuestionGroupEntity(
+            bankId = bankId,
+            groupType = groupType.name,
+            sharedStem = sharedStem,
+            sharedOptionsJson = JsonCodec.encodeOptions(sharedOptions),
+            createdAt = now,
+        ),
+    )
 
     override suspend fun insertImportQuestions(questions: List<Question>): List<Long> {
         questions.map { it.bankId to it.chapterId }.distinct().forEach { (bankId, chapterId) ->

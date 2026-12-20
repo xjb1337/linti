@@ -15,11 +15,18 @@ object OptionShuffler {
         shuffleOptions: Boolean = false,
         random: Random = Random.Default,
     ): QuizQuestion {
+        val isSharedOptions = question.groupType == QuestionGroupType.SHARED_OPTIONS
+        val effectiveOptions = if (isSharedOptions && question.options.isEmpty() && question.sharedOptions.isNotEmpty()) {
+            question.sharedOptions
+        } else {
+            question.options
+        }
         val canShuffle = shuffleOptions &&
+            !isSharedOptions &&
             (question.type == QuestionType.SINGLE || question.type == QuestionType.MULTI) &&
-            question.options.size >= 2
+            effectiveOptions.size >= 2
         if (!canShuffle) {
-            return buildQuizQuestion(question = question, points = points)
+            return buildQuizQuestion(question = question, points = points, options = effectiveOptions)
         }
         val correctOldLabels = AnswerNormalizer.lettersIn(question.answer)
         val shuffled = question.options.shuffled(random)
@@ -87,5 +94,10 @@ object OptionShuffler {
         labelMap = labelMap,
         acceptedAnswers = question.acceptedAnswers,
         images = question.images,
+        groupId = question.groupId,
+        groupOrder = question.groupOrder,
+        sharedStem = question.sharedStem,
+        groupType = question.groupType,
+        sharedOptions = question.sharedOptions,
     )
 }

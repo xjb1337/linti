@@ -13,6 +13,7 @@ import com.xjb.linti.domain.ImportStatus
 import com.xjb.linti.domain.NoteQuestionItem
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionBank
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOrigin
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.mistakeReasonFromStorage
@@ -50,6 +51,8 @@ fun QuestionEntity.toDomain(): Question = Question(
     rawSnippet = rawSnippet,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    groupId = groupId,
+    groupOrder = groupOrder,
 )
 
 fun Question.toEntity(): QuestionEntity = QuestionEntity(
@@ -74,6 +77,8 @@ fun Question.toEntity(): QuestionEntity = QuestionEntity(
     rawSnippet = rawSnippet,
     createdAt = createdAt,
     updatedAt = updatedAt,
+    groupId = groupId,
+    groupOrder = groupOrder,
 )
 
 fun DraftQuestion.toQuestion(
@@ -99,6 +104,10 @@ fun DraftQuestion.toQuestion(
     images = images,
     createdAt = now,
     updatedAt = now,
+    groupOrder = groupOrder,
+    sharedStem = sharedStem,
+    groupType = groupType,
+    sharedOptions = sharedOptions,
 )
 
 fun ImportJobEntity.toDomain(): ImportJob = ImportJob(

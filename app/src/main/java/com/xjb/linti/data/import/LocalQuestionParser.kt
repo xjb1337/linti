@@ -3,6 +3,7 @@ package com.xjb.linti.data.import
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.ParseResult
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import java.text.Normalizer
@@ -156,6 +157,7 @@ class LocalQuestionParser : QuestionParser {
         }
 
         val withNumbering = applyNumberingChecks(parsed.map { it.second }, options)
+        val withGroups = attachQuestionGroups(rawLines, starts, withNumbering)
         val matchedNumbers = starts.mapNotNull { it.numberKey }.toSet()
         val unmatched = endAnswers.byNumber.keys - matchedNumbers
         if (unmatched.isNotEmpty()) {
@@ -173,9 +175,114 @@ class LocalQuestionParser : QuestionParser {
         }
 
         return ParseResult(
-            questions = withNumbering,
+            questions = withGroups,
             warnings = warnings.distinct(),
         )
+    }
+
+    private fun attachQuestionGroups(
+        rawLines: List<String>,
+        starts: List<QuestionStart>,
+        questions: List<DraftQuestion>,
+    ): List<DraftQuestion> {
+        if (questions.isEmpty()) return questions
+        val rangeRegex = Regex("""[（(]?\s*第?\s*(\d+)\s*[-~～—至到]\s*(\d+)\s*题\s*共用(题干|备选答案)\s*[）)]?""")
+        val materialMarker = Regex("""材料如下[:：]\s*(.*)""")
+        val sharedOptLine = Regex("""^\s*([A-H])[.、．:：)）]\s*(.+?)\s*$""")
+        data class GroupSpec(
+            val key: String,
+            val type: QuestionGroupType,
+            val range: IntRange,
+            val sharedStem: String,
+            val sharedOptions: List<QuestionOption>,
+        )
+        val specs = mutableListOf<GroupSpec>()
+        val startLineIndices = starts.map { it.originalIndex }.toSet()
+        var idx = 0
+        while (idx < rawLines.size) {
+            val line = rawLines[idx].trim()
+            val rangeMatch = rangeRegex.find(line)
+            if (rangeMatch != null) {
+                val from = rangeMatch.groupValues[1].toIntOrNull()
+                val to = rangeMatch.groupValues[2].toIntOrNull()
+                val kind = if (rangeMatch.groupValues[3] == "备选答案") {
+                    QuestionGroupType.SHARED_OPTIONS
+                } else {
+                    QuestionGroupType.SHARED_STEM
+                }
+                if (from != null && to != null && from <= to) {
+                    val stemLines = mutableListOf<String>()
+                    val sharedOpts = mutableListOf<QuestionOption>()
+                    val inlineRest = line.substring(rangeMatch.range.last + 1).trim().trimStart(':', '：')
+                    if (inlineRest.isNotEmpty()) stemLines += inlineRest
+                    var cursor = idx + 1
+                    while (cursor < rawLines.size && cursor !in startLineIndices) {
+                        val nextLine = rawLines[cursor].trim()
+                        if (nextLine.isEmpty()) {
+                            cursor++
+                            continue
+                        }
+                        if (rangeRegex.containsMatchIn(nextLine)) break
+                        val optMatch = sharedOptLine.matchEntire(nextLine)
+                        if (kind == QuestionGroupType.SHARED_OPTIONS && optMatch != null) {
+                            sharedOpts += QuestionOption(optMatch.groupValues[1], optMatch.groupValues[2])
+                        } else {
+                            stemLines += nextLine
+                        }
+                        cursor++
+                    }
+                    specs += GroupSpec(
+                        key = "grp_${idx}_${from}_$to",
+                        type = kind,
+                        range = from..to,
+                        sharedStem = stemLines.joinToString("\n").trim(),
+                        sharedOptions = sharedOpts,
+                    )
+                    idx = cursor
+                    continue
+                }
+            }
+            val matMatch = materialMarker.find(line)
+            if (matMatch != null) {
+                val stemLines = mutableListOf<String>()
+                matMatch.groupValues[1].trim().takeIf { it.isNotEmpty() }?.let { stemLines += it }
+                var cursor = idx + 1
+                while (cursor < rawLines.size && cursor !in startLineIndices) {
+                    val nextLine = rawLines[cursor].trim()
+                    if (nextLine.isNotEmpty()) stemLines += nextLine
+                    cursor++
+                }
+                val firstAfter = starts.firstOrNull { it.originalIndex >= cursor }?.numberKey
+                val secondAfter = starts.filter { it.originalIndex >= cursor && it.numberKey != null }.take(2).lastOrNull()?.numberKey
+                if (firstAfter != null && secondAfter != null && stemLines.isNotEmpty()) {
+                    specs += GroupSpec(
+                        key = "mat_${idx}_${firstAfter}_$secondAfter",
+                        type = QuestionGroupType.SHARED_STEM,
+                        range = firstAfter..secondAfter,
+                        sharedStem = stemLines.joinToString("\n").trim(),
+                        sharedOptions = emptyList(),
+                    )
+                }
+                idx = cursor
+                continue
+            }
+            idx++
+        }
+        if (specs.isEmpty()) return questions
+        val orderCounters = mutableMapOf<String, Int>()
+        return questions.mapIndexed { qIdx, draft ->
+            val num = starts.getOrNull(qIdx)?.numberKey ?: return@mapIndexed draft
+            val matched = specs.firstOrNull { num in it.range } ?: return@mapIndexed draft
+            val order = orderCounters.getOrDefault(matched.key, 0)
+            orderCounters[matched.key] = order + 1
+            draft.copy(
+                draftGroupKey = matched.key,
+                groupType = matched.type,
+                sharedStem = matched.sharedStem.ifBlank { null },
+                sharedOptions = matched.sharedOptions,
+                groupOrder = order,
+            )
+        }
     }
 
     private fun parseBlock(

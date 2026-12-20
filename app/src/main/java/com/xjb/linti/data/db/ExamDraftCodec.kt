@@ -2,6 +2,7 @@ package com.xjb.linti.data.db
 
 import com.xjb.linti.domain.ExamConfig
 import com.xjb.linti.domain.MultiSelectRule
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOrigin
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
@@ -57,6 +58,13 @@ object ExamDraftCodec {
                 .put("tags", question.tags ?: JSONObject.NULL)
                 .put("points", question.points)
                 .put("labelMap", labelMap)
+                .apply {
+                    put("groupId", question.groupId ?: JSONObject.NULL)
+                    put("groupOrder", question.groupOrder)
+                    put("sharedStem", question.sharedStem ?: JSONObject.NULL)
+                    put("groupType", question.groupType?.name ?: JSONObject.NULL)
+                    put("sharedOptions", JSONObject(JsonCodec.encodeOptions(question.sharedOptions).let { """{"items":$it}""" }).getJSONArray("items"))
+                }
             rows += chunks(snapshot.draftId, "question", index, json.toString())
         }
         rows += encodeProgress(snapshot)
@@ -127,6 +135,15 @@ object ExamDraftCodec {
                 tags = if (question.isNull("tags")) null else question.getString("tags"),
                 points = question.getDouble("points"),
                 labelMap = labelMap,
+                groupId = if (question.has("groupId") && !question.isNull("groupId")) question.getLong("groupId") else null,
+                groupOrder = question.optInt("groupOrder", 0),
+                sharedStem = if (question.has("sharedStem") && !question.isNull("sharedStem")) question.getString("sharedStem") else null,
+                groupType = if (question.has("groupType") && !question.isNull("groupType")) {
+                    QuestionGroupType.entries.firstOrNull { it.name == question.getString("groupType") }
+                } else null,
+                sharedOptions = if (question.has("sharedOptions")) {
+                    JsonCodec.decodeOptions(question.getJSONArray("sharedOptions").toString())
+                } else emptyList(),
             )
         }
         val progress = JSONObject(assemble(grouped, "progress", 0))

@@ -81,10 +81,7 @@ object TopicPractice {
         if (count > candidates.size) {
             return TopicDrawResult.Failure("练习题量不能超过可练题数")
         }
-        val questions = candidates
-            .shuffled(random)
-            .take(count)
-            .shuffled(random)
+        val questions = GroupSelector.drawGroupedQuestions(candidates, count, random)
         return TopicDrawResult.Success(questions)
     }
 }

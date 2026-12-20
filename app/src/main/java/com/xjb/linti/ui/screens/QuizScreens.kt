@@ -68,12 +68,16 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import com.xjb.linti.domain.MistakeReason
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.ui.theme.LintiMotion
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -925,14 +929,27 @@ private fun QuizQuestionPage(
     } else {
         QuestionOutcome.UNANSWERED
     }
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
+    val hasSharedHeader = !question.sharedStem.isNullOrBlank() ||
+        (question.groupType == QuestionGroupType.SHARED_OPTIONS && question.sharedOptions.isNotEmpty())
+    val groupMembers = remember(quiz.questions, question.groupId) {
+        val gid = question.groupId ?: return@remember emptyList<QuizQuestion>()
+        quiz.questions.filter { it.groupId == gid }
+    }
+    val groupPosition = remember(groupMembers, question.questionId) {
+        val idx = groupMembers.indexOfFirst { it.questionId == question.questionId }
+        if (idx >= 0) "${idx + 1}/${groupMembers.size}" else null
+    }
+    var splitFraction by rememberSaveable(quiz.sessionToken, question.groupId ?: question.questionId) {
+        mutableFloatStateOf(0.36f)
+    }
+    val bodyContent: @Composable (Modifier) -> Unit = { bodyMod ->
+        Column(
+            modifier = bodyMod
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1162,6 +1179,81 @@ private fun QuizQuestionPage(
                 onBackToBank = onBackToBank,
             )
         }
+    }
+    }
+    if (hasSharedHeader) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+            Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(splitFraction.coerceIn(0.20f, 0.65f))
+                        .background(palette.surfaceContainer.copy(alpha = 0.65f))
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                        .testTag("quiz-shared-stem-pane"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val badge = if (question.groupType == QuestionGroupType.SHARED_OPTIONS) "共用备选答案" else "共用题干"
+                        StatusPill(
+                            text = if (groupPosition != null) "$badge $groupPosition" else badge,
+                            color = palette.primary,
+                            background = palette.primaryPale,
+                        )
+                    }
+                    if (!question.sharedStem.isNullOrBlank()) {
+                        SelectionContainer {
+                            Text(
+                                text = question.sharedStem,
+                                style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                                color = palette.textPrimary,
+                            )
+                        }
+                    }
+                    if (question.groupType == QuestionGroupType.SHARED_OPTIONS && question.sharedOptions.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            question.sharedOptions.forEach { opt ->
+                                Text(
+                                    text = "${opt.label}. ${opt.text}",
+                                    style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale),
+                                    color = palette.textSecondary,
+                                )
+                            }
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .pointerInput(totalHeightPx) {
+                            detectVerticalDragGestures { _, dragAmount ->
+                                splitFraction = (splitFraction + dragAmount / totalHeightPx).coerceIn(0.20f, 0.65f)
+                            }
+                        }
+                        .semantics { contentDescription = "调整题干区大小" }
+                        .testTag("quiz-shared-stem-divider"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(42.dp)
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(palette.line),
+                    )
+                }
+                bodyContent(
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f - splitFraction.coerceIn(0.20f, 0.65f)),
+                )
+            }
+        }
+    } else {
+        bodyContent(Modifier.fillMaxSize())
     }
 }
 

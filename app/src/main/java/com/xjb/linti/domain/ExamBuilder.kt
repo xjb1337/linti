@@ -31,28 +31,20 @@ class ExamBuilder {
                 return@forEach
             }
 
-            val shuffled = available.shuffled(random)
-            val wrongFirst = if (config.wrongFirst) {
-                shuffled.filter { it.id in wrongQuestionIds }
-            } else {
-                emptyList()
+            val ordered = GroupSelector.selectForExam(
+                available = available,
+                requested = requested,
+                wrongFirst = config.wrongFirst,
+                wrongQuestionIds = wrongQuestionIds,
+                unansweredFirst = config.unansweredFirst,
+                answeredQuestionIds = answeredQuestionIds,
+                random = random,
+                warnings = warnings,
+            )
+            if (ordered.size < requested) {
+                warnings += "${type.label}题不足：需要 $requested 道，实际抽取 ${ordered.size} 道"
             }
-            val wrongFirstIds = wrongFirst.mapTo(mutableSetOf()) { it.id }
-            val unansweredFirst = if (config.unansweredFirst) {
-                shuffled.filter {
-                    it.id !in answeredQuestionIds && it.id !in wrongFirstIds
-                }
-            } else {
-                emptyList()
-            }
-            val used = (wrongFirst + unansweredFirst).mapTo(mutableSetOf()) { it.id }
-            val rest = shuffled.filter { it.id !in used }
-            val ordered = wrongFirst + unansweredFirst + rest
-            val takeCount = minOf(requested, ordered.size)
-            if (takeCount < requested) {
-                warnings += "${type.label}题不足：需要 $requested 道，实际抽取 $takeCount 道"
-            }
-            chosen += ordered.take(takeCount)
+            chosen += ordered
         }
 
         if (chosen.isEmpty()) {

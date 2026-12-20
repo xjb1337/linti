@@ -7,6 +7,8 @@ import com.xjb.linti.domain.ImportJob
 import com.xjb.linti.domain.ImportStatus
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionBank
+import com.xjb.linti.domain.QuestionGroupType
+import com.xjb.linti.domain.QuestionOption
 
 data class ConfirmTarget(
     val bankId: Long? = null,
@@ -29,6 +31,13 @@ interface ImportPersistence {
     suspend fun <T> inImportTransaction(block: suspend () -> T): T
     suspend fun getImportBank(bankId: Long): QuestionBank?
     suspend fun createImportBank(name: String, now: Long): Long
+    suspend fun createImportGroup(
+        bankId: Long,
+        groupType: QuestionGroupType,
+        sharedStem: String,
+        sharedOptions: List<QuestionOption>,
+        now: Long,
+    ): Long = 0L
     suspend fun insertImportQuestions(questions: List<Question>): List<Long>
     suspend fun getImportJobForConfirm(jobId: Long): ImportJob?
     suspend fun updateImportJobForConfirm(job: ImportJob)
@@ -84,12 +93,41 @@ class ConfirmImportUseCase(
                 persistence.createImportBank(target.newBankName.trim(), now)
             }
 
+            val groupIdByKey = mutableMapOf<String, Long>()
+            effectiveDrafts.forEach { draft ->
+                val key = draft.draftGroupKey?.takeIf { it.isNotBlank() } ?: return@forEach
+                val groupType = draft.groupType ?: return@forEach
+                if (key !in groupIdByKey) {
+                    val gid = persistence.createImportGroup(
+                        bankId = bankId,
+                        groupType = groupType,
+                        sharedStem = draft.sharedStem.orEmpty(),
+                        sharedOptions = draft.sharedOptions,
+                        now = now,
+                    )
+                    if (gid > 0L) groupIdByKey[key] = gid
+                }
+            }
+            val groupOrderCounters = mutableMapOf<String, Int>()
             val questions = effectiveDrafts.map { draft ->
+                val key = draft.draftGroupKey?.takeIf { it.isNotBlank() }
+                val gid = key?.let { groupIdByKey[it] }
+                val order = if (key != null && gid != null) {
+                    val next = groupOrderCounters.getOrDefault(key, 0)
+                    groupOrderCounters[key] = next + 1
+                    next
+                } else {
+                    draft.groupOrder
+                }
                 draft.toQuestion(
                     bankId = bankId,
                     now = now,
                     fallbackSourceFileName = sourceFileName,
-                ).copy(chapterId = target.chapterId)
+                ).copy(
+                    chapterId = target.chapterId,
+                    groupId = gid,
+                    groupOrder = order,
+                )
             }
             val ids = persistence.insertImportQuestions(questions)
             val pendingCount = effectiveDrafts.count { it.needsReview }
