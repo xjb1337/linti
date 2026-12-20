@@ -38,12 +38,23 @@ class MainActivity : ComponentActivity() {
         viewModel.onAppResumed()
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (currentFocus !is EditText &&
-            VolumeKeyDispatcher.dispatchKeyEvent(event.keyCode, event.action, event.repeatCount)
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null &&
+            currentFocus !is EditText &&
+            VolumeKeyDispatcher.dispatchKeyEvent(keyCode, KeyEvent.ACTION_DOWN, event.repeatCount)
         ) {
             return true
         }
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+        if (event != null &&
+            currentFocus !is EditText &&
+            VolumeKeyDispatcher.dispatchKeyEvent(keyCode, KeyEvent.ACTION_UP, event.repeatCount)
+        ) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 }
