@@ -1,6 +1,7 @@
 package com.xjb.linti.ui.screens
 
 import android.annotation.SuppressLint
+import com.xjb.linti.ui.components.HighlightableStemText
 import com.xjb.linti.ui.components.LintiChoiceCard
 import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiSheet
@@ -1027,13 +1028,17 @@ private fun QuizQuestionPage(
                 }
             }
         }
-        SelectionContainer {
-            Text(
-                text = question.stem,
-                style = scaledTextStyle(MaterialTheme.typography.bodyLarge, fontScale),
-                color = palette.textPrimary,
-            )
-        }
+        val stemHighlights by viewModel.observeQuestionHighlights(question.questionId)
+            .collectAsStateWithLifecycle(initialValue = emptyList())
+        HighlightableStemText(
+            stem = question.stem,
+            spans = stemHighlights,
+            style = scaledTextStyle(MaterialTheme.typography.bodyLarge, fontScale),
+            onAddHighlight = { start, end, color ->
+                viewModel.addQuestionHighlight(question.questionId, question.stem.length, start, end, color)
+            },
+            onClearHighlights = { viewModel.clearQuestionHighlights(question.questionId) },
+        )
         QuestionImages(question.images)
         when (question.type) {
             QuestionType.SINGLE, QuestionType.MULTI -> {

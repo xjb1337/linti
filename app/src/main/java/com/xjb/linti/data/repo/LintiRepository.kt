@@ -66,6 +66,9 @@ import com.xjb.linti.data.import.ImportPersistence
 import com.xjb.linti.data.sample.SampleContent
 import com.xjb.linti.domain.AttemptHistoryPoint
 import com.xjb.linti.domain.AttemptStatRecord
+import com.xjb.linti.domain.HighlightColor
+import com.xjb.linti.domain.HighlightSpan
+import com.xjb.linti.domain.HighlightSpans
 import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.QuestionDeduplicator
 import com.xjb.linti.domain.QuestionGroupType
@@ -620,6 +623,22 @@ class LintiRepository(
                 }
             }
             questionDao.update(normalized.toEntity())
+            if (old != null && old.stem.length > normalized.stem.length) {
+                val existing = questionHighlightDao.getByQuestion(normalized.id)
+                if (existing != null) {
+                    val trimmed = HighlightSpans.trimToLength(
+                        HighlightSpans.decode(existing.spansJson),
+                        normalized.stem.length,
+                    )
+                    if (trimmed.isEmpty()) {
+                        questionHighlightDao.delete(normalized.id)
+                    } else {
+                        questionHighlightDao.upsert(
+                            existing.copy(spansJson = HighlightSpans.encode(trimmed), updatedAt = normalized.updatedAt),
+                        )
+                    }
+                }
+            }
             if (old != null && old.bankId != normalized.bankId) {
                 flashcardDao.updateBank(normalized.id, normalized.bankId)
                 wrongDao.updateBank(normalized.id, normalized.bankId)
@@ -835,6 +854,47 @@ class LintiRepository(
 
     suspend fun restoreMasteredQuestions(questionIds: Collection<Long>) {
         if (questionIds.isNotEmpty()) masteredQuestionDao.deleteByIds(questionIds)
+    }
+
+    fun observeQuestionHighlights(questionId: Long): Flow<List<HighlightSpan>> =
+        questionHighlightDao.observeByQuestion(questionId)
+            .map { row -> HighlightSpans.decode(row?.spansJson) }
+            .flowOn(Dispatchers.IO)
+
+    suspend fun getQuestionHighlights(questionId: Long): List<HighlightSpan> =
+        HighlightSpans.decode(questionHighlightDao.getByQuestion(questionId)?.spansJson)
+
+    suspend fun saveQuestionHighlights(questionId: Long, spans: List<HighlightSpan>, updatedAt: Long) {
+        require(questionId > 0 && updatedAt >= 0)
+        if (spans.isEmpty()) {
+            questionHighlightDao.delete(questionId)
+        } else {
+            questionHighlightDao.upsert(
+                QuestionHighlightEntity(
+                    questionId = questionId,
+                    spansJson = HighlightSpans.encode(spans),
+                    updatedAt = updatedAt,
+                ),
+            )
+        }
+    }
+
+    suspend fun addQuestionHighlight(
+        questionId: Long,
+        stemLength: Int,
+        start: Int,
+        end: Int,
+        color: HighlightColor = HighlightColor.YELLOW,
+        now: Long = System.currentTimeMillis(),
+    ): List<HighlightSpan> = database.withTransaction {
+        val current = HighlightSpans.decode(questionHighlightDao.getByQuestion(questionId)?.spansJson)
+        val merged = HighlightSpans.merge(current, HighlightSpan(start, end, color), stemLength)
+        saveQuestionHighlights(questionId, merged, now)
+        merged
+    }
+
+    suspend fun clearQuestionHighlights(questionId: Long) {
+        questionHighlightDao.delete(questionId)
     }
 
     suspend fun toggleFavorite(questionId: Long, now: Long): Boolean =

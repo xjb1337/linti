@@ -297,6 +297,21 @@ class LintiViewModel(
     fun setAutoNextDelayMs(value: Long) = container.quizPreferences.setAutoNextDelayMs(value)
     fun setShufflePracticeOptions(value: Boolean) = container.quizPreferences.setShufflePracticeOptions(value)
     fun setSkipMasteredInPractice(value: Boolean) = container.quizPreferences.setSkipMasteredInPractice(value)
+    fun observeQuestionHighlights(questionId: Long) = repository.observeQuestionHighlights(questionId)
+    fun addQuestionHighlight(
+        questionId: Long,
+        stemLength: Int,
+        start: Int,
+        end: Int,
+        color: com.xjb.linti.domain.HighlightColor = com.xjb.linti.domain.HighlightColor.YELLOW,
+    ) {
+        viewModelScope.launch {
+            repository.addQuestionHighlight(questionId, stemLength, start, end, color, clock.nowMillis())
+        }
+    }
+    fun clearQuestionHighlights(questionId: Long) {
+        viewModelScope.launch { repository.clearQuestionHighlights(questionId) }
+    }
     fun setVolumeKeyNavigation(value: Boolean) = container.quizPreferences.setVolumeKeyNavigation(value)
     fun setMistakeReason(questionId: Long, reason: com.xjb.linti.domain.MistakeReason?) =
         quizExam.setMistakeReason(questionId, reason)
