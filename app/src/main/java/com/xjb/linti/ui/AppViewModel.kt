@@ -147,6 +147,7 @@ class LintiViewModel(
         flashcardZone = flashcardZone,
         scope = viewModelScope,
         shouldShufflePractice = { container.quizPreferences.shufflePracticeOptions.value },
+        shouldSkipMastered = { container.quizPreferences.skipMasteredInPractice.value },
         onMessage = { _message.value = it },
     )
 
@@ -183,6 +184,11 @@ class LintiViewModel(
         viewModelScope,
         SharingStarted.WhileSubscribed(5_000),
         0,
+    )
+    val masteredQuestionIds: StateFlow<Set<Long>> = repository.observeMasteredQuestionIds().stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5_000),
+        emptySet(),
     )
     val examDrafts: StateFlow<List<ExamDraftSummary>?> = repository.examDrafts.stateIn(
         viewModelScope,
@@ -225,6 +231,7 @@ class LintiViewModel(
     val autoNextOnCorrect: StateFlow<Boolean> = container.quizPreferences.autoNextOnCorrect
     val autoNextDelayMs: StateFlow<Long> = container.quizPreferences.autoNextDelayMs
     val shufflePracticeOptions: StateFlow<Boolean> = container.quizPreferences.shufflePracticeOptions
+    val skipMasteredInPractice: StateFlow<Boolean> = container.quizPreferences.skipMasteredInPractice
     val autoCheckUpdates: StateFlow<Boolean> = container.quizPreferences.autoCheckUpdates
     val masteryThreshold: StateFlow<Int?> = container.quizPreferences.masteryThreshold
     val dailyNewCards: StateFlow<Int?> = container.quizPreferences.dailyNewCards
@@ -288,6 +295,11 @@ class LintiViewModel(
     fun setAutoNextOnCorrect(value: Boolean) = container.quizPreferences.setAutoNextOnCorrect(value)
     fun setAutoNextDelayMs(value: Long) = container.quizPreferences.setAutoNextDelayMs(value)
     fun setShufflePracticeOptions(value: Boolean) = container.quizPreferences.setShufflePracticeOptions(value)
+    fun setSkipMasteredInPractice(value: Boolean) = container.quizPreferences.setSkipMasteredInPractice(value)
+    suspend fun restoreMasteredQuestions(ids: Set<Long>) {
+        repository.restoreMasteredQuestions(ids)
+        showMessage("已恢复 ${ids.size} 题")
+    }
     fun setMasteryThreshold(value: Int?) = container.quizPreferences.setMasteryThreshold(value)
     fun setDailyNewCards(value: Int?) = container.quizPreferences.setDailyNewCards(value)
     fun setDailyStudyGoal(value: Int?) = container.quizPreferences.setDailyStudyGoal(value)
@@ -428,6 +440,7 @@ class LintiViewModel(
     fun countdownState(): CountdownState = quizExam.countdownState()
     fun toggleCurrentFlag() = quizExam.toggleCurrentFlag()
     fun toggleCurrentBookmark() = quizExam.toggleCurrentBookmark()
+    fun toggleCurrentMastered() = quizExam.toggleCurrentMastered()
     fun goToQuestion(index: Int, fromPager: Boolean = false) = quizExam.goToQuestion(index, fromPager)
     fun nextQuestion() = quizExam.nextQuestion()
     fun previousQuestion() = quizExam.previousQuestion()

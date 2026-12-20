@@ -66,17 +66,20 @@ enum class BankQuestionFilter(val label: String) {
     WRONG("错题"),
     FAVORITE("收藏"),
     NEEDS_REVIEW("待复核"),
+    MASTERED("已斩"),
 }
 
 fun filterBankQuestions(
     questions: List<BankQuestionSummary>,
     filter: BankQuestionFilter,
+    masteredIds: Set<Long> = emptySet(),
 ): List<BankQuestionSummary> = when (filter) {
     BankQuestionFilter.ALL -> questions
     BankQuestionFilter.UNANSWERED -> questions.filter { !it.isAnswered }
     BankQuestionFilter.WRONG -> questions.filter { it.isWrongPending }
     BankQuestionFilter.FAVORITE -> questions.filter { it.isFavorite }
     BankQuestionFilter.NEEDS_REVIEW -> questions.filter { it.needsReview }
+    BankQuestionFilter.MASTERED -> questions.filter { it.id in masteredIds }
 }
 
 private const val DEFAULT_VISIBLE_PAGE_SIZE = 20
@@ -96,6 +99,8 @@ fun BankDetailBatchSection(
     onMoveToBank: (Set<Long>, Long) -> Unit = { _, _ -> },
     availableBanks: List<Pair<Long, String>> = emptyList(),
     currentBankId: Long? = null,
+    masteredIds: Set<Long> = emptySet(),
+    onRestoreMastered: (Set<Long>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
@@ -118,11 +123,12 @@ fun BankDetailBatchSection(
             BankQuestionFilter.WRONG to questions.count { it.isWrongPending },
             BankQuestionFilter.FAVORITE to questions.count { it.isFavorite },
             BankQuestionFilter.NEEDS_REVIEW to questions.count { it.needsReview },
+            BankQuestionFilter.MASTERED to questions.count { it.id in masteredIds },
         )
     }
 
-    val filtered = remember(questions, activeFilter) {
-        filterBankQuestions(questions, activeFilter)
+    val filtered = remember(questions, activeFilter, masteredIds) {
+        filterBankQuestions(questions, activeFilter, masteredIds)
     }
 
     LaunchedEffect(filtered) {
@@ -271,6 +277,19 @@ fun BankDetailBatchSection(
                             .fillMaxWidth()
                             .testTag("bank-batch-move-bank-btn"),
                     )
+                    if (activeFilter == BankQuestionFilter.MASTERED) {
+                        OutlinedActionButton(
+                            text = "恢复练习 (${selectedIds.size})",
+                            enabled = selectedIds.isNotEmpty(),
+                            onClick = {
+                                onRestoreMastered(selectedIds)
+                                selectedIds = emptySet()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("bank-batch-restore-mastered-btn"),
+                        )
+                    }
                 }
             }
         } else if (filtered.isNotEmpty()) {

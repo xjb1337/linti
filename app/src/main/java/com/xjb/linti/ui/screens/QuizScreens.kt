@@ -843,6 +843,7 @@ private fun QuizQuestionPage(
     onBackToBank: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val haptic = LocalHapticFeedback.current
     val reveal = quiz.revealed(question.questionId)
     val canEliminate = !reveal && !(quiz.reciting && quiz.canSwitchRecite)
     val currentAnswer = quiz.answers[question.questionId].orEmpty()
@@ -922,6 +923,23 @@ private fun QuizQuestionPage(
                 color = palette.textSecondary,
                 maxLines = 1,
             )
+            if (quiz.mode != PracticeMode.EXAM) {
+                val mastered = question.questionId in quiz.masteredIds
+                TextButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.toggleCurrentMastered()
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("quiz-mastered-toggle"),
+                ) {
+                    Text(
+                        text = if (mastered) "已斩" else "斩题",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (mastered) palette.warning else palette.textSecondary,
+                        maxLines = 1,
+                    )
+                }
+            }
         }
         SelectionContainer {
             Text(

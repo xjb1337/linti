@@ -783,6 +783,22 @@ class LintiRepository(
 
     suspend fun getAllFavoriteIds(): Set<Long> = favoriteDao.getAllIds().toSet()
 
+    suspend fun getMasteredQuestionIds(): Set<Long> = masteredQuestionDao.getAllIds().toSet()
+
+    fun observeMasteredQuestionIds(): Flow<Set<Long>> =
+        masteredQuestionDao.observeAllIds().map { it.toSet() }.flowOn(Dispatchers.IO)
+
+    suspend fun markQuestionMastered(questionId: Long, masteredAt: Long) {
+        require(questionId > 0 && masteredAt >= 0)
+        masteredQuestionDao.upsert(MasteredQuestionEntity(questionId = questionId, masteredAt = masteredAt))
+    }
+
+    suspend fun unmarkQuestionMastered(questionId: Long) = masteredQuestionDao.delete(questionId)
+
+    suspend fun restoreMasteredQuestions(questionIds: Collection<Long>) {
+        if (questionIds.isNotEmpty()) masteredQuestionDao.deleteByIds(questionIds)
+    }
+
     suspend fun toggleFavorite(questionId: Long, now: Long): Boolean =
         database.withTransaction {
             val exists = favoriteDao.count(questionId) > 0

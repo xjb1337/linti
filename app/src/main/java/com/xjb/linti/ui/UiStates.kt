@@ -239,6 +239,8 @@ data class QuizUiState(
     val committedIds: Set<Long> = emptySet(),
     val answerViewedIds: Set<Long> = emptySet(),
     val essayRevealedIds: Set<Long> = emptySet(),
+    val masteredIds: Set<Long> = emptySet(),
+    val sequenceSourceIndexByQuestionId: Map<Long, Int> = emptyMap(),
     val reciting: Boolean = false,
     val attemptStats: Map<Long, AttemptStats> = emptyMap(),
     val autoSubmitted: Boolean = false,
@@ -266,6 +268,11 @@ data class QuizUiState(
 
     val currentBookmarked: Boolean
         get() = currentQuestion?.questionId in bookmarkedIds
+
+    val currentMastered: Boolean
+        get() = currentQuestion?.questionId in masteredIds
+
+    fun sequenceSourceIndex(): Int = sequenceSourceIndexByQuestionId[currentQuestion?.questionId] ?: currentIndex
 
     val canSwitchRecite: Boolean
         get() = active && QuizSession.supportsRecite(mode)
