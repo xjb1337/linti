@@ -19,10 +19,13 @@ import com.xjb.linti.data.db.PracticeProgressEntity
 import com.xjb.linti.data.db.QuestionAttemptEntity
 import com.xjb.linti.data.db.QuestionBankEntity
 import com.xjb.linti.data.db.QuestionEntity
+import com.xjb.linti.data.db.QuestionGroupEntity
+import com.xjb.linti.data.db.QuestionHighlightEntity
 import com.xjb.linti.data.db.QuestionImageEntity
 import com.xjb.linti.data.db.QuizSessionEntity
 import com.xjb.linti.data.db.WrongItemEntity
 import com.xjb.linti.domain.MistakeReason
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.ImportStatus
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,6 +38,8 @@ data class BackupPayload(
     val pastPapers: List<PastPaperEntity> = emptyList(),
     val pastPaperItems: List<PastPaperItemEntity> = emptyList(),
     val questions: List<QuestionEntity> = emptyList(),
+    val questionGroups: List<QuestionGroupEntity> = emptyList(),
+    val questionHighlights: List<QuestionHighlightEntity> = emptyList(),
     val questionImages: List<QuestionImageEntity> = emptyList(),
     val aiExplanations: List<AiExplanationEntity> = emptyList(),
     val importJobs: List<ImportJobEntity> = emptyList(),
@@ -56,7 +61,7 @@ data class BackupPayload(
 data class BackupImportReview(val jobId: Long, val updatedAt: Long, val snapshot: ImportReviewSnapshot)
 
 object BackupCodec {
-    const val CURRENT_VERSION = 15
+    const val CURRENT_VERSION = 16
     const val FIRST_ZIP_VERSION = 12
 
     fun encode(payload: BackupPayload): String = JSONObject()
@@ -66,7 +71,17 @@ object BackupCodec {
         .put("chapters", JSONArray().apply { payload.chapters.forEach { put(chapterJson(it)) } })
         .put("pastPapers", JSONArray().apply { payload.pastPapers.forEach { put(pastPaperJson(it)) } })
         .put("pastPaperItems", JSONArray().apply { payload.pastPaperItems.forEach { put(pastPaperItemJson(it)) } })
-        .put("questions", JSONArray().apply { payload.questions.forEach { put(questionJson(it)) } })
+        .put("questions", JSONArray().apply { payload.questions.forEach { put(questionJson(it, payload.version)) } })
+        .apply {
+            if (payload.version >= 16) {
+                put("questionGroups", JSONArray().apply {
+                    payload.questionGroups.forEach { put(questionGroupJson(it)) }
+                })
+                put("questionHighlights", JSONArray().apply {
+                    payload.questionHighlights.forEach { put(questionHighlightJson(it)) }
+                })
+            }
+        }
         .put("questionImages", JSONArray().apply { payload.questionImages.forEach {
             put(JSONObject().put("questionId", it.questionId).put("position", it.position)
                 .put("fileName", it.fileName).put("width", it.width).put("height", it.height))
@@ -146,6 +161,12 @@ object BackupCodec {
         val masteredQuestions = if (version >= 15) {
             root.requiredArray("masteredQuestions").requiredObjects("masteredQuestions").map(::masteredQuestionFromJson)
         } else emptyList()
+        val questionGroups = if (version >= 16) {
+            root.requiredArray("questionGroups").requiredObjects("questionGroups").map(::questionGroupFromJson)
+        } else emptyList()
+        val questionHighlights = if (version >= 16) {
+            root.requiredArray("questionHighlights").requiredObjects("questionHighlights").map(::questionHighlightFromJson)
+        } else emptyList()
         return BackupPayload(
             version = version,
             exportedAt = root.optLong("exportedAt", 0),
@@ -154,6 +175,8 @@ object BackupCodec {
             pastPapers = if (version >= 8) root.requiredArray("pastPapers").requiredObjects("pastPapers").map(::pastPaperFromJson) else emptyList(),
             pastPaperItems = if (version >= 8) root.requiredArray("pastPaperItems").requiredObjects("pastPaperItems").map(::pastPaperItemFromJson) else emptyList(),
             questions = root.requiredArray("questions").requiredObjects("questions").map { questionFromJson(it, version) }.map { if (version < 4) it.copy(chapterId = null) else it },
+            questionGroups = questionGroups,
+            questionHighlights = questionHighlights,
             questionImages = if (version >= 12) root.requiredArray("questionImages").requiredObjects("questionImages").map {
                 QuestionImageEntity(it.backupLong("questionId"), it.backupInt("position"), it.backupString("fileName"), it.backupInt("width"), it.backupInt("height"))
             } else emptyList(),
@@ -240,6 +263,21 @@ object BackupCodec {
                 nullableStrings = "mistakeReason",
             )
             fields["masteredQuestions"] = BackupFields(numbers = "questionId masteredAt")
+        }
+        if (version >= 16) {
+            fields["questions"] = BackupFields(
+                strings = "sourceNumber type stem optionsJson answer explanation reviewReasonsJson sourceFileName",
+                numbers = "id bankId confidence createdAt updatedAt groupOrder", booleans = "needsReview",
+                nullableStrings = "tags knowledgePoint rawSnippet", nullableNumbers = "chapterId groupId",
+            )
+            fields["questionGroups"] = BackupFields(
+                strings = "groupType sharedStem sharedOptionsJson",
+                numbers = "id bankId createdAt",
+            )
+            fields["questionHighlights"] = BackupFields(
+                strings = "spansJson",
+                numbers = "questionId updatedAt",
+            )
         }
         fields.forEach { (arrayName, spec) ->
             root.requiredArray(arrayName).requiredObjects(arrayName).forEach { obj ->
@@ -341,7 +379,7 @@ object BackupCodec {
         position = json.backupInt("position"), originalNumber = json.backupString("originalNumber"),
     )
 
-    private fun questionJson(question: QuestionEntity) = JSONObject()
+    private fun questionJson(question: QuestionEntity, version: Int) = JSONObject()
         .put("id", question.id)
         .put("bankId", question.bankId)
         .putNullable("chapterId", question.chapterId)
@@ -363,6 +401,12 @@ object BackupCodec {
         .put("origin", question.origin)
         .putNullable("sourceExcerpt", question.sourceExcerpt)
         .put("acceptedAnswersJson", question.acceptedAnswersJson)
+        .apply {
+            if (version >= 16) {
+                putNullable("groupId", question.groupId)
+                put("groupOrder", question.groupOrder)
+            }
+        }
 
     private fun questionFromJson(json: JSONObject, version: Int) = QuestionEntity(
         id = json.optLong("id"),
@@ -394,7 +438,49 @@ object BackupCodec {
             }
         } else "[]",
         origin = if (version >= 10) json.backupString("origin").also { require(it in setOf("IMPORTED", "AI_GENERATED")) { "备份题目来源无效" } } else "IMPORTED",
+        groupId = if (version >= 16) json.nullableLong("groupId") else null,
+        groupOrder = if (version >= 16) json.backupInt("groupOrder").also { require(it >= 0) { "备份题组序号无效" } } else 0,
     )
+
+    private fun questionGroupJson(group: QuestionGroupEntity) = JSONObject()
+        .put("id", group.id)
+        .put("bankId", group.bankId)
+        .put("groupType", group.groupType)
+        .put("sharedStem", group.sharedStem)
+        .put("sharedOptionsJson", group.sharedOptionsJson)
+        .put("createdAt", group.createdAt)
+
+    private fun questionGroupFromJson(json: JSONObject): QuestionGroupEntity {
+        val id = json.backupLong("id")
+        val bankId = json.backupLong("bankId")
+        val groupType = json.backupString("groupType")
+        require(QuestionGroupType.entries.any { it.name == groupType }) { "备份题组类型无效" }
+        val sharedStem = json.backupString("sharedStem")
+        val sharedOptionsJson = json.backupString("sharedOptionsJson").also { JSONArray(it) }
+        val createdAt = json.backupLong("createdAt")
+        require(id > 0 && bankId > 0 && createdAt >= 0) { "备份题组字段无效" }
+        return QuestionGroupEntity(
+            id = id,
+            bankId = bankId,
+            groupType = groupType,
+            sharedStem = sharedStem,
+            sharedOptionsJson = sharedOptionsJson,
+            createdAt = createdAt,
+        )
+    }
+
+    private fun questionHighlightJson(item: QuestionHighlightEntity) = JSONObject()
+        .put("questionId", item.questionId)
+        .put("spansJson", item.spansJson)
+        .put("updatedAt", item.updatedAt)
+
+    private fun questionHighlightFromJson(json: JSONObject): QuestionHighlightEntity {
+        val questionId = json.backupLong("questionId")
+        val spansJson = json.backupString("spansJson").also { JSONArray(it) }
+        val updatedAt = json.backupLong("updatedAt")
+        require(questionId > 0 && updatedAt >= 0) { "备份题干高亮无效" }
+        return QuestionHighlightEntity(questionId = questionId, spansJson = spansJson, updatedAt = updatedAt)
+    }
 
     private fun importJobJson(job: ImportJobEntity) = JSONObject()
         .put("id", job.id)

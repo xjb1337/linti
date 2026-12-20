@@ -539,6 +539,63 @@ interface MasteredQuestionDao {
 }
 
 @Dao
+interface QuestionGroupDao {
+    @Query("SELECT * FROM question_groups ORDER BY id")
+    suspend fun getAll(): List<QuestionGroupEntity>
+
+    @Query("SELECT * FROM question_groups WHERE bank_id = :bankId ORDER BY id")
+    suspend fun getByBank(bankId: Long): List<QuestionGroupEntity>
+
+    @Query("SELECT * FROM question_groups WHERE id IN (:ids)")
+    suspend fun getByIds(ids: List<Long>): List<QuestionGroupEntity>
+
+    @Query("SELECT * FROM question_groups WHERE bank_id = :bankId ORDER BY id")
+    fun observeByBank(bankId: Long): Flow<List<QuestionGroupEntity>>
+
+    @Insert
+    suspend fun insert(group: QuestionGroupEntity): Long
+
+    @Insert
+    suspend fun insertAll(groups: List<QuestionGroupEntity>): List<Long>
+
+    @Update
+    suspend fun update(group: QuestionGroupEntity)
+
+    @Query("DELETE FROM question_groups WHERE id = :id")
+    suspend fun delete(id: Long)
+
+    @Query("DELETE FROM question_groups")
+    suspend fun deleteAll()
+}
+
+@Dao
+interface QuestionHighlightDao {
+    @Query("SELECT * FROM question_highlights ORDER BY question_id")
+    suspend fun getAll(): List<QuestionHighlightEntity>
+
+    @Query("SELECT * FROM question_highlights WHERE question_id = :questionId LIMIT 1")
+    suspend fun getByQuestion(questionId: Long): QuestionHighlightEntity?
+
+    @Query("SELECT * FROM question_highlights WHERE question_id = :questionId LIMIT 1")
+    fun observeByQuestion(questionId: Long): Flow<QuestionHighlightEntity?>
+
+    @Query("SELECT * FROM question_highlights WHERE question_id IN (:questionIds)")
+    suspend fun getByQuestionIds(questionIds: List<Long>): List<QuestionHighlightEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: QuestionHighlightEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(items: List<QuestionHighlightEntity>)
+
+    @Query("DELETE FROM question_highlights WHERE question_id = :questionId")
+    suspend fun delete(questionId: Long)
+
+    @Query("DELETE FROM question_highlights")
+    suspend fun deleteAll()
+}
+
+@Dao
 interface PracticeProgressDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(progress: PracticeProgressEntity)

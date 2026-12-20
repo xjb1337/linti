@@ -125,7 +125,7 @@ class LintiDatabaseMigrationTest {
 
     @Test
     fun migrate4To5AndFullChainToLatestPreservesData() = runBlocking {
-        val name = "linti-migration-4-5-to-15.db"
+        val name = "linti-migration-4-5-to-16.db"
         val tables = listOf("question_banks", "questions", "wrong_items", "quiz_sessions", "question_attempts", "exam_papers", "exam_paper_chunks")
         val before = mutableMapOf<String, List<Map<String, String?>>>()
         helper.createDatabase(name, 4).use { db ->
@@ -150,7 +150,7 @@ class LintiDatabaseMigrationTest {
             .addMigrations(
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                 MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
-                MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15,
+                MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
             ).allowMainThreadQueries().build()
         try {
             assertEquals("虚构题", room.questionDao().getById(1)!!.stem)
@@ -366,6 +366,38 @@ class LintiDatabaseMigrationTest {
                     "missing composite index: $names",
                     "index_question_attempts_question_id_answered_at" in names,
                 )
+            }
+            db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
+        }
+    }
+
+    @Test
+    fun migrate15To16AddsQuestionGroupsAndHighlights() {
+        val name = "linti-migration-15-16.db"
+        helper.createDatabase(name, 15).use { db ->
+            db.execSQL("INSERT INTO question_banks (id, name, created_at, updated_at) VALUES (1, '虚构题库', 1, 2)")
+            db.execSQL("INSERT INTO questions (id, bank_id, source_number, type, stem, options_json, answer, explanation, confidence, needs_review, review_reasons_json, source_file_name, created_at, updated_at) VALUES (1, 1, '1', 'SINGLE', '虚构题', '[]', 'A', '', 1, 0, '[]', '虚构来源', 1, 2)")
+        }
+        helper.runMigrationsAndValidate(name, 16, true, MIGRATION_15_16).use { db ->
+            db.execSQL("PRAGMA foreign_keys = ON")
+            db.query("SELECT stem, group_id, group_order FROM questions WHERE id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals("虚构题", c.getString(0))
+                assertTrue(c.isNull(1))
+                assertEquals(0, c.getInt(2))
+            }
+            db.execSQL("INSERT INTO question_groups (id, bank_id, group_type, shared_stem, shared_options_json, created_at) VALUES (10, 1, 'SHARED_STEM', '共享题干', '[]', 99)")
+            db.execSQL("UPDATE questions SET group_id = 10, group_order = 1 WHERE id = 1")
+            db.execSQL("INSERT INTO question_highlights (question_id, spans_json, updated_at) VALUES (1, '[]', 99)")
+            db.execSQL("DELETE FROM question_groups WHERE id = 10")
+            db.query("SELECT group_id FROM questions WHERE id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertTrue(c.isNull(0))
+            }
+            db.execSQL("DELETE FROM questions WHERE id = 1")
+            db.query("SELECT COUNT(*) FROM question_highlights").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(0, c.getInt(0))
             }
             db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
         }

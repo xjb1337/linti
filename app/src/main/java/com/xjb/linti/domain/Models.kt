@@ -15,6 +15,10 @@ data class QuestionOption(
 
 enum class QuestionOrigin { IMPORTED, AI_GENERATED }
 
+enum class QuestionGroupType { SHARED_STEM, SHARED_OPTIONS }
+
+enum class HighlightColor { YELLOW, GREEN, BLUE }
+
 enum class MistakeReason(val label: String) {
     CARELESS("粗心马虎"),
     KNOWLEDGE_GAP("知识盲区"),

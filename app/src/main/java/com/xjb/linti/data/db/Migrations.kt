@@ -215,3 +215,14 @@ val MIGRATION_14_15 = object : Migration(14, 15) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_question_attempts_question_id_answered_at` ON `question_attempts` (`question_id`, `answered_at`)")
     }
 }
+
+val MIGRATION_15_16 = object : Migration(15, 16) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `question_groups` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `bank_id` INTEGER NOT NULL, `group_type` TEXT NOT NULL, `shared_stem` TEXT NOT NULL DEFAULT '', `shared_options_json` TEXT NOT NULL DEFAULT '[]', `created_at` INTEGER NOT NULL, FOREIGN KEY(`bank_id`) REFERENCES `question_banks`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_question_groups_bank_id` ON `question_groups` (`bank_id`)")
+        db.execSQL("ALTER TABLE `questions` ADD COLUMN `group_id` INTEGER REFERENCES `question_groups`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_questions_group_id` ON `questions` (`group_id`)")
+        db.execSQL("ALTER TABLE `questions` ADD COLUMN `group_order` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE TABLE IF NOT EXISTS `question_highlights` (`question_id` INTEGER NOT NULL, `spans_json` TEXT NOT NULL DEFAULT '[]', `updated_at` INTEGER NOT NULL, PRIMARY KEY(`question_id`), FOREIGN KEY(`question_id`) REFERENCES `questions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)")
+    }
+}

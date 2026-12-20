@@ -3,6 +3,7 @@ package com.xjb.linti.data.share
 import com.xjb.linti.data.backup.BackupArchive
 import com.xjb.linti.data.images.QuestionImageStore
 import com.xjb.linti.domain.PastPaperSource
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionImage
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionOrigin
@@ -24,9 +25,18 @@ data class SharedChapter(
     val sortOrder: Int,
 )
 
+data class SharedQuestionGroup(
+    val refId: Int,
+    val groupType: QuestionGroupType,
+    val sharedStem: String,
+    val sharedOptions: List<QuestionOption> = emptyList(),
+)
+
 data class SharedQuestion(
     val refId: Int,
     val chapterRefId: Int?,
+    val groupRefId: Int? = null,
+    val groupOrder: Int = 0,
     val type: QuestionType,
     val stem: String,
     val options: List<QuestionOption>,
@@ -62,6 +72,7 @@ data class BankSharePayload(
     val bankName: String,
     val bankNote: String?,
     val chapters: List<SharedChapter>,
+    val questionGroups: List<SharedQuestionGroup> = emptyList(),
     val questions: List<SharedQuestion>,
     val pastPapers: List<SharedPastPaper>,
 )
@@ -89,7 +100,7 @@ data class BankShareImportResult(
  */
 object BankShareArchive {
     const val FORMAT_TAG = "linti-bank-share"
-    const val FORMAT_VERSION = 1
+    const val FORMAT_VERSION = 2
     const val ENTRY_MANIFEST = "bank.json"
     const val MAX_JSON_BYTES = 32 * 1024 * 1024
     const val MAX_IMAGE_BYTES = BackupArchive.MAX_IMAGE_BYTES
@@ -151,6 +162,31 @@ object BankShareArchive {
                     }
                 },
             )
+            .apply {
+                if (payload.version >= 2) {
+                    put(
+                        "questionGroups",
+                        JSONArray().apply {
+                            payload.questionGroups.forEach { g ->
+                                put(
+                                    JSONObject()
+                                        .put("refId", g.refId)
+                                        .put("groupType", g.groupType.name)
+                                        .put("sharedStem", g.sharedStem)
+                                        .put(
+                                            "sharedOptions",
+                                            JSONArray().apply {
+                                                g.sharedOptions.forEach { opt ->
+                                                    put(JSONObject().put("label", opt.label).put("text", opt.text))
+                                                }
+                                            },
+                                        ),
+                                )
+                            }
+                        },
+                    )
+                }
+            }
             .put(
                 "questions",
                 JSONArray().apply {
@@ -159,6 +195,12 @@ object BankShareArchive {
                             JSONObject()
                                 .put("refId", q.refId)
                                 .put("chapterRefId", q.chapterRefId ?: JSONObject.NULL)
+                                .apply {
+                                    if (payload.version >= 2) {
+                                        put("groupRefId", q.groupRefId ?: JSONObject.NULL)
+                                        put("groupOrder", q.groupOrder)
+                                    }
+                                }
                                 .put("type", q.type.name)
                                 .put("stem", q.stem)
                                 .put(
@@ -259,6 +301,30 @@ object BankShareArchive {
             chapters += SharedChapter(refId = refId, name = name, sortOrder = sortOrder)
         }
 
+        val groupsArr = if (version >= 2) root.optJSONArray("questionGroups") ?: JSONArray() else JSONArray()
+        val questionGroups = mutableListOf<SharedQuestionGroup>()
+        val groupRefIds = mutableSetOf<Int>()
+        for (i in 0 until groupsArr.length()) {
+            val obj = groupsArr.optJSONObject(i) ?: throw IllegalArgumentException("题组数据无效")
+            val refId = obj.optInt("refId", -1)
+            require(refId > 0 && groupRefIds.add(refId)) { "分享包题组引用无效或重复" }
+            val groupType = runCatching { QuestionGroupType.valueOf(obj.optString("groupType")) }.getOrElse {
+                throw IllegalArgumentException("分享包包含不支持的题组类型")
+            }
+            val sharedStem = obj.optString("sharedStem", "")
+            val sharedOptsArr = obj.optJSONArray("sharedOptions") ?: JSONArray()
+            val sharedOptions = (0 until sharedOptsArr.length()).map { idx ->
+                val o = sharedOptsArr.optJSONObject(idx) ?: throw IllegalArgumentException("共享选项数据无效")
+                QuestionOption(o.optString("label", "").trim(), o.optString("text", "").trim())
+            }
+            questionGroups += SharedQuestionGroup(
+                refId = refId,
+                groupType = groupType,
+                sharedStem = sharedStem,
+                sharedOptions = sharedOptions,
+            )
+        }
+
         val questionsArr = root.optJSONArray("questions") ?: JSONArray()
         val questions = mutableListOf<SharedQuestion>()
         val questionRefIds = mutableSetOf<Int>()
@@ -270,6 +336,12 @@ object BankShareArchive {
             val chapterRefId = if (obj.isNull("chapterRefId")) null else obj.optInt("chapterRefId", -1).also {
                 require(it in chapterRefIds) { "题目引用的章节不存在" }
             }
+            val groupRefId = if (version >= 2 && !obj.isNull("groupRefId")) {
+                obj.optInt("groupRefId", -1).also { require(it in groupRefIds) { "题目引用的题组不存在" } }
+            } else {
+                null
+            }
+            val groupOrder = if (version >= 2) obj.optInt("groupOrder", 0).coerceAtLeast(0) else 0
             val type = runCatching { QuestionType.valueOf(obj.optString("type")) }.getOrElse {
                 throw IllegalArgumentException("分享包包含不支持的题型")
             }
@@ -299,6 +371,8 @@ object BankShareArchive {
             val question = SharedQuestion(
                 refId = refId,
                 chapterRefId = chapterRefId,
+                groupRefId = groupRefId,
+                groupOrder = groupOrder,
                 type = type,
                 stem = stem,
                 options = options,
@@ -358,6 +432,7 @@ object BankShareArchive {
             bankName = bankName,
             bankNote = bankNote,
             chapters = chapters,
+            questionGroups = questionGroups,
             questions = questions,
             pastPapers = pastPapers,
         )

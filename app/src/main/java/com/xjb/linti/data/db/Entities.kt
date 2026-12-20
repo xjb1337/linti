@@ -39,11 +39,13 @@ data class ChapterEntity(
             onDelete = ForeignKey.CASCADE,
         ),
         ForeignKey(entity = ChapterEntity::class, parentColumns = ["id"], childColumns = ["chapter_id"], onDelete = ForeignKey.SET_NULL),
+        ForeignKey(entity = QuestionGroupEntity::class, parentColumns = ["id"], childColumns = ["group_id"], onDelete = ForeignKey.SET_NULL),
     ],
     indices = [
         Index("bank_id"),
         Index("chapter_id"),
         Index("needs_review"),
+        Index("group_id"),
     ],
 )
 data class QuestionEntity(
@@ -68,6 +70,46 @@ data class QuestionEntity(
     @ColumnInfo(defaultValue = "'IMPORTED'") val origin: String = "IMPORTED",
     @ColumnInfo(name = "source_excerpt") val sourceExcerpt: String? = null,
     @ColumnInfo(name = "accepted_answers_json", defaultValue = "'[]'") val acceptedAnswersJson: String = "[]",
+    @ColumnInfo(name = "group_id") val groupId: Long? = null,
+    @ColumnInfo(name = "group_order", defaultValue = "0") val groupOrder: Int = 0,
+)
+
+@Entity(
+    tableName = "question_groups",
+    foreignKeys = [
+        ForeignKey(
+            entity = QuestionBankEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["bank_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+    indices = [Index("bank_id")],
+)
+data class QuestionGroupEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    @ColumnInfo(name = "bank_id") val bankId: Long,
+    @ColumnInfo(name = "group_type") val groupType: String,
+    @ColumnInfo(name = "shared_stem", defaultValue = "''") val sharedStem: String = "",
+    @ColumnInfo(name = "shared_options_json", defaultValue = "'[]'") val sharedOptionsJson: String = "[]",
+    @ColumnInfo(name = "created_at") val createdAt: Long,
+)
+
+@Entity(
+    tableName = "question_highlights",
+    foreignKeys = [
+        ForeignKey(
+            entity = QuestionEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["question_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class QuestionHighlightEntity(
+    @PrimaryKey @ColumnInfo(name = "question_id") val questionId: Long,
+    @ColumnInfo(name = "spans_json", defaultValue = "'[]'") val spansJson: String = "[]",
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
 )
 
 @Entity(

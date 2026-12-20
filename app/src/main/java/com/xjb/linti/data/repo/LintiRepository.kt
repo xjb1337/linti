@@ -15,6 +15,7 @@ import com.xjb.linti.data.share.SharedChapter
 import com.xjb.linti.data.share.SharedPastPaper
 import com.xjb.linti.data.share.SharedPastPaperItem
 import com.xjb.linti.data.share.SharedQuestion
+import com.xjb.linti.data.share.SharedQuestionGroup
 import com.xjb.linti.data.backup.backupImageReferences
 import java.io.InputStream
 import java.io.OutputStream
@@ -49,6 +50,8 @@ import com.xjb.linti.data.db.PastPaperEntity
 import com.xjb.linti.data.db.PastPaperItemEntity
 import com.xjb.linti.data.db.PracticeProgressEntity
 import com.xjb.linti.data.db.QuestionAttemptEntity
+import com.xjb.linti.data.db.QuestionGroupEntity
+import com.xjb.linti.data.db.QuestionHighlightEntity
 import com.xjb.linti.data.db.QuizSessionEntity
 import com.xjb.linti.data.db.QuestionEntity
 import com.xjb.linti.data.db.SessionBackfill
@@ -65,6 +68,7 @@ import com.xjb.linti.domain.AttemptHistoryPoint
 import com.xjb.linti.domain.AttemptStatRecord
 import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.QuestionDeduplicator
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.computeRecentHistory
 import com.xjb.linti.domain.mistakeReasonFromStorage
 import com.xjb.linti.domain.parseKnowledgeTags
@@ -190,6 +194,8 @@ class LintiRepository(
     private val noteDao = database.noteDao()
     private val wrongDao = database.wrongItemDao()
     private val masteredQuestionDao = database.masteredQuestionDao()
+    private val questionGroupDao = database.questionGroupDao()
+    private val questionHighlightDao = database.questionHighlightDao()
     private val flashcardDao = database.flashcardReviewDao()
     private val progressDao = database.practiceProgressDao()
     private val sessionDao = database.quizSessionDao()
@@ -1235,6 +1241,8 @@ class LintiRepository(
                     pastPapers = pastPaperDao.getAll(),
                     pastPaperItems = pastPaperDao.getAllItems(),
                     questions = questionDao.getAll(),
+                    questionGroups = questionGroupDao.getAll(),
+                    questionHighlights = questionHighlightDao.getAll(),
                     questionImages = imageDao.getAll(),
                     aiExplanations = aiExplanationDao.getAll(),
                     importJobs = importJobDao.getAll(),
@@ -1272,7 +1280,11 @@ class LintiRepository(
         val bank = requireNotNull(bankDao.getById(bankId)) { "题库不存在" }
         val chapters = chapterDao.getByBank(bankId)
         val chapterRefById = chapters.mapIndexed { idx, ch -> ch.id to (idx + 1) }.toMap()
-        val questions = attachImages(questionDao.getByBank(bankId))
+        val groupEntities = questionGroupDao.getByBank(bankId)
+        val groupRefById = groupEntities.mapIndexed { idx, g -> g.id to (idx + 1) }.toMap()
+        val questionEntities = questionDao.getByBank(bankId)
+        val questionEntityById = questionEntities.associateBy { it.id }
+        val questions = attachImages(questionEntities)
         val questionRefById = questions.mapIndexed { idx, q -> q.id to (idx + 1) }.toMap()
         val pastPapers = pastPaperDao.getByBank(bankId).map { paper ->
             val items = pastPaperDao.getItems(paper.id).mapNotNull { item ->
@@ -1298,10 +1310,21 @@ class LintiRepository(
             chapters = chapters.mapIndexed { idx, ch ->
                 SharedChapter(refId = idx + 1, name = ch.name, sortOrder = ch.sortOrder)
             },
+            questionGroups = groupEntities.mapIndexed { idx, g ->
+                SharedQuestionGroup(
+                    refId = idx + 1,
+                    groupType = runCatching { QuestionGroupType.valueOf(g.groupType) }.getOrDefault(QuestionGroupType.SHARED_STEM),
+                    sharedStem = g.sharedStem,
+                    sharedOptions = JsonCodec.decodeOptions(g.sharedOptionsJson),
+                )
+            },
             questions = questions.mapIndexed { idx, q ->
+                val entity = questionEntityById[q.id]
                 SharedQuestion(
                     refId = idx + 1,
                     chapterRefId = q.chapterId?.let { chapterRefById[it] },
+                    groupRefId = entity?.groupId?.let { groupRefById[it] },
+                    groupOrder = entity?.groupOrder ?: 0,
                     type = q.type,
                     stem = q.stem,
                     options = q.options,
@@ -1357,6 +1380,19 @@ class LintiRepository(
                     )
                     chapterIdByRef[ch.refId] = cid
                 }
+                val groupIdByRef = mutableMapOf<Int, Long>()
+                payload.questionGroups.forEach { g ->
+                    val gid = questionGroupDao.insert(
+                        QuestionGroupEntity(
+                            bankId = newBankId,
+                            groupType = g.groupType.name,
+                            sharedStem = g.sharedStem,
+                            sharedOptionsJson = JsonCodec.encodeOptions(g.sharedOptions),
+                            createdAt = now,
+                        ),
+                    )
+                    groupIdByRef[g.refId] = gid
+                }
                 val questionIdByRef = mutableMapOf<Int, Long>()
                 val toInsert = payload.questions.map { q ->
                     Question(
@@ -1377,9 +1413,12 @@ class LintiRepository(
                         images = q.images,
                         createdAt = now,
                         updatedAt = now,
+                    ).toEntity().copy(
+                        groupId = q.groupRefId?.let { groupIdByRef[it] },
+                        groupOrder = q.groupOrder,
                     )
                 }
-                val insertedIds = questionDao.insertAll(toInsert.map { it.toEntity() })
+                val insertedIds = questionDao.insertAll(toInsert)
                 insertedIds.zip(payload.questions).forEach { (newQid, sharedQ) ->
                     questionIdByRef[sharedQ.refId] = newQid
                     replaceImages(newQid, sharedQ.images)
@@ -1543,6 +1582,18 @@ class LintiRepository(
             }
             require(payload.masteredQuestions.map { it.questionId }.distinct().size == payload.masteredQuestions.size &&
                 payload.masteredQuestions.all { it.questionId in questionsById && it.masteredAt >= 0 }) { "备份已斩题引用无效" }
+            val questionGroupsById = payload.questionGroups.associateBy { it.id }
+            require(questionGroupsById.size == payload.questionGroups.size &&
+                payload.questionGroups.all { it.id > 0 && it.bankId in payload.banks.map { b -> b.id }.toSet() }) {
+                "备份题组引用无效"
+            }
+            require(payload.questions.all { q ->
+                val gid = q.groupId ?: return@all true
+                val g = questionGroupsById[gid]
+                g != null && g.bankId == q.bankId && q.groupOrder >= 0
+            }) { "备份题目题组引用无效" }
+            require(payload.questionHighlights.map { it.questionId }.distinct().size == payload.questionHighlights.size &&
+                payload.questionHighlights.all { it.questionId in questionsById && it.updatedAt >= 0 }) { "备份题干高亮引用无效" }
             require(payload.aiExplanations.map { it.questionId }.distinct().size == payload.aiExplanations.size &&
                 payload.aiExplanations.all { it.questionId in questionsById }) { "备份 AI 解析题目引用无效" }
             require(payload.flashcardReviews.map { it.questionId }.distinct().size == payload.flashcardReviews.size) { "备份闪卡引用重复" }
@@ -1591,10 +1642,17 @@ class LintiRepository(
             favoriteDao.deleteAll()
             importJobDao.deleteAll()
             masteredQuestionDao.deleteAll()
+            questionHighlightDao.deleteAll()
             questionDao.deleteAll()
+            questionGroupDao.deleteAll()
             bankDao.deleteAll()
 
             if (payload.banks.isNotEmpty()) bankDao.insertAll(payload.banks)
+            val groupIds = mutableMapOf<Long, Pair<Long, Long>>()
+            payload.questionGroups.forEach { group ->
+                val newId = questionGroupDao.insert(group.copy(id = 0))
+                groupIds[group.id] = newId to group.bankId
+            }
             val chapterIds = mutableMapOf<Long, Pair<Long, Long>>()
             payload.chapters.forEach { chapter ->
                 require(chapter.id > 0 && chapter.id !in chapterIds) { "备份章节引用重复" }
@@ -1603,15 +1661,23 @@ class LintiRepository(
                 chapterIds[chapter.id] = newId to chapter.bankId
             }
             val restoredQuestions = payload.questions.map { question ->
-                val ref = question.chapterId
-                if (ref == null) question else {
+                val chapterMapped = question.chapterId?.let { ref ->
                     val (newId, bankId) = requireNotNull(chapterIds[ref]) { "备份章节引用不存在" }
                     require(question.bankId == bankId) { "备份章节不属于题目所在题库" }
-                    question.copy(chapterId = newId)
+                    newId
                 }
+                val groupMapped = question.groupId?.let { ref ->
+                    val (newId, bankId) = requireNotNull(groupIds[ref]) { "备份题组引用不存在" }
+                    require(question.bankId == bankId) { "备份题组不属于题目所在题库" }
+                    newId
+                }
+                question.copy(chapterId = chapterMapped, groupId = groupMapped)
             }
             val restoredQuestionIds = if (restoredQuestions.isNotEmpty()) questionDao.insertAll(restoredQuestions) else emptyList()
             val questionIds = restoredQuestions.map { it.id }.zip(restoredQuestionIds).toMap()
+            if (payload.questionHighlights.isNotEmpty()) {
+                questionHighlightDao.insertAll(payload.questionHighlights.map { it.copy(questionId = questionIds.getValue(it.questionId)) })
+            }
             if (payload.masteredQuestions.isNotEmpty()) {
                 masteredQuestionDao.insertAll(payload.masteredQuestions.map { it.copy(questionId = questionIds.getValue(it.questionId)) })
             }

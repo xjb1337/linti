@@ -31,7 +31,7 @@ class BackupCodecTest {
 
         val decoded = BackupCodec.decode(BackupCodec.encode(payload))
 
-        assertEquals(15, BackupCodec.CURRENT_VERSION)
+        assertEquals(16, BackupCodec.CURRENT_VERSION)
         assertEquals(payload.examDrafts, decoded.examDrafts)
         assertEquals(payload.examDraftChunks, decoded.examDraftChunks)
     }
