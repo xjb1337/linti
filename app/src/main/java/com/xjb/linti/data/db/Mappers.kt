@@ -15,6 +15,7 @@ import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionBank
 import com.xjb.linti.domain.QuestionOrigin
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.mistakeReasonFromStorage
 import com.xjb.linti.domain.TypeStats
 import com.xjb.linti.domain.WrongItemState
 import com.xjb.linti.domain.WrongQuestionItem
@@ -159,6 +160,7 @@ fun WrongQuestionRow.toDomain(): WrongQuestionItem = WrongQuestionItem(
         pendingReview = pendingReview,
         correctStreak = correctStreak,
         masteredAt = masteredAt,
+        mistakeReason = mistakeReasonFromStorage(mistakeReason),
     ),
     bankName = bankName,
     sourceNumber = sourceNumber,
@@ -198,6 +200,7 @@ fun WrongItemEntity.toDomain(): WrongItemState = WrongItemState(
     pendingReview = pendingReview,
     correctStreak = correctStreak,
     masteredAt = masteredAt,
+    mistakeReason = mistakeReasonFromStorage(mistakeReason),
 )
 
 fun WrongItemState.toEntity(): WrongItemEntity = WrongItemEntity(
@@ -209,6 +212,7 @@ fun WrongItemState.toEntity(): WrongItemEntity = WrongItemEntity(
     pendingReview = pendingReview,
     correctStreak = correctStreak,
     masteredAt = masteredAt,
+    mistakeReason = mistakeReason?.name,
 )
 
 fun questionTypeFromStorage(value: String): QuestionType =

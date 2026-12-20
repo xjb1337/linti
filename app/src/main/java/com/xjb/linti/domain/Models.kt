@@ -22,6 +22,35 @@ enum class MistakeReason(val label: String) {
     CONFUSED("选项混淆"),
 }
 
+fun mistakeReasonFromStorage(value: String?): MistakeReason? =
+    value?.let { name -> MistakeReason.entries.firstOrNull { it.name == name } }
+
+data class AttemptHistoryPoint(
+    val id: Long,
+    val questionId: Long,
+    val isCorrect: Boolean,
+    val answerViewed: Boolean,
+    val answeredAt: Long,
+)
+
+/**
+ * 将作答记录汇总为单题最近 N 次微轨迹（旧→新）。
+ * 口径：`answerViewed == true` 视为看过答案，不计为绿点（以 `!answerViewed && isCorrect` 判对）。
+ */
+fun computeRecentHistory(
+    attempts: List<AttemptHistoryPoint>,
+    limit: Int = 5,
+): Map<Long, List<Boolean>> {
+    if (attempts.isEmpty() || limit <= 0) return emptyMap()
+    return attempts
+        .groupBy { it.questionId }
+        .mapValues { (_, items) ->
+            items.sortedWith(compareBy<AttemptHistoryPoint> { it.answeredAt }.thenBy { it.id })
+                .takeLast(limit)
+                .map { !it.answerViewed && it.isCorrect }
+        }
+}
+
 data class QuestionImage(val fileName: String, val width: Int, val height: Int)
 
 data class Question(
@@ -297,6 +326,7 @@ data class WrongItemState(
     val pendingReview: Boolean,
     val correctStreak: Int = 0,
     val masteredAt: Long? = null,
+    val mistakeReason: MistakeReason? = null,
 )
 
 data class WrongQuestionItem(

@@ -11,6 +11,7 @@ object WrongItemStateMachine {
             pendingReview = true,
             correctStreak = 0,
             masteredAt = null,
+            mistakeReason = current?.mistakeReason,
         )
 
     fun onCorrect(current: WrongItemState?, threshold: Int?, now: Long): WrongItemState? {

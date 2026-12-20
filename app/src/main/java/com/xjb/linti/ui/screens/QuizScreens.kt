@@ -63,9 +63,16 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.ui.theme.LintiMotion
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -923,6 +930,7 @@ private fun QuizQuestionPage(
                 color = palette.textSecondary,
                 maxLines = 1,
             )
+            RecentHistoryDots(quiz.recentHistory[question.questionId].orEmpty())
             if (quiz.mode != PracticeMode.EXAM) {
                 val mastered = question.questionId in quiz.masteredIds
                 TextButton(
@@ -1068,6 +1076,10 @@ private fun QuizQuestionPage(
                     noteRefresh = noteRefresh,
                     showAnswerSummary = question.type != QuestionType.ESSAY,
                     reciting = quiz.reciting && quiz.canSwitchRecite,
+                    mistakeReason = quiz.mistakeReasons[question.questionId],
+                    onSelectMistakeReason = { reason ->
+                        viewModel.setMistakeReason(question.questionId, reason)
+                    },
                     onOpenNote = onOpenNote,
                 )
                 if (quiz.mode != PracticeMode.EXAM) {
@@ -1182,6 +1194,33 @@ internal fun QuizChoiceRow(
 }
 
 // Kotlin 2.0 lint 误报：value 已在 producer 内赋值（含 collect 回调）
+@Composable
+private fun RecentHistoryDots(history: List<Boolean>) {
+    if (history.isEmpty()) return
+    val dots = history.takeLast(5)
+    val correctCount = dots.count { it }
+    val wrongCount = dots.size - correctCount
+    val palette = LocalLintiPalette.current
+    Row(
+        modifier = Modifier
+            .semantics {
+                contentDescription = "历史最近 ${dots.size} 次：对 $correctCount 错 $wrongCount"
+            }
+            .testTag("quiz-recent-history-dots"),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        dots.forEach { isCorrect ->
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(if (isCorrect) palette.success else palette.error),
+            )
+        }
+    }
+}
+
 @SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
 private fun AnswerFeedback(
@@ -1193,6 +1232,8 @@ private fun AnswerFeedback(
     noteRefresh: Int,
     showAnswerSummary: Boolean = true,
     reciting: Boolean = false,
+    mistakeReason: MistakeReason? = null,
+    onSelectMistakeReason: (MistakeReason?) -> Unit = {},
     onOpenNote: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
@@ -1249,6 +1290,27 @@ private fun AnswerFeedback(
                     color = palette.textSecondary,
                     maxLines = 1,
                 )
+            }
+            if (outcome == QuestionOutcome.WRONG) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .testTag("quiz-mistake-reason-row"),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    MistakeReason.entries.forEach { reason ->
+                        val selected = mistakeReason == reason
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectMistakeReason(if (selected) null else reason) },
+                            label = { Text(reason.label, maxLines = 1) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("quiz-mistake-reason-${reason.name.lowercase()}"),
+                        )
+                    }
+                }
             }
             if (showAnswerSummary) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

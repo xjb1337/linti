@@ -32,6 +32,7 @@ data class WrongQuestionRow(
     val stem: String,
     val tags: String? = null,
     val knowledgePoint: String? = null,
+    val mistakeReason: String? = null,
 )
 
 data class FavoriteQuestionRow(
@@ -59,4 +60,9 @@ data class AttemptStatRow(
     val questionId: Long,
     val totalCount: Int,
     val correctCount: Int,
+)
+
+data class WrongMistakeReasonRow(
+    val questionId: Long,
+    val mistakeReason: String?,
 )

@@ -61,7 +61,11 @@ import com.xjb.linti.data.db.toExamHistoryEntry
 import com.xjb.linti.data.db.toSeed
 import com.xjb.linti.data.import.ImportPersistence
 import com.xjb.linti.data.sample.SampleContent
+import com.xjb.linti.domain.AttemptHistoryPoint
 import com.xjb.linti.domain.AttemptStatRecord
+import com.xjb.linti.domain.MistakeReason
+import com.xjb.linti.domain.computeRecentHistory
+import com.xjb.linti.domain.mistakeReasonFromStorage
 import com.xjb.linti.domain.Chapter
 import com.xjb.linti.domain.BankSummary
 import com.xjb.linti.domain.ExamConfig
@@ -872,6 +876,37 @@ class LintiRepository(
         else questionIds.distinct().chunked(SQL_IN_CHUNK_SIZE)
             .flatMap { attemptDao.statsFor(it) }
             .associateBy { it.questionId }
+
+    suspend fun recentHistoryFor(questionIds: List<Long>, limit: Int = 5): Map<Long, List<Boolean>> {
+        if (questionIds.isEmpty() || limit <= 0) return emptyMap()
+        val points = questionIds.distinct().chunked(SQL_IN_CHUNK_SIZE)
+            .flatMap { chunk -> attemptDao.recentAttemptsFor(chunk) }
+            .map { row ->
+                AttemptHistoryPoint(
+                    id = row.id,
+                    questionId = row.questionId,
+                    isCorrect = row.isCorrect,
+                    answerViewed = row.answerViewed,
+                    answeredAt = row.answeredAt,
+                )
+            }
+        return computeRecentHistory(points, limit)
+    }
+
+    suspend fun mistakeReasonsFor(questionIds: List<Long>): Map<Long, MistakeReason> {
+        if (questionIds.isEmpty()) return emptyMap()
+        return questionIds.distinct().chunked(SQL_IN_CHUNK_SIZE)
+            .flatMap { chunk -> wrongDao.getMistakeReasonsFor(chunk) }
+            .mapNotNull { row ->
+                mistakeReasonFromStorage(row.mistakeReason)?.let { reason -> row.questionId to reason }
+            }
+            .toMap()
+    }
+
+    suspend fun setMistakeReason(questionId: Long, reason: MistakeReason?) {
+        require(questionId > 0)
+        wrongDao.updateMistakeReason(questionId, reason?.name)
+    }
 
     suspend fun getAttemptStatRecords(): List<AttemptStatRecord> =
         attemptDao.getAll().map {

@@ -15,6 +15,7 @@ import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.EssayAnswer
 import com.xjb.linti.domain.ExamAccuracyPoint
 import com.xjb.linti.domain.ExamConfig
+import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.ExamHistoryDetail
 import com.xjb.linti.domain.ExamHistoryEntry
 import com.xjb.linti.domain.ExamPaperReview
@@ -241,6 +242,8 @@ data class QuizUiState(
     val essayRevealedIds: Set<Long> = emptySet(),
     val masteredIds: Set<Long> = emptySet(),
     val sequenceSourceIndexByQuestionId: Map<Long, Int> = emptyMap(),
+    val recentHistory: Map<Long, List<Boolean>> = emptyMap(),
+    val mistakeReasons: Map<Long, MistakeReason> = emptyMap(),
     val reciting: Boolean = false,
     val attemptStats: Map<Long, AttemptStats> = emptyMap(),
     val autoSubmitted: Boolean = false,

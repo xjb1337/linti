@@ -16,6 +16,7 @@ import com.xjb.linti.domain.EssayAnswer
 import com.xjb.linti.domain.ExamBuildResult
 import com.xjb.linti.domain.ExamBuilder
 import com.xjb.linti.domain.ExamConfig
+import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.ExamEligibility
 import com.xjb.linti.domain.ExamNavigationEvent
 import com.xjb.linti.domain.ExamSubmissionCoordinator
@@ -223,6 +224,8 @@ internal class QuizExamCoordinator(
         }
         val prefilledCommitted = latest.keys
         val attemptStats = attemptStatsFor(quizQuestions)
+        val recentHistory = recentHistoryFor(quizQuestions)
+        val mistakeReasons = mistakeReasonsFor(quizQuestions)
         val sourceIndexById = allQuestions.withIndex().associate { it.value.id to it.index }
         startQuiz(
             bankId = bankId,
@@ -241,6 +244,8 @@ internal class QuizExamCoordinator(
             sequenceSourceIndexByQuestionId = quizQuestions.associate { quizQuestion ->
                 quizQuestion.questionId to (sourceIndexById[quizQuestion.questionId] ?: 0)
             },
+            recentHistory = recentHistory,
+            mistakeReasons = mistakeReasons,
         )
         val sourceIndex = quizQuestions.getOrNull(startIndex)?.let { quizQuestion ->
             sourceIndexById[quizQuestion.questionId]
@@ -276,6 +281,8 @@ internal class QuizExamCoordinator(
             attemptStats = attemptStatsFor(quizQuestions),
             paperId = paperId,
             masteredIds = masteredIds,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -448,6 +455,8 @@ internal class QuizExamCoordinator(
             attemptStats = attemptStatsFor(quizQuestions),
             isStandaloneQuestion = true,
             masteredIds = masteredIds,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -602,6 +611,14 @@ internal class QuizExamCoordinator(
     ): Map<Long, AttemptStats> = repository.statsFor(questions.map { it.questionId })
         .mapValues { (_, row) -> AttemptStats(row.totalCount, row.correctCount) }
 
+    private suspend fun recentHistoryFor(
+        questions: List<QuizQuestion>,
+    ): Map<Long, List<Boolean>> = repository.recentHistoryFor(questions.map { it.questionId })
+
+    private suspend fun mistakeReasonsFor(
+        questions: List<QuizQuestion>,
+    ): Map<Long, MistakeReason> = repository.mistakeReasonsFor(questions.map { it.questionId })
+
     private fun startQuiz(
         bankId: Long?,
         bankName: String,
@@ -623,6 +640,8 @@ internal class QuizExamCoordinator(
         isStandaloneQuestion: Boolean = false,
         masteredIds: Set<Long> = emptySet(),
         sequenceSourceIndexByQuestionId: Map<Long, Int> = emptyMap(),
+        recentHistory: Map<Long, List<Boolean>> = emptyMap(),
+        mistakeReasons: Map<Long, MistakeReason> = emptyMap(),
     ) {
         examCountdownJob?.cancel()
         examCountdownJob = null
@@ -652,6 +671,8 @@ internal class QuizExamCoordinator(
             isStandaloneQuestion = isStandaloneQuestion,
             masteredIds = masteredIds,
             sequenceSourceIndexByQuestionId = sequenceSourceIndexByQuestionId,
+            recentHistory = recentHistory,
+            mistakeReasons = mistakeReasons,
         )
         scheduleExamCountdown(_quizState.value.sessionToken)
         rememberPracticeSession()
@@ -1073,15 +1094,18 @@ internal class QuizExamCoordinator(
             answer = answer,
             multiSelectRule = state.config.multiSelectRule,
         ).outcome == QuestionOutcome.CORRECT
+        val effectiveCorrect = isCorrect && question.questionId !in state.answerViewedIds
         _quizState.update { current ->
             val stats = current.attemptStats[question.questionId] ?: AttemptStats()
+            val updatedHistory = (current.recentHistory[question.questionId].orEmpty() + effectiveCorrect).takeLast(5)
             current.copy(
                 attemptStats = current.attemptStats + (
                     question.questionId to AttemptStats(
                         total = stats.total + 1,
-                        correct = stats.correct + if (isCorrect && question.questionId !in state.answerViewedIds) 1 else 0,
+                        correct = stats.correct + if (effectiveCorrect) 1 else 0,
                     )
                     ),
+                recentHistory = current.recentHistory + (question.questionId to updatedHistory),
             )
         }
         if (state.mode == PracticeMode.EXAM) return
@@ -1139,6 +1163,44 @@ internal class QuizExamCoordinator(
             }
             if (_quizState.value.sessionToken == current.sessionToken) saveExamProgress()
             onMessage(if (isFavorite) "已收藏" else "已取消收藏")
+        }
+    }
+
+    fun setMistakeReason(questionId: Long, reason: MistakeReason?) {
+        val current = _quizState.value
+        val token = current.sessionToken
+        val previous = current.mistakeReasons[questionId]
+        if (previous == reason) return
+        _quizState.update { state ->
+            if (state.sessionToken != token) return@update state
+            val updated = if (reason == null) {
+                state.mistakeReasons - questionId
+            } else {
+                state.mistakeReasons + (questionId to reason)
+            }
+            state.copy(mistakeReasons = updated)
+        }
+        scope.launch {
+            val saved = try {
+                repository.setMistakeReason(questionId, reason)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!saved) {
+                _quizState.update { state ->
+                    if (state.sessionToken != token) return@update state
+                    val reverted = if (previous == null) {
+                        state.mistakeReasons - questionId
+                    } else {
+                        state.mistakeReasons + (questionId to previous)
+                    }
+                    state.copy(mistakeReasons = reverted)
+                }
+                onMessage("错因保存失败，请重试")
+            }
         }
     }
 

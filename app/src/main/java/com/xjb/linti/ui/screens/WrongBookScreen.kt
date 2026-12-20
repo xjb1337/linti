@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.BankSummary
+import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.WrongQuestionItem
 import com.xjb.linti.domain.parseKnowledgeTags
@@ -138,6 +139,7 @@ internal fun WrongBookContent(
     var sortOrder by rememberSaveable { mutableStateOf(WrongSortOrder.RECENT) }
     var typeFilter by rememberSaveable { mutableStateOf<QuestionType?>(null) }
     var tagFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var mistakeReasonFilter by rememberSaveable { mutableStateOf<MistakeReason?>(null) }
     var showMastered by rememberSaveable { mutableStateOf(false) }
 
     val weekStart = now - TimeUnit.DAYS.toMillis(7)
@@ -169,13 +171,24 @@ internal fun WrongBookContent(
             tagFilter = null
         }
     }
-    val inScope = remember(typeScoped, tagFilter) {
+    val availableReasons = remember(baseScope) {
+        val present = baseScope.mapNotNull { it.wrongItem.mistakeReason }.toSet()
+        MistakeReason.entries.filter { it in present }
+    }
+    LaunchedEffect(availableReasons) {
+        if (mistakeReasonFilter != null && mistakeReasonFilter !in availableReasons) {
+            mistakeReasonFilter = null
+        }
+    }
+    val inScope = remember(typeScoped, tagFilter, mistakeReasonFilter) {
         val selectedTag = tagFilter
-        if (selectedTag == null) {
+        val tagFiltered = if (selectedTag == null) {
             typeScoped
         } else {
             typeScoped.filter { selectedTag in parseKnowledgeTags(it.knowledgePoint, it.tags) }
         }
+        val selectedReason = mistakeReasonFilter
+        if (selectedReason == null) tagFiltered else tagFiltered.filter { it.wrongItem.mistakeReason == selectedReason }
     }
     val filtered = remember(inScope, showMastered, sortOrder) {
         val statusFiltered = inScope.filter { it.wrongItem.pendingReview != showMastered }
@@ -290,6 +303,29 @@ internal fun WrongBookContent(
                     }
                 }
             }
+            if (availableReasons.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        FilterChip(
+                            selected = mistakeReasonFilter == null,
+                            onClick = { mistakeReasonFilter = null },
+                            label = { Text("全部错因") },
+                            modifier = Modifier.testTag("wrong-reason-all"),
+                        )
+                        availableReasons.forEach { reason ->
+                            FilterChip(
+                                selected = mistakeReasonFilter == reason,
+                                onClick = { mistakeReasonFilter = reason },
+                                label = { Text(reason.label, maxLines = 1) },
+                                modifier = Modifier.testTag("wrong-reason-${reason.name.lowercase()}"),
+                            )
+                        }
+                    }
+                }
+            }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     FilterChip(
@@ -353,6 +389,9 @@ private fun WrongRow(
         Column {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatusPill(item.type.label, color = palette.primary, background = palette.primaryPale)
+                item.wrongItem.mistakeReason?.let { reason ->
+                    StatusPill(reason.label, color = palette.error, background = palette.errorSoft)
+                }
                 rowTags.forEach { tag ->
                     StatusPill(tag, color = palette.textSecondary, background = palette.surfaceContainer)
                 }

@@ -296,6 +296,8 @@ class LintiViewModel(
     fun setAutoNextDelayMs(value: Long) = container.quizPreferences.setAutoNextDelayMs(value)
     fun setShufflePracticeOptions(value: Boolean) = container.quizPreferences.setShufflePracticeOptions(value)
     fun setSkipMasteredInPractice(value: Boolean) = container.quizPreferences.setSkipMasteredInPractice(value)
+    fun setMistakeReason(questionId: Long, reason: com.xjb.linti.domain.MistakeReason?) =
+        quizExam.setMistakeReason(questionId, reason)
     suspend fun restoreMasteredQuestions(ids: Set<Long>) {
         repository.restoreMasteredQuestions(ids)
         showMessage("已恢复 ${ids.size} 题")

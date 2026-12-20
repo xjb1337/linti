@@ -445,6 +445,7 @@ interface WrongItemDao {
             w.pending_review AS pendingReview,
             w.correct_streak AS correctStreak,
             w.mastered_at AS masteredAt,
+            w.mistake_reason AS mistakeReason,
             q.source_number AS sourceNumber,
             q.type AS type,
             q.stem AS stem,
@@ -470,6 +471,7 @@ interface WrongItemDao {
             w.pending_review AS pendingReview,
             w.correct_streak AS correctStreak,
             w.mastered_at AS masteredAt,
+            w.mistake_reason AS mistakeReason,
             q.source_number AS sourceNumber,
             q.type AS type,
             q.stem AS stem,
@@ -488,6 +490,18 @@ interface WrongItemDao {
 
     @Query("UPDATE wrong_items SET bank_id = :bankId WHERE question_id = :questionId")
     suspend fun updateBank(questionId: Long, bankId: Long)
+
+    @Query("UPDATE wrong_items SET mistake_reason = :reason WHERE question_id = :questionId")
+    suspend fun updateMistakeReason(questionId: Long, reason: String?)
+
+    @Query(
+        """
+        SELECT question_id AS questionId, mistake_reason AS mistakeReason
+        FROM wrong_items
+        WHERE question_id IN (:questionIds) AND mistake_reason IS NOT NULL
+        """,
+    )
+    suspend fun getMistakeReasonsFor(questionIds: List<Long>): List<WrongMistakeReasonRow>
 
     @Query("DELETE FROM wrong_items")
     suspend fun deleteAll()
@@ -702,6 +716,15 @@ interface QuestionAttemptDao {
         """,
     )
     suspend fun statsFor(questionIds: List<Long>): List<AttemptStatRow>
+
+    @Query(
+        """
+        SELECT * FROM question_attempts
+        WHERE question_id IN (:questionIds)
+        ORDER BY answered_at ASC, id ASC
+        """,
+    )
+    suspend fun recentAttemptsFor(questionIds: List<Long>): List<QuestionAttemptEntity>
 
     @Query("UPDATE question_attempts SET bank_id = :bankId WHERE question_id = :questionId")
     suspend fun updateBank(questionId: Long, bankId: Long)
