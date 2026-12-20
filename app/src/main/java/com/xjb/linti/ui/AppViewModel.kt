@@ -232,6 +232,7 @@ class LintiViewModel(
     val autoNextDelayMs: StateFlow<Long> = container.quizPreferences.autoNextDelayMs
     val shufflePracticeOptions: StateFlow<Boolean> = container.quizPreferences.shufflePracticeOptions
     val skipMasteredInPractice: StateFlow<Boolean> = container.quizPreferences.skipMasteredInPractice
+    val volumeKeyNavigation: StateFlow<Boolean> = container.quizPreferences.volumeKeyNavigation
     val autoCheckUpdates: StateFlow<Boolean> = container.quizPreferences.autoCheckUpdates
     val masteryThreshold: StateFlow<Int?> = container.quizPreferences.masteryThreshold
     val dailyNewCards: StateFlow<Int?> = container.quizPreferences.dailyNewCards
@@ -296,6 +297,7 @@ class LintiViewModel(
     fun setAutoNextDelayMs(value: Long) = container.quizPreferences.setAutoNextDelayMs(value)
     fun setShufflePracticeOptions(value: Boolean) = container.quizPreferences.setShufflePracticeOptions(value)
     fun setSkipMasteredInPractice(value: Boolean) = container.quizPreferences.setSkipMasteredInPractice(value)
+    fun setVolumeKeyNavigation(value: Boolean) = container.quizPreferences.setVolumeKeyNavigation(value)
     fun setMistakeReason(questionId: Long, reason: com.xjb.linti.domain.MistakeReason?) =
         quizExam.setMistakeReason(questionId, reason)
     suspend fun restoreMasteredQuestions(ids: Set<Long>) {

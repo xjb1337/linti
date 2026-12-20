@@ -8,6 +8,10 @@ import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.QuizAnswerSheetModal
 import com.xjb.linti.ui.components.LintiMarkdownText
 import com.xjb.linti.ui.components.QuizNoteSheet
+import com.xjb.linti.ui.components.ScratchpadMapSaver
+import com.xjb.linti.ui.components.ScratchpadOverlay
+import com.xjb.linti.ui.components.StrokePath
+import com.xjb.linti.ui.VolumeKeyDispatcher
 import com.xjb.linti.ui.normalizeEliminationKey
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalLintiFilledIcons
@@ -59,6 +63,7 @@ import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LocalFireDepartment
@@ -81,7 +86,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -169,6 +176,7 @@ fun QuizScreen(
     val autoNext by viewModel.autoNextOnCorrect.collectAsStateWithLifecycle()
     val autoNextDelayMs by viewModel.autoNextDelayMs.collectAsStateWithLifecycle()
     val shuffleOptions by viewModel.shufflePracticeOptions.collectAsStateWithLifecycle()
+    val volumeKeyNavigation by viewModel.volumeKeyNavigation.collectAsStateWithLifecycle()
     val pagerJump by viewModel.pagerJump.collectAsStateWithLifecycle()
     val palette = LocalLintiPalette.current
     val scope = rememberCoroutineScope()
@@ -182,10 +190,33 @@ fun QuizScreen(
     var noteText by rememberSaveable { mutableStateOf("") }
     var noteOriginal by rememberSaveable { mutableStateOf("") }
     var showNoteDiscardConfirm by rememberSaveable { mutableStateOf(false) }
+    var showScratchpad by rememberSaveable { mutableStateOf(false) }
+    var scratchpadByQuestion by rememberSaveable(quiz.sessionToken, stateSaver = ScratchpadMapSaver) {
+        mutableStateOf(emptyMap<Long, List<StrokePath>>())
+    }
     var noteRefresh by remember { mutableIntStateOf(0) }
     var autoNextCancelToken by remember(quiz.sessionToken) { mutableIntStateOf(0) }
     val isSubmitting = submittingToken == quiz.sessionToken
     var isLeaving by remember { mutableStateOf(false) }
+    val hasOpenOverlay = showSettings || showAnswerSheet || showSubmitConfirm ||
+        showExitConfirm || showRetryConfirm || noteDialogFor != null ||
+        showNoteDiscardConfirm || showScratchpad
+    val volumeNavEnabled = quiz.active && quiz.currentQuestion != null && volumeKeyNavigation && !hasOpenOverlay
+    val onNextQuestion by rememberUpdatedState(viewModel::nextQuestion)
+    val onPrevQuestion by rememberUpdatedState(viewModel::previousQuestion)
+    val volumeRegistration = remember {
+        VolumeKeyDispatcher.register(
+            enabled = volumeNavEnabled,
+            onNext = { onNextQuestion() },
+            onPrev = { onPrevQuestion() },
+        )
+    }
+    SideEffect {
+        VolumeKeyDispatcher.updateEnabled(volumeRegistration, volumeNavEnabled)
+    }
+    DisposableEffect(volumeRegistration) {
+        onDispose { VolumeKeyDispatcher.unregister(volumeRegistration) }
+    }
 
     fun handleBack() {
         if (quiz.mode == PracticeMode.EXAM) {
@@ -322,6 +353,8 @@ fun QuizScreen(
             onBack = { handleBack() },
             onSetReciting = viewModel::setReciting,
             onToggleBookmark = viewModel::toggleCurrentBookmark,
+            onToggleScratchpad = { showScratchpad = !showScratchpad },
+            scratchpadOpen = showScratchpad,
             onOpenNote = { noteDialogFor = quiz.currentQuestion?.questionId },
             onOpenSettings = { showSettings = true },
             onWarningChange = { countdownWarning = it },
@@ -337,54 +370,70 @@ fun QuizScreen(
             },
             progressDescription = "答题进度 ${quiz.currentIndex + 1}/${questions.size}",
         )
-        HorizontalPager(
-            state = pagerState,
-            modifier = Modifier
-                .weight(1f)
-                .pointerInput(quiz.sessionToken) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
-                            if (event.changes.any { it.pressed }) {
-                                autoNextCancelToken++
+        Box(modifier = Modifier.weight(1f)) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(quiz.sessionToken) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                if (event.changes.any { it.pressed }) {
+                                    autoNextCancelToken++
+                                }
                             }
                         }
-                    }
-                },
-            key = { questions[it].questionId },
-            beyondViewportPageCount = 1,
-        ) { page ->
-            val question = questions[page]
-            QuizQuestionPage(
-                question = question,
-                pageNumber = page + 1,
-                totalQuestions = questions.size,
-                consecutiveCorrect = if (quiz.mode != PracticeMode.EXAM) consecutiveCorrect else 0,
-                quiz = quiz,
-                viewModel = viewModel,
-                fontScale = fontScale.factor,
-                noteRefresh = noteRefresh,
-                eliminatedKeys = eliminatedByQuestion[question.questionId].orEmpty(),
-                onSelectOption = { optionKey ->
-                    viewModel.selectAnswer(question.questionId, optionKey)
-                },
-                onToggleEliminate = { optionKey ->
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    viewModel.toggleEliminated(question.questionId, optionKey)
-                },
-                onOpenNote = { noteDialogFor = question.questionId },
-                onNoteSaved = {
-                    autoNextCancelToken++
-                    noteRefresh++
-                },
-                allCommitted = quiz.committedIds.size == questions.size,
-                isLast = page == questions.lastIndex,
-                correctCount = correctCount,
-                wrongCount = wrongCount,
-                totalCount = quiz.committedIds.size,
-                onWrongBook = { onWrongBook(quiz.bankId) },
-                onBackToBank = { handleBack() },
-            )
+                    },
+                key = { questions[it].questionId },
+                beyondViewportPageCount = 1,
+            ) { page ->
+                val question = questions[page]
+                QuizQuestionPage(
+                    question = question,
+                    pageNumber = page + 1,
+                    totalQuestions = questions.size,
+                    consecutiveCorrect = if (quiz.mode != PracticeMode.EXAM) consecutiveCorrect else 0,
+                    quiz = quiz,
+                    viewModel = viewModel,
+                    fontScale = fontScale.factor,
+                    noteRefresh = noteRefresh,
+                    eliminatedKeys = eliminatedByQuestion[question.questionId].orEmpty(),
+                    onSelectOption = { optionKey ->
+                        viewModel.selectAnswer(question.questionId, optionKey)
+                    },
+                    onToggleEliminate = { optionKey ->
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.toggleEliminated(question.questionId, optionKey)
+                    },
+                    onOpenNote = { noteDialogFor = question.questionId },
+                    onNoteSaved = {
+                        autoNextCancelToken++
+                        noteRefresh++
+                    },
+                    allCommitted = quiz.committedIds.size == questions.size,
+                    isLast = page == questions.lastIndex,
+                    correctCount = correctCount,
+                    wrongCount = wrongCount,
+                    totalCount = quiz.committedIds.size,
+                    onWrongBook = { onWrongBook(quiz.bankId) },
+                    onBackToBank = { handleBack() },
+                )
+            }
+            val currentQid = quiz.currentQuestion?.questionId
+            if (showScratchpad && currentQid != null) {
+                ScratchpadOverlay(
+                    strokes = scratchpadByQuestion[currentQid].orEmpty(),
+                    onStrokesChange = { updated ->
+                        scratchpadByQuestion = if (updated.isEmpty()) {
+                            scratchpadByQuestion - currentQid
+                        } else {
+                            scratchpadByQuestion + (currentQid to updated)
+                        }
+                    },
+                    onClose = { showScratchpad = false },
+                )
+            }
         }
         val activeQuestion = quiz.currentQuestion
         val showBottomConfirm = quiz.mode != PracticeMode.EXAM &&
@@ -698,6 +747,8 @@ private fun QuizHeader(
     onBack: () -> Unit,
     onSetReciting: (Boolean) -> Unit,
     onToggleBookmark: () -> Unit,
+    onToggleScratchpad: () -> Unit = {},
+    scratchpadOpen: Boolean = false,
     onOpenNote: () -> Unit,
     onOpenSettings: () -> Unit,
     onWarningChange: (Boolean) -> Unit,
@@ -789,6 +840,16 @@ private fun QuizHeader(
                     }
                 }
             }
+        }
+        IconButton(
+            onClick = onToggleScratchpad,
+            modifier = Modifier.size(48.dp).testTag("quiz-scratchpad-toggle"),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Draw,
+                contentDescription = if (scratchpadOpen) "关闭草稿纸" else "草稿纸",
+                tint = if (scratchpadOpen) palette.primary else palette.textSecondary,
+            )
         }
         IconButton(onClick = onToggleBookmark) {
             Icon(

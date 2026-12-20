@@ -1,6 +1,8 @@
 package com.xjb.linti
 
 import android.os.Bundle
+import android.view.KeyEvent
+import android.widget.EditText
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -8,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.ui.LintiRoot
 import com.xjb.linti.ui.LintiViewModel
+import com.xjb.linti.ui.VolumeKeyDispatcher
 import com.xjb.linti.ui.theme.LintiTheme
 import com.xjb.linti.ui.theme.LintiPageBackground
 
@@ -33,5 +36,14 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.onAppResumed()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (currentFocus !is EditText &&
+            VolumeKeyDispatcher.dispatchKeyEvent(event.keyCode, event.action, event.repeatCount)
+        ) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 }

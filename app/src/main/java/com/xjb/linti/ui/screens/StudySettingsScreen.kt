@@ -30,6 +30,7 @@ fun StudySettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val dailyNewCards by viewModel.dailyNewCards.collectAsStateWithLifecycle()
     val dailyStudyGoal by viewModel.dailyStudyGoal.collectAsStateWithLifecycle()
     val skipMasteredInPractice by viewModel.skipMasteredInPractice.collectAsStateWithLifecycle()
+    val volumeKeyNavigation by viewModel.volumeKeyNavigation.collectAsStateWithLifecycle()
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("练习设置", pageListState, onBack = onBack) {
@@ -49,6 +50,9 @@ fun StudySettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
             }
             item {
                 LintiCard(shapeRadius = 20.dp) { SkipMasteredSettingsContent(skipMasteredInPractice, viewModel::setSkipMasteredInPractice) }
+            }
+            item {
+                LintiCard(shapeRadius = 20.dp) { VolumeKeySettingsContent(volumeKeyNavigation, viewModel::setVolumeKeyNavigation) }
             }
             item {
                 LintiCard(shapeRadius = 20.dp) { DailyNewCardsSettingsContent(dailyNewCards, viewModel::setDailyNewCards) }
@@ -95,6 +99,28 @@ internal fun SkipMasteredSettingsContent(enabled: Boolean, onChange: (Boolean) -
                 onClick = { onChange(false) },
                 label = "关闭",
                 modifier = Modifier.testTag("skip-mastered-off"),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun VolumeKeySettingsContent(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("音量键切题", style = MaterialTheme.typography.bodyMedium, color = LocalLintiPalette.current.textPrimary)
+        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            LintiFilterChip(
+                selected = enabled,
+                onClick = { onChange(true) },
+                label = "开启",
+                modifier = Modifier.testTag("volume-key-nav-on"),
+            )
+            LintiFilterChip(
+                selected = !enabled,
+                onClick = { onChange(false) },
+                label = "关闭",
+                modifier = Modifier.testTag("volume-key-nav-off"),
             )
         }
     }

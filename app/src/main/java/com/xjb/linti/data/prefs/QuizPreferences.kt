@@ -64,6 +64,9 @@ class QuizPreferences(context: Context) {
     private val _skipMasteredInPractice = MutableStateFlow(prefs.getBoolean(KEY_SKIP_MASTERED_IN_PRACTICE, true))
     val skipMasteredInPractice: StateFlow<Boolean> = _skipMasteredInPractice
 
+    private val _volumeKeyNavigation = MutableStateFlow(prefs.getBoolean(KEY_VOLUME_KEY_NAVIGATION, false))
+    val volumeKeyNavigation: StateFlow<Boolean> = _volumeKeyNavigation
+
     private val _fontScale = MutableStateFlow(readFontScale())
     val fontScale: StateFlow<FontScale> = _fontScale
 
@@ -104,6 +107,11 @@ class QuizPreferences(context: Context) {
     fun setSkipMasteredInPractice(value: Boolean) {
         prefs.edit().putBoolean(KEY_SKIP_MASTERED_IN_PRACTICE, value).apply()
         _skipMasteredInPractice.value = value
+    }
+
+    fun setVolumeKeyNavigation(value: Boolean) {
+        prefs.edit().putBoolean(KEY_VOLUME_KEY_NAVIGATION, value).apply()
+        _volumeKeyNavigation.value = value
     }
 
     fun setFontScale(value: FontScale) {
@@ -382,6 +390,7 @@ class QuizPreferences(context: Context) {
         private const val KEY_AUTO_NEXT_DELAY_MS = "auto_next_delay_ms"
         private const val KEY_SHUFFLE_PRACTICE_OPTIONS = "shuffle_practice_options"
         private const val KEY_SKIP_MASTERED_IN_PRACTICE = "skip_mastered_in_practice"
+        private const val KEY_VOLUME_KEY_NAVIGATION = "volume_key_navigation"
         private const val KEY_FONT_SCALE = "fontScale"
         private const val KEY_APPEARANCE_MODE = "appearanceMode"
         private const val KEY_COLOR_THEME = "colorTheme"
