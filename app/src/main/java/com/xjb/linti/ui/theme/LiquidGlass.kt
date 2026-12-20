@@ -49,12 +49,21 @@ class BackdropBlurController {
 
 val LocalBackdropBlurController = staticCompositionLocalOf { BackdropBlurController() }
 
-internal fun isRobolectricEnvironment(): Boolean = try {
-    Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true ||
-        Class.forName("org.robolectric.Robolectric", false, Thread.currentThread().contextClassLoader) != null
-} catch (t: Throwable) {
-    false
+private val IS_ROBOLECTRIC: Boolean by lazy {
+    if (Build.FINGERPRINT?.contains("robolectric", ignoreCase = true) == true) {
+        true
+    } else {
+        try {
+            Class.forName("org.robolectric.Robolectric", false, Thread.currentThread().contextClassLoader) != null
+        } catch (_: ClassNotFoundException) {
+            false
+        } catch (_: LinkageError) {
+            false
+        }
+    }
 }
+
+internal fun isRobolectricEnvironment(): Boolean = IS_ROBOLECTRIC
 
 private fun topSpecularBrush(isDark: Boolean): Brush = Brush.verticalGradient(
     0f to Color.White.copy(alpha = if (isDark) 0.30f else 0.68f),
@@ -72,13 +81,6 @@ private fun Modifier.specularBorder(shape: Shape, isDark: Boolean, double: Boole
     val first = this.border(1.dp, topSpecularBrush(isDark), shape)
     return if (double) first.border(0.75.dp, secondarySpecularBrush(isDark), shape) else first
 }
-
-private fun Modifier.safeHazeChild(state: HazeState, style: HazeStyle): Modifier =
-    try {
-        this.hazeChild(state = state, style = style)
-    } catch (t: Throwable) {
-        this
-    }
 
 /**
  * FlClash 风格液态玻璃材质。
@@ -108,7 +110,7 @@ fun Modifier.lintiGlass(
 
         LiquidGlassLevel.STANDARD -> if (hazeUsable) {
             clipped
-                .safeHazeChild(
+                .hazeChild(
                     hazeState,
                     HazeStyle(
                         backgroundColor = palette.surface.copy(alpha = if (isDark) 0.60f else 0.72f),
@@ -127,7 +129,7 @@ fun Modifier.lintiGlass(
 
         LiquidGlassLevel.EXTREME -> {
             var glass = if (hazeUsable) {
-                clipped.safeHazeChild(
+                clipped.hazeChild(
                     hazeState,
                     HazeStyle(
                         backgroundColor = palette.surface.copy(alpha = if (isDark) 0.50f else 0.55f),
@@ -185,7 +187,7 @@ private fun Modifier.agslEdgeRefraction(shape: Shape, isDark: Boolean): Modifier
             shader.setFloatUniform("uEdge", 4.dp.toPx())
             shader.setFloatUniform("uWarmth", if (isDark) 0.65f else 0.45f)
             shader to ShaderBrush(shader)
-        } catch (t: Throwable) {
+        } catch (_: RuntimeException) {
             null
         }
         if (shaderAndBrush == null) {
@@ -223,7 +225,7 @@ private fun Modifier.agslEdgeRefraction(shape: Shape, isDark: Boolean): Modifier
                             style = Stroke(width = 3.dp.toPx()),
                         )
                     }
-                } catch (t: Throwable) {
+                } catch (_: RuntimeException) {
                     // Shader binding failure falls back to the gradient border already on the surface.
                 }
             }

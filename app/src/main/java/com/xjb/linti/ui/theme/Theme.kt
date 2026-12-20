@@ -180,7 +180,7 @@ private fun dynamicPrimaryFor(dark: Boolean): Color? {
     return remember(context, dark) {
         try {
             if (dark) dynamicDarkColorScheme(context).primary else dynamicLightColorScheme(context).primary
-        } catch (t: Throwable) {
+        } catch (_: RuntimeException) {
             null
         }
     }
@@ -260,7 +260,7 @@ private fun colorSchemeFor(palette: LintiPalette, night: Boolean): ColorScheme {
         outline = palette.textSecondary,
         outlineVariant = palette.line,
         error = palette.error,
-        onError = palette.onPrimary,
+        onError = palette.onError,
         errorContainer = palette.errorSoft,
         onErrorContainer = palette.error,
         inverseSurface = palette.textPrimary,

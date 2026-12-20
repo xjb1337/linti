@@ -55,12 +55,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.explanation.AiExplanationRecord
 import com.xjb.linti.data.explanation.AiFollowUpRole
+import com.xjb.linti.domain.FontScale
 import com.xjb.linti.ui.AiExplanationRequestState
 import com.xjb.linti.ui.AiFollowUpCoordinator
 import com.xjb.linti.ui.AiFollowUpMessage
 import com.xjb.linti.ui.AiFollowUpPreset
 import com.xjb.linti.ui.AiFollowUpThreadState
 import com.xjb.linti.ui.LintiViewModel
+import com.xjb.linti.ui.screens.scaledTextStyle
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.launch
 
@@ -78,6 +80,7 @@ fun AiExplanationSection(
     val record by remember(viewModel, questionId) { viewModel.observeAiExplanation(questionId) }
         .collectAsStateWithLifecycle(initialValue = null)
     val requests by viewModel.aiExplanationRequests.collectAsStateWithLifecycle()
+    val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
     val openSettings = LocalAiExplanationSettings.current
     val scope = rememberCoroutineScope()
     val coordinator = LocalAiFollowUpCoordinator.current
@@ -87,6 +90,8 @@ fun AiExplanationSection(
 
     AiExplanationContent(
         record = record,
+        questionId = questionId,
+        fontScale = fontScale,
         request = requests[questionId] ?: AiExplanationRequestState(),
         onGenerate = { viewModel.requestAiExplanation(questionId, openSettings) },
         onDelete = {
@@ -147,6 +152,8 @@ fun AiExplanationSection(
 @Composable
 fun AiExplanationContent(
     record: AiExplanationRecord?,
+    questionId: Long = 0L,
+    fontScale: FontScale = FontScale.STANDARD,
     request: AiExplanationRequestState,
     onGenerate: () -> Unit,
     onDelete: () -> Unit,
@@ -234,7 +241,7 @@ fun AiExplanationContent(
                 SelectionContainer {
                     LintiMarkdownText(
                         markdown = record.explanation.content,
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale.factor),
                         color = palette.textPrimary,
                     )
                 }
@@ -317,6 +324,8 @@ fun AiExplanationContent(
                 val thread = followUpState ?: AiFollowUpThreadState()
                 ThinDivider()
                 AiFollowUpPanel(
+                    questionId = questionId,
+                    fontScale = fontScale.factor,
                     state = thread,
                     disabled = request.loading || thread.loading,
                     onPreset = { preset ->
@@ -339,6 +348,8 @@ fun AiExplanationContent(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AiFollowUpPanel(
+    questionId: Long,
+    fontScale: Float,
     state: AiFollowUpThreadState,
     disabled: Boolean,
     onPreset: (AiFollowUpPreset) -> Unit,
@@ -348,7 +359,7 @@ private fun AiFollowUpPanel(
     onClear: (() -> Unit)?,
 ) {
     val palette = LocalLintiPalette.current
-    var draft by rememberSaveable { mutableStateOf("") }
+    var draft by rememberSaveable(questionId) { mutableStateOf("") }
 
     fun submitDraft() {
         val text = draft.trim()
@@ -408,6 +419,7 @@ private fun AiFollowUpPanel(
                 state.messages.forEach { message ->
                     AiFollowUpBubble(
                         message = message,
+                        fontScale = fontScale,
                         onSaveToNote = if (message.role == AiFollowUpRole.ASSISTANT) onSaveToNote else null,
                     )
                 }
@@ -518,6 +530,7 @@ private fun AiFollowUpPanel(
 @Composable
 private fun AiFollowUpBubble(
     message: AiFollowUpMessage,
+    fontScale: Float,
     onSaveToNote: ((String) -> Unit)?,
 ) {
     val palette = LocalLintiPalette.current
@@ -555,7 +568,7 @@ private fun AiFollowUpBubble(
                 SelectionContainer {
                     LintiMarkdownText(
                         markdown = message.content,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale),
                         color = palette.textPrimary,
                     )
                 }

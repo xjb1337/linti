@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -74,11 +75,14 @@ fun FlashcardsScreen(
     val effectiveBankId = bankId ?: selectedBankId
     val lock = remember(effectiveBankId) { Mutex() }
     var snapshot by remember(effectiveBankId) { mutableStateOf<LintiRepository.FlashcardSnapshot?>(null) }
-    var tail by remember(effectiveBankId) { mutableStateOf<List<Long>>(emptyList()) }
+    var tail by rememberSaveable(
+        effectiveBankId,
+        stateSaver = listSaver(save = { it }, restore = { it }),
+    ) { mutableStateOf<List<Long>>(emptyList()) }
     var lastUndo by remember(effectiveBankId) { mutableStateOf<FlashcardUndoState?>(null) }
     var all by rememberSaveable(effectiveBankId) { mutableStateOf(false) }
-    var index by remember(effectiveBankId) { mutableIntStateOf(0) }
-    var showAnswer by remember(effectiveBankId) { mutableStateOf(false) }
+    var index by rememberSaveable(effectiveBankId) { mutableIntStateOf(0) }
+    var showAnswer by rememberSaveable(effectiveBankId) { mutableStateOf(false) }
     var saving by remember(effectiveBankId) { mutableStateOf(false) }
     var tick by remember(effectiveBankId) { mutableIntStateOf(0) }
 

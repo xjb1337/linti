@@ -32,7 +32,12 @@ class AnswerFileReader {
     }
 
     private fun readTxt(input: InputStream): AnswerFileReadResult {
-        val decoded = TextDecoder.decode(TextDecoder.readBytesLimited(input))
+        val bytes = try {
+            TextDecoder.readBytesLimited(input)
+        } catch (e: IllegalArgumentException) {
+            return AnswerFileReadResult.Failed(e.message ?: "答案文件过大，请拆分后重试")
+        }
+        val decoded = TextDecoder.decode(bytes)
         if (decoded.text.isBlank()) {
             return AnswerFileReadResult.Failed("答案文件内容为空，请选择包含题号与答案的文件")
         }
@@ -49,7 +54,12 @@ class AnswerFileReader {
     }
 
     private fun readCsv(input: InputStream): AnswerFileReadResult {
-        val decoded = TextDecoder.decode(TextDecoder.readBytesLimited(input))
+        val bytes = try {
+            TextDecoder.readBytesLimited(input)
+        } catch (e: IllegalArgumentException) {
+            return AnswerFileReadResult.Failed(e.message ?: "答案文件过大，请拆分后重试")
+        }
+        val decoded = TextDecoder.decode(bytes)
         if (decoded.text.isBlank()) {
             return AnswerFileReadResult.Failed("答案文件内容为空，请选择包含题号与答案的文件")
         }

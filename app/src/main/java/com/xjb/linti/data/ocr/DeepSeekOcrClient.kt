@@ -145,11 +145,7 @@ class DeepSeekOcrClient(
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, error: IOException) {
                     if (!continuation.isActive) return
-                    if (call.isCanceled()) {
-                        continuation.cancel(IOException("OCR 请求已取消", error))
-                    } else {
-                        continuation.resumeWith(Result.failure(mapNetworkError(error)))
-                    }
+                    continuation.resumeWith(Result.failure(mapNetworkError(error)))
                 }
 
                 override fun onResponse(call: Call, response: Response) {

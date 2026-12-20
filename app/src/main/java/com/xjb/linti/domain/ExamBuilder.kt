@@ -37,9 +37,10 @@ class ExamBuilder {
             } else {
                 emptyList()
             }
+            val wrongFirstIds = wrongFirst.mapTo(mutableSetOf()) { it.id }
             val unansweredFirst = if (config.unansweredFirst) {
                 shuffled.filter {
-                    it.id !in answeredQuestionIds && it.id !in wrongFirst.map(Question::id)
+                    it.id !in answeredQuestionIds && it.id !in wrongFirstIds
                 }
             } else {
                 emptyList()

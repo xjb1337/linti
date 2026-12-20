@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -326,11 +327,12 @@ internal fun QuizAnswerSheetModalContent(
                 )
             }
         } else {
+            val sheetMaxGridHeight = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(220.dp, 520.dp)
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 46.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = 340.dp)
+                    .heightIn(min = 120.dp, max = sheetMaxGridHeight)
                     .testTag("answer-sheet-grid"),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),

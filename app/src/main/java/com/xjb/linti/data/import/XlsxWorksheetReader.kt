@@ -2,6 +2,7 @@ package com.xjb.linti.data.import
 
 import org.w3c.dom.Element
 import java.io.InputStream
+import java.net.URI
 
 // XLSX 首个工作表的行列读取：题目提取与分文件答案导入共用。
 // 空单元格按列位置占位返回，保证缺失单元格不会让后续列左移。
@@ -76,12 +77,11 @@ object XlsxWorksheetReader {
                 firstSheet.getAttributeNS(REL_NAMESPACE, "id")
             }
             val target = targets[relId] ?: return@runCatching null
-            val entryName = when {
-                target.startsWith("/") -> target.removePrefix("/")
-                target.startsWith("xl/") -> target
-                else -> "xl/$target"
-            }
-            entryName.takeIf { entries.containsKey(it) }
+            if (target.contains('\\')) return@runCatching null
+            val normalized = URI("xl/workbook.xml").resolve(target).normalize().path?.removePrefix("/")
+                ?: return@runCatching null
+            if (normalized.contains("..")) return@runCatching null
+            normalized.takeIf { entries.containsKey(it) }
         }.getOrNull()
     }
 
@@ -114,13 +114,15 @@ object XlsxWorksheetReader {
             val rowNode = rowNodes.item(rowIndex) as? Element ?: continue
             val cells = rowNode.getElementsByTagNameNS("*", "c")
             val values = mutableMapOf<Int, String>()
+            var nextColumn = 0
             for (cellIndex in 0 until cells.length) {
                 val cell = cells.item(cellIndex) as? Element ?: continue
                 val reference = cell.getAttribute("r")
-                val column = columnIndex(reference)
+                val column = if (reference.isBlank()) nextColumn else columnIndex(reference)
                 if (column !in 0 until MAX_COLUMNS) {
                     throw IllegalArgumentException("XLSX 列号超出范围：$reference")
                 }
+                nextColumn = column + 1
                 val type = cell.getAttribute("t")
                 val value = when (type) {
                     "s" -> childValue(cell, "v")?.toIntOrNull()
@@ -154,7 +156,7 @@ object XlsxWorksheetReader {
     }
 
     private fun columnIndex(reference: String): Int {
-        if (reference.isBlank()) return 0
+        if (reference.isBlank()) return -1
         var result = 0L
         var sawLetter = false
         for (char in reference) {
@@ -169,6 +171,7 @@ object XlsxWorksheetReader {
             }
             if (result > MAX_COLUMNS) return -1
         }
-        return (result - 1).coerceAtLeast(0).toInt()
+        if (!sawLetter) return -1
+        return (result - 1).toInt()
     }
 }

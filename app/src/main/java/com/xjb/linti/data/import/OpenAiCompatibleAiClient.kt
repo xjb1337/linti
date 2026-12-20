@@ -62,6 +62,11 @@ class OpenAiCompatibleAiClient(
         endpoint = "${url.toString().trimEnd('/')}/chat/completions"
     }
 
+    private data class ChunkParseResult(
+        val questions: List<DraftQuestion>,
+        val truncated: Boolean,
+    )
+
     private class ChunkRequestException(
         message: String,
         val retryable: Boolean,
@@ -106,7 +111,15 @@ class OpenAiCompatibleAiClient(
             }
             onProgress(status)
             try {
-                accumulated += requestChunkWithRetry(chunk, index + 1, chunks.size, onProgress)
+                val chunkResult = requestChunkWithRetry(chunk, index + 1, chunks.size, onProgress)
+                accumulated += chunkResult.questions
+                if (chunkResult.truncated) {
+                    warnings += if (chunks.size == 1) {
+                        "AI 输出过长被截断，已保留前半部分完整题目，后半部分可能缺失，请核对"
+                    } else {
+                        "第 ${index + 1}/${chunks.size} 批 AI 输出过长被截断，后半部分题目可能缺失，请核对"
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -133,7 +146,7 @@ class OpenAiCompatibleAiClient(
         batchNumber: Int,
         totalBatches: Int,
         onProgress: (String) -> Unit,
-    ): List<DraftQuestion> {
+    ): ChunkParseResult {
         var attempt = 0
         while (true) {
             try {
@@ -179,7 +192,7 @@ class OpenAiCompatibleAiClient(
         return updated to warnings
     }
 
-    private suspend fun requestChunk(chunk: String): List<DraftQuestion> {
+    private suspend fun requestChunk(chunk: String): ChunkParseResult {
         val isOfficialDeepSeek = OcrKeyResolver.isOfficialDeepSeekBaseUrl(normalizedBaseUrl)
         val requestJson = JSONObject()
             .put("model", model)
@@ -220,7 +233,7 @@ class OpenAiCompatibleAiClient(
                     val retryable = response.code == 429 || response.code in 500..599
                     throw ChunkRequestException(formatHttpError(response.code, body), retryable = retryable)
                 }
-                parseResponse(body)
+                parseResponseWithMeta(body)
             }
         } catch (e: InterruptedIOException) {
             throw ChunkRequestException("AI 请求超时（超过 90 秒），请检查网络或缩小文件后重试", retryable = true)
@@ -247,7 +260,10 @@ class OpenAiCompatibleAiClient(
         }
     }
 
-    internal fun parseResponse(body: String): List<DraftQuestion> {
+    internal fun parseResponse(body: String): List<DraftQuestion> =
+        parseResponseWithMeta(body).questions
+
+    private fun parseResponseWithMeta(body: String): ChunkParseResult {
         val root = runCatching { JSONObject(body) }.getOrElse {
             throw IllegalStateException("AI 返回内容不是有效 JSON")
         }
@@ -262,14 +278,18 @@ class OpenAiCompatibleAiClient(
             ?.optJSONObject("message")
             ?.optString("content")
             .orEmpty()
-        return parseQuestionArray(content, truncatedByLength = finishReason == "length")
+        val truncated = finishReason == "length"
+        return ChunkParseResult(parseQuestionArray(content, truncatedByLength = truncated), truncated)
     }
 
     internal fun parseQuestionArray(content: String, truncatedByLength: Boolean = false): List<DraftQuestion> {
-        val cleaned = content
-            .replace(Regex("```[a-zA-Z]*\\s*"), "")
-            .replace("```", "")
-            .trim()
+        val trimmed = content.trim()
+        val cleaned = if (trimmed.startsWith("```")) {
+            val withoutOpen = trimmed.removePrefix("```").substringAfter('\n', missingDelimiterValue = "").trimStart()
+            if (withoutOpen.endsWith("```")) withoutOpen.removeSuffix("```").trim() else withoutOpen.trim()
+        } else {
+            trimmed
+        }
         if (cleaned.isBlank()) {
             throw IllegalStateException("AI 返回内容为空，未能解析出题目")
         }
@@ -350,7 +370,7 @@ class OpenAiCompatibleAiClient(
             answer = normalizedAnswer,
             explanation = redactKey(item.optString("explanation").trim()),
             tags = tags,
-            confidence = item.optDouble("confidence", 0.6).coerceIn(0.0, 1.0),
+            confidence = item.optDouble("confidence", 0.6).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.6,
             needsReview = true,
             reviewReasons = (returnedReasons + "AI 识别结果，请人工确认").distinct(),
             rawSnippet = redactKey(item.toString()),

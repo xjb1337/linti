@@ -77,7 +77,7 @@ fun WrongBookScreen(
     val threshold by viewModel.masteryThreshold.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
-    var detailQuestionId by remember { mutableStateOf<Long?>(null) }
+    var detailQuestionId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     Box(modifier = Modifier.fillMaxSize()) {
         WrongBookContent(
@@ -133,7 +133,7 @@ internal fun WrongBookContent(
     now: Long = System.currentTimeMillis(),
     onDetail: (Long) -> Unit = {},
 ) {
-    var bankFilter by remember(initialBankId) { mutableStateOf(initialBankId) }
+    var bankFilter by rememberSaveable(initialBankId) { mutableStateOf(initialBankId) }
     var timeFilter by rememberSaveable { mutableStateOf(WrongTimeFilter.ALL) }
     var sortOrder by rememberSaveable { mutableStateOf(WrongSortOrder.RECENT) }
     var typeFilter by rememberSaveable { mutableStateOf<QuestionType?>(null) }

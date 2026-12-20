@@ -777,17 +777,23 @@ private fun HomeTopBar(
         IconButton(
             onClick = onSearch,
             modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(palette.surface)
+                .size(48.dp)
                 .testTag("home-search-button"),
         ) {
-            Icon(
-                if (filledIcons) Icons.Filled.Search else Icons.Outlined.Search,
-                contentDescription = "搜题",
-                tint = palette.textPrimary,
-                modifier = Modifier.size(20.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(palette.surface),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    if (filledIcons) Icons.Filled.Search else Icons.Outlined.Search,
+                    contentDescription = "搜题",
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
         }
         Row(
             modifier = Modifier
@@ -879,14 +885,17 @@ private fun ActiveBankHeroCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Icon(
-                                Icons.Outlined.Close,
-                                contentDescription = "忽略上次进度",
-                                tint = palette.heroSecondary,
-                                modifier = Modifier
-                                    .size(16.dp)
-                                    .clickable(onClick = onDismissResume),
-                            )
+                            IconButton(
+                                onClick = onDismissResume,
+                                modifier = Modifier.size(48.dp),
+                            ) {
+                                Icon(
+                                    Icons.Outlined.Close,
+                                    contentDescription = "忽略上次进度",
+                                    tint = palette.heroSecondary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
                         }
                     } else {
                         Text(
@@ -957,7 +966,7 @@ private fun ActiveBankHeroCard(
                         text = if (reached) "已达标" else "还差 ${dailyGoal - todayAnswered} 题",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (reached) Color(0xFF4ADE80) else palette.heroAccent,
+                        color = if (reached) palette.success else palette.heroAccent,
                         maxLines = 1,
                     )
                 } else {
@@ -976,7 +985,7 @@ private fun ActiveBankHeroCard(
                     Text(
                         text = "待复习错题 ${bank.pendingWrongCount}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (bank.pendingWrongCount > 0) Color(0xFFFCA5A5) else palette.heroSecondary,
+                        color = if (bank.pendingWrongCount > 0) palette.error else palette.heroSecondary,
                         maxLines = 1,
                         modifier = Modifier.weight(1f),
                     )
@@ -989,7 +998,7 @@ private fun ActiveBankHeroCard(
                         Icon(
                             Icons.Outlined.LocalFireDepartment,
                             contentDescription = null,
-                            tint = Color(0xFFFBBF24),
+                            tint = palette.warning,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(

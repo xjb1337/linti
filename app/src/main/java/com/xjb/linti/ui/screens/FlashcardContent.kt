@@ -40,8 +40,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -76,6 +78,7 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.components.LintiMarkdownText
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.text.Normalizer
 import java.util.Locale
@@ -146,6 +149,7 @@ fun FlashcardContent(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        var isFlyingOut by remember(question.id) { mutableStateOf(false) }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -155,9 +159,11 @@ fun FlashcardContent(
                     if (!canRate || reviewing) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragEnd = {
+                            if (isFlyingOut) return@detectHorizontalDragGestures
                             val currentOffset = dragOffsetX.value
                             when {
                                 currentOffset <= -swipeThresholdPx -> {
+                                    isFlyingOut = true
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     scope.launch {
                                         dragOffsetX.animateTo(
@@ -168,6 +174,7 @@ fun FlashcardContent(
                                     }
                                 }
                                 currentOffset >= swipeThresholdPx -> {
+                                    isFlyingOut = true
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     scope.launch {
                                         dragOffsetX.animateTo(
@@ -196,6 +203,7 @@ fun FlashcardContent(
                             }
                         },
                         onHorizontalDrag = { change, dragAmount ->
+                            if (isFlyingOut) return@detectHorizontalDragGestures
                             change.consume()
                             scope.launch {
                                 dragOffsetX.snapTo(
@@ -533,8 +541,8 @@ private fun FlashcardCardBody(
                         )
                         Spacer(Modifier.height(4.dp))
                         SelectionContainer {
-                            Text(
-                                text = explanation,
+                            LintiMarkdownText(
+                                markdown = explanation,
                                 style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale.factor),
                                 color = palette.textPrimary,
                             )

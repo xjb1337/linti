@@ -41,7 +41,12 @@ class SplitFileImporter(
         answerFileName: String,
     ): SplitImportOutcome = withContext(Dispatchers.IO) {
         val questionOutcome = readQuestions(questionInput, questionFileName)
-        val answerRead = answerFileReader.read(answerInput, answerFileName)
+        val answerRead = try {
+            answerFileReader.read(answerInput, answerFileName)
+        } catch (e: Exception) {
+            questionOutcome.questions.orEmpty().flatMap { it.images }.forEach { imageStore?.release(it) }
+            throw e
+        }
         val answerOutcome = when (answerRead) {
             is AnswerFileReadResult.Failed -> SplitSlotOutcome(error = answerRead.error)
             is AnswerFileReadResult.Ok -> SplitSlotOutcome(warnings = answerRead.warnings)

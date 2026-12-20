@@ -248,6 +248,9 @@ class LocalQuestionParser : QuestionParser {
                 if (state.explicitType == QuestionType.SINGLE && answerLetters.length > 1) {
                     reasons += "题型标注为单选，但答案包含多个选项字母"
                 }
+                if (state.explicitType == QuestionType.MULTI && answerRaw.isNotBlank() && answerLetters.length == 1) {
+                    reasons += "题型标注为多选，但答案仅有一个选项字母"
+                }
                 val invalidLetters = answerLetters.filter { letter ->
                     optionLabels.isNotEmpty() && letter.toString() !in optionLabels
                 }
@@ -324,8 +327,9 @@ class LocalQuestionParser : QuestionParser {
         if (text.isBlank()) return
 
         if (state.answerFound) {
-            if (state.answer.isBlank() && !state.explanationFound) {
-                appendBuilder(state.answer, text, separator = " ")
+            if (!state.explanationFound && (state.answer.isBlank() || state.explicitType == QuestionType.ESSAY || state.explicitType == QuestionType.FILL)) {
+                val sep = if (state.answer.isBlank()) " " else "\n"
+                appendBuilder(state.answer, text, separator = sep)
             } else {
                 state.explanationFound = true
                 appendBuilder(state.explanation, text, separator = "\n")
@@ -565,7 +569,7 @@ class LocalQuestionParser : QuestionParser {
         var previousNumber: Int? = null
         var previousIndex: Int? = null
         result.forEachIndexed { index, question ->
-            val current = question.sourceNumber.toIntOrNull()
+            val current = normalizeQuestionNumber(question.sourceNumber)
             if (current == null) return@forEachIndexed
             val previous = previousNumber
             if (previous != null) {

@@ -1114,19 +1114,31 @@ internal class ImportOcrCoordinator(
         if (cachedBitmap != null && !cachedBitmap.isRecycled) {
             _imageOcrPreview.value = cachedBitmap
         } else {
-            scope.launch(Dispatchers.IO) {
-                val decoded = try {
-                    ImageOcrBitmaps.decodeExifCorrectedPreview(target.sourcePath)
-                } catch (e: Exception) {
-                    Log.w("ImportOcrCoordinator", "Failed to decode OCR preview for ${target.id}", e)
-                    null
-                }
-                if (decoded != null) {
-                    imagePreviewBitmaps[target.id] = decoded
-                    if (_imageOcrState.value.currentPage?.id == target.id) {
-                        _imageOcrPreview.value = decoded
+            val generation = ocrGeneration.get()
+            scope.launch {
+                val decoded = withContext(Dispatchers.IO) {
+                    try {
+                        ImageOcrBitmaps.decodeExifCorrectedPreview(target.sourcePath)
+                    } catch (e: Exception) {
+                        Log.w("ImportOcrCoordinator", "Failed to decode OCR preview for ${target.id}", e)
+                        null
                     }
-                } else if (_imageOcrState.value.currentPage?.id == target.id) {
+                }
+                val stillValid = ocrGeneration.get() == generation &&
+                    _imageOcrState.value.pages.any { it.id == target.id }
+                if (decoded != null) {
+                    if (!stillValid) {
+                        decoded.recycle()
+                    } else {
+                        val previous = imagePreviewBitmaps.put(target.id, decoded)
+                        if (previous != null && previous !== decoded && !previous.isRecycled) {
+                            previous.recycle()
+                        }
+                        if (_imageOcrState.value.currentPage?.id == target.id) {
+                            _imageOcrPreview.value = decoded
+                        }
+                    }
+                } else if (stillValid && _imageOcrState.value.currentPage?.id == target.id) {
                     _imageOcrPreview.value = null
                 }
             }
@@ -1563,7 +1575,8 @@ internal class ImportOcrCoordinator(
             } catch (cancelled: CancellationException) {
                 temp?.delete()
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("ImportOcrCoordinator", "Failed to load OCR image from URI", e)
                 temp?.delete()
             }
         }
@@ -1620,28 +1633,35 @@ internal class ImportOcrCoordinator(
                 return@withContext MaterialFileResult.Failed("请选择 PDF、DOCX、TXT、XLSX 或 CSV 文件")
             }
             if (kind == DocumentKind.PDF) {
-                val file = copyUriToPdfTemp(uri)
-                val inspection = PdfPageInspector().inspectFile(file)
-                when (val plan = PdfOcrPlanner.plan(inspection)) {
-                    is PdfOcrPlan.AllTextUsable -> file.delete()
-                    is PdfOcrPlan.NeedsOcr, is PdfOcrPlan.LoadFailed -> {
-                        materialPdf = file
-                        materialPdfName = name
-                        materialInspection = inspection.takeIf { plan is PdfOcrPlan.NeedsOcr }
-                        return@withContext MaterialFileResult.NeedsOcr(inspection.scanPages.size, inspection.pageCount)
+                var tempPdf: File? = null
+                try {
+                    val file = copyUriToPdfTemp(uri)
+                    tempPdf = file
+                    val inspection = PdfPageInspector().inspectFile(file)
+                    when (val plan = PdfOcrPlanner.plan(inspection)) {
+                        is PdfOcrPlan.AllTextUsable -> {
+                            file.delete()
+                            tempPdf = null
+                        }
+                        is PdfOcrPlan.NeedsOcr, is PdfOcrPlan.LoadFailed -> {
+                            materialPdf = file
+                            materialPdfName = name
+                            materialInspection = inspection.takeIf { plan is PdfOcrPlan.NeedsOcr }
+                            tempPdf = null
+                            return@withContext MaterialFileResult.NeedsOcr(inspection.scanPages.size, inspection.pageCount)
+                        }
+                        is PdfOcrPlan.Encrypted -> {
+                            return@withContext MaterialFileResult.Failed(plan.message)
+                        }
+                        is PdfOcrPlan.Empty -> {
+                            return@withContext MaterialFileResult.Failed(plan.message)
+                        }
+                        is PdfOcrPlan.TooManyPages -> {
+                            return@withContext MaterialFileResult.Failed("PDF 超过在线识别页数上限，请拆分文件")
+                        }
                     }
-                    is PdfOcrPlan.Encrypted -> {
-                        file.delete()
-                        return@withContext MaterialFileResult.Failed(plan.message)
-                    }
-                    is PdfOcrPlan.Empty -> {
-                        file.delete()
-                        return@withContext MaterialFileResult.Failed(plan.message)
-                    }
-                    is PdfOcrPlan.TooManyPages -> {
-                        file.delete()
-                        return@withContext MaterialFileResult.Failed("PDF 超过在线识别页数上限，请拆分文件")
-                    }
+                } finally {
+                    tempPdf?.delete()
                 }
             }
             val input = application.contentResolver.openInputStream(uri)
@@ -1650,7 +1670,8 @@ internal class ImportOcrCoordinator(
             if (result.text.isBlank()) MaterialFileResult.Failed("文件未读取到文字") else MaterialFileResult.Text(result.text, name)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("ImportOcrCoordinator", "Failed to read material file", e)
             MaterialFileResult.Failed("无法读取文件，请检查文件格式")
         }
     }
@@ -1677,7 +1698,8 @@ internal class ImportOcrCoordinator(
             throw e
         } catch (e: OcrException) {
             MaterialFileResult.Failed(e.message ?: "OCR 识别失败，请重试")
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w("ImportOcrCoordinator", "Failed to recognize material PDF", e)
             MaterialFileResult.Failed("OCR 识别失败，请检查网络后重试")
         }
     }

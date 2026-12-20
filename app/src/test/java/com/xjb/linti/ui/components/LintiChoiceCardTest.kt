@@ -25,7 +25,7 @@ class LintiChoiceCardTest {
     @Test fun selectionAndCorrectnessRemainAccessible() {
         var selected by mutableStateOf(false)
         var reveal by mutableStateOf(false)
-        compose.setContent { LintiTheme { LintiChoiceCard("A", "虚构选项", selected, false, reveal, false) { selected = !selected } } }
+        compose.setContent { LintiTheme { LintiChoiceCard(label = "A", text = "虚构选项", selected = selected, multiSelect = false, reveal = reveal, correct = false) { selected = !selected } } }
         compose.onNodeWithContentDescription("A，虚构选项").performClick()
         compose.runOnIdle { assertTrue(selected); reveal = true }
         compose.onNodeWithContentDescription("A，虚构选项，错误选项，已选").assertExists()
@@ -33,7 +33,7 @@ class LintiChoiceCardTest {
 
     @Test fun roleAndSelectedStateSurviveSemanticsMerge() {
         var selected by mutableStateOf(false)
-        compose.setContent { LintiTheme { LintiChoiceCard("A", "虚构选项", selected, false, false, false) { selected = !selected } } }
+        compose.setContent { LintiTheme { LintiChoiceCard(label = "A", text = "虚构选项", selected = selected, multiSelect = false, reveal = false, correct = false) { selected = !selected } } }
         val unselected = compose.onNodeWithContentDescription("A，虚构选项").fetchSemanticsNode()
         assertEquals(Role.RadioButton, unselected.config[SemanticsProperties.Role])
         assertEquals(false, unselected.config[SemanticsProperties.Selected])

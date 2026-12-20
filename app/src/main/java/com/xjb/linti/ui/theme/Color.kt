@@ -23,6 +23,7 @@ data class LintiPalette(
     val successSoft: Color,
     val error: Color,
     val errorSoft: Color,
+    val onError: Color = if (error.luminance() > 0.52f) Color(0xFF0B111A) else Color.White,
     val warning: Color,
     val warningSoft: Color,
     val aiAccent: Color,
