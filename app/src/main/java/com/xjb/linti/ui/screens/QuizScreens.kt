@@ -1141,6 +1141,7 @@ private fun QuizQuestionPage(
                     onSelectMistakeReason = { reason ->
                         viewModel.setMistakeReason(question.questionId, reason)
                     },
+                    showRelatedQuizButton = quiz.mode != PracticeMode.EXAM,
                     onOpenNote = onOpenNote,
                 )
                 if (quiz.mode != PracticeMode.EXAM) {
@@ -1295,6 +1296,7 @@ private fun AnswerFeedback(
     reciting: Boolean = false,
     mistakeReason: MistakeReason? = null,
     onSelectMistakeReason: (MistakeReason?) -> Unit = {},
+    showRelatedQuizButton: Boolean = false,
     onOpenNote: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
@@ -1305,6 +1307,13 @@ private fun AnswerFeedback(
         key2 = noteRefresh,
     ) {
         value = viewModel.loadNote(question.questionId)
+    }
+    val relatedIds by produceState(
+        initialValue = emptyList<Long>(),
+        key1 = question.questionId,
+        key2 = showRelatedQuizButton,
+    ) {
+        value = if (showRelatedQuizButton) viewModel.findRelatedQuestionIds(question.questionId) else emptyList()
     }
     val accent = when (outcome) {
         QuestionOutcome.CORRECT -> palette.success
@@ -1431,6 +1440,13 @@ private fun AnswerFeedback(
                         color = palette.textPrimary,
                     )
                 }
+            }
+            if (showRelatedQuizButton && relatedIds.isNotEmpty()) {
+                OutlinedActionButton(
+                    text = "刷相似题 (${relatedIds.size})",
+                    onClick = { viewModel.startRelatedQuiz(question.bankId, relatedIds) },
+                    modifier = Modifier.fillMaxWidth().testTag("quiz-related-button"),
+                )
             }
         }
     }

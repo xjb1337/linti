@@ -64,8 +64,10 @@ import com.xjb.linti.data.sample.SampleContent
 import com.xjb.linti.domain.AttemptHistoryPoint
 import com.xjb.linti.domain.AttemptStatRecord
 import com.xjb.linti.domain.MistakeReason
+import com.xjb.linti.domain.QuestionDeduplicator
 import com.xjb.linti.domain.computeRecentHistory
 import com.xjb.linti.domain.mistakeReasonFromStorage
+import com.xjb.linti.domain.parseKnowledgeTags
 import com.xjb.linti.domain.Chapter
 import com.xjb.linti.domain.BankSummary
 import com.xjb.linti.domain.ExamConfig
@@ -876,6 +878,14 @@ class LintiRepository(
         else questionIds.distinct().chunked(SQL_IN_CHUNK_SIZE)
             .flatMap { attemptDao.statsFor(it) }
             .associateBy { it.questionId }
+
+    suspend fun findRelatedQuestions(question: Question, limit: Int = 15): List<Question> {
+        if (limit <= 0) return emptyList()
+        val bankQuestions = getQuestions(question.bankId)
+        return withContext(Dispatchers.Default) {
+            rankRelatedQuestions(target = question, candidates = bankQuestions, limit = limit)
+        }
+    }
 
     suspend fun recentHistoryFor(questionIds: List<Long>, limit: Int = 5): Map<Long, List<Boolean>> {
         if (questionIds.isEmpty() || limit <= 0) return emptyMap()
@@ -1788,4 +1798,48 @@ class LintiRepository(
     internal companion object {
         const val SQL_IN_CHUNK_SIZE = 500
     }
+}
+
+/**
+ * 同题库相似题排序（排除自身、去重）：
+ * 1) 知识点 `knowledgePoint`（trim + 忽略大小写且非空）完全相同；
+ * 2) `parseKnowledgeTags` 交集非空（按交集大小降序）；
+ * 3) 题干 `QuestionDeduplicator.diceSimilarity >= 0.35`（按相似度降序）。
+ */
+internal fun rankRelatedQuestions(
+    target: Question,
+    candidates: List<Question>,
+    limit: Int = 15,
+): List<Question> {
+    if (limit <= 0) return emptyList()
+    val targetKp = target.knowledgePoint?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    val targetTags = parseKnowledgeTags(target.knowledgePoint, target.tags).toSet()
+    data class Scored(val question: Question, val tier: Int, val tagOverlap: Int, val similarity: Double)
+    return candidates
+        .asSequence()
+        .filter { it.id != target.id && it.bankId == target.bankId }
+        .distinctBy { it.id }
+        .mapNotNull { candidate ->
+            val candKp = candidate.knowledgePoint?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val sameKp = targetKp != null && targetKp == candKp
+            val overlap = if (targetTags.isEmpty()) 0 else {
+                parseKnowledgeTags(candidate.knowledgePoint, candidate.tags).count { it in targetTags }
+            }
+            val sim = QuestionDeduplicator.diceSimilarity(target.stem, candidate.stem)
+            when {
+                sameKp -> Scored(candidate, 0, overlap, sim)
+                overlap > 0 -> Scored(candidate, 1, overlap, sim)
+                sim >= 0.35 -> Scored(candidate, 2, 0, sim)
+                else -> null
+            }
+        }
+        .sortedWith(
+            compareBy<Scored> { it.tier }
+                .thenByDescending { it.tagOverlap }
+                .thenByDescending { it.similarity }
+                .thenBy { it.question.id },
+        )
+        .take(limit)
+        .map { it.question }
+        .toList()
 }

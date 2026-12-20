@@ -445,6 +445,17 @@ class LintiViewModel(
     fun toggleCurrentFlag() = quizExam.toggleCurrentFlag()
     fun toggleCurrentBookmark() = quizExam.toggleCurrentBookmark()
     fun toggleCurrentMastered() = quizExam.toggleCurrentMastered()
+    suspend fun findRelatedQuestionIds(questionId: Long, limit: Int = 15): List<Long> {
+        val question = repository.getQuestion(questionId) ?: return emptyList()
+        return repository.findRelatedQuestions(question, limit).map { it.id }
+    }
+    fun startRelatedQuiz(bankId: Long, relatedIds: List<Long>) {
+        if (relatedIds.isEmpty()) return
+        viewModelScope.launch {
+            val result = quizExam.startFilteredBankQuiz(bankId, relatedIds)
+            if (!result.started) showMessage(result.message ?: "当前筛选没有可练题")
+        }
+    }
     fun goToQuestion(index: Int, fromPager: Boolean = false) = quizExam.goToQuestion(index, fromPager)
     fun nextQuestion() = quizExam.nextQuestion()
     fun previousQuestion() = quizExam.previousQuestion()
