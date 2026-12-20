@@ -1,7 +1,15 @@
 /**
- * Linti LAN Web App entry point.
- * Coordinates routing (pair / workbench / quiz), theme & font preferences
- * (localStorage only), heartbeat disconnect detection, and overlays.
+ * Linti LAN Web V2 entry point & coordinator.
+ *
+ * Responsibilities:
+ * - Auth bootstrap & theme/font initialization (localStorage only; first run inherits eyeCarePaperMode)
+ * - Pairing screen (6-slot PIN input + 429 lockout countdown)
+ * - Hash routing (#/study, #/bank, #/wrong, #/collections, #/quiz)
+ * - F5 refresh recovery for #/quiz using sessionStorage quizSnapshot + POST /api/practice/session
+ * - Parallel mounting of quiz.js main area & persistent companion.js panel (AI chat & note textarea
+ *   are NEVER destroyed on option clicks, submissions, or mode switches)
+ * - Gentle connection status dot + top-right translucent retry pill + recovery toast
+ * - Global toast queue, shortcuts help modal, and image Lightbox
  */
 
 import { createApiClient } from './api.js';
@@ -13,21 +21,38 @@ import {
   THEME_LABELS,
   FONT_SIZES,
   FONT_LABELS,
-  TYPE_ORDER,
-  TYPE_SHORT_LABELS,
-  MODE_LABELS,
+  parseHashRoute,
+  navigateToRoute,
+  saveQuizSnapshot,
+  loadQuizSnapshot,
+  clearQuizSnapshot,
   h,
   icon,
   clearChildren,
 } from './state.js';
-import { renderAnswerSheet } from './sheet.js';
-import { createQuizController } from './quiz.js';
-import { attachShortcuts, SHORTCUT_GROUPS } from './shortcuts.js';
+import {
+  renderSidebar,
+  renderMobileShellHeader,
+  renderMobileBottomNav,
+  openBankPickerModal,
+  renderConnectionPill,
+} from './layout.js';
+import { renderWorkbench } from './workbench.js';
+import {
+  renderBankBrowse,
+  renderWrongBook,
+  renderCollections,
+  resetLibraryCache,
+} from './library.js';
+import { renderQuizMain, cleanupQuiz, getQuizActions } from './quiz.js';
+import { createCompanionController } from './companion.js';
+import { bindShortcuts, SHORTCUT_GROUPS } from './shortcuts.js';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
-const COUNT_OPTIONS = [10, 20, 30, 50, 0]; // 0 = all
+const MOBILE_BREAKPOINT_PX = 960;
 
 const appRoot = document.getElementById('app');
+const connPillRoot = document.getElementById('conn-pill-root');
 const overlayRoot = document.getElementById('overlay-root');
 const toastRoot = document.getElementById('toast-root');
 
@@ -40,8 +65,21 @@ document.documentElement.setAttribute('data-font', state.fontSize);
 let lockTimer = null;
 let heartbeatTimer = null;
 let toastSeq = 0;
+let suppressNextHashChange = false;
+
+// Persistent quiz workspace DOM & companion controller (live for the whole #/quiz session).
+let quizShellEl = null;
+let quizMainHostEl = null;
+let companionHostEl = null;
+let companionCtrl = null;
+let activeQuizHandlers = null; // Optional imperative hooks registered by quiz.js
+
+function isMobileViewport() {
+  return typeof window !== 'undefined' && window.innerWidth < MOBILE_BREAKPOINT_PX;
+}
 
 function toast(message, tone = 'info') {
+  if (!toastRoot || !message) return;
   const id = ++toastSeq;
   const el = h(
     'div',
@@ -49,54 +87,13 @@ function toast(message, tone = 'info') {
       className: `toast${tone === 'error' ? ' is-error' : tone === 'success' ? ' is-success' : ''}`,
       dataset: { id: String(id) },
     },
-    message,
+    String(message),
   );
   toastRoot.appendChild(el);
   window.setTimeout(() => {
     if (el.parentNode) el.parentNode.removeChild(el);
-  }, 2400);
+  }, 2600);
 }
-
-const api = createApiClient({
-  onUnauthorized: () => {
-    if (state.view !== 'pair') {
-      quizCtrl.flushSequenceSync();
-      quizCtrl.cancelAutoAdvance(false);
-      state.view = 'pair';
-      state.pairPin = '';
-      state.pairError = '会话已失效，请重新输入配对码';
-      state.shortcutsOpen = false;
-      state.lightboxImage = null;
-      render();
-    }
-  },
-  onConnectionChange: (connected) => {
-    if (state.connected !== connected) {
-      state.connected = connected;
-      renderDisconnectBannerOnly();
-    }
-  },
-});
-
-const quizCtrl = createQuizController({
-  state,
-  api,
-  toast,
-  onRender: () => {
-    if (state.view === 'quiz') {
-      renderQuizContentOnly();
-    }
-  },
-  onOpenLightbox: (img) => {
-    state.lightboxImage = img;
-    renderOverlays();
-  },
-  onRefreshSheet: () => {
-    if (state.view === 'quiz') {
-      renderSheetPanelsOnly();
-    }
-  },
-});
 
 function setTheme(theme) {
   if (!THEMES.includes(theme)) return;
@@ -104,15 +101,19 @@ function setTheme(theme) {
   state.themeInitialized = true;
   saveTheme(theme);
   updateThemeControlsState();
+  if (state.view === 'app' && state.route !== 'quiz') {
+    refreshShellChrome();
+  }
 }
 
-function cycleFontSize() {
-  const idx = FONT_SIZES.indexOf(state.fontSize);
-  const next = FONT_SIZES[(idx + 1) % FONT_SIZES.length];
-  state.fontSize = next;
-  saveFontSize(next);
-  toast(`字号：${FONT_LABELS[next]}`, 'info');
-  updateFontButtonsState();
+function setFontSize(fontSize) {
+  if (!FONT_SIZES.includes(fontSize)) return;
+  state.fontSize = fontSize;
+  saveFontSize(fontSize);
+  toast(`字号：${FONT_LABELS[fontSize]}`, 'info');
+  if (state.view === 'app' && state.route !== 'quiz') {
+    refreshShellChrome();
+  }
 }
 
 function updateThemeControlsState() {
@@ -120,12 +121,6 @@ function updateThemeControlsState() {
     const active = btn.getAttribute('data-theme-pick') === state.theme;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', String(active));
-  });
-}
-
-function updateFontButtonsState() {
-  document.querySelectorAll('[data-action="cycle-font"]').forEach((btn) => {
-    btn.setAttribute('title', `字号：${FONT_LABELS[state.fontSize]}（点击切换）`);
   });
 }
 
@@ -143,7 +138,6 @@ function applyServerPreferences(prefs) {
   state.config.skipMastered = state.preferences.skipMasteredInPractice;
   state.config.shuffleOptions = state.preferences.shufflePracticeOptions;
 
-  // Initialize theme from phone preference only if browser has never set one locally.
   if (!state.themeInitialized) {
     state.theme = state.preferences.eyeCarePaperMode ? 'paper' : 'light';
     state.themeInitialized = true;
@@ -151,92 +145,75 @@ function applyServerPreferences(prefs) {
   }
 }
 
-function renderThemeDots() {
-  return h(
-    'div',
-    { className: 'theme-pill-group', role: 'group', 'aria-label': '主题切换' },
-    ...THEMES.map((t) =>
-      h(
-        'button',
-        {
-          type: 'button',
-          className: `theme-dot-btn${state.theme === t ? ' is-active' : ''}`,
-          'data-theme-pick': t,
-          title: THEME_LABELS[t],
-          'aria-label': `切换到${THEME_LABELS[t]}主题`,
-          'aria-pressed': String(state.theme === t),
-          onClick: () => setTheme(t),
-        },
-        h('span', { className: `theme-dot is-${t}` }),
-      ),
-    ),
+/* ── Connection & API Client ─────────────────────────────────── */
+
+function renderConnPillSlot() {
+  if (!connPillRoot) return;
+  clearChildren(connPillRoot);
+  connPillRoot.appendChild(
+    renderConnectionPill(state.connectionStatus, () => handleManualRetry()),
   );
 }
 
-function renderFontButton() {
-  return h(
-    'button',
-    {
-      type: 'button',
-      className: 'font-btn',
-      'data-action': 'cycle-font',
-      title: `字号：${FONT_LABELS[state.fontSize]}（点击切换）`,
-      'aria-label': '切换阅读字号',
-      onClick: () => cycleFontSize(),
-    },
-    'Aa',
-  );
-}
-
-function renderDisconnectBannerOnly() {
-  const existing = document.getElementById('disconnect-banner');
-  if (state.connected) {
-    if (existing) existing.remove();
-    return;
-  }
-  if (existing) return;
-  const banner = h(
-    'div',
-    { id: 'disconnect-banner', className: 'disconnect-banner', role: 'alert' },
-    icon('wifiOff', { size: 16 }),
-    h('span', null, '与手机连接已断开'),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'banner-retry',
-        onClick: async () => {
-          await checkHeartbeat(false);
-          if (state.connected && state.view === 'workbench') {
-            loadWorkbench();
-          }
-        },
-      },
-      '重试连接',
-    ),
-  );
-  appRoot.prepend(banner);
-}
-
-async function checkHeartbeat(silent = true) {
-  try {
-    const res = await api.getAuthStatus({ silentConnection: false });
-    state.connected = true;
-    if (res && typeof res.appVersion === 'string') {
-      state.appVersion = res.appVersion;
+const api = createApiClient({
+  onUnauthorized: () => {
+    if (state.view !== 'pair') {
+      teardownQuizSession();
+      state.view = 'pair';
+      state.pairPin = '';
+      state.pairError = '会话已失效，请重新输入配对码';
+      state.shortcutsOpen = false;
+      state.lightboxImage = null;
+      render();
     }
-    renderDisconnectBannerOnly();
+  },
+  onConnectionChange: (status, info = {}) => {
+    const prev = state.connectionStatus;
+    state.connectionStatus = status;
+    state.connected = status === 'connected';
+    renderConnPillSlot();
+    if (prev !== status && state.view === 'app' && state.route !== 'quiz') {
+      refreshShellChrome();
+    }
+    if (status === 'connected' && info.restored) {
+      toast('手机连接已恢复', 'success');
+    }
+  },
+});
+
+async function handleManualRetry() {
+  try {
+    const res = await api.retryNow();
+    if (res && typeof res.appVersion === 'string') state.appVersion = res.appVersion;
     if (res && !res.authenticated && state.view !== 'pair' && state.view !== 'boot') {
-      quizCtrl.flushSequenceSync();
+      teardownQuizSession();
       state.view = 'pair';
       state.pairError = '连接会话已重置，请重新配对';
       render();
-    } else if (!silent && res?.authenticated) {
-      toast('已恢复连接', 'success');
+      return;
+    }
+    toast('已恢复连接', 'success');
+    if (state.view === 'app' && state.route === 'study' && state.banks.length === 0) {
+      await loadWorkbenchData();
+      renderRouteContent();
     }
   } catch {
-    state.connected = false;
-    renderDisconnectBannerOnly();
+    toast('仍无法连接手机，请确认同一局域网', 'error');
+  }
+}
+
+async function checkHeartbeat() {
+  try {
+    const res = await api.getAuthStatus({ silentConnection: false });
+    if (res && typeof res.appVersion === 'string') state.appVersion = res.appVersion;
+    if (res && !res.authenticated && state.view !== 'pair' && state.view !== 'boot') {
+      teardownQuizSession();
+      state.view = 'pair';
+      state.pairError = '连接会话已重置，请重新配对';
+      render();
+    }
+  } catch {
+    // api.js tracks consecutive failures and drives backoff reconnect automatically.
   }
 }
 
@@ -244,9 +221,11 @@ function startHeartbeat() {
   if (heartbeatTimer !== null) return;
   heartbeatTimer = window.setInterval(() => {
     if (document.visibilityState === 'hidden') return;
-    checkHeartbeat(true);
+    checkHeartbeat();
   }, HEARTBEAT_INTERVAL_MS);
 }
+
+/* ── Pair Lockout ────────────────────────────────────────────── */
 
 function startLockCountdown(retryAfterSeconds) {
   stopLockCountdown();
@@ -261,9 +240,7 @@ function startLockCountdown(retryAfterSeconds) {
       render();
     } else {
       const countdownEl = document.getElementById('pair-lock-text');
-      if (countdownEl) {
-        countdownEl.textContent = `尝试次数过多，请 ${left} 秒后再试`;
-      }
+      if (countdownEl) countdownEl.textContent = `尝试次数过多，请 ${left} 秒后再试`;
       const btn = document.getElementById('pair-submit-btn');
       if (btn) btn.textContent = `已锁定 (${left}s)`;
     }
@@ -278,8 +255,7 @@ function stopLockCountdown() {
 }
 
 async function submitPairPin() {
-  if (state.pairSubmitting) return;
-  if (state.pairLockUntil > Date.now()) return;
+  if (state.pairSubmitting || state.pairLockUntil > Date.now()) return;
   const pin = state.pairPin.replace(/\D/g, '').slice(0, 6);
   if (pin.length !== 6) {
     state.pairError = '请输入完整的 6 位数字配对码';
@@ -299,9 +275,12 @@ async function submitPairPin() {
     const status = await api.getAuthStatus();
     if (status?.preferences) applyServerPreferences(status.preferences);
     if (status?.appVersion) state.appVersion = status.appVersion;
-    state.view = 'workbench';
+    state.view = 'app';
+    state.route = 'study';
+    navigateToRouteSilently('study', true);
     render();
-    await loadWorkbench();
+    await loadWorkbenchData();
+    if (state.view === 'app' && state.route === 'study') renderRouteContent();
   } catch (err) {
     if (err.status === 429) {
       const retry = Number(err.data?.retryAfterSeconds) || 60;
@@ -329,51 +308,62 @@ async function submitPairPin() {
 }
 
 async function logout() {
-  quizCtrl.flushSequenceSync();
-  quizCtrl.cancelAutoAdvance(false);
+  teardownQuizSession();
+  clearQuizSnapshot();
+  resetLibraryCache();
   try {
     await api.logout();
   } catch {
-    // Ignore logout network error and still drop to pair view.
+    // Drop to pair view even if network request fails.
   }
   state.banks = [];
   state.bankMeta = null;
   state.activeBankId = null;
+  state.summary = {
+    todayAnswered: 0,
+    dailyGoal: 30,
+    streakDays: 0,
+    totalAnswered: 0,
+    accuracy: null,
+    pendingWrong: 0,
+  };
   state.quiz.questions = [];
   state.view = 'pair';
+  state.route = 'study';
   state.pairPin = '';
   state.pairError = '';
+  navigateToRouteSilently('study', true);
   render();
 }
 
-async function loadWorkbench(keepBankId = null) {
-  state.workbenchLoading = true;
-  state.workbenchError = '';
-  render();
+/* ── Data Loading ────────────────────────────────────────────── */
 
+async function refreshSummary() {
   try {
-    const res = await api.getBanks();
-    state.banks = Array.isArray(res?.banks) ? res.banks : [];
-    const preferredId = keepBankId ?? state.activeBankId ?? res?.activeBankId ?? state.banks[0]?.id ?? null;
-    const exists = state.banks.some((b) => b.id === preferredId);
-    state.activeBankId = exists ? preferredId : (state.banks[0]?.id ?? null);
-
-    if (state.activeBankId !== null) {
-      await loadBankMeta(state.activeBankId, false);
-    } else {
-      state.bankMeta = null;
+    const res = await api.getSummary();
+    if (res && typeof res === 'object') {
+      state.summary = {
+        todayAnswered: Number(res.todayAnswered ?? 0),
+        dailyGoal: Number(res.dailyGoal ?? 0),
+        streakDays: Number(res.streakDays ?? 0),
+        totalAnswered: Number(res.totalAnswered ?? 0),
+        accuracy: typeof res.accuracy === 'number' ? res.accuracy : null,
+        pendingWrong: Number(res.pendingWrong ?? 0),
+      };
+      if (state.view === 'app') {
+        refreshShellChrome();
+      }
     }
-  } catch (err) {
-    if (err.status !== 401) {
-      state.workbenchError = err.message || '加载题库失败';
-    }
-  } finally {
-    state.workbenchLoading = false;
-    render();
+  } catch {
+    // Non-fatal background summary refresh.
   }
 }
 
 async function loadBankMeta(bankId, shouldRender = true) {
+  if (bankId === null || bankId === undefined) {
+    state.bankMeta = null;
+    return;
+  }
   try {
     const meta = await api.getBankMeta(bankId);
     state.bankMeta = meta || null;
@@ -386,13 +376,321 @@ async function loadBankMeta(bankId, shouldRender = true) {
     }
     state.bankMeta = null;
   }
-  if (shouldRender) render();
+  if (shouldRender && state.view === 'app' && state.route !== 'quiz') {
+    refreshShellChrome();
+    renderRouteContent();
+  }
+}
+
+async function loadWorkbenchData(keepBankId = null) {
+  state.workbenchLoading = true;
+  state.workbenchError = '';
+  if (state.view === 'app' && state.route === 'study') renderRouteContent();
+
+  try {
+    const [banksRes, summaryRes] = await Promise.all([
+      api.getBanks(),
+      api.getSummary().catch(() => null),
+    ]);
+
+    state.banks = Array.isArray(banksRes?.banks) ? banksRes.banks : [];
+    const preferredId = keepBankId ?? state.activeBankId ?? banksRes?.activeBankId ?? state.banks[0]?.id ?? null;
+    const exists = state.banks.some((b) => String(b.id) === String(preferredId));
+    state.activeBankId = exists ? preferredId : (state.banks[0]?.id ?? null);
+
+    if (summaryRes && typeof summaryRes === 'object') {
+      state.summary = {
+        todayAnswered: Number(summaryRes.todayAnswered ?? 0),
+        dailyGoal: Number(summaryRes.dailyGoal ?? 0),
+        streakDays: Number(summaryRes.streakDays ?? 0),
+        totalAnswered: Number(summaryRes.totalAnswered ?? 0),
+        accuracy: typeof summaryRes.accuracy === 'number' ? summaryRes.accuracy : null,
+        pendingWrong: Number(summaryRes.pendingWrong ?? 0),
+      };
+    }
+
+    if (state.activeBankId !== null) {
+      await loadBankMeta(state.activeBankId, false);
+    } else {
+      state.bankMeta = null;
+    }
+  } catch (err) {
+    if (err.status !== 401) {
+      state.workbenchError = err.message || '加载题库失败';
+    }
+  } finally {
+    state.workbenchLoading = false;
+    if (state.view === 'app') {
+      refreshShellChrome();
+      if (state.route !== 'quiz') {
+        renderRouteContent();
+      }
+    }
+  }
+}
+
+/* ── Quiz Snapshot & Session Helpers ─────────────────────────── */
+
+function hydrateMapOfSets(obj) {
+  const map = new Map();
+  if (obj && typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj)) {
+      if (Array.isArray(v) && v.length > 0) {
+        map.set(Number(k) || k, new Set(v));
+      }
+    }
+  }
+  return map;
+}
+
+function hydrateMapOfValues(obj) {
+  const map = new Map();
+  if (obj && typeof obj === 'object') {
+    for (const [k, v] of Object.entries(obj)) {
+      if (v !== undefined && v !== null && v !== '') {
+        map.set(Number(k) || k, v);
+      }
+    }
+  }
+  return map;
+}
+
+function persistQuizSnapshot() {
+  if (!Array.isArray(state.quiz.questions) || state.quiz.questions.length === 0) return;
+  saveQuizSnapshot(state.quiz);
+}
+
+function getCurrentQuestion() {
+  const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
+  if (act && typeof act.getCurrentQuestion === 'function') {
+    const q = act.getCurrentQuestion();
+    if (q) return q;
+  }
+  const qs = state.quiz.questions;
+  if (!Array.isArray(qs) || qs.length === 0) return null;
+  const idx = Math.max(0, Math.min(qs.length - 1, Number(state.quiz.currentIndex) || 0));
+  return qs[idx] || null;
+}
+
+function teardownQuizSession() {
+  try {
+    const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
+    if (act) {
+      if (typeof act.flushSequenceSync === 'function') act.flushSequenceSync();
+      if (typeof act.cancelAutoAdvance === 'function') act.cancelAutoAdvance(false);
+    }
+    cleanupQuiz();
+  } catch {
+    // ignore cleanup error
+  }
+  if (companionCtrl && typeof companionCtrl.destroy === 'function') {
+    try {
+      companionCtrl.destroy();
+    } catch {
+      // ignore destroy error
+    }
+  }
+  companionCtrl = null;
+  quizShellEl = null;
+  quizMainHostEl = null;
+  companionHostEl = null;
+  activeQuizHandlers = null;
+}
+
+function isCompanionOpen() {
+  return isMobileViewport()
+    ? Boolean(state.quiz.companionOpenMobile)
+    : Boolean(state.quiz.companionOpenDesktop);
+}
+
+function openCompanionToTab(tab, shouldFocusNote = false) {
+  state.quiz.activePanelTab = tab;
+  if (isMobileViewport()) {
+    state.quiz.companionOpenMobile = true;
+  } else {
+    state.quiz.companionOpenDesktop = true;
+  }
+  if (companionCtrl) {
+    companionCtrl.setOpen(true);
+    companionCtrl.setTab(tab);
+    if (shouldFocusNote && typeof companionCtrl.focusNote === 'function') {
+      companionCtrl.focusNote();
+    }
+  }
+  syncCompanionLayoutClasses();
+  persistQuizSnapshot();
+}
+
+function toggleCompanionOpen() {
+  if (isMobileViewport()) {
+    state.quiz.companionOpenMobile = !state.quiz.companionOpenMobile;
+    if (companionCtrl) companionCtrl.setOpen(state.quiz.companionOpenMobile);
+  } else {
+    state.quiz.companionOpenDesktop = !state.quiz.companionOpenDesktop;
+    if (companionCtrl) companionCtrl.setOpen(state.quiz.companionOpenDesktop);
+  }
+  syncCompanionLayoutClasses();
+  if (state.view === 'app' && state.route === 'quiz' && quizMainHostEl) {
+    activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+  }
+}
+
+function getQuizContext() {
+  return {
+    state,
+    api,
+    toast,
+    hideTopbar: false,
+    isCompanionOpen: isCompanionOpen(),
+    onBack: () => {
+      navigateTo('study');
+      loadWorkbenchData(state.activeBankId);
+    },
+    onRender: () => {
+      if (state.view === 'app' && state.route === 'quiz' && quizMainHostEl) {
+        activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+      }
+      persistQuizSnapshot();
+    },
+    onSyncCompanion: () => {
+      if (companionCtrl) {
+        companionCtrl.update(buildCompanionOptions());
+      }
+    },
+    onOpenAi: () => openCompanionToTab('ai', false),
+    onFocusNote: () => openCompanionToTab('note', true),
+    onOpenSheet: () => openCompanionToTab('sheet', false),
+    onToggleCompanion: () => toggleCompanionOpen(),
+    onToggleHelp: () => {
+      state.shortcutsOpen = !state.shortcutsOpen;
+      renderOverlays();
+    },
+    onOpenLightbox: (img) => {
+      state.lightboxImage = img;
+      renderOverlays();
+    },
+  };
+}
+
+function buildCompanionOptions() {
+  return {
+    questions: state.quiz.questions,
+    currentIndex: state.quiz.currentIndex,
+    filter: state.quiz.sheetFilter || 'all',
+    activeTab: state.quiz.activePanelTab || 'sheet',
+    open: isCompanionOpen(),
+    question: getCurrentQuestion(),
+  };
+}
+
+function syncCompanionLayoutClasses() {
+  if (!quizShellEl) return;
+  const mobile = isMobileViewport();
+  const collapsed = !mobile && !state.quiz.companionOpenDesktop;
+  quizShellEl.classList.toggle('is-companion-collapsed', collapsed);
+}
+
+function mountQuizWorkspace() {
+  clearChildren(appRoot);
+
+  const props = buildShellProps();
+  quizMainHostEl = h('div', { className: 'quiz-main-col' });
+  companionHostEl = h('div', { className: 'companion-host', style: { display: 'contents' } });
+  quizShellEl = h(
+    'div',
+    { className: 'quiz-shell-grid' },
+    quizMainHostEl,
+    companionHostEl,
+  );
+  syncCompanionLayoutClasses();
+
+  const quizCanvas = h('main', { id: 'main-canvas', className: 'app-canvas is-quiz' }, quizShellEl);
+  const appMain = h(
+    'div',
+    { className: 'app-main' },
+    renderMobileShellHeader(props),
+    quizCanvas,
+  );
+  const shell = h(
+    'div',
+    { className: 'app-frame is-quiz-view' },
+    renderSidebar(props),
+    appMain,
+  );
+  appRoot.appendChild(shell);
+
+  // Mount persistent companion panel ONCE for the entire quiz session.
+  companionCtrl = createCompanionController({
+    state,
+    api,
+    toast,
+    onSelectIndex: (idx) => {
+      if (idx < 0 || idx >= state.quiz.questions.length) return;
+      const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
+      if (act && typeof act.goToIndex === 'function') {
+        act.goToIndex(idx);
+      } else {
+        state.quiz.currentIndex = idx;
+        if (quizMainHostEl) activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+        if (companionCtrl) companionCtrl.update(buildCompanionOptions());
+        persistQuizSnapshot();
+      }
+      if (isMobileViewport() && state.quiz.companionOpenMobile) {
+        state.quiz.companionOpenMobile = false;
+        if (companionCtrl) companionCtrl.setOpen(false);
+        syncCompanionLayoutClasses();
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    onFilterChange: (filterId) => {
+      state.quiz.sheetFilter = filterId;
+      if (companionCtrl) companionCtrl.update(buildCompanionOptions());
+    },
+    onTabChange: (tab) => {
+      state.quiz.activePanelTab = tab;
+      persistQuizSnapshot();
+    },
+    onOpenChange: (open, desktop) => {
+      if (desktop) state.quiz.companionOpenDesktop = Boolean(open);
+      else state.quiz.companionOpenMobile = Boolean(open);
+      syncCompanionLayoutClasses();
+    },
+    onNoteSaved: (questionId, content) => {
+      const target = state.quiz.questions.find((q) => String(q.id) === String(questionId));
+      if (target) {
+        target.note = content;
+        if (target.state) target.state.note = content;
+      }
+      if (quizMainHostEl && state.route === 'quiz') {
+        activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+      }
+      persistQuizSnapshot();
+    },
+    onAiCached: (questionId, hasExplanation) => {
+      const target = state.quiz.questions.find((q) => String(q.id) === String(questionId));
+      if (target) {
+        target.hasAiExplanation = Boolean(hasExplanation);
+      }
+      if (quizMainHostEl && state.route === 'quiz') {
+        activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+      }
+    },
+  });
+
+  if (companionCtrl && typeof companionCtrl.mount === 'function') {
+    companionCtrl.mount(companionHostEl);
+    companionCtrl.setTab(state.quiz.activePanelTab || 'sheet');
+    companionCtrl.update(buildCompanionOptions());
+  }
+
+  // Render quiz main column independently.
+  activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
 }
 
 async function startPractice(modeOverride = null) {
-  const mode = modeOverride || state.selectedMode;
+  const mode = modeOverride || state.selectedMode || 'SEQUENCE';
   const bankId = state.activeBankId;
-  if (bankId === null) {
+  if (bankId === null || bankId === undefined) {
     toast('请先选择题库', 'info');
     return;
   }
@@ -400,8 +698,8 @@ async function startPractice(modeOverride = null) {
   const params = {
     mode,
     bankId,
-    skipMastered: state.config.skipMastered,
-    shuffleOptions: state.config.shuffleOptions,
+    skipMastered: Boolean(state.config.skipMastered),
+    shuffleOptions: Boolean(state.config.shuffleOptions),
   };
 
   if (mode === 'CHAPTER') {
@@ -411,7 +709,9 @@ async function startPractice(modeOverride = null) {
     }
     params.chapterId = state.config.chapterId;
   } else if (mode === 'TOPIC') {
-    if (state.config.types.length > 0) params.types = state.config.types;
+    if (Array.isArray(state.config.types) && state.config.types.length > 0) {
+      params.types = state.config.types;
+    }
     if (state.config.tag) params.tag = state.config.tag;
     if (state.config.chapterId !== null) params.chapterId = state.config.chapterId;
     if (state.config.count > 0) params.count = state.config.count;
@@ -427,14 +727,12 @@ async function startPractice(modeOverride = null) {
       toast('该模式下暂无可练题目', 'info');
       return;
     }
-
-    const activeBank = state.banks.find((b) => b.id === bankId);
+    const activeBank = state.banks.find((b) => String(b.id) === String(bankId));
     const startIdx = mode === 'SEQUENCE'
       ? Math.max(0, Math.min(questions.length - 1, Number(res.startIndex) || 0))
       : 0;
 
-    state.quiz = {
-      ...state.quiz,
+    enterQuizSession({
       bankId: res.bankId ?? bankId,
       bankName: activeBank?.name || '',
       mode: res.mode || mode,
@@ -442,21 +740,9 @@ async function startPractice(modeOverride = null) {
       questions,
       currentIndex: startIdx,
       practiceMode: 'answer',
-      sheetFilter: 'all',
-      sheetOpenMobile: false,
-      noteOpen: false,
-      noteSaving: false,
-      submittingId: null,
-      eliminatedByQuestion: new Map(),
-      multiDraftByQuestion: new Map(),
-      fillDraftByQuestion: new Map(),
-      essayDraftByQuestion: new Map(),
-      essayRevealedByQuestion: new Set(),
-      groupCollapsedById: new Set(),
-    };
-    state.view = 'quiz';
-    render();
-    window.scrollTo({ top: 0, behavior: 'auto' });
+      blindRecite: false,
+      activePanelTab: 'sheet',
+    });
   } catch (err) {
     if (err.status !== 401) {
       toast(err.message || '加载题目失败', 'error');
@@ -464,18 +750,244 @@ async function startPractice(modeOverride = null) {
   }
 }
 
-function returnToWorkbench() {
-  quizCtrl.flushSequenceSync();
-  quizCtrl.cancelAutoAdvance(false);
-  state.quiz.sheetOpenMobile = false;
-  state.shortcutsOpen = false;
-  state.lightboxImage = null;
-  state.view = 'workbench';
-  render();
-  loadWorkbench(state.activeBankId);
+async function startCustomSession({
+  bankId,
+  mode = 'TOPIC',
+  questionIds = [],
+  startIndex = 0,
+  practiceMode = 'answer',
+  shuffleOptions = false,
+}) {
+  if (!Array.isArray(questionIds) || questionIds.length === 0) {
+    toast('暂无可练习的题目', 'info');
+    return;
+  }
+  try {
+    toast('正在准备刷题会话…', 'info');
+    const payload = {
+      mode,
+      questionIds,
+      shuffleOptions: Boolean(shuffleOptions),
+    };
+    if (bankId !== null && bankId !== undefined && bankId !== '') {
+      payload.bankId = bankId;
+    }
+    const res = await api.createPracticeSession(payload);
+    const questions = Array.isArray(res?.questions) ? res.questions : [];
+    if (questions.length === 0) {
+      toast('未加载到题目，请刷新列表重试', 'info');
+      return;
+    }
+    const matchedBank = state.banks.find((b) => String(b.id) === String(res?.bankId ?? bankId));
+    const clampedIdx = Math.max(0, Math.min(questions.length - 1, Number(startIndex) || 0));
+
+    enterQuizSession({
+      bankId: res?.bankId ?? bankId ?? null,
+      bankName: matchedBank?.name || '',
+      mode: res?.mode || mode,
+      roundStartedAt: Number(res?.roundStartedAt) || Date.now(),
+      questions,
+      currentIndex: clampedIdx,
+      practiceMode: practiceMode === 'recite' ? 'recite' : 'answer',
+      blindRecite: false,
+      activePanelTab: 'sheet',
+    });
+  } catch (err) {
+    if (err.status !== 401) {
+      toast(err.message || '创建刷题会话失败', 'error');
+    }
+  }
 }
 
-/* ── Views ───────────────────────────────────────────────────── */
+function enterQuizSession(opts) {
+  teardownQuizSession();
+  state.quiz = {
+    ...state.quiz,
+    bankId: opts.bankId ?? null,
+    bankName: opts.bankName || '',
+    mode: opts.mode || 'SEQUENCE',
+    roundStartedAt: opts.roundStartedAt || Date.now(),
+    questions: opts.questions,
+    currentIndex: Math.max(0, Math.min(opts.questions.length - 1, Number(opts.currentIndex) || 0)),
+    practiceMode: opts.practiceMode === 'recite' ? 'recite' : 'answer',
+    blindRecite: Boolean(opts.blindRecite),
+    activePanelTab: opts.activePanelTab || 'sheet',
+    sheetFilter: 'all',
+    companionOpenDesktop: true,
+    companionOpenMobile: false,
+    noteOpen: false,
+    noteSaving: false,
+    submittingId: null,
+    eliminatedByQuestion: opts.eliminatedByQuestion || new Map(),
+    multiDraftByQuestion: opts.multiDraftByQuestion || new Map(),
+    fillDraftByQuestion: opts.fillDraftByQuestion || new Map(),
+    essayDraftByQuestion: opts.essayDraftByQuestion || new Map(),
+    essayRevealedByQuestion: opts.essayRevealedByQuestion || new Set(),
+    groupCollapsedById: opts.groupCollapsedById || new Set(),
+  };
+  persistQuizSnapshot();
+  state.view = 'app';
+  state.route = 'quiz';
+  navigateToRouteSilently('quiz', false);
+  render();
+  window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
+async function restoreQuizSessionFromSnapshot() {
+  const snap = loadQuizSnapshot();
+  if (!snap || !Array.isArray(snap.questionIds) || snap.questionIds.length === 0) {
+    return false;
+  }
+  try {
+    const payload = {
+      mode: snap.mode || 'SEQUENCE',
+      questionIds: snap.questionIds,
+      shuffleOptions: false,
+    };
+    if (snap.bankId !== null && snap.bankId !== undefined && snap.bankId !== '') {
+      payload.bankId = snap.bankId;
+    }
+    const res = await api.createPracticeSession(payload);
+    const questions = Array.isArray(res?.questions) ? res.questions : [];
+    if (questions.length === 0) return false;
+
+    const clampedIdx = Math.max(0, Math.min(questions.length - 1, Number(snap.currentIndex) || 0));
+    enterQuizSession({
+      bankId: res?.bankId ?? snap.bankId ?? null,
+      bankName: snap.bankName || '',
+      mode: res?.mode || snap.mode || 'SEQUENCE',
+      roundStartedAt: Number(snap.roundStartedAt || res?.roundStartedAt) || Date.now(),
+      questions,
+      currentIndex: clampedIdx,
+      practiceMode: snap.practiceMode === 'recite' ? 'recite' : 'answer',
+      blindRecite: Boolean(snap.blindRecite),
+      activePanelTab: ['sheet', 'ai', 'note'].includes(snap.activePanelTab) ? snap.activePanelTab : 'sheet',
+      eliminatedByQuestion: hydrateMapOfSets(snap.eliminated),
+      multiDraftByQuestion: hydrateMapOfSets(snap.multiDraft),
+      fillDraftByQuestion: hydrateMapOfValues(snap.fillDraft),
+      essayDraftByQuestion: hydrateMapOfValues(snap.essayDraft),
+      essayRevealedByQuestion: new Set(Array.isArray(snap.essayRevealed) ? snap.essayRevealed : []),
+      groupCollapsedById: new Set(Array.isArray(snap.groupCollapsed) ? snap.groupCollapsed : []),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/* ── Hash Routing & Shell ────────────────────────────────────── */
+
+function navigateToRouteSilently(route, replace = false) {
+  suppressNextHashChange = true;
+  navigateToRoute(route, replace);
+  window.setTimeout(() => {
+    suppressNextHashChange = false;
+  }, 0);
+}
+
+function navigateTo(route) {
+  const safe = ['study', 'bank', 'wrong', 'collections', 'quiz'].includes(route) ? route : 'study';
+  if (safe === 'quiz' && (!Array.isArray(state.quiz.questions) || state.quiz.questions.length === 0)) {
+    restoreQuizSessionFromSnapshot().then((ok) => {
+      if (!ok) navigateTo('study');
+    });
+    return;
+  }
+  if (state.route === 'quiz' && safe !== 'quiz') {
+    teardownQuizSession();
+  }
+  state.route = safe;
+  state.shortcutsOpen = false;
+  state.lightboxImage = null;
+  navigateToRouteSilently(safe, false);
+  render();
+  window.scrollTo({ top: 0, behavior: 'auto' });
+  if (safe === 'study') {
+    refreshSummary();
+  }
+}
+
+function openBankPicker() {
+  openBankPickerModal(state.banks, state.activeBankId, async (nextBankId) => {
+    if (String(nextBankId) === String(state.activeBankId)) return;
+    state.activeBankId = nextBankId;
+    state.selectedMode = null;
+    await loadBankMeta(nextBankId, true);
+    refreshSummary();
+  });
+}
+
+function buildShellProps() {
+  const activeBank = state.banks.find((b) => String(b.id) === String(state.activeBankId));
+  return {
+    route: state.route,
+    banks: state.banks,
+    activeBankId: state.activeBankId,
+    activeBankName: activeBank?.name || '',
+    pendingWrong: Number(state.summary?.pendingWrong ?? activeBank?.wrongCount ?? 0),
+    connectionStatus: state.connectionStatus,
+    theme: state.theme,
+    fontSize: state.fontSize,
+    onNavigate: navigateTo,
+    onOpenBankPicker: openBankPicker,
+    onThemeChange: setTheme,
+    onFontChange: setFontSize,
+    onOpenShortcuts: () => {
+      state.shortcutsOpen = true;
+      renderOverlays();
+    },
+    onLogout: logout,
+    onRetryConnection: handleManualRetry,
+  };
+}
+
+function refreshShellChrome() {
+  const shell = appRoot.querySelector('.app-frame');
+  if (!shell) return;
+  const props = buildShellProps();
+  const oldSidebar = shell.querySelector('.app-sidebar');
+  if (oldSidebar) oldSidebar.replaceWith(renderSidebar(props));
+  const oldHeader = shell.querySelector('.mobile-shell-header');
+  if (oldHeader) oldHeader.replaceWith(renderMobileShellHeader(props));
+  const oldNav = shell.querySelector('.mobile-bottom-nav');
+  if (oldNav) oldNav.replaceWith(renderMobileBottomNav(props));
+}
+
+function getPageCtx() {
+  return {
+    state,
+    api,
+    toast,
+    rerender: () => renderRouteContent(),
+    openBankPicker,
+    refreshWorkbench: () => loadWorkbenchData(state.activeBankId),
+    refreshSummary,
+    startPractice,
+    startCustomSession,
+    navigate: navigateTo,
+    openLightbox: (img) => {
+      state.lightboxImage = img;
+      renderOverlays();
+    },
+  };
+}
+
+function renderRouteContent() {
+  const main = document.getElementById('main-canvas');
+  if (!main) return;
+  const ctx = getPageCtx();
+  if (state.route === 'study') {
+    renderWorkbench(main, ctx);
+  } else if (state.route === 'bank') {
+    renderBankBrowse(main, ctx);
+  } else if (state.route === 'wrong') {
+    renderWrongBook(main, ctx);
+  } else if (state.route === 'collections') {
+    renderCollections(main, ctx);
+  }
+}
+
+/* ── Boot & Pair Views ───────────────────────────────────────── */
 
 function renderBoot() {
   appRoot.appendChild(
@@ -484,6 +996,24 @@ function renderBoot() {
       { className: 'boot-screen' },
       h('div', { className: 'boot-spinner', 'aria-hidden': 'true' }),
       h('div', { className: 'boot-label' }, '临题'),
+    ),
+  );
+}
+
+function renderPairThemeDots() {
+  return h(
+    'div',
+    { className: 'theme-swatches', role: 'group', 'aria-label': '主题切换' },
+    ...THEMES.map((t) =>
+      h('button', {
+        type: 'button',
+        className: `theme-swatch is-${t}${state.theme === t ? ' is-active' : ''}`,
+        'data-theme-pick': t,
+        title: THEME_LABELS[t],
+        'aria-label': `切换到${THEME_LABELS[t]}主题`,
+        'aria-pressed': String(state.theme === t),
+        onClick: () => setTheme(t),
+      }),
     ),
   );
 }
@@ -510,7 +1040,12 @@ function renderPair() {
       const cleaned = String(e.target.value || '').replace(/\D/g, '').slice(0, 6);
       state.pairPin = cleaned;
       e.target.value = cleaned;
-      updatePinSlots();
+      document.querySelectorAll('.pin-slot').forEach((slot, i) => {
+        const ch = cleaned[i] || '';
+        slot.textContent = ch;
+        slot.classList.toggle('is-filled', Boolean(ch));
+        slot.classList.toggle('is-active', i === Math.min(cleaned.length, 5));
+      });
       if (cleaned.length === 6 && !state.pairSubmitting && state.pairLockUntil <= Date.now()) {
         submitPairPin();
       }
@@ -523,25 +1058,13 @@ function renderPair() {
     },
   });
 
-  function updatePinSlots() {
-    const slots = document.querySelectorAll('.pin-slot');
-    slots.forEach((slot, i) => {
-      const ch = state.pairPin[i] || '';
-      slot.textContent = ch;
-      slot.classList.toggle('is-filled', Boolean(ch));
-      slot.classList.toggle('is-active', i === Math.min(state.pairPin.length, 5));
-    });
-  }
-
   const slotsEl = h(
     'div',
     { className: 'pin-slots', 'aria-hidden': 'true' },
     ...[0, 1, 2, 3, 4, 5].map((i) =>
       h(
         'div',
-        {
-          className: `pin-slot${pin[i] ? ' is-filled' : ''}${i === Math.min(pin.length, 5) ? ' is-active' : ''}`,
-        },
+        { className: `pin-slot${pin[i] ? ' is-filled' : ''}${i === Math.min(pin.length, 5) ? ' is-active' : ''}` },
         pin[i] || '',
       ),
     ),
@@ -569,7 +1092,7 @@ function renderPair() {
           h('span', { className: 'brand-mark' }, '临'),
           h('span', null, '临题'),
         ),
-        renderThemeDots(),
+        renderPairThemeDots(),
       ),
       h(
         'div',
@@ -620,740 +1143,21 @@ function renderPair() {
   });
 }
 
-function renderWorkbench() {
-  const activeBank = state.banks.find((b) => b.id === state.activeBankId) || null;
-  const meta = state.bankMeta;
-
-  const topbar = h(
-    'header',
-    { className: 'topbar' },
-    h(
-      'div',
-      { className: 'topbar-left' },
-      h(
-        'div',
-        { className: 'topbar-brand' },
-        h('span', { className: 'brand-mark' }, '临'),
-        h('span', null, '临题'),
-      ),
-      state.appVersion
-        ? h('span', { className: 'topbar-mode-pill' }, `v${state.appVersion}`)
-        : null,
-    ),
-    h(
-      'div',
-      { className: 'topbar-right' },
-      renderThemeDots(),
-      renderFontButton(),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'icon-btn',
-          title: '刷新题库',
-          'aria-label': '刷新题库',
-          onClick: () => loadWorkbench(state.activeBankId),
-        },
-        icon('refresh', { size: 17 }),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'icon-btn',
-          title: '退出配对',
-          'aria-label': '退出配对',
-          onClick: () => logout(),
-        },
-        icon('logout', { size: 17 }),
-      ),
-    ),
-  );
-
-  const main = h('main', { className: 'workbench-main' });
-
-  if (state.workbenchLoading && state.banks.length === 0) {
-    main.appendChild(
-      h('div', { className: 'empty-card' }, h('div', { className: 'boot-spinner' })),
-    );
-    appRoot.append(topbar, main);
-    return;
-  }
-
-  if (state.workbenchError && state.banks.length === 0) {
-    main.appendChild(
-      h(
-        'div',
-        { className: 'empty-card' },
-        h('div', { className: 'empty-title' }, state.workbenchError),
-        h(
-          'button',
-          { type: 'button', className: 'btn btn-primary', onClick: () => loadWorkbench() },
-          '重试',
-        ),
-      ),
-    );
-    appRoot.append(topbar, main);
-    return;
-  }
-
-  if (!activeBank) {
-    main.appendChild(
-      h(
-        'div',
-        { className: 'empty-card' },
-        h('div', { className: 'empty-title' }, '手机端还没有可用题库'),
-      ),
-    );
-    appRoot.append(topbar, main);
-    return;
-  }
-
-  // Hero card
-  const total = Number(activeBank.totalCount) || 0;
-  const answered = Number(activeBank.answeredCount) || 0;
-  const wrong = Number(activeBank.wrongCount) || 0;
-  const mastered = Number(activeBank.masteredCount) || 0;
-  const pct = total > 0 ? Math.min(100, Math.round((answered / total) * 100)) : 0;
-  const seqIdx = Number(activeBank.sequenceIndex) || 0;
-
-  main.appendChild(
-    h(
-      'section',
-      { className: 'hero-card' },
-      h(
-        'div',
-        null,
-        h('div', { className: 'hero-eyebrow' }, '当前题库'),
-        h('h1', { className: 'hero-title' }, activeBank.name),
-        h(
-          'div',
-          { className: 'hero-stats' },
-          h(
-            'div',
-            { className: 'hero-stat' },
-            h('span', { className: 'hero-stat-value is-accent' }, `${pct}%`),
-            h('span', { className: 'hero-stat-label' }, `已练 ${answered}/${total}`),
-          ),
-          h(
-            'div',
-            { className: 'hero-stat' },
-            h('span', { className: 'hero-stat-value' }, wrong),
-            h('span', { className: 'hero-stat-label' }, '错题'),
-          ),
-          h(
-            'div',
-            { className: 'hero-stat' },
-            h('span', { className: 'hero-stat-value' }, mastered),
-            h('span', { className: 'hero-stat-label' }, '已斩'),
-          ),
-        ),
-        h(
-          'div',
-          { className: 'hero-progress', 'aria-hidden': 'true' },
-          h('div', { className: 'hero-progress-fill', style: { width: `${pct}%` } }),
-        ),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'hero-cta',
-          disabled: total === 0,
-          onClick: () => startPractice('SEQUENCE'),
-        },
-        icon('play', { size: 17, filled: true }),
-        seqIdx > 0 && seqIdx < total ? `继续第 ${seqIdx + 1} 题` : '开始顺序练习',
-      ),
-    ),
-  );
-
-  // Bank selector (only show grid if >= 2 banks)
-  if (state.banks.length > 1) {
-    main.appendChild(
-      h(
-        'section',
-        { className: 'section-block' },
-        h('h2', { className: 'section-title' }, `题库切换 (${state.banks.length})`),
-        h(
-          'div',
-          { className: 'bank-grid' },
-          ...state.banks.map((bank) => {
-            const bt = Number(bank.totalCount) || 0;
-            const ba = Number(bank.answeredCount) || 0;
-            const bp = bt > 0 ? Math.min(100, Math.round((ba / bt) * 100)) : 0;
-            return h(
-              'button',
-              {
-                type: 'button',
-                className: `bank-card${bank.id === state.activeBankId ? ' is-active' : ''}`,
-                onClick: () => {
-                  if (bank.id === state.activeBankId) return;
-                  state.activeBankId = bank.id;
-                  loadBankMeta(bank.id, true);
-                },
-              },
-              h('div', { className: 'bank-card-name' }, bank.name),
-              h(
-                'div',
-                { className: 'bank-card-meta' },
-                h('span', null, `${ba}/${bt} 题`),
-                h('span', null, `${bp}%`),
-              ),
-              h(
-                'div',
-                { className: 'bank-card-bar' },
-                h('div', { className: 'bank-card-bar-fill', style: { width: `${bp}%` } }),
-              ),
-            );
-          }),
-        ),
-      ),
-    );
-  }
-
-  // Practice Modes
-  const modeDefs = [
-    { id: 'SEQUENCE', name: MODE_LABELS.SEQUENCE, ic: 'listOrdered', stat: seqIdx > 0 ? `上次第 ${seqIdx + 1} 题` : `共 ${total} 题` },
-    { id: 'RANDOM', name: MODE_LABELS.RANDOM, ic: 'shuffle', stat: '打乱抽题' },
-    { id: 'CHAPTER', name: MODE_LABELS.CHAPTER, ic: 'layers', stat: `${(meta?.chapters || []).length} 个章节` },
-    { id: 'TOPIC', name: MODE_LABELS.TOPIC, ic: 'target', stat: '按题型 / 标签' },
-    { id: 'WRONG', name: MODE_LABELS.WRONG, ic: 'alert', stat: `${meta?.wrongCount ?? wrong} 道错题` },
-    { id: 'FAVORITE', name: MODE_LABELS.FAVORITE, ic: 'star', stat: `${meta?.favoriteCount ?? 0} 道收藏` },
-  ];
-
-  main.appendChild(
-    h(
-      'section',
-      { className: 'section-block' },
-      h('h2', { className: 'section-title' }, '练习模式'),
-      h(
-        'div',
-        { className: 'mode-grid' },
-        ...modeDefs.map((m) =>
-          h(
-            'button',
-            {
-              type: 'button',
-              className: `mode-card${state.selectedMode === m.id ? ' is-active' : ''}`,
-              onClick: () => {
-                state.selectedMode = m.id;
-                if (m.id === 'CHAPTER' && state.config.chapterId === null && Array.isArray(meta?.chapters) && meta.chapters.length > 0) {
-                  state.config.chapterId = meta.chapters[0].id;
-                }
-                render();
-              },
-            },
-            h('span', { className: 'mode-icon' }, icon(m.ic, { size: 18 })),
-            h(
-              'span',
-              { className: 'mode-info' },
-              h('div', { className: 'mode-name' }, m.name),
-              h('div', { className: 'mode-stat' }, m.stat),
-            ),
-          ),
-        ),
-      ),
-    ),
-  );
-
-  // Mode config panel
-  const configRows = [];
-  const mode = state.selectedMode;
-
-  if (mode === 'CHAPTER' || mode === 'TOPIC') {
-    const chapters = Array.isArray(meta?.chapters) ? meta.chapters : [];
-    if (chapters.length > 0) {
-      configRows.push(
-        h(
-          'div',
-          { className: 'config-row' },
-          h('div', { className: 'config-label' }, mode === 'CHAPTER' ? '选择章节' : '章节（可选）'),
-          h(
-            'div',
-            { className: 'chip-group' },
-            mode === 'TOPIC'
-              ? h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: `filter-chip${state.config.chapterId === null ? ' is-active' : ''}`,
-                    onClick: () => {
-                      state.config.chapterId = null;
-                      render();
-                    },
-                  },
-                  '全部章节',
-                )
-              : null,
-            ...chapters.map((ch) =>
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: `filter-chip${state.config.chapterId === ch.id ? ' is-active' : ''}`,
-                  onClick: () => {
-                    state.config.chapterId = ch.id;
-                    render();
-                  },
-                },
-                ch.name,
-                h('span', { className: 'chip-count' }, ch.count),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-  }
-
-  if (mode === 'TOPIC') {
-    const typeCounts = meta?.typeCounts || {};
-    const availableTypes = TYPE_ORDER.filter((t) => (Number(typeCounts[t]) || 0) > 0);
-    if (availableTypes.length > 0) {
-      configRows.push(
-        h(
-          'div',
-          { className: 'config-row' },
-          h('div', { className: 'config-label' }, '题型（可多选，留空全选）'),
-          h(
-            'div',
-            { className: 'chip-group' },
-            ...availableTypes.map((t) => {
-              const selected = state.config.types.includes(t);
-              return h(
-                'button',
-                {
-                  type: 'button',
-                  className: `filter-chip${selected ? ' is-active' : ''}`,
-                  onClick: () => {
-                    if (selected) {
-                      state.config.types = state.config.types.filter((x) => x !== t);
-                    } else {
-                      state.config.types = [...state.config.types, t];
-                    }
-                    render();
-                  },
-                },
-                TYPE_SHORT_LABELS[t] || t,
-                h('span', { className: 'chip-count' }, typeCounts[t]),
-              );
-            }),
-          ),
-        ),
-      );
-    }
-
-    const tags = Array.isArray(meta?.tags) ? meta.tags : [];
-    if (tags.length > 0) {
-      configRows.push(
-        h(
-          'div',
-          { className: 'config-row' },
-          h('div', { className: 'config-label' }, '知识点标签（可选）'),
-          h(
-            'div',
-            { className: 'chip-group' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: `filter-chip${state.config.tag === '' ? ' is-active' : ''}`,
-                onClick: () => {
-                  state.config.tag = '';
-                  render();
-                },
-              },
-              '不限',
-            ),
-            ...tags.map((tg) =>
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: `filter-chip${state.config.tag === tg.name ? ' is-active' : ''}`,
-                  onClick: () => {
-                    state.config.tag = state.config.tag === tg.name ? '' : tg.name;
-                    render();
-                  },
-                },
-                `#${tg.name}`,
-                h('span', { className: 'chip-count' }, tg.count),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-  }
-
-  if (mode === 'RANDOM' || mode === 'TOPIC') {
-    configRows.push(
-      h(
-        'div',
-        { className: 'config-row' },
-        h('div', { className: 'config-label' }, '题量'),
-        h(
-          'div',
-          { className: 'chip-group' },
-          ...COUNT_OPTIONS.map((cnt) =>
-            h(
-              'button',
-              {
-                type: 'button',
-                className: `filter-chip${state.config.count === cnt ? ' is-active' : ''}`,
-                onClick: () => {
-                  state.config.count = cnt;
-                  render();
-                },
-              },
-              cnt === 0 ? '全部' : `${cnt} 题`,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  const footer = h(
-    'div',
-    { className: 'config-footer' },
-    h(
-      'div',
-      { className: 'switch-row' },
-      h(
-        'label',
-        { className: 'toggle' },
-        h('input', {
-          type: 'checkbox',
-          checked: state.config.skipMastered,
-          onChange: (e) => {
-            state.config.skipMastered = e.target.checked;
-          },
-        }),
-        h('span', { className: 'toggle-track' }, h('span', { className: 'toggle-thumb' })),
-        h('span', null, '跳过已斩'),
-      ),
-      h(
-        'label',
-        { className: 'toggle' },
-        h('input', {
-          type: 'checkbox',
-          checked: state.config.shuffleOptions,
-          onChange: (e) => {
-            state.config.shuffleOptions = e.target.checked;
-          },
-        }),
-        h('span', { className: 'toggle-track' }, h('span', { className: 'toggle-thumb' })),
-        h('span', null, '选项乱序'),
-      ),
-    ),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'btn btn-primary btn-lg',
-        onClick: () => startPractice(mode),
-      },
-      icon('play', { size: 16, filled: true }),
-      `开始${MODE_LABELS[mode] || '练习'}`,
-    ),
-  );
-
-  main.appendChild(h('section', { className: 'config-panel' }, ...configRows, footer));
-  appRoot.append(topbar, main);
-}
-
-function renderQuiz() {
-  const q = state.quiz;
-  const topbar = h(
-    'header',
-    { className: 'topbar' },
-    h(
-      'div',
-      { className: 'topbar-left' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'icon-btn',
-          'data-action': 'back-workbench',
-          title: '返回工作台',
-          'aria-label': '返回工作台',
-          onClick: () => returnToWorkbench(),
-        },
-        icon('back', { size: 20 }),
-      ),
-      h(
-        'div',
-        { className: 'topbar-title-group' },
-        h('span', { className: 'topbar-bank' }, q.bankName || '临题'),
-        h('span', { className: 'topbar-mode-pill' }, MODE_LABELS[q.mode] || q.mode),
-      ),
-    ),
-    h(
-      'div',
-      { className: 'topbar-right' },
-      h(
-        'div',
-        { className: 'segmented', role: 'group', 'aria-label': '作答模式' },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: `segmented-btn${q.practiceMode === 'answer' ? ' is-active' : ''}`,
-            'data-practice-mode': 'answer',
-            onClick: () => {
-              if (state.quiz.practiceMode !== 'answer') quizCtrl.toggleReciteMode();
-            },
-          },
-          '答题',
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: `segmented-btn${q.practiceMode === 'recite' ? ' is-active' : ''}`,
-            'data-practice-mode': 'recite',
-            onClick: () => {
-              if (state.quiz.practiceMode !== 'recite') quizCtrl.toggleReciteMode();
-            },
-          },
-          '背题',
-        ),
-      ),
-      h('span', { className: 'desktop-only' }, renderThemeDots()),
-      renderFontButton(),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'icon-btn desktop-only',
-          title: '快捷键 (?)',
-          'aria-label': '打开快捷键说明',
-          onClick: () => {
-            state.shortcutsOpen = !state.shortcutsOpen;
-            renderOverlays();
-          },
-        },
-        icon('keyboard', { size: 18 }),
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: `icon-btn desktop-only${q.sheetOpenDesktop ? ' is-active' : ''}`,
-          'data-action': 'toggle-sheet',
-          title: '答题卡 (G)',
-          'aria-label': '切换答题卡',
-          onClick: () => toggleSheet(),
-        },
-        icon('grid', { size: 18 }),
-      ),
-    ),
-  );
-
-  const quizMain = h('main', { id: 'quiz-main', className: 'quiz-main' });
-  const sheetRail = h('aside', { id: 'sheet-rail', className: 'sheet-rail', 'aria-label': '答题卡' });
-
-  const workspace = h(
-    'div',
-    {
-      id: 'quiz-workspace',
-      className: `quiz-workspace${q.sheetOpenDesktop ? '' : ' is-sheet-collapsed'}`,
-    },
-    quizMain,
-    q.sheetOpenDesktop ? sheetRail : null,
-  );
-
-  const mobileBar = h('nav', { id: 'mobile-bottom-bar', className: 'mobile-bottom-bar mobile-only', 'aria-label': '刷题操作栏' });
-
-  appRoot.append(topbar, workspace, mobileBar);
-
-  renderQuizContentOnly();
-  renderSheetPanelsOnly();
-}
-
-function renderQuizContentOnly() {
-  const quizMain = document.getElementById('quiz-main');
-  if (quizMain) {
-    quizCtrl.renderQuestionView(quizMain);
-  }
-  // Sync segmented mode buttons
-  document.querySelectorAll('[data-practice-mode]').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.getAttribute('data-practice-mode') === state.quiz.practiceMode);
-  });
-  renderMobileBottomBar();
-}
-
-function renderMobileBottomBar() {
-  const bar = document.getElementById('mobile-bottom-bar');
-  if (!bar) return;
-  clearChildren(bar);
-
-  const total = state.quiz.questions.length;
-  const idx = state.quiz.currentIndex;
-  const question = quizCtrl.currentQuestion();
-  const st = question?.state || {};
-
-  bar.append(
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'mobile-bar-btn',
-        disabled: idx <= 0,
-        onClick: () => quizCtrl.prev(),
-      },
-      icon('back', { size: 19 }),
-      '上题',
-    ),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'mobile-bar-btn',
-        onClick: () => {
-          state.quiz.sheetOpenMobile = true;
-          renderSheetPanelsOnly();
-        },
-      },
-      icon('grid', { size: 19 }),
-      `${idx + 1}/${total}`,
-    ),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: `mobile-bar-btn${st.isFavorite ? ' is-fav' : ''}`,
-        onClick: () => quizCtrl.toggleFavorite(),
-      },
-      icon('star', { size: 19, filled: Boolean(st.isFavorite) }),
-      '收藏',
-    ),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: `mobile-bar-btn${state.quiz.noteOpen || st.note ? ' is-active' : ''}`,
-        onClick: () => quizCtrl.toggleNoteDrawer(),
-      },
-      icon('note', { size: 19 }),
-      '笔记',
-    ),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: `mobile-bar-btn${st.isMastered ? ' is-active' : ''}`,
-        onClick: () => quizCtrl.toggleMastered(),
-      },
-      icon('scissors', { size: 19 }),
-      st.isMastered ? '恢复' : '斩题',
-    ),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'mobile-bar-btn',
-        disabled: idx >= total - 1,
-        onClick: () => quizCtrl.next(),
-      },
-      icon('next', { size: 19 }),
-      '下题',
-    ),
-  );
-}
-
-function renderSheetPanelsOnly() {
-  const workspace = document.getElementById('quiz-workspace');
-  if (!workspace) return;
-
-  workspace.classList.toggle('is-sheet-collapsed', !state.quiz.sheetOpenDesktop);
-  const toggleBtn = document.querySelector('[data-action="toggle-sheet"]');
-  if (toggleBtn) toggleBtn.classList.toggle('is-active', Boolean(state.quiz.sheetOpenDesktop));
-  let rail = document.getElementById('sheet-rail');
-  if (state.quiz.sheetOpenDesktop) {
-    if (!rail) {
-      rail = h('aside', { id: 'sheet-rail', className: 'sheet-rail', 'aria-label': '答题卡' });
-      workspace.appendChild(rail);
-    }
-    renderAnswerSheet(rail, {
-      questions: state.quiz.questions,
-      currentIndex: state.quiz.currentIndex,
-      filter: state.quiz.sheetFilter,
-      isDrawer: false,
-      onSelectIndex: (index) => quizCtrl.goToIndex(index),
-      onFilterChange: (filterId) => {
-        state.quiz.sheetFilter = filterId;
-        renderSheetPanelsOnly();
-      },
-      onClose: () => {
-        state.quiz.sheetOpenDesktop = false;
-        renderSheetPanelsOnly();
-      },
-    });
-  } else if (rail) {
-    rail.remove();
-  }
-
-  renderOverlays();
-}
-
-function toggleSheet() {
-  if (window.innerWidth >= 960) {
-    state.quiz.sheetOpenDesktop = !state.quiz.sheetOpenDesktop;
-  } else {
-    state.quiz.sheetOpenMobile = !state.quiz.sheetOpenMobile;
-  }
-  renderSheetPanelsOnly();
-}
+/* ── Overlays ────────────────────────────────────────────────── */
 
 function renderOverlays() {
+  if (!overlayRoot) return;
   clearChildren(overlayRoot);
 
-  // Mobile sheet drawer
-  if (state.view === 'quiz' && state.quiz.sheetOpenMobile) {
-    const panel = h('div', { className: 'drawer-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': '答题卡' });
-    renderAnswerSheet(panel, {
-      questions: state.quiz.questions,
-      currentIndex: state.quiz.currentIndex,
-      filter: state.quiz.sheetFilter,
-      isDrawer: true,
-      onSelectIndex: (index) => quizCtrl.goToIndex(index),
-      onFilterChange: (filterId) => {
-        state.quiz.sheetFilter = filterId;
-        renderSheetPanelsOnly();
-      },
-      onClose: () => {
-        state.quiz.sheetOpenMobile = false;
-        renderOverlays();
-      },
-    });
-    overlayRoot.appendChild(
-      h(
-        'div',
-        {
-          className: 'drawer-backdrop',
-          onClick: (e) => {
-            if (e.target === e.currentTarget) {
-              state.quiz.sheetOpenMobile = false;
-              renderOverlays();
-            }
-          },
-        },
-        panel,
-      ),
-    );
-  }
-
-  // Shortcuts cheat sheet modal
   if (state.shortcutsOpen) {
     overlayRoot.appendChild(
       h(
         'div',
         {
           className: 'modal-backdrop',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': '快捷键说明',
           onClick: (e) => {
             if (e.target === e.currentTarget) {
               state.shortcutsOpen = false;
@@ -1363,16 +1167,16 @@ function renderOverlays() {
         },
         h(
           'div',
-          { className: 'modal-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': '键盘快捷键' },
+          { className: 'modal-card shortcut-modal' },
           h(
             'div',
-            { className: 'modal-head' },
-            h('h2', { className: 'modal-title' }, '键盘快捷键'),
+            { className: 'modal-header' },
+            h('h3', { className: 'modal-title' }, '桌面快捷键'),
             h(
               'button',
               {
                 type: 'button',
-                className: 'icon-btn icon-btn--sm',
+                className: 'icon-btn',
                 'aria-label': '关闭快捷键说明',
                 onClick: () => {
                   state.shortcutsOpen = false;
@@ -1384,11 +1188,11 @@ function renderOverlays() {
           ),
           h(
             'div',
-            { className: 'shortcut-grid' },
+            { className: 'modal-body shortcut-grid' },
             ...SHORTCUT_GROUPS.map((group) =>
               h(
                 'section',
-                null,
+                { className: 'shortcut-group' },
                 h('div', { className: 'shortcut-group-title' }, group.title),
                 ...group.items.map((item) =>
                   h(
@@ -1410,7 +1214,6 @@ function renderOverlays() {
     );
   }
 
-  // Image lightbox
   if (state.lightboxImage && state.lightboxImage.url) {
     overlayRoot.appendChild(
       h(
@@ -1450,94 +1253,189 @@ function renderOverlays() {
   }
 }
 
+/* ── Root Render ─────────────────────────────────────────────── */
+
 function render() {
-  clearChildren(appRoot);
+  if (!appRoot) return;
   if (state.view === 'boot') {
+    clearChildren(appRoot);
     renderBoot();
   } else if (state.view === 'pair') {
+    clearChildren(appRoot);
     renderPair();
-  } else if (state.view === 'workbench') {
-    renderWorkbench();
-  } else if (state.view === 'quiz') {
-    renderQuiz();
+  } else if (state.view === 'app') {
+    if (state.route === 'quiz') {
+      mountQuizWorkspace();
+    } else {
+      clearChildren(appRoot);
+      const props = buildShellProps();
+      const mainCanvas = h('main', { id: 'main-canvas', className: 'app-canvas' });
+      const appMain = h(
+        'div',
+        { className: 'app-main' },
+        renderMobileShellHeader(props),
+        mainCanvas,
+      );
+      const shell = h(
+        'div',
+        { className: 'app-frame' },
+        renderSidebar(props),
+        appMain,
+        renderMobileBottomNav(props),
+      );
+      appRoot.appendChild(shell);
+      renderRouteContent();
+    }
   }
-  renderDisconnectBannerOnly();
+  renderConnPillSlot();
   renderOverlays();
 }
 
-// Keyboard shortcuts
-attachShortcuts(() => ({
-  isQuizActive: state.view === 'quiz',
-  isJudgeQuestion: quizCtrl.currentQuestion()?.type === 'JUDGE',
-  hasOverlay: Boolean(state.shortcutsOpen || state.lightboxImage || state.quiz.sheetOpenMobile),
-  onEscape: () => {
-    if (state.lightboxImage) {
-      state.lightboxImage = null;
-      renderOverlays();
-      return true;
-    }
-    if (state.shortcutsOpen) {
-      state.shortcutsOpen = false;
-      renderOverlays();
-      return true;
-    }
-    if (state.quiz.sheetOpenMobile) {
-      state.quiz.sheetOpenMobile = false;
-      renderOverlays();
-      return true;
-    }
-    if (state.view === 'quiz' && state.quiz.noteOpen) {
-      state.quiz.noteOpen = false;
-      renderQuizContentOnly();
-      return true;
-    }
-    return false;
-  },
-  onToggleHelp: () => {
-    state.shortcutsOpen = !state.shortcutsOpen;
-    renderOverlays();
-  },
-  onForceSubmit: () => quizCtrl.handleForceSubmit(),
-  onSelectOption: (idx) => quizCtrl.handleOptionClick(idx),
-  onToggleEliminate: (idx) => quizCtrl.toggleEliminateIndex(idx),
-  onJudgeShortcut: (val) => quizCtrl.handleJudgeShortcut(val),
-  onPrimaryEnter: () => quizCtrl.handlePrimaryEnter(),
-  onPrev: () => quizCtrl.prev(),
-  onNext: () => quizCtrl.next(),
-  onSpace: () => quizCtrl.handleSpaceShortcut(),
-  onFavorite: () => quizCtrl.toggleFavorite(),
-  onNote: () => quizCtrl.toggleNoteDrawer(),
-  onMaster: () => quizCtrl.toggleMastered(),
-  onToggleSheet: () => toggleSheet(),
-}));
+/* ── Global Events & Shortcuts ───────────────────────────────── */
 
-// Flush pending sequence sync when hiding/leaving page
-window.addEventListener('pagehide', () => quizCtrl.flushSequenceSync());
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') {
-    quizCtrl.flushSequenceSync();
-  } else if (state.view !== 'boot') {
-    checkHeartbeat(true);
+bindShortcuts(() => {
+  const q = getCurrentQuestion();
+  const isQuizActive = state.view === 'app' && state.route === 'quiz';
+  return {
+    isQuizActive,
+    isJudgeQuestion: q?.type === 'JUDGE',
+    hasLetterOptions: q?.type === 'SINGLE' || q?.type === 'MULTI',
+    isAnswered: Boolean(q?.state?.lastAttempt),
+    isRecite: state.quiz.practiceMode === 'recite',
+    hasOverlay: Boolean(state.shortcutsOpen || state.lightboxImage || (isMobileViewport() && state.quiz.companionOpenMobile)),
+    onEscape: () => {
+      if (state.lightboxImage) {
+        state.lightboxImage = null;
+        renderOverlays();
+        return true;
+      }
+      if (state.shortcutsOpen) {
+        state.shortcutsOpen = false;
+        renderOverlays();
+        return true;
+      }
+      if (isQuizActive && isMobileViewport() && state.quiz.companionOpenMobile) {
+        state.quiz.companionOpenMobile = false;
+        if (companionCtrl) companionCtrl.setOpen(false);
+        syncCompanionLayoutClasses();
+        return true;
+      }
+      return false;
+    },
+    onToggleHelp: () => {
+      state.shortcutsOpen = !state.shortcutsOpen;
+      renderOverlays();
+    },
+    onForceSubmit: () => (activeQuizHandlers || getQuizActions())?.handleForceSubmit?.(),
+    onSaveNote: () => {
+      if (companionCtrl && typeof companionCtrl.saveCurrentNote === 'function') {
+        companionCtrl.saveCurrentNote();
+      }
+    },
+    onSelectOption: (idx) => (activeQuizHandlers || getQuizActions())?.handleOptionClick?.(idx),
+    onToggleEliminate: (idx) => (activeQuizHandlers || getQuizActions())?.toggleEliminateIndex?.(idx),
+    onJudgeShortcut: (val) => (activeQuizHandlers || getQuizActions())?.handleJudgeShortcut?.(val),
+    onPrimaryEnter: () => (activeQuizHandlers || getQuizActions())?.handlePrimaryEnter?.(),
+    onPrev: () => (activeQuizHandlers || getQuizActions())?.prev?.(),
+    onNext: () => (activeQuizHandlers || getQuizActions())?.next?.(),
+    onSpace: () => (activeQuizHandlers || getQuizActions())?.handleSpaceShortcut?.(),
+    onFavorite: () => (activeQuizHandlers || getQuizActions())?.toggleFavorite?.(),
+    onNote: () => openCompanionToTab('note', true),
+    onAiTab: () => openCompanionToTab('ai', false),
+    onMaster: () => (activeQuizHandlers || getQuizActions())?.toggleMastered?.(),
+    onToggleCompanion: () => toggleCompanionOpen(),
+    onToggleSheet: () => toggleCompanionOpen(),
+  };
+});
+
+window.addEventListener('hashchange', () => {
+  if (suppressNextHashChange || state.view !== 'app') return;
+  const { route } = parseHashRoute();
+  if (route === state.route) return;
+  if (route === 'quiz') {
+    if (Array.isArray(state.quiz.questions) && state.quiz.questions.length > 0) {
+      state.route = 'quiz';
+      render();
+    } else {
+      restoreQuizSessionFromSnapshot().then((ok) => {
+        if (!ok) navigateTo('study');
+      });
+    }
+    return;
+  }
+  if (state.route === 'quiz') teardownQuizSession();
+  state.route = route;
+  render();
+  if (route === 'study') refreshSummary();
+});
+
+window.addEventListener('resize', () => {
+  if (state.view === 'app' && state.route === 'quiz' && quizShellEl) {
+    syncCompanionLayoutClasses();
+    if (companionCtrl) companionCtrl.update(buildCompanionOptions());
   }
 });
 
-// Bootstrap
+window.addEventListener('pagehide', () => {
+  const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
+  if (act && typeof act.flushSequenceSync === 'function') {
+    act.flushSequenceSync();
+  }
+  if (state.view === 'app' && state.route === 'quiz') {
+    persistQuizSnapshot();
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') {
+    const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
+    if (act && typeof act.flushSequenceSync === 'function') {
+      act.flushSequenceSync();
+    }
+    if (state.view === 'app' && state.route === 'quiz') {
+      persistQuizSnapshot();
+    }
+  } else if (state.view !== 'boot') {
+    checkHeartbeat();
+  }
+});
+
+/* ── Bootstrap ───────────────────────────────────────────────── */
+
 async function bootstrap() {
   render();
   startHeartbeat();
+  const initialRoute = parseHashRoute().route;
+
   try {
     const status = await api.getAuthStatus();
     if (status?.appVersion) state.appVersion = status.appVersion;
-    if (status?.authenticated) {
-      if (status.preferences) applyServerPreferences(status.preferences);
-      state.view = 'workbench';
-      render();
-      await loadWorkbench();
-    } else {
+    if (!status?.authenticated) {
       state.view = 'pair';
       render();
+      return;
     }
+
+    if (status.preferences) applyServerPreferences(status.preferences);
+    state.view = 'app';
+
+    if (initialRoute === 'quiz') {
+      const restored = await restoreQuizSessionFromSnapshot();
+      // Hydrate banks & summary quietly for sidebar / return-to-study.
+      loadWorkbenchData(restored ? state.quiz.bankId : null).catch(() => {});
+      if (restored) return;
+      state.route = 'study';
+      navigateToRouteSilently('study', true);
+      render();
+      return;
+    }
+
+    state.route = initialRoute;
+    navigateToRouteSilently(initialRoute, true);
+    render();
+    await loadWorkbenchData();
   } catch (err) {
+    state.connectionStatus = 'disconnected';
     state.connected = false;
     state.view = 'pair';
     state.pairError = err.message || '无法连接手机服务';

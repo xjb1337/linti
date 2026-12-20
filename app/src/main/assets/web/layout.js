@@ -1,0 +1,514 @@
+/**
+ * Shared shell layout components:
+ * - Desktop fixed 240px left sidebar
+ * - Mobile/iPad portrait minimal top header & floating bottom capsule nav
+ * - Bank switcher modal
+ * - Gentle top-right connection recovery pill
+ */
+
+import {
+  FONT_SIZES,
+  FONT_LABELS,
+  FONT_SHORT_LABELS,
+  THEMES,
+  THEME_LABELS,
+  h,
+  icon,
+} from './state.js';
+
+const NAV_ITEMS = [
+  { route: 'study', label: '学习', shortLabel: '学习', iconName: 'home' },
+  { route: 'bank', label: '题库与搜题', shortLabel: '题库', iconName: 'search' },
+  { route: 'wrong', label: '错题本', shortLabel: '错题', iconName: 'alert' },
+  { route: 'collections', label: '收藏与笔记', shortLabel: '收藏', iconName: 'bookmark' },
+];
+
+const CONN_LABELS = {
+  connected: '已连接',
+  reconnecting: '重连中',
+  disconnected: '已断开',
+};
+
+function renderBrandMark() {
+  return h('span', { className: 'brand-mark', 'aria-hidden': 'true' },
+    h('span', { className: 'brand-mark-glyph' }, '临'),
+  );
+}
+
+function renderStatusDot(status, onRetry) {
+  const safeStatus = CONN_LABELS[status] ? status : 'connected';
+  const label = CONN_LABELS[safeStatus];
+  const clickable = safeStatus !== 'connected' && typeof onRetry === 'function';
+  return h(
+    clickable ? 'button' : 'span',
+    {
+      className: `conn-dot-wrap is-${safeStatus}`,
+      type: clickable ? 'button' : undefined,
+      title: clickable ? `手机${label} · 点击重试` : `手机${label}`,
+      'aria-label': `手机${label}`,
+      onClick: clickable ? onRetry : undefined,
+    },
+    h('span', { className: `conn-dot is-${safeStatus}`, 'aria-hidden': 'true' }),
+    h('span', { className: 'conn-dot-label' }, label),
+  );
+}
+
+function resolveActiveBankName(banks, activeBankId, activeBankName) {
+  if (activeBankName) return activeBankName;
+  if (Array.isArray(banks) && activeBankId !== null && activeBankId !== undefined) {
+    const found = banks.find((b) => String(b.id) === String(activeBankId));
+    if (found && found.name) return found.name;
+  }
+  return '选择题库';
+}
+
+/**
+ * Render the desktop fixed 240px left sidebar.
+ * @param {{
+ *   route?: string,
+ *   banks?: Array<any>,
+ *   activeBankId?: number | string | null,
+ *   activeBankName?: string,
+ *   pendingWrong?: number,
+ *   connectionStatus?: 'connected' | 'reconnecting' | 'disconnected',
+ *   theme?: string,
+ *   fontSize?: string,
+ *   onNavigate?: (route: string) => void,
+ *   onOpenBankPicker?: () => void,
+ *   onThemeChange?: (theme: string) => void,
+ *   onFontChange?: (fontSize: string) => void,
+ *   onOpenShortcuts?: () => void,
+ *   onLogout?: () => void,
+ *   onRetryConnection?: () => void,
+ * }} props
+ */
+export function renderSidebar(props = {}) {
+  const {
+    route = 'study',
+    banks = [],
+    activeBankId = null,
+    activeBankName = '',
+    pendingWrong = 0,
+    connectionStatus = 'connected',
+    theme = 'light',
+    fontSize = 'md',
+    onNavigate,
+    onOpenBankPicker,
+    onThemeChange,
+    onFontChange,
+    onOpenShortcuts,
+    onLogout,
+    onRetryConnection,
+  } = props;
+
+  const bankLabel = resolveActiveBankName(banks, activeBankId, activeBankName);
+  const currentBankObj = Array.isArray(banks)
+    ? banks.find((b) => String(b.id) === String(activeBankId))
+    : null;
+  const bankTotal = Number(currentBankObj?.totalCount ?? currentBankObj?.questionCount ?? currentBankObj?.totalQuestions);
+  const bankSub = currentBankObj && Number.isFinite(bankTotal) && bankTotal > 0
+    ? `${bankTotal} 题`
+    : banks.length > 0
+      ? `${banks.length} 个题库`
+      : '';
+
+  const navButtons = NAV_ITEMS.map((item) => {
+    const active = route === item.route || (route === 'quiz' && item.route === 'study');
+    const showWrongBadge = item.route === 'wrong' && Number(pendingWrong) > 0;
+    return h('button', {
+      type: 'button',
+      className: `sidebar-nav-item${active ? ' is-active' : ''}`,
+      'aria-current': active ? 'page' : undefined,
+      onClick: () => {
+        if (typeof onNavigate === 'function') onNavigate(item.route);
+      },
+    },
+    h('span', { className: 'sidebar-nav-icon', 'aria-hidden': 'true' }, icon(item.iconName, { size: 18 })),
+    h('span', { className: 'sidebar-nav-label' }, item.label),
+    showWrongBadge
+      ? h('span', { className: 'sidebar-nav-badge' }, pendingWrong > 99 ? '99+' : String(pendingWrong))
+      : null,
+    );
+  });
+
+  const themeSwatches = h('div', { className: 'theme-swatches', role: 'group', 'aria-label': '切换主题' },
+    ...THEMES.map((t) => h('button', {
+      type: 'button',
+      className: `theme-swatch is-${t}${theme === t ? ' is-active' : ''}`,
+      title: THEME_LABELS[t],
+      'aria-label': `主题：${THEME_LABELS[t]}`,
+      'aria-pressed': theme === t ? 'true' : 'false',
+      onClick: () => {
+        if (typeof onThemeChange === 'function') onThemeChange(t);
+      },
+    })),
+  );
+
+  const fontGroup = h('div', { className: 'font-segmented', role: 'group', 'aria-label': '调节字号' },
+    ...FONT_SIZES.map((fs) => h('button', {
+      type: 'button',
+      className: `font-seg-btn${fontSize === fs ? ' is-active' : ''}`,
+      title: `字号：${FONT_LABELS[fs]}`,
+      'aria-label': `字号：${FONT_LABELS[fs]}`,
+      'aria-pressed': fontSize === fs ? 'true' : 'false',
+      onClick: () => {
+        if (typeof onFontChange === 'function') onFontChange(fs);
+      },
+    }, FONT_SHORT_LABELS[fs])),
+  );
+
+  return h('aside', { className: 'app-sidebar', 'aria-label': '主导航' },
+    h('div', { className: 'sidebar-top' },
+      h('button', {
+        type: 'button',
+        className: 'sidebar-brand',
+        onClick: () => {
+          if (typeof onNavigate === 'function') onNavigate('study');
+        },
+      },
+      renderBrandMark(),
+      h('span', { className: 'sidebar-brand-text' },
+        h('span', { className: 'sidebar-brand-title' }, '临题'),
+        h('span', { className: 'sidebar-brand-sub' }, '局域网刷题'),
+      ),
+      ),
+
+      h('button', {
+        type: 'button',
+        className: 'sidebar-bank-trigger',
+        'aria-label': `当前题库：${bankLabel}，点击切换`,
+        onClick: () => {
+          if (typeof onOpenBankPicker === 'function') onOpenBankPicker();
+        },
+      },
+      h('span', { className: 'sidebar-bank-info' },
+        h('span', { className: 'sidebar-bank-name' }, bankLabel),
+        bankSub ? h('span', { className: 'sidebar-bank-count' }, bankSub) : null,
+      ),
+      icon('chevronDown', { size: 16, className: 'sidebar-bank-chevron' }),
+      ),
+
+      h('nav', { className: 'sidebar-nav' }, ...navButtons),
+    ),
+
+    h('div', { className: 'sidebar-footer' },
+      h('div', { className: 'sidebar-status-row' },
+        renderStatusDot(connectionStatus, onRetryConnection),
+        themeSwatches,
+      ),
+      h('div', { className: 'sidebar-font-row' },
+        h('span', { className: 'sidebar-meta-label' }, '字号'),
+        fontGroup,
+      ),
+      h('div', { className: 'sidebar-action-row' },
+        h('button', {
+          type: 'button',
+          className: 'sidebar-util-btn',
+          title: '快捷键 (?)',
+          onClick: () => {
+            if (typeof onOpenShortcuts === 'function') onOpenShortcuts();
+          },
+        },
+        icon('keyboard', { size: 15 }),
+        h('span', null, '快捷键'),
+        ),
+        h('button', {
+          type: 'button',
+          className: 'sidebar-util-btn is-danger',
+          title: '退出配对',
+          onClick: () => {
+            if (typeof onLogout === 'function') onLogout();
+          },
+        },
+        icon('logout', { size: 15 }),
+        h('span', null, '退出'),
+        ),
+      ),
+    ),
+  );
+}
+
+/**
+ * Minimal top header for tablet portrait / mobile (< 960px).
+ * @param {{
+ *   route?: string,
+ *   banks?: Array<any>,
+ *   activeBankId?: number | string | null,
+ *   activeBankName?: string,
+ *   connectionStatus?: 'connected' | 'reconnecting' | 'disconnected',
+ *   theme?: string,
+ *   fontSize?: string,
+ *   onOpenBankPicker?: () => void,
+ *   onThemeChange?: (theme: string) => void,
+ *   onFontChange?: (fontSize: string) => void,
+ *   onLogout?: () => void,
+ *   onRetryConnection?: () => void,
+ * }} props
+ */
+export function renderMobileShellHeader(props = {}) {
+  const {
+    banks = [],
+    activeBankId = null,
+    activeBankName = '',
+    connectionStatus = 'connected',
+    theme = 'light',
+    fontSize = 'md',
+    onOpenBankPicker,
+    onThemeChange,
+    onFontChange,
+    onLogout,
+    onRetryConnection,
+  } = props;
+
+  const bankLabel = resolveActiveBankName(banks, activeBankId, activeBankName);
+  const safeStatus = CONN_LABELS[connectionStatus] ? connectionStatus : 'connected';
+
+  function openMobilePrefsSheet() {
+    const overlayRoot = document.getElementById('overlay-root') || document.body;
+    const close = () => {
+      sheet.remove();
+      window.removeEventListener('keydown', onKey);
+    };
+    const onKey = (e) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('keydown', onKey);
+
+    const sheet = h('div', {
+      className: 'modal-backdrop',
+      onClick: (e) => {
+        if (e.target === sheet) close();
+      },
+    },
+    h('div', { className: 'modal-card prefs-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '显示设置' },
+      h('div', { className: 'modal-header' },
+        h('h3', { className: 'modal-title' }, '显示与连接'),
+        h('button', { type: 'button', className: 'icon-btn', 'aria-label': '关闭', onClick: close }, icon('close', { size: 18 })),
+      ),
+      h('div', { className: 'modal-body prefs-body' },
+        h('div', { className: 'prefs-row' },
+          h('span', { className: 'prefs-label' }, '主题'),
+          h('div', { className: 'prefs-pills' },
+            ...THEMES.map((t) => h('button', {
+              type: 'button',
+              className: `chip-btn${theme === t ? ' is-active' : ''}`,
+              onClick: () => {
+                if (typeof onThemeChange === 'function') onThemeChange(t);
+                close();
+              },
+            }, THEME_LABELS[t])),
+          ),
+        ),
+        h('div', { className: 'prefs-row' },
+          h('span', { className: 'prefs-label' }, '字号'),
+          h('div', { className: 'prefs-pills' },
+            ...FONT_SIZES.map((fs) => h('button', {
+              type: 'button',
+              className: `chip-btn${fontSize === fs ? ' is-active' : ''}`,
+              onClick: () => {
+                if (typeof onFontChange === 'function') onFontChange(fs);
+                close();
+              },
+            }, FONT_LABELS[fs])),
+          ),
+        ),
+        h('div', { className: 'prefs-row is-actions' },
+          h('button', {
+            type: 'button',
+            className: 'btn btn-ghost is-danger',
+            onClick: () => {
+              close();
+              if (typeof onLogout === 'function') onLogout();
+            },
+          }, icon('logout', { size: 16 }), '退出配对'),
+        ),
+      ),
+    ),
+    );
+    overlayRoot.appendChild(sheet);
+  }
+
+  return h('header', { className: 'mobile-shell-header' },
+    h('div', { className: 'mobile-header-left' },
+      renderBrandMark(),
+      h('button', {
+        type: 'button',
+        className: 'mobile-bank-btn',
+        onClick: () => {
+          if (typeof onOpenBankPicker === 'function') onOpenBankPicker();
+        },
+      },
+      h('span', { className: 'mobile-bank-label' }, bankLabel),
+      icon('chevronDown', { size: 15 }),
+      ),
+    ),
+    h('div', { className: 'mobile-header-right' },
+      h('button', {
+        type: 'button',
+        className: 'mobile-dot-btn',
+        title: `手机${CONN_LABELS[safeStatus]}`,
+        'aria-label': `手机${CONN_LABELS[safeStatus]}`,
+        onClick: () => {
+          if (safeStatus !== 'connected' && typeof onRetryConnection === 'function') {
+            onRetryConnection();
+          }
+        },
+      }, h('span', { className: `conn-dot is-${safeStatus}`, 'aria-hidden': 'true' })),
+      h('button', {
+        type: 'button',
+        className: 'icon-btn mobile-prefs-btn',
+        'aria-label': '显示设置',
+        onClick: openMobilePrefsSheet,
+      }, icon('sliders', { size: 18 })),
+    ),
+  );
+}
+
+/**
+ * Floating bottom capsule nav for tablet portrait / mobile (< 960px).
+ * Hidden when route === 'quiz'.
+ * @param {{
+ *   route?: string,
+ *   pendingWrong?: number,
+ *   onNavigate?: (route: string) => void,
+ * }} props
+ */
+export function renderMobileBottomNav(props = {}) {
+  const { route = 'study', pendingWrong = 0, onNavigate } = props;
+  const hidden = route === 'quiz';
+  return h('nav', {
+    className: 'mobile-bottom-nav',
+    'aria-label': '主导航',
+    hidden,
+  },
+  h('div', { className: 'mobile-bottom-capsule' },
+    ...NAV_ITEMS.map((item) => {
+      const active = route === item.route;
+      const showBadge = item.route === 'wrong' && Number(pendingWrong) > 0;
+      return h('button', {
+        type: 'button',
+        className: `mobile-nav-item${active ? ' is-active' : ''}`,
+        'aria-current': active ? 'page' : undefined,
+        onClick: () => {
+          if (typeof onNavigate === 'function') onNavigate(item.route);
+        },
+      },
+      h('span', { className: 'mobile-nav-icon-wrap', 'aria-hidden': 'true' },
+        icon(item.iconName, { size: 19 }),
+        showBadge ? h('span', { className: 'mobile-nav-dot', 'aria-hidden': 'true' }) : null,
+      ),
+      h('span', { className: 'mobile-nav-label' }, item.shortLabel),
+      );
+    }),
+  ),
+  );
+}
+
+/**
+ * Open bank switcher modal dialog.
+ * @param {Array<any>} banks
+ * @param {number | string | null} activeBankId
+ * @param {(bankId: number | string) => void} onSelect
+ * @returns {() => void} close function
+ */
+export function openBankPickerModal(banks, activeBankId, onSelect) {
+  const overlayRoot = document.getElementById('overlay-root') || document.body;
+  const existing = overlayRoot.querySelector('.bank-picker-backdrop');
+  if (existing) existing.remove();
+
+  const close = () => {
+    backdrop.remove();
+    window.removeEventListener('keydown', onKeyDown);
+  };
+
+  const onKeyDown = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  window.addEventListener('keydown', onKeyDown);
+
+  const list = Array.isArray(banks) && banks.length > 0
+    ? banks.map((bank) => {
+      const isActive = String(bank.id) === String(activeBankId);
+      const total = Number(bank.totalCount ?? bank.questionCount ?? bank.totalQuestions ?? 0);
+      const answered = Number(bank.answeredCount ?? 0);
+      const pct = total > 0 ? Math.min(100, Math.round((answered / total) * 100)) : 0;
+      const metaText = Number.isFinite(Number(bank.answeredCount)) && total > 0
+        ? `已练 ${answered}/${total} · ${pct}%`
+        : `${total} 题`;
+      return h('button', {
+        type: 'button',
+        className: `bank-picker-item${isActive ? ' is-active' : ''}`,
+        onClick: () => {
+          close();
+          if (typeof onSelect === 'function') onSelect(bank.id);
+        },
+      },
+      h('div', { className: 'bank-picker-info' },
+        h('span', { className: 'bank-picker-name' }, bank.name || '未命名题库'),
+        h('span', { className: 'bank-picker-meta' }, metaText),
+      ),
+      isActive ? h('span', { className: 'bank-picker-check', 'aria-hidden': 'true' }, icon('check', { size: 18 })) : null,
+      );
+    })
+    : [h('div', { className: 'empty-inline' }, '手机上暂无可用题库')];
+
+  const backdrop = h('div', {
+    className: 'modal-backdrop bank-picker-backdrop',
+    onClick: (e) => {
+      if (e.target === backdrop) close();
+    },
+  },
+  h('div', {
+    className: 'modal-card bank-picker-modal',
+    role: 'dialog',
+    'aria-modal': 'true',
+    'aria-label': '切换题库',
+  },
+  h('div', { className: 'modal-header' },
+    h('h3', { className: 'modal-title' }, '切换题库'),
+    h('button', {
+      type: 'button',
+      className: 'icon-btn',
+      'aria-label': '关闭',
+      onClick: close,
+    }, icon('close', { size: 18 })),
+  ),
+  h('div', { className: 'modal-body bank-picker-list' }, ...list),
+  ),
+  );
+
+  overlayRoot.appendChild(backdrop);
+  return close;
+}
+
+/**
+ * Compact translucent floating pill shown in the top-right corner
+ * ONLY when connectionStatus === 'disconnected' (after 2 consecutive failures).
+ * Always returns an HTMLElement (hidden when connected/reconnecting) to prevent null DOM artifacts.
+ * @param {'connected' | 'reconnecting' | 'disconnected' | boolean} status
+ * @param {() => void} [onRetry]
+ */
+export function renderConnectionPill(status, onRetry) {
+  const normalized = status === false
+    ? 'disconnected'
+    : status === true || !status
+      ? 'connected'
+      : String(status);
+  const visible = normalized === 'disconnected';
+  return h('div', {
+    className: `conn-pill${visible ? ' is-visible' : ''}`,
+    role: 'status',
+    'aria-live': 'polite',
+    hidden: !visible,
+  },
+  h('span', { className: 'conn-dot is-disconnected', 'aria-hidden': 'true' }),
+  h('span', { className: 'conn-pill-text' }, '手机连接中断 · 正在重连…'),
+  h('button', {
+    type: 'button',
+    className: 'conn-pill-btn',
+    onClick: () => {
+      if (typeof onRetry === 'function') onRetry();
+    },
+  }, '立即重试'),
+  );
+}

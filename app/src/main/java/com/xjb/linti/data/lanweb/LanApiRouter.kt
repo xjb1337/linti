@@ -1,5 +1,11 @@
 package com.xjb.linti.data.lanweb
 
+import com.xjb.linti.data.explanation.AiExplanationError
+import com.xjb.linti.data.explanation.AiExplanationException
+import com.xjb.linti.data.explanation.AiExplanationRecord
+import com.xjb.linti.data.explanation.AiExplanationRepository
+import com.xjb.linti.data.explanation.AiFollowUpRole
+import com.xjb.linti.data.explanation.AiFollowUpTurn
 import com.xjb.linti.data.images.QuestionImageStore
 import com.xjb.linti.data.prefs.QuizPreferences
 import com.xjb.linti.data.repo.LintiRepository
@@ -7,6 +13,9 @@ import com.xjb.linti.data.repo.PracticeCommit
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.Grader
 import com.xjb.linti.domain.GroupSelector
+import com.xjb.linti.domain.HighlightColor
+import com.xjb.linti.domain.HighlightSpan
+import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.MultiSelectRule
 import com.xjb.linti.domain.OptionShuffler
 import com.xjb.linti.domain.PracticeMode
@@ -16,12 +25,20 @@ import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuizQuestion
+import com.xjb.linti.domain.StudyStatsCalculator
 import com.xjb.linti.domain.TopicPractice
+import com.xjb.linti.domain.WrongQuestionItem
 import com.xjb.linti.domain.parseKnowledgeTags
+import com.xjb.linti.ui.AiFollowUpPreset
+import java.time.Instant
+import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -35,10 +52,14 @@ class LanApiRouter(
     private val appVersion: String,
     private val clock: () -> Long = System::currentTimeMillis,
     private val onSessionChanged: () -> Unit = {},
+    private val aiExplanationRepository: AiExplanationRepository? = null,
 ) : LanHttpHandler {
 
     // Per-session option shuffle mappings (newLabel -> originalLabel) so submit grades accurately.
     private val sessionLabelMaps = ConcurrentHashMap<String, ConcurrentHashMap<Long, Map<String, String>>>()
+
+    // Per-question mutex serializing mistake-reason edits with answer commits / wrong resolves.
+    private val questionLocks = ConcurrentHashMap<Long, Mutex>()
 
     override suspend fun handle(request: HttpRequest): HttpResponse {
         val method = request.method.uppercase(Locale.ROOT)
@@ -202,11 +223,32 @@ class LanApiRouter(
         }
 
         return when {
+            path == "/api/summary" ->
+                if (method == "GET") handleGetSummary(now) else methodNotAllowed()
+
             path == "/api/banks" ->
                 if (method == "GET") handleGetBanks() else methodNotAllowed()
 
+            path == "/api/questions/browse" ->
+                if (method == "GET") handleBrowseQuestions(request) else methodNotAllowed()
+
+            path == "/api/wrong" ->
+                if (method == "GET") handleGetWrong(request) else methodNotAllowed()
+
+            path == "/api/wrong/batch-resolve" ->
+                if (method == "POST") handleBatchResolveWrong(request, now) else methodNotAllowed()
+
+            path == "/api/collections" ->
+                if (method == "GET") handleGetCollections(request) else methodNotAllowed()
+
+            path == "/api/mastered/batch-restore" ->
+                if (method == "POST") handleBatchRestoreMastered(request) else methodNotAllowed()
+
             path == "/api/practice/questions" ->
                 if (method == "GET") handleGetPracticeQuestions(request, session.token) else methodNotAllowed()
+
+            path == "/api/practice/session" ->
+                if (method == "POST") handleCreatePracticeSession(request, session.token) else methodNotAllowed()
 
             path == "/api/practice/submit" ->
                 if (method == "POST") handleSubmitAnswer(request, session.token, now) else methodNotAllowed()
@@ -267,7 +309,357 @@ class LanApiRouter(
             return handleResolveWrong(questionId, now)
         }
 
+        QUESTION_HIGHLIGHTS_REGEX.matchEntire(path)?.let { match ->
+            val questionId = match.groupValues[1].toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的题目 ID")
+            return when (method) {
+                "POST" -> handleAddHighlight(questionId, request, now)
+                "DELETE" -> handleClearHighlights(questionId)
+                else -> methodNotAllowed()
+            }
+        }
+
+        QUESTION_MISTAKE_REASON_REGEX.matchEntire(path)?.let { match ->
+            if (method != "PUT") return methodNotAllowed()
+            val questionId = match.groupValues[1].toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的题目 ID")
+            return handleSetMistakeReason(questionId, request)
+        }
+
+        QUESTION_AI_EXPLANATION_REGEX.matchEntire(path)?.let { match ->
+            if (method != "GET") return methodNotAllowed()
+            val questionId = match.groupValues[1].toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的题目 ID")
+            return handleGetAiExplanation(questionId)
+        }
+
+        QUESTION_AI_GENERATE_REGEX.matchEntire(path)?.let { match ->
+            if (method != "POST") return methodNotAllowed()
+            val questionId = match.groupValues[1].toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的题目 ID")
+            return handleGenerateAiExplanation(questionId)
+        }
+
+        QUESTION_AI_FOLLOWUP_REGEX.matchEntire(path)?.let { match ->
+            if (method != "POST") return methodNotAllowed()
+            val questionId = match.groupValues[1].toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的题目 ID")
+            return handleAiFollowUp(questionId, request)
+        }
+
         return HttpResponse.error(404, "Not Found", "NOT_FOUND", "接口不存在")
+    }
+
+    private suspend fun handleGetSummary(now: Long): HttpResponse {
+        val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val aggregate = repository.studyAggregate(todayStart = todayStart, zone = zone, today = today)
+        val pendingWrong = repository.getPendingWrongRows().size
+        val dailyGoal = quizPreferences.dailyStudyGoal.value
+        val payload = JSONObject()
+            .put("todayAnswered", aggregate.todayAnswered)
+            .put("dailyGoal", dailyGoal ?: JSONObject.NULL)
+            .put("streakDays", aggregate.streakDays)
+            .put("totalAnswered", aggregate.totalAnswered)
+            .put("accuracy", if (aggregate.totalAnswered == 0) JSONObject.NULL else aggregate.accuracy)
+            .put("pendingWrong", pendingWrong)
+        return noStoreOkJson(payload.toString())
+    }
+
+    private suspend fun handleBrowseQuestions(request: HttpRequest): HttpResponse {
+        val bankId = parseOptionalBankId(request.queryParams["bankId"])
+            ?: if (!request.queryParams["bankId"].isNullOrBlank()) {
+                return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "bankId 参数无效")
+            } else {
+                null
+            }
+        if (bankId != null && repository.getBank(bankId) == null) {
+            return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+        }
+
+        val filter = request.queryParams["filter"]?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { "all" } ?: "all"
+        if (filter !in SUPPORTED_BROWSE_FILTERS) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的筛选条件: $filter")
+        }
+
+        val rawType = request.queryParams["type"]?.trim()?.takeIf { it.isNotEmpty() }
+        val typeFilter = if (rawType != null) {
+            val upper = rawType.uppercase(Locale.ROOT)
+            QuestionType.entries.firstOrNull { it.name == upper }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "未知题型: $rawType")
+        } else {
+            null
+        }
+
+        val rawChapterId = request.queryParams["chapterId"]?.trim()?.takeIf { it.isNotEmpty() }
+        val chapterIdParam = if (rawChapterId != null) {
+            rawChapterId.toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "chapterId 参数无效")
+        } else {
+            null
+        }
+
+        val pagination = parsePagination(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "分页参数无效")
+        val (page, pageSize) = pagination
+        val tokens = tokenizeQuery(request.queryParams["q"])
+
+        val allQuestions = if (bankId == null) repository.getAllQuestions() else repository.getQuestions(bankId)
+        val noteByQuestion = repository.noteQuestions.first().associate { it.questionId to it.content }
+        val favoriteIds = if (bankId == null) repository.getAllFavoriteIds() else repository.getFavoriteIdsForBank(bankId)
+        val masteredIds = repository.getMasteredQuestionIds()
+        val wrongByQuestion = repository.getWrongRows()
+            .let { rows -> if (bankId == null) rows else rows.filter { it.wrongItem.bankId == bankId } }
+            .associateBy { it.wrongItem.questionId }
+        val answeredIds = if (filter == "unanswered") {
+            computeAnsweredQuestionIds(bankId)
+        } else {
+            emptySet()
+        }
+
+        val filtered = allQuestions.filter { question ->
+            val matchesType = typeFilter == null || question.type == typeFilter
+            val matchesChapter = chapterIdParam == null ||
+                question.chapterId == chapterIdParam.takeIf { it != UNCATEGORIZED_CHAPTER_ID }
+            val matchesState = when (filter) {
+                "all" -> true
+                "unanswered" -> question.id !in answeredIds
+                "wrong" -> wrongByQuestion[question.id]?.wrongItem?.pendingReview == true
+                "favorite" -> question.id in favoriteIds
+                "mastered" -> question.id in masteredIds
+                "needs_review" -> question.needsReview
+                else -> true
+            }
+            matchesType && matchesChapter && matchesState &&
+                matchesKeywords(question, noteByQuestion[question.id], tokens)
+        }
+
+        val total = filtered.size
+        val matchedIds = filtered.map { it.id }
+        val pageItems = slicePage(filtered, page, pageSize)
+        val itemsArray = buildRichQuestionArray(
+            questions = pageItems,
+            favoriteIds = favoriteIds,
+            masteredIds = masteredIds,
+            wrongByQuestion = wrongByQuestion,
+            noteByQuestion = noteByQuestion,
+        )
+
+        val payload = JSONObject()
+            .put("items", itemsArray)
+            .put("total", total)
+            .put("page", page)
+            .put("pageSize", pageSize)
+            .put("matchedIds", encodeLongArray(matchedIds))
+        return noStoreOkJson(payload.toString())
+    }
+
+    private suspend fun handleGetWrong(request: HttpRequest): HttpResponse {
+        val bankId = parseOptionalBankId(request.queryParams["bankId"])
+            ?: if (!request.queryParams["bankId"].isNullOrBlank()) {
+                return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "bankId 参数无效")
+            } else {
+                null
+            }
+        if (bankId != null && repository.getBank(bankId) == null) {
+            return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+        }
+
+        val sort = request.queryParams["sort"]?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { "recent" } ?: "recent"
+        if (sort != "recent" && sort != "frequency") {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的排序方式: $sort")
+        }
+
+        val rawReason = request.queryParams["reason"]?.trim()?.uppercase(Locale.ROOT)?.takeIf { it.isNotEmpty() && it != "ALL" }
+        val filterUnmarked = rawReason == "UNMARKED"
+        val reasonFilter = if (rawReason != null && !filterUnmarked) {
+            MistakeReason.entries.firstOrNull { it.name == rawReason }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "未知错因: $rawReason")
+        } else {
+            null
+        }
+
+        val tokens = tokenizeQuery(request.queryParams["q"])
+        val wrongRows = repository.getPendingWrongRows(bankId = bankId)
+        val questionsById = repository.getQuestionsByIds(wrongRows.map { it.wrongItem.questionId })
+            .associateBy { it.id }
+        val noteByQuestion = repository.noteQuestions.first().associate { it.questionId to it.content }
+
+        val filteredRows = wrongRows
+            .filter { row ->
+                val reason = row.wrongItem.mistakeReason
+                val matchesReason = when {
+                    filterUnmarked -> reason == null
+                    reasonFilter != null -> reason == reasonFilter
+                    else -> true
+                }
+                val question = questionsById[row.wrongItem.questionId] ?: return@filter false
+                matchesReason && matchesKeywords(question, noteByQuestion[question.id], tokens)
+            }
+            .sortedWith(
+                if (sort == "frequency") {
+                    compareByDescending<WrongQuestionItem> { it.wrongItem.wrongCount }
+                        .thenByDescending { it.wrongItem.lastWrongAt }
+                        .thenByDescending { it.wrongItem.questionId }
+                } else {
+                    compareByDescending<WrongQuestionItem> { it.wrongItem.lastWrongAt }
+                        .thenByDescending { it.wrongItem.wrongCount }
+                        .thenByDescending { it.wrongItem.questionId }
+                },
+            )
+
+        val matchedIds = filteredRows.map { it.wrongItem.questionId }
+        val bankNameById = repository.getBanks().associate { it.id to it.name }
+        val chapterNameById = repository.getAllChapters().associate { it.id to it.name }
+        val favoriteIds = if (bankId == null) repository.getAllFavoriteIds() else repository.getFavoriteIdsForBank(bankId)
+        val masteredIds = repository.getMasteredQuestionIds()
+        val recentHistoryMap = repository.recentHistoryFor(matchedIds, RECENT_HISTORY_LIMIT)
+
+        val itemsArray = JSONArray()
+        filteredRows.forEach { row ->
+            val question = questionsById.getValue(row.wrongItem.questionId)
+            val highlights = repository.getQuestionHighlights(question.id)
+            val hasAi = hasAiExplanationFor(question.id)
+            itemsArray.put(
+                JSONObject()
+                    .put("id", question.id)
+                    .put("bankId", question.bankId)
+                    .put("bankName", bankNameById[question.bankId] ?: row.bankName)
+                    .put("sourceNumber", question.sourceNumber)
+                    .put("type", question.type.name)
+                    .put("stem", question.stem)
+                    .put("options", encodeOptions(question.options))
+                    .put("answer", question.answer)
+                    .put("acceptedAnswers", encodeAcceptedAnswers(question.acceptedAnswers))
+                    .put("explanation", question.explanation)
+                    .put("tags", question.tags ?: JSONObject.NULL)
+                    .put("knowledgePoint", question.knowledgePoint ?: JSONObject.NULL)
+                    .put("chapterId", question.chapterId ?: JSONObject.NULL)
+                    .put("chapterName", question.chapterId?.let { chapterNameById[it] } ?: JSONObject.NULL)
+                    .put("images", encodeImages(question.images))
+                    .put("wrongCount", row.wrongItem.wrongCount)
+                    .put("mistakeReason", row.wrongItem.mistakeReason?.name ?: JSONObject.NULL)
+                    .put("lastWrongAt", row.wrongItem.lastWrongAt)
+                    .put("isFavorite", question.id in favoriteIds)
+                    .put("isMastered", question.id in masteredIds)
+                    .put("note", noteByQuestion[question.id] ?: JSONObject.NULL)
+                    .put("recentHistory", encodeBooleanHistory(recentHistoryMap[question.id].orEmpty()))
+                    .put("highlights", encodeHighlights(highlights))
+                    .put("hasAiExplanation", hasAi),
+            )
+        }
+
+        val payload = JSONObject()
+            .put("items", itemsArray)
+            .put("total", filteredRows.size)
+            .put("matchedIds", encodeLongArray(matchedIds))
+        return noStoreOkJson(payload.toString())
+    }
+
+    private suspend fun handleBatchResolveWrong(request: HttpRequest, now: Long): HttpResponse {
+        val body = parseJsonObject(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+        val questionIds = parseRequiredQuestionIdArray(body, "questionIds", MAX_PRACTICE_IDS)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "questionIds 必须为不超过 $MAX_PRACTICE_IDS 个正整数的数组")
+
+        var resolvedCount = 0
+        questionIds.distinct().forEach { questionId ->
+            withQuestionLock(questionId) {
+                val previous = repository.markWrongCorrectedWithPrevious(questionId, now)
+                if (previous != null && previous.pendingReview) {
+                    resolvedCount++
+                }
+            }
+        }
+        return noStoreOkJson(JSONObject().put("resolvedCount", resolvedCount).toString())
+    }
+
+    private suspend fun handleGetCollections(request: HttpRequest): HttpResponse {
+        val tab = request.queryParams["tab"]?.trim()?.lowercase(Locale.ROOT)?.ifEmpty { "favorite" } ?: "favorite"
+        if (tab !in SUPPORTED_COLLECTION_TABS) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的收藏标签: $tab")
+        }
+        val bankId = parseOptionalBankId(request.queryParams["bankId"])
+            ?: if (!request.queryParams["bankId"].isNullOrBlank()) {
+                return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "bankId 参数无效")
+            } else {
+                null
+            }
+        if (bankId != null && repository.getBank(bankId) == null) {
+            return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+        }
+
+        val pagination = parsePagination(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "分页参数无效")
+        val (page, pageSize) = pagination
+        val tokens = tokenizeQuery(request.queryParams["q"])
+
+        val noteByQuestion = repository.noteQuestions.first().associate { it.questionId to it.content }
+        val favoriteIds = if (bankId == null) repository.getAllFavoriteIds() else repository.getFavoriteIdsForBank(bankId)
+        val masteredIds = repository.getMasteredQuestionIds()
+        val wrongByQuestion = repository.getWrongRows()
+            .let { rows -> if (bankId == null) rows else rows.filter { it.wrongItem.bankId == bankId } }
+            .associateBy { it.wrongItem.questionId }
+
+        val orderedQuestions = when (tab) {
+            "favorite" -> {
+                val ids = repository.favoriteQuestions.first()
+                    .asSequence()
+                    .filter { bankId == null || it.bankId == bankId }
+                    .map { it.questionId }
+                    .toList()
+                repository.getQuestionsByIds(ids)
+            }
+            "note" -> {
+                val ids = repository.noteQuestions.first()
+                    .asSequence()
+                    .filter { bankId == null || it.bankId == bankId }
+                    .map { it.questionId }
+                    .toList()
+                repository.getQuestionsByIds(ids)
+            }
+            "mastered" -> {
+                val ids = masteredIds.sortedDescending()
+                repository.getQuestionsByIds(ids)
+                    .filter { bankId == null || it.bankId == bankId }
+            }
+            else -> emptyList()
+        }.filter { question -> matchesKeywords(question, noteByQuestion[question.id], tokens) }
+
+        val total = orderedQuestions.size
+        val matchedIds = orderedQuestions.map { it.id }
+        val pageItems = slicePage(orderedQuestions, page, pageSize)
+        val itemsArray = buildRichQuestionArray(
+            questions = pageItems,
+            favoriteIds = favoriteIds,
+            masteredIds = masteredIds,
+            wrongByQuestion = wrongByQuestion,
+            noteByQuestion = noteByQuestion,
+        )
+
+        val payload = JSONObject()
+            .put("tab", tab)
+            .put("items", itemsArray)
+            .put("total", total)
+            .put("page", page)
+            .put("pageSize", pageSize)
+            .put("matchedIds", encodeLongArray(matchedIds))
+        return noStoreOkJson(payload.toString())
+    }
+
+    private suspend fun handleBatchRestoreMastered(request: HttpRequest): HttpResponse {
+        val body = parseJsonObject(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+        val questionIds = parseRequiredQuestionIdArray(body, "questionIds", MAX_PRACTICE_IDS)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "questionIds 必须为不超过 $MAX_PRACTICE_IDS 个正整数的数组")
+
+        val masteredIds = repository.getMasteredQuestionIds()
+        val toRestore = questionIds.distinct().filter { it in masteredIds }
+        if (toRestore.isNotEmpty()) {
+            repository.restoreMasteredQuestions(toRestore)
+        }
+        return noStoreOkJson(JSONObject().put("restoredCount", toRestore.size).toString())
     }
 
     private suspend fun handleGetBanks(): HttpResponse {
@@ -366,16 +758,25 @@ class LanApiRouter(
         request: HttpRequest,
         sessionToken: String,
     ): HttpResponse {
-        val bankId = request.queryParams["bankId"]?.toLongOrNull()?.takeIf { it > 0L }
-            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 bankId")
-        if (repository.getBank(bankId) == null) {
-            return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+        val rawQuestionIds = request.queryParams["questionIds"]?.trim()?.takeIf { it.isNotEmpty() }
+        val explicitQuestionIds = if (rawQuestionIds != null) {
+            parseQueryQuestionIds(rawQuestionIds, MAX_PRACTICE_IDS)
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "questionIds 参数无效或超过上限($MAX_PRACTICE_IDS)")
+        } else {
+            null
         }
 
-        val mode = request.queryParams["mode"]?.trim()?.uppercase(Locale.ROOT)?.ifEmpty { "SEQUENCE" } ?: "SEQUENCE"
-        if (mode !in SUPPORTED_PRACTICE_MODES) {
-            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的练习模式: $mode")
+        val rawBankId = request.queryParams["bankId"]?.trim()?.takeIf { it.isNotEmpty() }
+        val bankId = if (rawBankId != null) {
+            rawBankId.toLongOrNull()?.takeIf { it > 0L }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 bankId")
+        } else {
+            null
         }
+
+        val mode = request.queryParams["mode"]?.trim()?.uppercase(Locale.ROOT)?.ifEmpty {
+            if (explicitQuestionIds != null) "CUSTOM" else "SEQUENCE"
+        } ?: if (explicitQuestionIds != null) "CUSTOM" else "SEQUENCE"
 
         val skipMastered = request.queryParams["skipMastered"]?.lowercase(Locale.ROOT)?.let {
             when (it) {
@@ -383,7 +784,7 @@ class LanApiRouter(
                 "false", "0" -> false
                 else -> return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "skipMastered 参数无效")
             }
-        } ?: true
+        } ?: (explicitQuestionIds == null)
 
         val shuffleOptions = request.queryParams["shuffleOptions"]?.lowercase(Locale.ROOT)?.let {
             when (it) {
@@ -403,15 +804,8 @@ class LanApiRouter(
 
         val rawTypes = request.queryParams["types"]?.trim()?.takeIf { it.isNotEmpty() }
         val parsedTypes = if (rawTypes != null) {
-            val result = mutableSetOf<QuestionType>()
-            for (token in rawTypes.split(",")) {
-                val name = token.trim().uppercase(Locale.ROOT)
-                if (name.isEmpty()) continue
-                val type = QuestionType.entries.firstOrNull { it.name == name }
-                    ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "未知题型: $name")
-                result += type
-            }
-            result.ifEmpty { null }
+            parseQuestionTypes(rawTypes.split(","))
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "未知题型")
         } else {
             null
         }
@@ -425,18 +819,149 @@ class LanApiRouter(
             null
         }
 
-        val allQuestions = repository.getQuestions(bankId)
-        val masteredIds = repository.getMasteredQuestionIds()
-        val favoriteIds = repository.getFavoriteIdsForBank(bankId)
-        val wrongPendingIds = repository.getPendingWrongRows(bankId = bankId).map { it.wrongItem.questionId }.toSet()
-        val notesByQuestion = repository.noteQuestions.first()
-            .asSequence()
-            .filter { it.bankId == bankId }
-            .associate { it.questionId to it.content }
+        return buildPracticeSessionResponse(
+            bankId = bankId,
+            mode = mode,
+            explicitQuestionIds = explicitQuestionIds,
+            skipMastered = skipMastered,
+            shuffleOptions = shuffleOptions,
+            chapterIdParam = chapterIdParam,
+            parsedTypes = parsedTypes,
+            tagParam = tagParam,
+            countParam = countParam,
+            sessionToken = sessionToken,
+        )
+    }
 
-        val sequenceProgress = repository.getSequenceProgress(bankId)
+    private suspend fun handleCreatePracticeSession(
+        request: HttpRequest,
+        sessionToken: String,
+    ): HttpResponse {
+        val body = parseJsonObject(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+
+        val explicitQuestionIds = if (body.has("questionIds") && !body.isNull("questionIds")) {
+            parseRequiredQuestionIdArray(body, "questionIds", MAX_PRACTICE_IDS)
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "questionIds 必须为不超过 $MAX_PRACTICE_IDS 个正整数的数组")
+        } else {
+            null
+        }
+
+        val bankId = if (body.has("bankId") && !body.isNull("bankId")) {
+            parseStrictLong(body, "bankId")?.takeIf { it > 0L }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "bankId 参数无效")
+        } else {
+            null
+        }
+
+        val mode = if (body.has("mode") && !body.isNull("mode")) {
+            body.optString("mode", "").trim().uppercase(Locale.ROOT)
+        } else {
+            ""
+        }.ifEmpty {
+            if (explicitQuestionIds != null) "CUSTOM" else "SEQUENCE"
+        }
+
+        val skipMastered = if (body.has("skipMastered") && !body.isNull("skipMastered")) {
+            parseStrictBoolean(body, "skipMastered")
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "skipMastered 参数无效")
+        } else {
+            explicitQuestionIds == null
+        }
+
+        val shuffleOptions = if (body.has("shuffleOptions") && !body.isNull("shuffleOptions")) {
+            parseStrictBoolean(body, "shuffleOptions")
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "shuffleOptions 参数无效")
+        } else {
+            false
+        }
+
+        val chapterIdParam = if (body.has("chapterId") && !body.isNull("chapterId")) {
+            parseStrictLong(body, "chapterId")
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "chapterId 参数无效")
+        } else {
+            null
+        }
+
+        val parsedTypes = if (body.has("types") && !body.isNull("types")) {
+            val rawTypes = body.opt("types")
+            val tokens = when (rawTypes) {
+                is JSONArray -> buildList {
+                    for (i in 0 until rawTypes.length()) {
+                        val value = rawTypes.optString(i, "")
+                        add(value)
+                    }
+                }
+                is String -> rawTypes.split(",")
+                else -> return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "types 参数无效")
+            }
+            parseQuestionTypes(tokens)
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "未知题型")
+        } else {
+            null
+        }
+
+        val tagParam = if (body.has("tag") && !body.isNull("tag")) {
+            body.optString("tag", "").trim().takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+
+        val countParam = if (body.has("count") && !body.isNull("count")) {
+            parseStrictInt(body, "count")?.takeIf { it > 0 }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "count 参数无效")
+        } else {
+            null
+        }
+
+        return buildPracticeSessionResponse(
+            bankId = bankId,
+            mode = mode,
+            explicitQuestionIds = explicitQuestionIds,
+            skipMastered = skipMastered,
+            shuffleOptions = shuffleOptions,
+            chapterIdParam = chapterIdParam,
+            parsedTypes = parsedTypes,
+            tagParam = tagParam,
+            countParam = countParam,
+            sessionToken = sessionToken,
+        )
+    }
+
+    private suspend fun buildPracticeSessionResponse(
+        bankId: Long?,
+        mode: String,
+        explicitQuestionIds: List<Long>?,
+        skipMastered: Boolean,
+        shuffleOptions: Boolean,
+        chapterIdParam: Long?,
+        parsedTypes: Set<QuestionType>?,
+        tagParam: String?,
+        countParam: Int?,
+        sessionToken: String,
+    ): HttpResponse {
+        if (mode !in SUPPORTED_PRACTICE_MODES) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的练习模式: $mode")
+        }
+        if (explicitQuestionIds == null && bankId == null) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 bankId")
+        }
+        if (bankId != null && repository.getBank(bankId) == null) {
+            return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+        }
+
+        val masteredIds = repository.getMasteredQuestionIds()
+        val selectedQuestions: List<Question>
+        val favoriteIds: Set<Long>
+        val wrongPendingIds: Set<Long>
+        val notesByQuestion: Map<Long, String>
+        val sequenceProgress = if (explicitQuestionIds == null && bankId != null && mode == "SEQUENCE") {
+            repository.getSequenceProgress(bankId)
+        } else {
+            null
+        }
         val roundStartedAt = sequenceProgress?.roundStartedAt ?: 0L
-        val lastAttemptByQuestion = if (mode == "SEQUENCE") {
+        val lastAttemptByQuestion = if (explicitQuestionIds == null && bankId != null && mode == "SEQUENCE") {
             repository.getSequenceRoundAttempts(bankId, roundStartedAt)
                 .groupBy { it.questionId }
                 .mapValues { (_, seeds) ->
@@ -446,63 +971,97 @@ class LanApiRouter(
             emptyMap()
         }
 
-        val selectedQuestions: List<Question> = when (mode) {
-            "SEQUENCE" -> {
-                val filtered = if (skipMastered) allQuestions.filterNot { it.id in masteredIds } else allQuestions
-                GroupSelector.orderPreservingGroups(filtered)
-            }
-            "CHAPTER" -> {
-                if (chapterIdParam == null) {
-                    return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "章节模式缺少 chapterId")
+        if (explicitQuestionIds != null) {
+            val loaded = repository.getQuestionsByIds(explicitQuestionIds.distinct())
+            selectedQuestions = if (skipMastered) loaded.filterNot { it.id in masteredIds } else loaded
+            val selectedIds = selectedQuestions.map { it.id }.toSet()
+            favoriteIds = repository.getAllFavoriteIds()
+            wrongPendingIds = repository.getPendingWrongRows(questionIds = selectedIds)
+                .map { it.wrongItem.questionId }
+                .toSet()
+            notesByQuestion = repository.noteQuestions.first()
+                .asSequence()
+                .filter { it.questionId in selectedIds }
+                .associate { it.questionId to it.content }
+        } else {
+            val resolvedBankId = bankId
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 bankId")
+            val allQuestions = repository.getQuestions(resolvedBankId)
+            favoriteIds = repository.getFavoriteIdsForBank(resolvedBankId)
+            wrongPendingIds = repository.getPendingWrongRows(bankId = resolvedBankId)
+                .map { it.wrongItem.questionId }
+                .toSet()
+            notesByQuestion = repository.noteQuestions.first()
+                .asSequence()
+                .filter { it.bankId == resolvedBankId }
+                .associate { it.questionId to it.content }
+
+            selectedQuestions = when (mode) {
+                "SEQUENCE" -> {
+                    val filtered = if (skipMastered) allQuestions.filterNot { it.id in masteredIds } else allQuestions
+                    GroupSelector.orderPreservingGroups(filtered)
                 }
-                val targetChapterId = chapterIdParam.takeIf { it != UNCATEGORIZED_CHAPTER_ID }
-                val filtered = allQuestions
-                    .filter { it.chapterId == targetChapterId }
-                    .let { if (skipMastered) it.filterNot { q -> q.id in masteredIds } else it }
-                GroupSelector.orderPreservingGroups(filtered)
-            }
-            "RANDOM" -> {
-                val filtered = allQuestions
-                    .filter { q ->
-                        (parsedTypes == null || q.type in parsedTypes) &&
-                            (chapterIdParam == null || q.chapterId == chapterIdParam.takeIf { it != UNCATEGORIZED_CHAPTER_ID }) &&
-                            (tagParam == null || tagParam in parseKnowledgeTags(q.knowledgePoint, q.tags)) &&
-                            (!skipMastered || q.id !in masteredIds)
+                "CHAPTER" -> {
+                    if (chapterIdParam == null) {
+                        return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "章节模式缺少 chapterId")
                     }
-                val takeCount = (countParam ?: filtered.size).coerceAtMost(filtered.size)
-                if (takeCount == 0) emptyList() else GroupSelector.drawGroupedQuestions(filtered, takeCount)
-            }
-            "TOPIC" -> {
-                val types = parsedTypes ?: QuestionType.entries.toSet()
-                val chapterFilter = chapterIdParam?.let { setOf(it.takeIf { id -> id != UNCATEGORIZED_CHAPTER_ID }) }
-                val eligible = TopicPractice.eligibleQuestions(
-                    allQuestions = allQuestions,
-                    bankIds = setOf(bankId),
-                    types = types,
-                    chapterIds = chapterFilter,
-                    tag = tagParam,
-                ).let { if (skipMastered) it.filterNot { q -> q.id in masteredIds } else it }
-                if (countParam != null) {
-                    val takeCount = countParam.coerceAtMost(eligible.size)
-                    if (takeCount == 0) emptyList() else GroupSelector.drawGroupedQuestions(eligible, takeCount)
-                } else {
-                    GroupSelector.orderPreservingGroups(eligible)
+                    val targetChapterId = chapterIdParam.takeIf { it != UNCATEGORIZED_CHAPTER_ID }
+                    val filtered = allQuestions
+                        .filter { it.chapterId == targetChapterId }
+                        .let { if (skipMastered) it.filterNot { q -> q.id in masteredIds } else it }
+                    GroupSelector.orderPreservingGroups(filtered)
                 }
+                "RANDOM" -> {
+                    val filtered = allQuestions
+                        .filter { q ->
+                            (parsedTypes == null || q.type in parsedTypes) &&
+                                (chapterIdParam == null || q.chapterId == chapterIdParam.takeIf { it != UNCATEGORIZED_CHAPTER_ID }) &&
+                                (tagParam == null || tagParam in parseKnowledgeTags(q.knowledgePoint, q.tags)) &&
+                                (!skipMastered || q.id !in masteredIds)
+                        }
+                    val takeCount = (countParam ?: filtered.size).coerceAtMost(filtered.size)
+                    if (takeCount == 0) emptyList() else GroupSelector.drawGroupedQuestions(filtered, takeCount)
+                }
+                "TOPIC" -> {
+                    val types = parsedTypes ?: QuestionType.entries.toSet()
+                    val chapterFilter = chapterIdParam?.let { setOf(it.takeIf { id -> id != UNCATEGORIZED_CHAPTER_ID }) }
+                    val eligible = TopicPractice.eligibleQuestions(
+                        allQuestions = allQuestions,
+                        bankIds = setOf(resolvedBankId),
+                        types = types,
+                        chapterIds = chapterFilter,
+                        tag = tagParam,
+                    ).let { if (skipMastered) it.filterNot { q -> q.id in masteredIds } else it }
+                    if (countParam != null) {
+                        val takeCount = countParam.coerceAtMost(eligible.size)
+                        if (takeCount == 0) emptyList() else GroupSelector.drawGroupedQuestions(eligible, takeCount)
+                    } else {
+                        GroupSelector.orderPreservingGroups(eligible)
+                    }
+                }
+                "WRONG" -> {
+                    val filtered = allQuestions
+                        .filter { it.id in wrongPendingIds }
+                        .let { if (skipMastered) it.filterNot { q -> q.id in masteredIds } else it }
+                    GroupSelector.orderPreservingGroups(filtered)
+                }
+                "FAVORITE" -> {
+                    val filtered = allQuestions
+                        .filter { it.id in favoriteIds }
+                        .let { if (skipMastered) it.filterNot { q -> q.id in masteredIds } else it }
+                    GroupSelector.orderPreservingGroups(filtered)
+                }
+                "CUSTOM" -> {
+                    val filtered = if (skipMastered) allQuestions.filterNot { it.id in masteredIds } else allQuestions
+                    GroupSelector.orderPreservingGroups(filtered)
+                }
+                else -> emptyList()
             }
-            "WRONG" -> {
-                val filtered = allQuestions
-                    .filter { it.id in wrongPendingIds }
-                    .let { if (skipMastered) it.filterNot { q -> q.id in masteredIds } else it }
-                GroupSelector.orderPreservingGroups(filtered)
-            }
-            "FAVORITE" -> {
-                val filtered = allQuestions
-                    .filter { it.id in favoriteIds }
-                    .let { if (skipMastered) it.filterNot { q -> q.id in masteredIds } else it }
-                GroupSelector.orderPreservingGroups(filtered)
-            }
-            else -> emptyList()
         }
+
+        val selectedIds = selectedQuestions.map { it.id }
+        val recentHistoryMap = repository.recentHistoryFor(selectedIds, RECENT_HISTORY_LIMIT)
+        val mistakeReasonMap = repository.mistakeReasonsFor(selectedIds)
 
         val labelMapStore = sessionLabelMaps.computeIfAbsent(sessionToken) { ConcurrentHashMap() }
         val questionsArray = JSONArray()
@@ -532,6 +1091,9 @@ class LanApiRouter(
                 JSONObject.NULL
             }
 
+            val highlights = repository.getQuestionHighlights(question.id)
+            val hasAiExplanation = hasAiExplanationFor(question.id)
+
             questionsArray.put(
                 encodeQuestionJson(
                     question = question,
@@ -541,21 +1103,26 @@ class LanApiRouter(
                     isWrongPending = question.id in wrongPendingIds,
                     note = notesByQuestion[question.id],
                     lastAttempt = lastAttemptJson,
+                    highlights = highlights,
+                    mistakeReason = mistakeReasonMap[question.id],
+                    recentHistory = recentHistoryMap[question.id].orEmpty(),
+                    hasAiExplanation = hasAiExplanation,
                 ),
             )
         }
 
-        val startIndex = if (mode == "SEQUENCE" && selectedQuestions.isNotEmpty()) {
+        val startIndex = if (explicitQuestionIds == null && mode == "SEQUENCE" && selectedQuestions.isNotEmpty()) {
             (sequenceProgress?.currentIndex ?: 0).coerceIn(0, selectedQuestions.lastIndex)
         } else {
             0
         }
 
+        val responseBankId: Any = bankId ?: selectedQuestions.firstOrNull()?.bankId ?: JSONObject.NULL
         val payload = JSONObject()
-            .put("bankId", bankId)
+            .put("bankId", responseBankId)
             .put("mode", mode)
             .put("startIndex", startIndex)
-            .put("roundStartedAt", if (mode == "SEQUENCE") roundStartedAt else 0L)
+            .put("roundStartedAt", if (explicitQuestionIds == null && mode == "SEQUENCE") roundStartedAt else 0L)
             .put("questions", questionsArray)
         return noStoreOkJson(payload.toString())
     }
@@ -643,21 +1210,23 @@ class LanApiRouter(
         val storedAnswer = AnswerNormalizer.normalizeForStorage(question.type, answerForGrading)
             .ifEmpty { answerForGrading }
 
-        repository.commitPracticeAnswer(
-            PracticeCommit(
-                bankId = bankId,
-                mode = practiceMode,
-                questionId = question.id,
-                questionBankId = question.bankId,
-                answer = storedAnswer,
-                isCorrect = isCorrect,
-                currentIndex = currentIndex,
-                answeredAt = now,
-                roundStartedAt = roundStartedAt,
-                answerViewed = answerViewed,
-                submissionId = submissionId,
-            ),
-        )
+        withQuestionLock(question.id) {
+            repository.commitPracticeAnswer(
+                PracticeCommit(
+                    bankId = bankId,
+                    mode = practiceMode,
+                    questionId = question.id,
+                    questionBankId = question.bankId,
+                    answer = storedAnswer,
+                    isCorrect = isCorrect,
+                    currentIndex = currentIndex,
+                    answeredAt = now,
+                    roundStartedAt = roundStartedAt,
+                    answerViewed = answerViewed,
+                    submissionId = submissionId,
+                ),
+            )
+        }
 
         val isWrongPending = repository.getPendingWrongRows(questionId = question.id).isNotEmpty()
         val sequenceAnsweredCount = repository.getSequenceProgress(bankId)?.answeredCount ?: 0
@@ -722,8 +1291,213 @@ class LanApiRouter(
         if (repository.getQuestion(questionId) == null) {
             return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
         }
-        repository.markWrongCorrectedWithPrevious(questionId, now)
+        withQuestionLock(questionId) {
+            repository.markWrongCorrectedWithPrevious(questionId, now)
+        }
         return noStoreOkJson(JSONObject().put("resolved", true).toString())
+    }
+
+    private suspend fun handleAddHighlight(
+        questionId: Long,
+        request: HttpRequest,
+        now: Long,
+    ): HttpResponse {
+        val question = repository.getQuestion(questionId)
+            ?: return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+        val body = parseJsonObject(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+        val start = parseStrictInt(body, "start")
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "start 必须为整数")
+        val end = parseStrictInt(body, "end")
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "end 必须为整数")
+        if (start < 0 || start >= end || end > question.stem.length) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "高亮区间超出题干范围")
+        }
+        val color = if (!body.has("color") || body.isNull("color")) {
+            HighlightColor.YELLOW
+        } else {
+            val rawColor = (body.opt("color") as? String)?.trim()?.uppercase(Locale.ROOT)
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "color 参数无效")
+            HighlightColor.entries.firstOrNull { it.name == rawColor }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的高亮颜色: $rawColor")
+        }
+        val updated = repository.addQuestionHighlight(
+            questionId = questionId,
+            stemLength = question.stem.length,
+            start = start,
+            end = end,
+            color = color,
+            now = now,
+        )
+        return noStoreOkJson(JSONObject().put("highlights", encodeHighlights(updated)).toString())
+    }
+
+    private suspend fun handleClearHighlights(questionId: Long): HttpResponse {
+        if (repository.getQuestion(questionId) == null) {
+            return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+        }
+        repository.clearQuestionHighlights(questionId)
+        return noStoreOkJson(JSONObject().put("highlights", JSONArray()).toString())
+    }
+
+    private suspend fun handleSetMistakeReason(
+        questionId: Long,
+        request: HttpRequest,
+    ): HttpResponse {
+        if (repository.getQuestion(questionId) == null) {
+            return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+        }
+        val body = parseJsonObject(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+        if (!body.has("reason")) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少 reason 字段")
+        }
+        val reason = if (body.isNull("reason")) {
+            null
+        } else {
+            val raw = (body.opt("reason") as? String)?.trim()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "reason 参数无效")
+            if (raw.isEmpty()) {
+                null
+            } else {
+                val upper = raw.uppercase(Locale.ROOT)
+                MistakeReason.entries.firstOrNull { it.name == upper }
+                    ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "未知错因: $raw")
+            }
+        }
+        withQuestionLock(questionId) {
+            repository.setMistakeReason(questionId, reason)
+        }
+        return noStoreOkJson(
+            JSONObject().put("mistakeReason", reason?.name ?: JSONObject.NULL).toString(),
+        )
+    }
+
+    private suspend fun handleGetAiExplanation(questionId: Long): HttpResponse {
+        if (repository.getQuestion(questionId) == null) {
+            return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+        }
+        val repo = aiExplanationRepository
+        if (repo == null) {
+            return noStoreOkJson(
+                JSONObject()
+                    .put("configured", false)
+                    .put("configError", AiExplanationError.NOT_CONFIGURED.message)
+                    .put("configErrorCode", AiExplanationError.NOT_CONFIGURED.name)
+                    .put("cached", JSONObject.NULL)
+                    .toString(),
+            )
+        }
+        val configError = repo.configurationError()
+        val cached = repo.observe(questionId).first()
+        return noStoreOkJson(
+            JSONObject()
+                .put("configured", configError == null)
+                .put("configError", configError?.message ?: JSONObject.NULL)
+                .put("configErrorCode", configError?.name ?: JSONObject.NULL)
+                .put("cached", encodeAiRecord(cached))
+                .toString(),
+        )
+    }
+
+    private suspend fun handleGenerateAiExplanation(questionId: Long): HttpResponse {
+        if (repository.getQuestion(questionId) == null) {
+            return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+        }
+        val repo = aiExplanationRepository
+            ?: return aiErrorResponse(AiExplanationError.NOT_CONFIGURED)
+        repo.configurationError()?.let { return aiErrorResponse(it) }
+        try {
+            repo.generate(questionId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AiExplanationException) {
+            return aiErrorResponse(e.reason)
+        } catch (_: Exception) {
+            return aiErrorResponse(AiExplanationError.SERVER)
+        }
+        val cached = repo.observe(questionId).first()
+        return noStoreOkJson(
+            JSONObject()
+                .put("configured", true)
+                .put("configError", JSONObject.NULL)
+                .put("configErrorCode", JSONObject.NULL)
+                .put("cached", encodeAiRecord(cached))
+                .toString(),
+        )
+    }
+
+    private suspend fun handleAiFollowUp(questionId: Long, request: HttpRequest): HttpResponse {
+        if (repository.getQuestion(questionId) == null) {
+            return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+        }
+        val body = parseJsonObject(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+
+        val preset = if (!body.has("preset") || body.isNull("preset")) {
+            null
+        } else {
+            val rawPreset = (body.opt("preset") as? String)?.trim()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "preset 参数无效")
+            if (rawPreset.isEmpty()) {
+                null
+            } else {
+                val upper = rawPreset.uppercase(Locale.ROOT)
+                AiFollowUpPreset.entries.firstOrNull { it.name == upper }
+                    ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "未知追问预设: $rawPreset")
+            }
+        }
+
+        val rawPrompt = if (body.has("prompt") && !body.isNull("prompt")) {
+            (body.opt("prompt") as? String)?.trim().orEmpty()
+        } else {
+            ""
+        }
+        val userQuestion = preset?.prompt ?: rawPrompt
+        if (userQuestion.isEmpty()) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "请输入追问内容或选择预设")
+        }
+
+        val historyTurns = if (!body.has("history") || body.isNull("history")) {
+            emptyList()
+        } else {
+            parseFollowUpHistory(body.optJSONArray("history"))
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "history 参数无效")
+        }
+
+        val repo = aiExplanationRepository
+            ?: return aiErrorResponse(AiExplanationError.NOT_CONFIGURED)
+        repo.configurationError()?.let { return aiErrorResponse(it) }
+
+        val providedBase = if (body.has("baseExplanation") && !body.isNull("baseExplanation")) {
+            (body.opt("baseExplanation") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        val resolvedBase = providedBase ?: repo.observe(questionId).first()?.explanation?.content
+
+        val result = try {
+            repo.askFollowUp(
+                questionId = questionId,
+                baseExplanation = resolvedBase,
+                history = historyTurns,
+                userQuestion = userQuestion,
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: AiExplanationException) {
+            return aiErrorResponse(e.reason)
+        } catch (_: Exception) {
+            return aiErrorResponse(AiExplanationError.SERVER)
+        }
+
+        return result.fold(
+            onSuccess = { reply -> noStoreOkJson(JSONObject().put("reply", reply).toString()) },
+            onFailure = { throwable ->
+                val error = (throwable as? AiExplanationException)?.reason ?: AiExplanationError.SERVER
+                aiErrorResponse(error)
+            },
+        )
     }
 
     private fun handleGetImage(fileName: String, rawPath: String): HttpResponse {
@@ -772,6 +1546,83 @@ class LanApiRouter(
         )
     }
 
+    private suspend fun buildRichQuestionArray(
+        questions: List<Question>,
+        favoriteIds: Set<Long>,
+        masteredIds: Set<Long>,
+        wrongByQuestion: Map<Long, WrongQuestionItem>,
+        noteByQuestion: Map<Long, String>,
+    ): JSONArray {
+        val array = JSONArray()
+        if (questions.isEmpty()) return array
+        val bankNameById = repository.getBanks().associate { it.id to it.name }
+        val chapterNameById = repository.getAllChapters().associate { it.id to it.name }
+        val ids = questions.map { it.id }
+        val recentHistoryMap = repository.recentHistoryFor(ids, RECENT_HISTORY_LIMIT)
+
+        questions.forEach { question ->
+            val wrongState = wrongByQuestion[question.id]?.wrongItem
+            val highlights = repository.getQuestionHighlights(question.id)
+            val hasAi = hasAiExplanationFor(question.id)
+            array.put(
+                JSONObject()
+                    .put("id", question.id)
+                    .put("bankId", question.bankId)
+                    .put("bankName", bankNameById[question.bankId].orEmpty())
+                    .put("sourceNumber", question.sourceNumber)
+                    .put("type", question.type.name)
+                    .put("stem", question.stem)
+                    .put("options", encodeOptions(question.options))
+                    .put("answer", question.answer)
+                    .put("acceptedAnswers", encodeAcceptedAnswers(question.acceptedAnswers))
+                    .put("explanation", question.explanation)
+                    .put("tags", question.tags ?: JSONObject.NULL)
+                    .put("knowledgePoint", question.knowledgePoint ?: JSONObject.NULL)
+                    .put("chapterId", question.chapterId ?: JSONObject.NULL)
+                    .put("chapterName", question.chapterId?.let { chapterNameById[it] } ?: JSONObject.NULL)
+                    .put("needsReview", question.needsReview)
+                    .put("images", encodeImages(question.images))
+                    .put("group", encodeGroup(question))
+                    .put("isFavorite", question.id in favoriteIds)
+                    .put("isMastered", question.id in masteredIds)
+                    .put("isWrongPending", wrongState?.pendingReview == true)
+                    .put("wrongCount", wrongState?.wrongCount ?: 0)
+                    .put("mistakeReason", wrongState?.mistakeReason?.name ?: JSONObject.NULL)
+                    .put("note", noteByQuestion[question.id] ?: JSONObject.NULL)
+                    .put("recentHistory", encodeBooleanHistory(recentHistoryMap[question.id].orEmpty()))
+                    .put("highlights", encodeHighlights(highlights))
+                    .put("hasAiExplanation", hasAi),
+            )
+        }
+        return array
+    }
+
+    private suspend fun computeAnsweredQuestionIds(bankId: Long?): Set<Long> {
+        val attempts = repository.getAttemptStatRecords()
+        val sessions = repository.getLegacySessionRecords()
+        if (bankId != null) {
+            return StudyStatsCalculator.answeredQuestionIds(attempts, sessions, bankId)
+        }
+        val backfilledIds = attempts.mapNotNull { it.sessionId }.toSet()
+        val answered = mutableSetOf<Long>()
+        attempts.forEach { answered += it.questionId }
+        sessions.asSequence()
+            .filter { it.status == "COMPLETED" && it.id !in backfilledIds }
+            .flatMap { it.answeredQuestionIds.asSequence() }
+            .forEach { answered += it }
+        return answered
+    }
+
+    private suspend fun hasAiExplanationFor(questionId: Long): Boolean {
+        val repo = aiExplanationRepository ?: return false
+        return repo.observe(questionId).first() != null
+    }
+
+    private suspend fun <T> withQuestionLock(questionId: Long, block: suspend () -> T): T {
+        val mutex = questionLocks.computeIfAbsent(questionId) { Mutex() }
+        return mutex.withLock { block() }
+    }
+
     private fun encodeQuestionJson(
         question: Question,
         quizQuestion: QuizQuestion,
@@ -780,34 +1631,11 @@ class LanApiRouter(
         isWrongPending: Boolean,
         note: String?,
         lastAttempt: Any,
+        highlights: List<HighlightSpan>,
+        mistakeReason: MistakeReason?,
+        recentHistory: List<Boolean>,
+        hasAiExplanation: Boolean,
     ): JSONObject {
-        val optionsArray = encodeOptions(quizQuestion.options)
-        val acceptedArray = JSONArray()
-        question.acceptedAnswers.forEach { alternatives ->
-            val altArray = JSONArray()
-            alternatives.forEach { altArray.put(it) }
-            acceptedArray.put(altArray)
-        }
-        val imagesArray = JSONArray()
-        question.images.forEach { image ->
-            imagesArray.put(
-                JSONObject()
-                    .put("fileName", image.fileName)
-                    .put("url", "/api/images/${image.fileName}")
-                    .put("width", image.width)
-                    .put("height", image.height),
-            )
-        }
-        val groupJson: Any = if (question.groupId != null) {
-            JSONObject()
-                .put("groupId", question.groupId)
-                .put("groupOrder", question.groupOrder)
-                .put("groupType", question.groupType?.name ?: "SHARED_STEM")
-                .put("sharedStem", question.sharedStem.orEmpty())
-                .put("sharedOptions", encodeOptions(question.sharedOptions))
-        } else {
-            JSONObject.NULL
-        }
         val stateJson = JSONObject()
             .put("isFavorite", isFavorite)
             .put("isMastered", isMastered)
@@ -821,16 +1649,244 @@ class LanApiRouter(
             .put("sourceNumber", question.sourceNumber)
             .put("type", question.type.name)
             .put("stem", question.stem)
-            .put("options", optionsArray)
+            .put("options", encodeOptions(quizQuestion.options))
             .put("answer", quizQuestion.correctAnswer)
-            .put("acceptedAnswers", acceptedArray)
+            .put("acceptedAnswers", encodeAcceptedAnswers(question.acceptedAnswers))
             .put("explanation", question.explanation)
             .put("knowledgePoint", question.knowledgePoint ?: JSONObject.NULL)
             .put("tags", question.tags ?: JSONObject.NULL)
             .put("chapterId", question.chapterId ?: JSONObject.NULL)
-            .put("images", imagesArray)
-            .put("group", groupJson)
+            .put("images", encodeImages(question.images))
+            .put("group", encodeGroup(question))
+            .put("highlights", encodeHighlights(highlights))
+            .put("mistakeReason", mistakeReason?.name ?: JSONObject.NULL)
+            .put("recentHistory", encodeBooleanHistory(recentHistory))
+            .put("hasAiExplanation", hasAiExplanation)
             .put("state", stateJson)
+    }
+
+    private fun encodeAcceptedAnswers(acceptedAnswers: List<List<String>>): JSONArray {
+        val acceptedArray = JSONArray()
+        acceptedAnswers.forEach { alternatives ->
+            val altArray = JSONArray()
+            alternatives.forEach { altArray.put(it) }
+            acceptedArray.put(altArray)
+        }
+        return acceptedArray
+    }
+
+    private fun encodeImages(images: List<QuestionImage>): JSONArray {
+        val imagesArray = JSONArray()
+        images.forEach { image ->
+            imagesArray.put(
+                JSONObject()
+                    .put("fileName", image.fileName)
+                    .put("url", "/api/images/${image.fileName}")
+                    .put("width", image.width)
+                    .put("height", image.height),
+            )
+        }
+        return imagesArray
+    }
+
+    private fun encodeGroup(question: Question): Any = if (question.groupId != null) {
+        JSONObject()
+            .put("groupId", question.groupId)
+            .put("groupOrder", question.groupOrder)
+            .put("groupType", question.groupType?.name ?: "SHARED_STEM")
+            .put("sharedStem", question.sharedStem.orEmpty())
+            .put("sharedOptions", encodeOptions(question.sharedOptions))
+    } else {
+        JSONObject.NULL
+    }
+
+    private fun encodeHighlights(spans: List<HighlightSpan>): JSONArray {
+        val array = JSONArray()
+        spans.forEach { span ->
+            array.put(
+                JSONObject()
+                    .put("start", span.start)
+                    .put("end", span.end)
+                    .put("color", span.color.name),
+            )
+        }
+        return array
+    }
+
+    private fun encodeBooleanHistory(history: List<Boolean>): JSONArray {
+        val array = JSONArray()
+        history.forEach { array.put(it) }
+        return array
+    }
+
+    private fun encodeLongArray(ids: List<Long>): JSONArray {
+        val array = JSONArray()
+        ids.forEach { array.put(it) }
+        return array
+    }
+
+    private fun encodeAiRecord(record: AiExplanationRecord?): Any {
+        if (record == null) return JSONObject.NULL
+        val entity = record.explanation
+        return JSONObject()
+            .put("content", entity.content)
+            .put("model", entity.model)
+            .put("provider", entity.provider)
+            .put("updatedAt", entity.createdAt)
+            .put("stale", record.stale)
+    }
+
+    private fun aiErrorResponse(error: AiExplanationError): HttpResponse {
+        val (status, reason) = when (error) {
+            AiExplanationError.NOT_CONFIGURED,
+            AiExplanationError.INVALID_CONFIGURATION,
+            AiExplanationError.HTTPS_REQUIRED,
+            -> 412 to "Precondition Failed"
+            AiExplanationError.QUESTION_MISSING -> 404 to "Not Found"
+            AiExplanationError.TIMEOUT -> 504 to "Gateway Timeout"
+            AiExplanationError.UNAUTHORIZED,
+            AiExplanationError.NETWORK,
+            AiExplanationError.RESPONSE,
+            AiExplanationError.SERVER,
+            -> 502 to "Bad Gateway"
+        }
+        return HttpResponse.error(status, reason, error.name, error.message)
+    }
+
+    private fun parseFollowUpHistory(array: JSONArray?): List<AiFollowUpTurn>? {
+        if (array == null || array.length() > MAX_FOLLOWUP_HISTORY) return null
+        val turns = ArrayList<AiFollowUpTurn>(array.length())
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: return null
+            val rawRole = (item.opt("role") as? String)?.trim()?.uppercase(Locale.ROOT) ?: return null
+            val role = AiFollowUpRole.entries.firstOrNull { it.name == rawRole } ?: return null
+            val content = (item.opt("content") as? String)?.trim() ?: return null
+            if (content.isNotEmpty()) {
+                turns += AiFollowUpTurn(role = role, content = content)
+            }
+        }
+        return turns
+    }
+
+    private fun parseOptionalBankId(raw: String?): Long? =
+        raw?.trim()?.takeIf { it.isNotEmpty() }?.toLongOrNull()?.takeIf { it > 0L }
+
+    private fun parsePagination(request: HttpRequest): Pair<Int, Int>? {
+        val rawPage = request.queryParams["page"]?.trim()?.takeIf { it.isNotEmpty() }
+        val page = if (rawPage != null) {
+            rawPage.toIntOrNull()?.takeIf { it >= 1 } ?: return null
+        } else {
+            1
+        }
+        val rawPageSize = request.queryParams["pageSize"]?.trim()?.takeIf { it.isNotEmpty() }
+        val pageSize = if (rawPageSize != null) {
+            rawPageSize.toIntOrNull()?.takeIf { it >= 1 }?.coerceAtMost(MAX_PAGE_SIZE) ?: return null
+        } else {
+            DEFAULT_PAGE_SIZE
+        }
+        return page to pageSize
+    }
+
+    private fun parseStrictInt(body: JSONObject, key: String): Int? {
+        if (!body.has(key) || body.isNull(key)) return null
+        return when (val raw = body.opt(key)) {
+            is Int -> raw
+            is Long -> raw.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
+            else -> null
+        }
+    }
+
+    private fun parseStrictLong(body: JSONObject, key: String): Long? {
+        if (!body.has(key) || body.isNull(key)) return null
+        return when (val raw = body.opt(key)) {
+            is Int -> raw.toLong()
+            is Long -> raw
+            else -> null
+        }
+    }
+
+    private fun parseStrictBoolean(body: JSONObject, key: String): Boolean? {
+        if (!body.has(key) || body.isNull(key)) return null
+        return body.opt(key) as? Boolean
+    }
+
+    private fun parseRequiredQuestionIdArray(
+        body: JSONObject,
+        key: String,
+        maxCount: Int,
+    ): List<Long>? {
+        if (!body.has(key) || body.isNull(key)) return null
+        val array = body.optJSONArray(key) ?: return null
+        if (array.length() > maxCount) return null
+        val ids = ArrayList<Long>(array.length())
+        for (i in 0 until array.length()) {
+            val raw = array.opt(i) ?: return null
+            val id = when (raw) {
+                is Int -> raw.toLong()
+                is Long -> raw
+                else -> return null
+            }
+            if (id <= 0L) return null
+            ids += id
+        }
+        return ids
+    }
+
+    private fun parseQueryQuestionIds(raw: String, maxCount: Int): List<Long>? {
+        val parts = raw.split(',')
+        if (parts.size > maxCount) return null
+        val ids = ArrayList<Long>(parts.size)
+        for (part in parts) {
+            val token = part.trim()
+            if (token.isEmpty()) return null
+            val id = token.toLongOrNull()?.takeIf { it > 0L } ?: return null
+            ids += id
+        }
+        return ids.ifEmpty { null }
+    }
+
+    private fun parseQuestionTypes(tokens: List<String>): Set<QuestionType>? {
+        val result = mutableSetOf<QuestionType>()
+        for (token in tokens) {
+            val name = token.trim().uppercase(Locale.ROOT)
+            if (name.isEmpty()) continue
+            val type = QuestionType.entries.firstOrNull { it.name == name } ?: return null
+            result += type
+        }
+        return result.ifEmpty { null }
+    }
+
+    private fun tokenizeQuery(rawQuery: String?): List<String> =
+        rawQuery?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.split(WHITESPACE_REGEX)
+            ?.map { it.lowercase(Locale.ROOT) }
+            ?.filter { it.isNotEmpty() }
+            .orEmpty()
+
+    private fun matchesKeywords(question: Question, note: String?, tokens: List<String>): Boolean {
+        if (tokens.isEmpty()) return true
+        val haystack = buildString {
+            append(question.sourceNumber).append('\n')
+            append(question.stem).append('\n')
+            question.sharedStem?.let { append(it).append('\n') }
+            question.options.forEach { append(it.text).append('\n') }
+            question.sharedOptions.forEach { append(it.text).append('\n') }
+            append(question.answer).append('\n')
+            append(question.explanation).append('\n')
+            question.knowledgePoint?.let { append(it).append('\n') }
+            question.tags?.let { append(it).append('\n') }
+            note?.let { append(it).append('\n') }
+        }.lowercase(Locale.ROOT)
+        return tokens.all { it in haystack }
+    }
+
+    private fun <T> slicePage(items: List<T>, page: Int, pageSize: Int): List<T> {
+        val from = (page - 1).toLong() * pageSize.toLong()
+        if (from >= items.size.toLong()) return emptyList()
+        val start = from.toInt()
+        val end = (start + pageSize).coerceAtMost(items.size)
+        return items.subList(start, end)
     }
 
     private fun encodeOptions(options: List<QuestionOption>): JSONArray {
@@ -859,7 +1915,7 @@ class LanApiRouter(
 
     private fun mapPracticeMode(rawMode: String): PracticeMode? = when (rawMode) {
         "SEQUENCE" -> PracticeMode.SEQUENCE
-        "RANDOM", "CHAPTER", "TOPIC" -> PracticeMode.TOPIC
+        "RANDOM", "CHAPTER", "TOPIC", "CUSTOM" -> PracticeMode.TOPIC
         "WRONG" -> PracticeMode.WRONG
         "FAVORITE" -> PracticeMode.FAVORITE
         "RECITE" -> PracticeMode.RECITE
@@ -899,14 +1955,27 @@ class LanApiRouter(
 
     private companion object {
         const val UNCATEGORIZED_CHAPTER_ID = -1L
+        const val DEFAULT_PAGE_SIZE = 20
+        const val MAX_PAGE_SIZE = 100
+        const val MAX_PRACTICE_IDS = 500
+        const val MAX_FOLLOWUP_HISTORY = 40
+        const val RECENT_HISTORY_LIMIT = 5
 
-        val SUPPORTED_PRACTICE_MODES = setOf("SEQUENCE", "RANDOM", "CHAPTER", "TOPIC", "WRONG", "FAVORITE")
+        val WHITESPACE_REGEX = Regex("\\s+")
+        val SUPPORTED_PRACTICE_MODES = setOf("SEQUENCE", "RANDOM", "CHAPTER", "TOPIC", "WRONG", "FAVORITE", "CUSTOM")
+        val SUPPORTED_BROWSE_FILTERS = setOf("all", "unanswered", "wrong", "favorite", "mastered", "needs_review")
+        val SUPPORTED_COLLECTION_TABS = setOf("favorite", "note", "mastered")
 
         val BANK_META_REGEX = Regex("^/api/banks/(\\d+)/meta$")
         val BANK_SEQUENCE_POS_REGEX = Regex("^/api/banks/(\\d+)/sequence-position$")
         val QUESTION_FAVORITE_REGEX = Regex("^/api/questions/(\\d+)/favorite$")
         val QUESTION_NOTE_REGEX = Regex("^/api/questions/(\\d+)/note$")
         val QUESTION_MASTERED_REGEX = Regex("^/api/questions/(\\d+)/mastered$")
+        val QUESTION_HIGHLIGHTS_REGEX = Regex("^/api/questions/(\\d+)/highlights$")
+        val QUESTION_MISTAKE_REASON_REGEX = Regex("^/api/questions/(\\d+)/mistake-reason$")
+        val QUESTION_AI_EXPLANATION_REGEX = Regex("^/api/questions/(\\d+)/ai-explanation$")
+        val QUESTION_AI_GENERATE_REGEX = Regex("^/api/questions/(\\d+)/ai-explanation/generate$")
+        val QUESTION_AI_FOLLOWUP_REGEX = Regex("^/api/questions/(\\d+)/ai-followup$")
         val WRONG_RESOLVE_REGEX = Regex("^/api/wrong/(\\d+)/resolve$")
 
         val STATIC_CONTENT_TYPES = mapOf(

@@ -1,12 +1,17 @@
 package com.xjb.linti.data.lanweb
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
@@ -32,6 +37,7 @@ class LanHttpServer(
     private val runningFlag = AtomicBoolean(false)
     private val lastActivityRef = AtomicLong(0L)
     private val activeRequestsRef = AtomicInteger(0)
+    private val aiSemaphore = Semaphore(MAX_CONCURRENT_AI_REQUESTS)
 
     @Volatile
     private var boundPort: Int = 0
@@ -59,6 +65,7 @@ class LanHttpServer(
             val socket = bindServerSocket(preferredPort)
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val connectionDispatcher = Dispatchers.IO.limitedParallelism(MAX_CONCURRENT_CONNECTIONS)
+            val aiDispatcher = Dispatchers.IO.limitedParallelism(MAX_CONCURRENT_AI_REQUESTS)
 
             serverSocket = socket
             serverScope = scope
@@ -67,7 +74,7 @@ class LanHttpServer(
             runningFlag.set(true)
 
             scope.launch {
-                acceptLoop(socket, scope, connectionDispatcher)
+                acceptLoop(socket, scope, connectionDispatcher, aiDispatcher)
             }
             return boundPort
         }
@@ -130,7 +137,8 @@ class LanHttpServer(
     private fun acceptLoop(
         socket: ServerSocket,
         scope: CoroutineScope,
-        connectionDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+        connectionDispatcher: CoroutineDispatcher,
+        aiDispatcher: CoroutineDispatcher,
     ) {
         while (runningFlag.get() && !socket.isClosed) {
             val client = try {
@@ -143,12 +151,15 @@ class LanHttpServer(
             }
 
             scope.launch(connectionDispatcher) {
-                handleConnection(client)
+                handleConnection(client, aiDispatcher)
             }
         }
     }
 
-    private suspend fun handleConnection(socket: Socket) {
+    private suspend fun handleConnection(
+        socket: Socket,
+        aiDispatcher: CoroutineDispatcher,
+    ) {
         activeRequestsRef.incrementAndGet()
         val now = clock()
         lastActivityRef.set(now)
@@ -169,8 +180,27 @@ class LanHttpServer(
                 is ParseResult.Empty -> Unit
                 is ParseResult.Success -> {
                     val request = parseResult.request
+                    val isAiRequest = isAiSlowPath(request.path)
+                    if (isAiRequest) {
+                        socket.soTimeout = AI_SOCKET_TIMEOUT_MS
+                    }
                     val response = try {
-                        handler.handle(request)
+                        if (isAiRequest) {
+                            aiSemaphore.withPermit {
+                                withContext(aiDispatcher) {
+                                    withTimeoutOrNull(AI_SOCKET_TIMEOUT_MS.toLong()) {
+                                        handler.handle(request)
+                                    } ?: HttpResponse.error(
+                                        status = 504,
+                                        reason = "Gateway Timeout",
+                                        code = "TIMEOUT",
+                                        message = "AI 请求超时",
+                                    )
+                                }
+                            }
+                        } else {
+                            handler.handle(request)
+                        }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {
@@ -180,6 +210,14 @@ class LanHttpServer(
                             code = "INTERNAL_ERROR",
                             message = "服务内部错误",
                         )
+                    } finally {
+                        if (isAiRequest && !socket.isClosed) {
+                            try {
+                                socket.soTimeout = SOCKET_TIMEOUT_MS
+                            } catch (_: IOException) {
+                                // Ignored while socket is closing.
+                            }
+                        }
                     }
                     writeResponse(output, response, isHead = request.method.equals("HEAD", ignoreCase = true))
                 }
@@ -453,12 +491,18 @@ class LanHttpServer(
     private fun sanitizeHeaderValue(value: String): String =
         value.replace("\r", "").replace("\n", "")
 
+    private fun isAiSlowPath(path: String): Boolean =
+        AI_SLOW_PATH_REGEX.matches(path)
+
     companion object {
         const val DEFAULT_PORT = 8088
         private const val PORT_RANGE_END = 8098
         private const val BACKLOG = 50
-        private const val SOCKET_TIMEOUT_MS = 10_000
+        const val SOCKET_TIMEOUT_MS = 10_000
+        const val AI_SOCKET_TIMEOUT_MS = 90_000
         private const val MAX_CONCURRENT_CONNECTIONS = 16
+        const val MAX_CONCURRENT_AI_REQUESTS = 4
+        private val AI_SLOW_PATH_REGEX = Regex("^/api/questions/\\d+/(?:ai-explanation/generate|ai-followup)$")
         const val MAX_HEADER_BYTES = 16 * 1024
         const val MAX_BODY_BYTES = 1024 * 1024
     }

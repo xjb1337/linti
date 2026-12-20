@@ -1,10 +1,13 @@
 /**
- * Lightweight frontend state management, localStorage preferences,
- * safe DOM utilities, and domain formatting helpers.
+ * Unified frontend state, domain constants, localStorage preferences,
+ * sessionStorage quiz snapshot & AI follow-up threads, Hash routing,
+ * safe DOM builder h(), inline SVG icon registry, and safe text highlighter.
  */
 
 const STORAGE_THEME_KEY = 'linti.web.theme';
 const STORAGE_FONT_KEY = 'linti.web.fontSize';
+const SESSION_QUIZ_KEY = 'linti.web.quizSnapshot';
+const SESSION_AI_PREFIX = 'linti.web.aiThread.';
 
 export const THEMES = ['light', 'paper', 'dark'];
 export const THEME_LABELS = {
@@ -20,6 +23,14 @@ export const FONT_LABELS = {
   lg: '大',
   xl: '特大',
 };
+export const FONT_SHORT_LABELS = {
+  sm: '小',
+  md: '中',
+  lg: '大',
+  xl: '特',
+};
+
+export const ROUTES = ['study', 'bank', 'wrong', 'collections', 'quiz'];
 
 export const TYPE_ORDER = ['SINGLE', 'MULTI', 'JUDGE', 'FILL', 'ESSAY'];
 export const TYPE_LABELS = {
@@ -45,6 +56,52 @@ export const MODE_LABELS = {
   WRONG: '错题重练',
   FAVORITE: '收藏重练',
 };
+
+export const MISTAKE_REASONS = [
+  { value: 'CARELESS', label: '粗心马虎' },
+  { value: 'KNOWLEDGE_GAP', label: '知识盲区' },
+  { value: 'MISREAD', label: '审题偏差' },
+  { value: 'CONFUSED', label: '选项混淆' },
+];
+
+export const MISTAKE_REASON_LABELS = {
+  CARELESS: '粗心马虎',
+  KNOWLEDGE_GAP: '知识盲区',
+  MISREAD: '审题偏差',
+  CONFUSED: '选项混淆',
+};
+
+export const HIGHLIGHT_COLORS = [
+  { value: 'YELLOW', label: '黄', className: 'hl-yellow' },
+  { value: 'GREEN', label: '绿', className: 'hl-green' },
+  { value: 'BLUE', label: '蓝', className: 'hl-blue' },
+];
+
+export const HIGHLIGHT_CLASS_MAP = {
+  YELLOW: 'hl-yellow',
+  GREEN: 'hl-green',
+  BLUE: 'hl-blue',
+};
+
+export const AI_FOLLOWUP_PRESETS = [
+  {
+    id: 'ELIMINATE_OPTIONS',
+    label: '逐项排错',
+    prompt: '请逐项分析每个选项为什么正确或错误，指出最容易混淆的干扰项。',
+  },
+  {
+    id: 'MNEMONIC',
+    label: '助记口诀',
+    prompt: '请把本题核心考点提炼成简短好记的助记口诀或记忆技巧。',
+  },
+  {
+    id: 'ANALOGY',
+    label: '举一反三',
+    prompt: '请围绕本题核心考点举一反三，补充 1～2 个常见变形或易错延伸点。',
+  },
+];
+
+export const NOTE_QUICK_TAGS = ['#易混点', '#必背口诀', '#高频考点', '#审题陷阱'];
 
 export const ESSAY_PREFIX_PENDING = '[未自评]';
 export const ESSAY_PREFIX_CORRECT = '[自评:答对]';
@@ -75,6 +132,30 @@ export function safeSetStorage(key, value) {
   }
 }
 
+function safeGetSession(key) {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetSession(key, value) {
+  try {
+    window.sessionStorage.setItem(key, value);
+  } catch {
+    // Ignore sessionStorage quota or privacy-mode errors.
+  }
+}
+
+function safeRemoveSession(key) {
+  try {
+    window.sessionStorage.removeItem(key);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 export function loadStoredTheme() {
   const raw = safeGetStorage(STORAGE_THEME_KEY);
   return THEMES.includes(raw) ? raw : null;
@@ -102,10 +183,238 @@ export function saveFontSize(fontSize) {
   document.documentElement.setAttribute('data-font', fontSize);
 }
 
+/* ── Hash Routing Helpers ─────────────────────────────────────── */
+
 /**
- * Strip EssayAnswer self-assessment prefix for display.
- * @param {string | null | undefined} raw
+ * Parse a location.hash string like "#/bank?q=foo" into { route, params }.
+ * Defaults to 'study'.
+ * @param {string} [hash]
  */
+export function parseHashRoute(hash = (typeof window !== 'undefined' ? window.location.hash : '')) {
+  const raw = String(hash || '').replace(/^#\/?/, '');
+  const qIdx = raw.indexOf('?');
+  const pathPart = (qIdx >= 0 ? raw.slice(0, qIdx) : raw).trim().toLowerCase();
+  const queryPart = qIdx >= 0 ? raw.slice(qIdx + 1) : '';
+  const route = ROUTES.includes(pathPart) ? pathPart : 'study';
+  const params = new URLSearchParams(queryPart);
+  return { route, params };
+}
+
+/**
+ * Navigate using Hash routing without full page reload.
+ * @param {string} route
+ * @param {boolean} [replace]
+ * @param {Record<string, string | number | null | undefined>} [query]
+ */
+export function navigateToRoute(route, replace = false, query = null) {
+  const safeRoute = ROUTES.includes(route) ? route : 'study';
+  let nextHash = `#/${safeRoute}`;
+  if (query && typeof query === 'object') {
+    const qs = new URLSearchParams();
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== null && v !== undefined && v !== '') qs.set(k, String(v));
+    }
+    const str = qs.toString();
+    if (str) nextHash += `?${str}`;
+  }
+  if (typeof window === 'undefined') return;
+  if (replace) {
+    window.history.replaceState(null, '', nextHash);
+  } else if (window.location.hash !== nextHash) {
+    window.location.hash = nextHash;
+  }
+}
+
+/* ── sessionStorage Quiz Snapshot & AI Threads ────────────────── */
+
+function mapOfSetsToObject(map) {
+  const out = {};
+  if (map instanceof Map) {
+    for (const [k, v] of map.entries()) {
+      if (v instanceof Set && v.size > 0) {
+        out[String(k)] = Array.from(v);
+      } else if (Array.isArray(v) && v.length > 0) {
+        out[String(k)] = v;
+      }
+    }
+  } else if (map && typeof map === 'object') {
+    for (const [k, v] of Object.entries(map)) {
+      if (Array.isArray(v) && v.length > 0) out[String(k)] = v;
+    }
+  }
+  return out;
+}
+
+function mapOfValuesToObject(map) {
+  const out = {};
+  if (map instanceof Map) {
+    for (const [k, v] of map.entries()) {
+      if (v !== undefined && v !== null && v !== '') {
+        out[String(k)] = v;
+      }
+    }
+  } else if (map && typeof map === 'object') {
+    for (const [k, v] of Object.entries(map)) {
+      if (v !== undefined && v !== null && v !== '') {
+        out[String(k)] = v;
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Save active quiz session metadata & drafts into sessionStorage so F5 restores state.
+ * Accepts either a plain snapshot object or a live quiz state object.
+ * @param {Record<string, any>} snapshot
+ */
+export function saveQuizSnapshot(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return;
+  const questionIds = Array.isArray(snapshot.questionIds)
+    ? snapshot.questionIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0)
+    : Array.isArray(snapshot.questions)
+      ? snapshot.questions.map((q) => Number(q?.id)).filter((id) => Number.isFinite(id) && id > 0)
+      : [];
+  if (questionIds.length === 0) {
+    clearQuizSnapshot();
+    return;
+  }
+
+  const payload = {
+    bankId: snapshot.bankId ?? null,
+    bankName: String(snapshot.bankName || ''),
+    mode: String(snapshot.mode || 'SEQUENCE'),
+    roundStartedAt: Number(snapshot.roundStartedAt || 0),
+    questionIds,
+    currentIndex: Math.max(0, Math.min(questionIds.length - 1, Number(snapshot.currentIndex || 0))),
+    practiceMode: snapshot.practiceMode === 'recite' ? 'recite' : 'answer',
+    blindRecite: Boolean(snapshot.blindRecite),
+    activePanelTab: ['sheet', 'ai', 'note'].includes(snapshot.activePanelTab)
+      ? snapshot.activePanelTab
+      : 'sheet',
+    eliminated: mapOfSetsToObject(snapshot.eliminated ?? snapshot.eliminatedByQuestion),
+    multiDraft: mapOfSetsToObject(snapshot.multiDraft ?? snapshot.multiDraftByQuestion),
+    fillDraft: mapOfValuesToObject(snapshot.fillDraft ?? snapshot.fillDraftByQuestion),
+    essayDraft: mapOfValuesToObject(snapshot.essayDraft ?? snapshot.essayDraftByQuestion),
+    essayRevealed: snapshot.essayRevealed instanceof Set
+      ? Array.from(snapshot.essayRevealed)
+      : snapshot.essayRevealedByQuestion instanceof Set
+        ? Array.from(snapshot.essayRevealedByQuestion)
+        : Array.isArray(snapshot.essayRevealed)
+          ? snapshot.essayRevealed
+          : [],
+    groupCollapsed: snapshot.groupCollapsed instanceof Set
+      ? Array.from(snapshot.groupCollapsed)
+      : snapshot.groupCollapsedById instanceof Set
+        ? Array.from(snapshot.groupCollapsedById)
+        : Array.isArray(snapshot.groupCollapsed)
+          ? snapshot.groupCollapsed
+          : [],
+    savedAt: Date.now(),
+  };
+
+  safeSetSession(SESSION_QUIZ_KEY, JSON.stringify(payload));
+}
+
+/**
+ * Load quiz session snapshot from sessionStorage.
+ * @returns {Record<string, any> | null}
+ */
+export function loadQuizSnapshot() {
+  const raw = safeGetSession(SESSION_QUIZ_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    if (!Array.isArray(parsed.questionIds) || parsed.questionIds.length === 0) return null;
+    const questionIds = parsed.questionIds
+      .map((id) => Number(id))
+      .filter((id) => Number.isFinite(id) && id > 0);
+    if (questionIds.length === 0) return null;
+    return {
+      bankId: parsed.bankId ?? null,
+      bankName: String(parsed.bankName || ''),
+      mode: String(parsed.mode || 'SEQUENCE'),
+      roundStartedAt: Number(parsed.roundStartedAt || 0),
+      questionIds,
+      currentIndex: Math.max(0, Math.min(questionIds.length - 1, Number(parsed.currentIndex || 0))),
+      practiceMode: parsed.practiceMode === 'recite' ? 'recite' : 'answer',
+      blindRecite: Boolean(parsed.blindRecite),
+      activePanelTab: ['sheet', 'ai', 'note'].includes(parsed.activePanelTab)
+        ? parsed.activePanelTab
+        : 'sheet',
+      eliminated: parsed.eliminated && typeof parsed.eliminated === 'object' ? parsed.eliminated : {},
+      multiDraft: parsed.multiDraft && typeof parsed.multiDraft === 'object' ? parsed.multiDraft : {},
+      fillDraft: parsed.fillDraft && typeof parsed.fillDraft === 'object' ? parsed.fillDraft : {},
+      essayDraft: parsed.essayDraft && typeof parsed.essayDraft === 'object' ? parsed.essayDraft : {},
+      essayRevealed: Array.isArray(parsed.essayRevealed) ? parsed.essayRevealed : [],
+      groupCollapsed: Array.isArray(parsed.groupCollapsed) ? parsed.groupCollapsed : [],
+      savedAt: Number(parsed.savedAt || 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearQuizSnapshot() {
+  safeRemoveSession(SESSION_QUIZ_KEY);
+}
+
+/**
+ * Retrieve persisted AI follow-up messages for a questionId from sessionStorage.
+ * @param {number | string} questionId
+ * @returns {Array<{ role: string, content: string, presetLabel?: string | null, createdAt?: number }>}
+ */
+export function getAiThread(questionId) {
+  if (questionId === null || questionId === undefined || questionId === '') return [];
+  const raw = safeGetSession(`${SESSION_AI_PREFIX}${String(questionId)}`);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((m) => m && typeof m === 'object' && typeof m.content === 'string')
+      .map((m) => ({
+        role: m.role === 'ASSISTANT' ? 'ASSISTANT' : 'USER',
+        content: m.content,
+        presetLabel: typeof m.presetLabel === 'string' ? m.presetLabel : null,
+        createdAt: Number(m.createdAt || 0),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Persist AI follow-up messages for a questionId into sessionStorage.
+ * @param {number | string} questionId
+ * @param {Array<{ role: string, content: string, presetLabel?: string | null, createdAt?: number }>} messages
+ */
+export function saveAiThread(questionId, messages) {
+  if (questionId === null || questionId === undefined || questionId === '') return;
+  if (!Array.isArray(messages) || messages.length === 0) {
+    safeRemoveSession(`${SESSION_AI_PREFIX}${String(questionId)}`);
+    return;
+  }
+  const normalized = messages
+    .filter((m) => m && typeof m === 'object' && typeof m.content === 'string')
+    .slice(-40)
+    .map((m) => ({
+      role: m.role === 'ASSISTANT' ? 'ASSISTANT' : 'USER',
+      content: m.content,
+      presetLabel: typeof m.presetLabel === 'string' ? m.presetLabel : null,
+      createdAt: Number(m.createdAt || Date.now()),
+    }));
+  safeSetSession(`${SESSION_AI_PREFIX}${String(questionId)}`, JSON.stringify(normalized));
+}
+
+export function clearAiThread(questionId) {
+  if (questionId === null || questionId === undefined || questionId === '') return;
+  safeRemoveSession(`${SESSION_AI_PREFIX}${String(questionId)}`);
+}
+
+/* ── Domain Formatting Helpers ────────────────────────────────── */
+
 export function stripEssayPrefix(raw) {
   const text = String(raw ?? '');
   if (text.startsWith(ESSAY_PREFIX_PENDING)) return text.slice(ESSAY_PREFIX_PENDING.length);
@@ -114,19 +423,10 @@ export function stripEssayPrefix(raw) {
   return text;
 }
 
-/**
- * Encode EssayAnswer text matching com.xjb.linti.domain.EssayAnswer.
- * @param {string} text
- * @param {boolean} isCorrect
- */
 export function encodeEssayAnswer(text, isCorrect) {
   return (isCorrect ? ESSAY_PREFIX_CORRECT : ESSAY_PREFIX_WRONG) + String(text ?? '');
 }
 
-/**
- * Format JUDGE answers ("true"/"false"/Chinese) for display.
- * @param {string | null | undefined} raw
- */
 export function normalizeJudgeValue(raw) {
   const v = String(raw ?? '').trim().toLowerCase();
   if (['true', 't', '1', '正确', '对', '√', '是'].includes(v)) return 'true';
@@ -145,7 +445,12 @@ export function formatAnswerDisplay(question, rawAnswer) {
     return raw;
   }
   if (type === 'ESSAY') {
-    return stripEssayPrefix(raw).trim() || (raw.startsWith(ESSAY_PREFIX_CORRECT) ? '自评：答对' : raw.startsWith(ESSAY_PREFIX_WRONG) ? '自评：需加强' : '');
+    return stripEssayPrefix(raw).trim()
+      || (raw.startsWith(ESSAY_PREFIX_CORRECT)
+        ? '自评：答对'
+        : raw.startsWith(ESSAY_PREFIX_WRONG)
+          ? '自评：需加强'
+          : '');
   }
   if (type === 'FILL' && Array.isArray(question?.acceptedAnswers) && question.acceptedAnswers.length > 1) {
     return raw.replaceAll(';', ' ； ').replaceAll('\n', ' ； ');
@@ -156,6 +461,8 @@ export function formatAnswerDisplay(question, rawAnswer) {
 export function isQuestionAnswered(question) {
   return Boolean(question && question.state && question.state.lastAttempt);
 }
+
+/* ── Safe DOM Utilities ───────────────────────────────────────── */
 
 /**
  * Create a DOM node safely. String children are always appended as text nodes.
@@ -183,7 +490,7 @@ export function h(tag, props = null, ...children) {
         el.addEventListener(key.slice(2).toLowerCase(), value);
       } else if (key === 'textContent') {
         el.textContent = String(value);
-      } else if (key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open') {
+      } else if (key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open' || key === 'hidden') {
         el[key] = Boolean(value);
       } else if (key === 'value') {
         el.value = String(value);
@@ -213,16 +520,107 @@ export function clearChildren(el) {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
 
+/**
+ * Pure DOM safe text renderer supporting both user HighlightSpan ranges
+ * (UTF-16 code units matching JS String indices) and multi-keyword search highlighting.
+ * @param {string} text
+ * @param {Array<{ start: number, end: number, color: string }>} [highlights]
+ * @param {string} [keyword]
+ * @returns {DocumentFragment}
+ */
+export function renderHighlightedText(text, highlights = [], keyword = '') {
+  const frag = document.createDocumentFragment();
+  const str = String(text ?? '');
+  if (!str) return frag;
+
+  const len = str.length;
+  /** @type {Array<{ start: number, end: number, type: 'hl' | 'kw', color?: string }>} */
+  const ranges = [];
+
+  if (Array.isArray(highlights)) {
+    for (const span of highlights) {
+      if (!span || typeof span !== 'object') continue;
+      const start = Math.max(0, Math.min(len, Number(span.start)));
+      const end = Math.max(0, Math.min(len, Number(span.end)));
+      const color = HIGHLIGHT_CLASS_MAP[String(span.color || '').toUpperCase()] || '';
+      if (Number.isFinite(start) && Number.isFinite(end) && end > start && color) {
+        ranges.push({ start, end, type: 'hl', color });
+      }
+    }
+  }
+
+  const kwStr = String(keyword || '').trim();
+  if (kwStr) {
+    const terms = Array.from(new Set(kwStr.split(/\s+/).filter(Boolean)));
+    const lower = str.toLowerCase();
+    for (const term of terms) {
+      const needle = term.toLowerCase();
+      if (!needle) continue;
+      let from = 0;
+      while (from < len) {
+        const idx = lower.indexOf(needle, from);
+        if (idx === -1) break;
+        ranges.push({ start: idx, end: idx + needle.length, type: 'kw' });
+        from = idx + needle.length;
+      }
+    }
+  }
+
+  if (ranges.length === 0) {
+    frag.appendChild(document.createTextNode(str));
+    return frag;
+  }
+
+  const points = new Set([0, len]);
+  for (const r of ranges) {
+    points.add(r.start);
+    points.add(r.end);
+  }
+  const sorted = Array.from(points).sort((a, b) => a - b);
+
+  for (let i = 0; i < sorted.length - 1; i += 1) {
+    const a = sorted[i];
+    const b = sorted[i + 1];
+    if (b <= a) continue;
+    const chunk = str.slice(a, b);
+    let hlClass = '';
+    let hasKw = false;
+    for (const r of ranges) {
+      if (r.start <= a && r.end >= b) {
+        if (r.type === 'hl') hlClass = r.color;
+        if (r.type === 'kw') hasKw = true;
+      }
+    }
+    if (!hlClass && !hasKw) {
+      frag.appendChild(document.createTextNode(chunk));
+    } else {
+      const classes = [];
+      if (hlClass) classes.push(hlClass);
+      if (hasKw) classes.push('kw-hit');
+      const mark = document.createElement('mark');
+      mark.className = classes.join(' ');
+      mark.textContent = chunk;
+      frag.appendChild(mark);
+    }
+  }
+  return frag;
+}
+
+/* ── Static Inline SVG Icon Registry ──────────────────────────── */
+
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** Static, hardcoded Lucide-style stroke icon paths. Never accepts user input. */
 const ICON_PATHS = {
   back: [['path', { d: 'M15 18l-6-6 6-6' }]],
   next: [['path', { d: 'M9 18l6-6-6-6' }]],
+  arrowRight: [['line', { x1: '5', y1: '12', x2: '19', y2: '12' }], ['polyline', { points: '12 5 19 12 12 19' }]],
   check: [['path', { d: 'M20 6L9 17l-5-5' }]],
   close: [['path', { d: 'M18 6L6 18' }], ['path', { d: 'M6 6l12 12' }]],
   star: [['polygon', { points: '12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2' }]],
+  bookmark: [['path', { d: 'M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z' }]],
   note: [['path', { d: 'M12 20h9' }], ['path', { d: 'M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z' }]],
+  edit: [['path', { d: 'M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7' }], ['path', { d: 'M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z' }]],
   slash: [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M5.6 5.6l12.8 12.8' }]],
   grid: [['rect', { x: '3', y: '3', width: '7', height: '7', rx: '1.5' }], ['rect', { x: '14', y: '3', width: '7', height: '7', rx: '1.5' }], ['rect', { x: '14', y: '14', width: '7', height: '7', rx: '1.5' }], ['rect', { x: '3', y: '14', width: '7', height: '7', rx: '1.5' }]],
   sun: [['circle', { cx: '12', cy: '12', r: '4' }], ['path', { d: 'M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41' }]],
@@ -238,17 +636,40 @@ const ICON_PATHS = {
   help: [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3' }], ['line', { x1: '12', y1: '17', x2: '12.01', y2: '17' }]],
   play: [['polygon', { points: '6 4 20 12 6 20 6 4' }]],
   eye: [['path', { d: 'M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z' }], ['circle', { cx: '12', cy: '12', r: '3' }]],
+  eyeOff: [['path', { d: 'M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94' }], ['path', { d: 'M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19' }], ['line', { x1: '1', y1: '1', x2: '23', y2: '23' }]],
   font: [['path', { d: 'M4 19L10 5l6 14' }], ['path', { d: 'M6 14h8' }], ['path', { d: 'M18 19v-7a3 3 0 0 1 3-3' }]],
   scissors: [['circle', { cx: '6', cy: '6', r: '3' }], ['circle', { cx: '6', cy: '18', r: '3' }], ['line', { x1: '20', y1: '4', x2: '8.12', y2: '15.88' }], ['line', { x1: '14.47', y1: '14.48', x2: '20', y2: '20' }], ['line', { x1: '8.12', y1: '8.12', x2: '12', y2: '12' }]],
   wifiOff: [['line', { x1: '2', y1: '2', x2: '22', y2: '22' }], ['path', { d: 'M8.5 16.5a5 5 0 0 1 7 0' }], ['path', { d: 'M5 12.859a10 10 0 0 1 5.17-2.69' }], ['path', { d: 'M19 12.859a10 10 0 0 0-2.007-1.523' }], ['path', { d: 'M2 8.82a15 15 0 0 1 4.177-2.643' }], ['path', { d: 'M22 8.82a15 15 0 0 0-11.288-3.764' }], ['line', { x1: '12', y1: '20', x2: '12.01', y2: '20' }]],
   chevronDown: [['path', { d: 'M6 9l6 6 6-6' }]],
   lock: [['rect', { x: '3', y: '11', width: '18', height: '11', rx: '2' }], ['path', { d: 'M7 11V7a5 5 0 0 1 10 0v4' }]],
   refresh: [['path', { d: 'M21 12a9 9 0 1 1-2.64-6.36' }], ['polyline', { points: '21 3 21 9 15 9' }]],
+  rotateCcw: [['polyline', { points: '1 4 1 10 7 10' }], ['path', { d: 'M3.51 15a9 9 0 1 0 2.13-9.36L1 10' }]],
   zoomIn: [['circle', { cx: '11', cy: '11', r: '7' }], ['line', { x1: '21', y1: '21', x2: '16.65', y2: '16.65' }], ['line', { x1: '11', y1: '8', x2: '11', y2: '14' }], ['line', { x1: '8', y1: '11', x2: '14', y2: '11' }]],
   listOrdered: [['line', { x1: '10', y1: '6', x2: '21', y2: '6' }], ['line', { x1: '10', y1: '12', x2: '21', y2: '12' }], ['line', { x1: '10', y1: '18', x2: '21', y2: '18' }], ['path', { d: 'M4 6h1v4' }], ['path', { d: 'M4 10h2' }], ['path', { d: 'M6 18H4c0-1 2-2 2-3s-1-1.5-2-1' }]],
   checkCircle: [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M9 12l2 2 4-4' }]],
   xCircle: [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M15 9l-6 6M9 9l6 6' }]],
   sidebar: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }], ['line', { x1: '15', y1: '3', x2: '15', y2: '21' }]],
+  panelRight: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }], ['line', { x1: '15', y1: '3', x2: '15', y2: '21' }]],
+  search: [['circle', { cx: '11', cy: '11', r: '7' }], ['line', { x1: '21', y1: '21', x2: '16.65', y2: '16.65' }]],
+  sparkles: [['path', { d: 'M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z' }]],
+  highlight: [['path', { d: 'M9 11l-6 6v3h9l3-3' }], ['path', { d: 'M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4' }]],
+  eraser: [['path', { d: 'M20 20H7L3 16a2 2 0 0 1 0-2.8L13.2 3a2 2 0 0 1 2.8 0L21 8a2 2 0 0 1 0 2.8L11.8 20' }], ['path', { d: 'M6 11l7 7' }]],
+  settings: [['circle', { cx: '12', cy: '12', r: '3' }], ['path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' }]],
+  sliders: [['line', { x1: '4', y1: '21', x2: '4', y2: '14' }], ['line', { x1: '4', y1: '10', x2: '4', y2: '3' }], ['line', { x1: '12', y1: '21', x2: '12', y2: '12' }], ['line', { x1: '12', y1: '8', x2: '12', y2: '3' }], ['line', { x1: '20', y1: '21', x2: '20', y2: '16' }], ['line', { x1: '20', y1: '12', x2: '20', y2: '3' }], ['line', { x1: '1', y1: '14', x2: '7', y2: '14' }], ['line', { x1: '9', y1: '8', x2: '15', y2: '8' }], ['line', { x1: '17', y1: '16', x2: '23', y2: '16' }]],
+  trash: [['polyline', { points: '3 6 5 6 21 6' }], ['path', { d: 'M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6' }], ['path', { d: 'M10 11v6M14 11v6' }], ['path', { d: 'M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2' }]],
+  copy: [['rect', { x: '9', y: '9', width: '13', height: '13', rx: '2', ry: '2' }], ['path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' }]],
+  send: [['line', { x1: '22', y1: '2', x2: '11', y2: '13' }], ['polygon', { points: '22 2 15 22 11 13 2 9 22 2' }]],
+  home: [['path', { d: 'M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z' }], ['polyline', { points: '9 22 9 12 15 12 15 22' }]],
+  archive: [['polyline', { points: '21 8 21 21 3 21 3 8' }], ['rect', { x: '1', y: '3', width: '22', height: '5' }], ['line', { x1: '10', y1: '12', x2: '14', y2: '12' }]],
+  flame: [['path', { d: 'M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z' }]],
+  clock: [['circle', { cx: '12', cy: '12', r: '9' }], ['polyline', { points: '12 7 12 12 15 15' }]],
+  checkSquare: [['polyline', { points: '9 11 12 14 22 4' }], ['path', { d: 'M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11' }]],
+  square: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }]],
+  plus: [['line', { x1: '12', y1: '5', x2: '12', y2: '19' }], ['line', { x1: '5', y1: '12', x2: '19', y2: '12' }]],
+  filter: [['polygon', { points: '22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3' }]],
+  moreHorizontal: [['circle', { cx: '12', cy: '12', r: '1.5' }], ['circle', { cx: '19', cy: '12', r: '1.5' }], ['circle', { cx: '5', cy: '12', r: '1.5' }]],
+  info: [['circle', { cx: '12', cy: '12', r: '9' }], ['line', { x1: '12', y1: '16', x2: '12', y2: '12' }], ['line', { x1: '12', y1: '8', x2: '12.01', y2: '8' }]],
+  tag: [['path', { d: 'M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z' }], ['line', { x1: '7', y1: '7', x2: '7.01', y2: '7' }]],
 };
 
 /**
@@ -285,9 +706,11 @@ export function createInitialState() {
   const savedTheme = loadStoredTheme();
   const savedFont = loadStoredFontSize();
   return {
-    view: 'boot', // 'boot' | 'pair' | 'workbench' | 'quiz'
+    view: 'boot', // 'boot' | 'pair' | 'app'
+    route: 'study', // 'study' | 'bank' | 'wrong' | 'collections' | 'quiz'
     appVersion: '',
     connected: true,
+    connectionStatus: 'connected', // 'connected' | 'reconnecting' | 'disconnected'
     connectionMessage: '',
     preferences: {
       autoAdvanceOnCorrect: true,
@@ -307,13 +730,21 @@ export function createInitialState() {
     pairSubmitting: false,
     pairLockUntil: 0,
 
-    // Workbench state
+    // Summary & banks
+    summary: {
+      todayAnswered: 0,
+      dailyGoal: 30,
+      streakDays: 0,
+      totalAnswered: 0,
+      accuracy: null,
+      pendingWrong: 0,
+    },
     banks: [],
     activeBankId: null,
     bankMeta: null,
     workbenchLoading: false,
     workbenchError: '',
-    selectedMode: 'SEQUENCE', // 'SEQUENCE' | 'RANDOM' | 'CHAPTER' | 'TOPIC' | 'WRONG' | 'FAVORITE'
+    selectedMode: null, // null | 'RANDOM' | 'CHAPTER' | 'TOPIC'
     config: {
       chapterId: null,
       types: [],
@@ -321,6 +752,30 @@ export function createInitialState() {
       count: 20,
       skipMastered: true,
       shuffleOptions: false,
+    },
+
+    // Browse / Wrong / Collections states
+    browse: {
+      scope: 'current', // 'current' | 'all'
+      q: '',
+      filter: 'all', // 'all' | 'unanswered' | 'wrong' | 'favorite' | 'needs_review' | 'mastered'
+      type: '',
+      chapterId: '',
+      page: 1,
+      pageSize: 20,
+    },
+    wrong: {
+      scope: 'current',
+      sort: 'recent', // 'recent' | 'frequency'
+      reason: '', // '' | 'CARELESS' | 'KNOWLEDGE_GAP' | 'MISREAD' | 'CONFUSED' | 'UNMARKED'
+      q: '',
+    },
+    collections: {
+      tab: 'favorite', // 'favorite' | 'note' | 'mastered'
+      scope: 'current',
+      q: '',
+      page: 1,
+      pageSize: 20,
     },
 
     // Quiz state
@@ -332,9 +787,13 @@ export function createInitialState() {
       questions: [],
       currentIndex: 0,
       practiceMode: 'answer', // 'answer' | 'recite'
+      blindRecite: false,
+      activePanelTab: 'sheet', // 'sheet' | 'ai' | 'note'
       sheetFilter: 'all', // 'all' | 'unanswered' | 'wrong' | 'favorite'
       sheetOpenDesktop: true,
       sheetOpenMobile: false,
+      companionOpenDesktop: true,
+      companionOpenMobile: false,
       noteOpen: false,
       noteSaving: false,
       submittingId: null,
@@ -351,3 +810,5 @@ export function createInitialState() {
     lightboxImage: null, // { url, fileName }
   };
 }
+
+export const state = createInitialState();

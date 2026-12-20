@@ -2,6 +2,7 @@ package com.xjb.linti.data.lanweb
 
 import android.content.Context
 import com.xjb.linti.BuildConfig
+import com.xjb.linti.data.explanation.AiExplanationRepository
 import com.xjb.linti.data.images.QuestionImageStore
 import com.xjb.linti.data.prefs.QuizPreferences
 import com.xjb.linti.data.repo.LintiRepository
@@ -40,6 +41,7 @@ class LanWebController(
             context.assets.open("web/$normalized").use { it.readBytes() }
         }.getOrNull()
     },
+    private val aiExplanationRepository: AiExplanationRepository? = null,
 ) {
     private val authManager = LanAuthManager(nowProvider = clock)
     private val router = LanApiRouter(
@@ -51,6 +53,7 @@ class LanWebController(
         appVersion = appVersion,
         clock = clock,
         onSessionChanged = ::syncSessions,
+        aiExplanationRepository = aiExplanationRepository,
     )
     private val server = LanHttpServer(
         handler = router,

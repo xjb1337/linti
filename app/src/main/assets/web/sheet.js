@@ -1,5 +1,6 @@
 /**
- * Question-type-grouped answer sheet with status filters and progress summary.
+ * Question-type-grouped answer sheet (V2) with compact progress/accuracy strip,
+ * 4-state status filters, star badges, and mastered markers.
  */
 
 import { h, icon, clearChildren, TYPE_ORDER, TYPE_SHORT_LABELS } from './state.js';
@@ -18,7 +19,7 @@ export function computeSheetStats(questions) {
   let favorite = 0;
   let mastered = 0;
 
-  for (const q of questions) {
+  for (const q of questions || []) {
     const st = q.state || {};
     if (st.isFavorite) favorite += 1;
     if (st.isMastered) mastered += 1;
@@ -34,7 +35,7 @@ export function computeSheetStats(questions) {
     }
   }
 
-  const total = questions.length;
+  const total = (questions || []).length;
   const accuracy = answered > 0 ? Math.round((correct / answered) * 100) : null;
   const progress = total > 0 ? Math.round((answered / total) * 100) : 0;
 
@@ -42,7 +43,7 @@ export function computeSheetStats(questions) {
 }
 
 function matchesFilter(question, filterId) {
-  const st = question.state || {};
+  const st = question?.state || {};
   if (filterId === 'unanswered') return !st.lastAttempt;
   if (filterId === 'wrong') {
     return Boolean((st.lastAttempt && !st.lastAttempt.isCorrect) || st.isWrongPending);
@@ -59,6 +60,7 @@ function matchesFilter(question, filterId) {
  *   currentIndex: number,
  *   filter: string,
  *   isDrawer?: boolean,
+ *   showHeader?: boolean,
  *   onSelectIndex: (index: number) => void,
  *   onFilterChange: (filterId: string) => void,
  *   onClose?: () => void,
@@ -66,87 +68,100 @@ function matchesFilter(question, filterId) {
  */
 export function renderAnswerSheet(container, opts) {
   const {
-    questions,
-    currentIndex,
-    filter,
+    questions = [],
+    currentIndex = 0,
+    filter = 'all',
     isDrawer = false,
+    showHeader = true,
     onSelectIndex,
     onFilterChange,
     onClose,
-  } = opts;
+  } = opts || {};
 
   clearChildren(container);
   const stats = computeSheetStats(questions);
 
-  // Header
-  const header = h(
-    'div',
-    { className: 'sheet-header' },
-    h(
-      'div',
-      { className: 'sheet-title-wrap' },
-      h('span', { className: 'sheet-title' }, '答题卡'),
-      h('span', { className: 'sheet-count' }, `${stats.answered}/${stats.total}`),
-    ),
-    onClose
-      ? h(
-          'button',
-          {
-            type: 'button',
-            className: 'icon-btn icon-btn--sm',
-            'aria-label': isDrawer ? '关闭答题卡' : '折叠答题卡',
-            title: isDrawer ? '关闭答题卡 (Esc)' : '折叠答题卡 (G)',
-            onClick: onClose,
-          },
-          icon(isDrawer ? 'close' : 'sidebar', { size: 17 }),
-        )
-      : null,
-  );
+  const nodes = [];
 
-  // Progress & Accuracy Summary
+  if (showHeader) {
+    nodes.push(
+      h(
+        'div',
+        { className: 'sheet-header' },
+        h(
+          'div',
+          { className: 'sheet-title-wrap' },
+          h('span', { className: 'sheet-title' }, '答题卡'),
+          h('span', { className: 'sheet-count' }, `${stats.answered}/${stats.total}`),
+        ),
+        onClose
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'icon-btn icon-btn--sm',
+                'aria-label': isDrawer ? '关闭答题卡' : '折叠答题卡',
+                title: isDrawer ? '关闭 (Esc)' : '折叠伴学栏 (G)',
+                onClick: onClose,
+              },
+              icon(isDrawer ? 'close' : 'sidebar', { size: 17 }),
+            )
+          : null,
+      ),
+    );
+  }
+
+  // Compact Progress & Accuracy strip
   const summary = h(
     'div',
     { className: 'sheet-summary' },
     h(
       'div',
-      { className: 'sheet-metrics' },
+      { className: 'sheet-accuracy-bar' },
       h(
         'div',
-        { className: 'sheet-metric' },
-        h('span', { className: 'sheet-metric-value' }, `${stats.progress}%`),
-        h('span', { className: 'sheet-metric-label' }, '进度'),
+        { className: 'sheet-accuracy-left' },
+        h('span', { className: 'sheet-accuracy-label' }, '本轮进度'),
+        h('strong', { className: 'sheet-accuracy-value' }, `${stats.answered}/${stats.total}`),
       ),
       h(
         'div',
-        { className: 'sheet-metric' },
-        h('span', { className: 'sheet-metric-value is-success' }, stats.correct),
-        h('span', { className: 'sheet-metric-label' }, '答对'),
-      ),
-      h(
-        'div',
-        { className: 'sheet-metric' },
-        h('span', { className: 'sheet-metric-value is-error' }, stats.wrong),
-        h('span', { className: 'sheet-metric-label' }, '错题'),
-      ),
-      h(
-        'div',
-        { className: 'sheet-metric' },
+        { className: 'sheet-accuracy-right' },
+        h('span', { className: 'sheet-accuracy-label' }, '正确率'),
         h(
-          'span',
-          { className: 'sheet-metric-value' },
+          'strong',
+          {
+            className: `sheet-accuracy-value${stats.accuracy === null ? '' : stats.accuracy >= 80 ? ' is-success' : stats.accuracy < 60 ? ' is-error' : ''}`,
+          },
           stats.accuracy === null ? '—' : `${stats.accuracy}%`,
         ),
-        h('span', { className: 'sheet-metric-label' }, '正确率'),
       ),
     ),
     h(
       'div',
-      { className: 'progress-track', role: 'progressbar', 'aria-valuenow': String(stats.progress), 'aria-valuemin': '0', 'aria-valuemax': '100' },
+      {
+        className: 'progress-track',
+        role: 'progressbar',
+        'aria-valuenow': String(stats.progress),
+        'aria-valuemin': '0',
+        'aria-valuemax': '100',
+      },
       h('div', { className: 'progress-fill', style: { width: `${stats.progress}%` } }),
     ),
+    h(
+      'div',
+      { className: 'sheet-metrics-inline' },
+      h('span', { className: 'sheet-stat-chip is-success' }, `对 ${stats.correct}`),
+      h('span', { className: 'sheet-stat-chip is-error' }, `错 ${stats.wrong}`),
+      h('span', { className: 'sheet-stat-chip is-fav' }, `星 ${stats.favorite}`),
+      stats.mastered > 0
+        ? h('span', { className: 'sheet-stat-chip is-master' }, `已斩 ${stats.mastered}`)
+        : null,
+    ),
   );
+  nodes.push(summary);
 
-  // Filter chips
+  // 4-state filter chips
   const filterRow = h(
     'div',
     { className: 'sheet-filters', role: 'tablist', 'aria-label': '答题卡筛选' },
@@ -161,18 +176,19 @@ export function renderAnswerSheet(container, opts) {
           role: 'tab',
           'aria-selected': String(filter === f.id),
           className: `sheet-filter-chip${filter === f.id ? ' is-active' : ''}`,
-          onClick: () => onFilterChange(f.id),
+          onClick: () => onFilterChange?.(f.id),
         },
         f.label,
         f.id === 'all' ? null : h('span', { className: 'chip-count' }, count),
       );
     }),
   );
+  nodes.push(filterRow);
 
   // Grouped grid
   const groupsWrap = h('div', { className: 'sheet-groups' });
-
   const grouped = new Map();
+
   questions.forEach((q, idx) => {
     if (!matchesFilter(q, filter)) return;
     const t = TYPE_ORDER.includes(q.type) ? q.type : 'SINGLE';
@@ -205,20 +221,20 @@ export function renderAnswerSheet(container, opts) {
           const statusDesc = st.lastAttempt
             ? (st.lastAttempt.isCorrect ? '答对' : '答错')
             : '未作答';
-          const btn = h(
+
+          return h(
             'button',
             {
               type: 'button',
               className: classes.join(' '),
               'aria-label': `第 ${index + 1} 题，${TYPE_SHORT_LABELS[type] || ''}，${statusDesc}${st.isFavorite ? '，已标星' : ''}${st.isMastered ? '，已斩' : ''}`,
               'aria-current': index === currentIndex ? 'true' : null,
-              onClick: () => onSelectIndex(index),
+              onClick: () => onSelectIndex?.(index),
             },
             String(index + 1),
             st.isFavorite ? h('span', { className: 'sheet-dot-fav', 'aria-hidden': 'true' }) : null,
             st.isMastered ? h('span', { className: 'sheet-dot-master', 'aria-hidden': 'true' }) : null,
           );
-          return btn;
         }),
       );
 
@@ -237,21 +253,25 @@ export function renderAnswerSheet(container, opts) {
       );
     }
   }
+  nodes.push(groupsWrap);
 
   // Legend
-  const legend = h(
-    'div',
-    { className: 'sheet-legend', 'aria-hidden': 'true' },
-    h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-correct' }), '答对'),
-    h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-wrong' }), '答错'),
-    h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-fav' }), '标星'),
-    h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-master' }), '已斩'),
+  nodes.push(
+    h(
+      'div',
+      { className: 'sheet-legend', 'aria-hidden': 'true' },
+      h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-correct' }), '答对'),
+      h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-wrong' }), '答错'),
+      h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-fav' }), '标星'),
+      h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-master' }), '已斩'),
+    ),
   );
 
-  container.append(header, summary, filterRow, groupsWrap, legend);
+  container.append(...nodes.filter(Boolean));
 
-  // Keep active cell scrolled into view gently
+  // Keep active cell scrolled into view gently when visible
   window.requestAnimationFrame(() => {
+    if (!container.isConnected || container.offsetParent === null) return;
     const activeCell = container.querySelector('.sheet-cell.is-current');
     if (activeCell && typeof activeCell.scrollIntoView === 'function') {
       activeCell.scrollIntoView({ block: 'nearest', inline: 'nearest' });

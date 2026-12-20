@@ -9,8 +9,18 @@ import com.xjb.linti.data.db.LintiDatabase
 import com.xjb.linti.data.db.QuestionBankEntity
 import com.xjb.linti.data.db.QuestionGroupEntity
 import com.xjb.linti.data.db.toEntity
+import com.xjb.linti.data.explanation.AiExplanationClient
+import com.xjb.linti.data.explanation.AiExplanationConfig
+import com.xjb.linti.data.explanation.AiExplanationError
+import com.xjb.linti.data.explanation.AiExplanationException
+import com.xjb.linti.data.explanation.AiExplanationRepository
+import com.xjb.linti.data.explanation.AiFollowUpTurn
 import com.xjb.linti.data.images.QuestionImageStore
+import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
+import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.QuizPreferences
+import com.xjb.linti.data.prefs.SettingsSnapshot
+import com.xjb.linti.data.prefs.SettingsStore
 import com.xjb.linti.data.repo.LintiRepository
 import com.xjb.linti.domain.EssayAnswer
 import com.xjb.linti.domain.Question
@@ -18,6 +28,7 @@ import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionImage
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.ui.AiFollowUpPreset
 import java.io.File
 import java.net.Proxy
 import java.net.Socket
@@ -52,6 +63,9 @@ class LanHttpServerIntegrationTest {
     private lateinit var imageStore: QuestionImageStore
     private lateinit var quizPreferences: QuizPreferences
     private lateinit var authManager: LanAuthManager
+    private lateinit var fakeSettingsStore: FakeSettingsStore
+    private lateinit var fakeAiClient: FakeAiExplanationClient
+    private lateinit var aiExplanationRepository: AiExplanationRepository
     private lateinit var server: LanHttpServer
     private lateinit var client: OkHttpClient
     private lateinit var baseUrl: String
@@ -103,6 +117,14 @@ class LanHttpServerIntegrationTest {
             nowProvider = { nowMs.get() },
             random = SecureRandom(),
         )
+        fakeSettingsStore = FakeSettingsStore()
+        fakeAiClient = FakeAiExplanationClient()
+        aiExplanationRepository = AiExplanationRepository(
+            database = db,
+            settings = fakeSettingsStore,
+            client = fakeAiClient,
+            now = { nowMs.get() },
+        )
         val router = LanApiRouter(
             repository = repository,
             authManager = authManager,
@@ -118,6 +140,7 @@ class LanHttpServerIntegrationTest {
             appVersion = "1.4.0",
             clock = { nowMs.get() },
             onSessionChanged = { sessionChanges.incrementAndGet() },
+            aiExplanationRepository = aiExplanationRepository,
         )
         server = LanHttpServer(handler = router, clock = { nowMs.get() })
         val port = server.start(preferredPort = 0)
@@ -727,6 +750,549 @@ class LanHttpServerIntegrationTest {
         assertEquals(400, sendRawGetStatus("/../secret.html", cookie = null))
         client.newCall(Request.Builder().url("$baseUrl/secret.txt").build()).execute().use { res ->
             assertEquals(404, res.code)
+        }
+    }
+
+    @Test
+    fun v2SummaryBrowseWrongCollectionsAndBatchActions() = runBlocking {
+        val cookie = authenticateViaQr()
+        quizPreferences.setDailyStudyGoal(30)
+
+        // Unauthenticated V2 endpoints -> 401
+        listOf(
+            "/api/summary",
+            "/api/questions/browse",
+            "/api/wrong",
+            "/api/collections?tab=favorite",
+            "/api/questions/$singleQId/ai-explanation",
+        ).forEach { path ->
+            client.newCall(Request.Builder().url("$baseUrl$path").build()).execute().use { res ->
+                assertEquals("Expected 401 for $path", 401, res.code)
+            }
+        }
+
+        // Cross-origin V2 mutating endpoints -> 403
+        postJson(
+            path = "/api/wrong/batch-resolve",
+            json = JSONObject().put("questionIds", JSONArray().put(singleQId)),
+            cookie = cookie,
+            extraHeaders = mapOf("Origin" to "http://evil.example"),
+        ).use { res ->
+            assertEquals(403, res.code)
+        }
+        sendJson(
+            method = "DELETE",
+            path = "/api/questions/$singleQId/highlights",
+            json = JSONObject(),
+            cookie = cookie,
+            extraHeaders = mapOf("Origin" to "http://evil.example"),
+        ).use { res ->
+            assertEquals(403, res.code)
+        }
+
+        // Initial summary: totalAnswered=0 -> accuracy is null
+        getJson("/api/summary", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(0, json.getInt("todayAnswered"))
+            assertEquals(30, json.getInt("dailyGoal"))
+            assertEquals(0, json.getInt("streakDays"))
+            assertEquals(0, json.getInt("totalAnswered"))
+            assertTrue(json.isNull("accuracy"))
+            assertEquals(0, json.getInt("pendingWrong"))
+        }
+
+        // Mark one question as needsReview in DB for 6-state browse filter test
+        val reviewQId = repository.saveQuestion(
+            Question(
+                bankId = bankId,
+                chapterId = chapterId,
+                sourceNumber = "7",
+                type = QuestionType.SINGLE,
+                stem = "待复核题目：哪项属于安全协议？",
+                options = listOf(QuestionOption("A", "TLS"), QuestionOption("B", "FTP")),
+                answer = "A",
+                explanation = "TLS 提供加密传输。",
+                needsReview = true,
+                sourceFileName = "test.txt",
+                createdAt = nowMs.get(),
+                updatedAt = nowMs.get(),
+            ),
+        )
+
+        // Seed wrong attempts: singleQId wrong twice (older lastWrongAt), multiQId wrong once (newer)
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "v2-w1")
+                .put("bankId", bankId)
+                .put("questionId", singleQId)
+                .put("mode", "SEQUENCE")
+                .put("answer", "A"),
+            cookie,
+        ).use { assertEquals(200, it.code) }
+        nowMs.addAndGet(1_000L)
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "v2-w2")
+                .put("bankId", bankId)
+                .put("questionId", singleQId)
+                .put("mode", "SEQUENCE")
+                .put("answer", "C"),
+            cookie,
+        ).use { assertEquals(200, it.code) }
+        nowMs.addAndGet(1_000L)
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "v2-w3")
+                .put("bankId", bankId)
+                .put("questionId", multiQId)
+                .put("mode", "SEQUENCE")
+                .put("answer", "CD"),
+            cookie,
+        ).use { assertEquals(200, it.code) }
+        // Answer judgeQId correctly
+        nowMs.addAndGet(1_000L)
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "v2-ok1")
+                .put("bankId", bankId)
+                .put("questionId", judgeQId)
+                .put("mode", "SEQUENCE")
+                .put("answer", "true"),
+            cookie,
+        ).use { assertEquals(200, it.code) }
+
+        // Favorite, note, mastered
+        postJson("/api/questions/$judgeQId/favorite", JSONObject(), cookie).use { assertEquals(200, it.code) }
+        putJson("/api/questions/$judgeQId/note", JSONObject().put("content", "重点TLS与443"), cookie).use { assertEquals(200, it.code) }
+        putJson("/api/questions/$fillQId/mastered", JSONObject().put("mastered", true), cookie).use { assertEquals(200, it.code) }
+
+        // Mistake reason valid & invalid
+        putJson("/api/questions/$singleQId/mistake-reason", JSONObject().put("reason", "CONFUSED"), cookie).use { res ->
+            assertEquals(200, res.code)
+            assertEquals("CONFUSED", JSONObject(res.body!!.string()).getString("mistakeReason"))
+        }
+        putJson("/api/questions/$singleQId/mistake-reason", JSONObject().put("reason", "INVALID_REASON"), cookie).use { res ->
+            assertEquals(400, res.code)
+        }
+        putJson("/api/questions/$singleQId/mistake-reason", JSONObject(), cookie).use { res ->
+            assertEquals(400, res.code)
+        }
+        putJson("/api/questions/999999/mistake-reason", JSONObject().put("reason", "CARELESS"), cookie).use { res ->
+            assertEquals(404, res.code)
+        }
+
+        // Summary after 4 answers (1 correct, 3 wrong, 2 pending wrong)
+        getJson("/api/summary", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(4, json.getInt("todayAnswered"))
+            assertEquals(30, json.getInt("dailyGoal"))
+            assertEquals(1, json.getInt("streakDays"))
+            assertEquals(4, json.getInt("totalAnswered"))
+            assertEquals(0.25, json.getDouble("accuracy"), 0.0001)
+            assertEquals(2, json.getInt("pendingWrong"))
+        }
+
+        // Browse: multi-keyword search spanning stem + option text
+        getJson("/api/questions/browse?bankId=$bankId&q=HTTP+Cookie", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(1, json.getInt("total"))
+            val item = json.getJSONArray("items").getJSONObject(0)
+            assertEquals(singleQId, item.getLong("id"))
+            assertEquals("测试综合题库", item.getString("bankName"))
+            assertEquals("第一章 基础概念", item.getString("chapterName"))
+            assertEquals(2, item.getInt("wrongCount"))
+            assertEquals("CONFUSED", item.getString("mistakeReason"))
+            assertTrue(item.getBoolean("isWrongPending"))
+            assertEquals(2, item.getJSONArray("recentHistory").length())
+            assertFalse(item.getJSONArray("recentHistory").getBoolean(0))
+            assertFalse(item.getBoolean("hasAiExplanation"))
+        }
+
+        // Browse: all 6 filters + chapterId=-1 + pagination
+        getJson("/api/questions/browse?bankId=$bankId&filter=all&page=1&pageSize=2", cookie).use { res ->
+            val json = JSONObject(res.body!!.string())
+            assertEquals(7, json.getInt("total"))
+            assertEquals(2, json.getJSONArray("items").length())
+            assertEquals(7, json.getJSONArray("matchedIds").length())
+        }
+        getJson("/api/questions/browse?bankId=$bankId&filter=unanswered", cookie).use { res ->
+            assertEquals(4, JSONObject(res.body!!.string()).getInt("total"))
+        }
+        getJson("/api/questions/browse?bankId=$bankId&filter=wrong", cookie).use { res ->
+            assertEquals(2, JSONObject(res.body!!.string()).getInt("total"))
+        }
+        getJson("/api/questions/browse?bankId=$bankId&filter=favorite", cookie).use { res ->
+            assertEquals(1, JSONObject(res.body!!.string()).getInt("total"))
+        }
+        getJson("/api/questions/browse?bankId=$bankId&filter=mastered", cookie).use { res ->
+            assertEquals(1, JSONObject(res.body!!.string()).getInt("total"))
+        }
+        getJson("/api/questions/browse?bankId=$bankId&filter=needs_review", cookie).use { res ->
+            val json = JSONObject(res.body!!.string())
+            assertEquals(1, json.getInt("total"))
+            assertEquals(reviewQId, json.getJSONArray("items").getJSONObject(0).getLong("id"))
+        }
+        getJson("/api/questions/browse?bankId=$bankId&chapterId=-1", cookie).use { res ->
+            val json = JSONObject(res.body!!.string())
+            assertEquals(1, json.getInt("total"))
+            assertEquals(uncategorizedQId, json.getJSONArray("items").getJSONObject(0).getLong("id"))
+        }
+        getJson("/api/questions/browse?filter=bad_filter", cookie).use { res ->
+            assertEquals(400, res.code)
+        }
+        getJson("/api/questions/browse?bankId=999999", cookie).use { res ->
+            assertEquals(404, res.code)
+        }
+
+        // Wrong book: sort recent vs frequency, filter reason, search
+        getJson("/api/wrong?bankId=$bankId&sort=recent", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(2, json.getInt("total"))
+            assertEquals(multiQId, json.getJSONArray("items").getJSONObject(0).getLong("id"))
+        }
+        getJson("/api/wrong?bankId=$bankId&sort=frequency", cookie).use { res ->
+            val items = JSONObject(res.body!!.string()).getJSONArray("items")
+            assertEquals(singleQId, items.getJSONObject(0).getLong("id"))
+            assertEquals(2, items.getJSONObject(0).getInt("wrongCount"))
+        }
+        getJson("/api/wrong?bankId=$bankId&reason=CONFUSED", cookie).use { res ->
+            val json = JSONObject(res.body!!.string())
+            assertEquals(1, json.getInt("total"))
+            assertEquals(singleQId, json.getJSONArray("items").getJSONObject(0).getLong("id"))
+        }
+        getJson("/api/wrong?bankId=$bankId&reason=UNMARKED", cookie).use { res ->
+            val json = JSONObject(res.body!!.string())
+            assertEquals(1, json.getInt("total"))
+            assertEquals(multiQId, json.getJSONArray("items").getJSONObject(0).getLong("id"))
+        }
+        getJson("/api/wrong?reason=UNKNOWN", cookie).use { res ->
+            assertEquals(400, res.code)
+        }
+
+        // Batch resolve wrong
+        postJson(
+            "/api/wrong/batch-resolve",
+            JSONObject().put("questionIds", JSONArray().put(singleQId).put(multiQId).put(judgeQId)),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            assertEquals(2, JSONObject(res.body!!.string()).getInt("resolvedCount"))
+        }
+        getJson("/api/wrong?bankId=$bankId", cookie).use { res ->
+            assertEquals(0, JSONObject(res.body!!.string()).getInt("total"))
+        }
+
+        // Collections 3 tabs + search + invalid tab
+        getJson("/api/collections?tab=favorite&bankId=$bankId", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals("favorite", json.getString("tab"))
+            assertEquals(1, json.getInt("total"))
+            assertEquals(judgeQId, json.getJSONArray("items").getJSONObject(0).getLong("id"))
+        }
+        getJson("/api/collections?tab=note&q=443", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals("note", json.getString("tab"))
+            assertEquals(1, json.getInt("total"))
+            assertEquals(judgeQId, json.getJSONArray("items").getJSONObject(0).getLong("id"))
+        }
+        getJson("/api/collections?tab=mastered", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals("mastered", json.getString("tab"))
+            assertEquals(1, json.getInt("total"))
+            assertEquals(fillQId, json.getJSONArray("items").getJSONObject(0).getLong("id"))
+        }
+        getJson("/api/collections?tab=invalid", cookie).use { res ->
+            assertEquals(400, res.code)
+        }
+
+        // Batch restore mastered
+        postJson(
+            "/api/mastered/batch-restore",
+            JSONObject().put("questionIds", JSONArray().put(fillQId).put(singleQId)),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            assertEquals(1, JSONObject(res.body!!.string()).getInt("restoredCount"))
+        }
+        getJson("/api/collections?tab=mastered", cookie).use { res ->
+            assertEquals(0, JSONObject(res.body!!.string()).getInt("total"))
+        }
+
+        // Clear mistake reason with null
+        putJson("/api/questions/$singleQId/mistake-reason", JSONObject().put("reason", JSONObject.NULL), cookie).use { res ->
+            assertEquals(200, res.code)
+            assertTrue(JSONObject(res.body!!.string()).isNull("mistakeReason"))
+        }
+    }
+
+    @Test
+    fun v2HighlightsPracticeSessionAndAiExplanationFlow() = runBlocking {
+        val cookie = authenticateViaQr()
+
+        // Mark fillQId mastered to verify explicit questionIds defaults skipMastered=false
+        putJson("/api/questions/$fillQId/mastered", JSONObject().put("mastered", true), cookie).use { assertEquals(200, it.code) }
+
+        // Highlights: valid add + merge + bounds & enum validation + delete
+        postJson(
+            "/api/questions/$singleQId/highlights",
+            JSONObject().put("start", 0).put("end", 4).put("color", "YELLOW"),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val spans = JSONObject(res.body!!.string()).getJSONArray("highlights")
+            assertEquals(1, spans.length())
+            assertEquals("YELLOW", spans.getJSONObject(0).getString("color"))
+        }
+        postJson(
+            "/api/questions/$singleQId/highlights",
+            JSONObject().put("start", 2).put("end", 6).put("color", "GREEN"),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val spans = JSONObject(res.body!!.string()).getJSONArray("highlights")
+            assertEquals(2, spans.length())
+        }
+        // Invalid ranges & colors
+        listOf(
+            JSONObject().put("start", -1).put("end", 2).put("color", "YELLOW"),
+            JSONObject().put("start", 5).put("end", 5).put("color", "YELLOW"),
+            JSONObject().put("start", 0).put("end", 999).put("color", "YELLOW"),
+            JSONObject().put("start", 0).put("end", 3).put("color", "PURPLE"),
+            JSONObject().put("start", 1.5).put("end", 3).put("color", "YELLOW"),
+        ).forEach { bad ->
+            postJson("/api/questions/$singleQId/highlights", bad, cookie).use { res ->
+                assertEquals("Expected 400 for $bad", 400, res.code)
+            }
+        }
+        postJson(
+            "/api/questions/999999/highlights",
+            JSONObject().put("start", 0).put("end", 2).put("color", "YELLOW"),
+            cookie,
+        ).use { assertEquals(404, it.code) }
+
+        // GET /api/practice/questions?questionIds=... includes mastered & highlights
+        getJson("/api/practice/questions?questionIds=$fillQId,$singleQId", cookie).use { res ->
+            assertEquals(200, res.code)
+            val questions = JSONObject(res.body!!.string()).getJSONArray("questions")
+            assertEquals(2, questions.length())
+            assertEquals(fillQId, questions.getJSONObject(0).getLong("id"))
+            val single = questions.getJSONObject(1)
+            assertEquals(2, single.getJSONArray("highlights").length())
+            assertTrue(single.has("mistakeReason"))
+            assertTrue(single.has("recentHistory"))
+            assertFalse(single.getBoolean("hasAiExplanation"))
+        }
+
+        // POST /api/practice/session + > 500 rejection
+        postJson(
+            "/api/practice/session",
+            JSONObject()
+                .put("mode", "CUSTOM")
+                .put("questionIds", JSONArray().put(singleQId).put(fillQId))
+                .put("shuffleOptions", false),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals("CUSTOM", json.getString("mode"))
+            assertEquals(2, json.getJSONArray("questions").length())
+        }
+        val tooMany = JSONArray().apply { for (i in 1..501) put(i) }
+        postJson(
+            "/api/practice/session",
+            JSONObject().put("questionIds", tooMany),
+            cookie,
+        ).use { assertEquals(400, it.code) }
+
+        // Clear highlights
+        sendJson("DELETE", "/api/questions/$singleQId/highlights", JSONObject(), cookie, emptyMap()).use { res ->
+            assertEquals(200, res.code)
+            assertEquals(0, JSONObject(res.body!!.string()).getJSONArray("highlights").length())
+        }
+
+        // AI unconfigured -> GET reports configured=false, POST generate/followup -> 412
+        getJson("/api/questions/$singleQId/ai-explanation", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertFalse(json.getBoolean("configured"))
+            assertEquals("NOT_CONFIGURED", json.getString("configErrorCode"))
+            assertTrue(json.isNull("cached"))
+        }
+        postJson("/api/questions/$singleQId/ai-explanation/generate", JSONObject(), cookie).use { res ->
+            assertEquals(412, res.code)
+            assertEquals("NOT_CONFIGURED", JSONObject(res.body!!.string()).getString("code"))
+        }
+        postJson(
+            "/api/questions/$singleQId/ai-followup",
+            JSONObject().put("preset", "ELIMINATE_OPTIONS"),
+            cookie,
+        ).use { res ->
+            assertEquals(412, res.code)
+            assertEquals("NOT_CONFIGURED", JSONObject(res.body!!.string()).getString("code"))
+        }
+
+        // Configure AI with a secret key -> verify generate caches & redacts key
+        val secretKey = "sk-test-secret-key-999"
+        fakeSettingsStore.saveAiConfiguration(
+            provider = AiProvider.DEEPSEEK,
+            apiKey = secretKey,
+            baseUrl = "https://api.deepseek.com",
+            model = "deepseek-flash",
+        )
+        fakeAiClient.explainResponse = "### 考点定位\nCookie 状态管理，密钥=$secretKey"
+        fakeAiClient.followUpResponse = "追问回复，密钥=$secretKey"
+
+        postJson("/api/questions/$singleQId/ai-explanation/generate", JSONObject(), cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertTrue(json.getBoolean("configured"))
+            val cached = json.getJSONObject("cached")
+            val content = cached.getString("content")
+            assertFalse("Secret key must be redacted", content.contains(secretKey))
+            assertTrue(content.contains("[已隐藏]"))
+            assertEquals("deepseek-flash", cached.getString("model"))
+            assertEquals("DEEPSEEK", cached.getString("provider"))
+            assertFalse(cached.getBoolean("stale"))
+        }
+
+        // GET now returns cached + browse/practice hasAiExplanation=true
+        getJson("/api/questions/$singleQId/ai-explanation", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertTrue(json.getBoolean("configured"))
+            assertFalse(json.isNull("cached"))
+        }
+        getJson("/api/practice/questions?questionIds=$singleQId", cookie).use { res ->
+            val q = JSONObject(res.body!!.string()).getJSONArray("questions").getJSONObject(0)
+            assertTrue(q.getBoolean("hasAiExplanation"))
+        }
+
+        // Follow-up with preset uses AiFollowUpPreset prompt verbatim & redacts key
+        postJson(
+            "/api/questions/$singleQId/ai-followup",
+            JSONObject()
+                .put("preset", "ELIMINATE_OPTIONS")
+                .put("history", JSONArray().put(JSONObject().put("role", "USER").put("content", "上一问")).put(JSONObject().put("role", "ASSISTANT").put("content", "上一答"))),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val reply = JSONObject(res.body!!.string()).getString("reply")
+            assertFalse(reply.contains(secretKey))
+            assertTrue(reply.contains("[已隐藏]"))
+            assertEquals(AiFollowUpPreset.ELIMINATE_OPTIONS.prompt, fakeAiClient.lastFollowUpQuestion)
+            assertEquals(2, fakeAiClient.lastHistorySize)
+        }
+
+        // Invalid follow-up inputs -> 400
+        postJson("/api/questions/$singleQId/ai-followup", JSONObject().put("preset", "BAD_PRESET"), cookie).use {
+            assertEquals(400, it.code)
+        }
+        postJson("/api/questions/$singleQId/ai-followup", JSONObject().put("prompt", "   "), cookie).use {
+            assertEquals(400, it.code)
+        }
+        postJson(
+            "/api/questions/$singleQId/ai-followup",
+            JSONObject()
+                .put("prompt", "继续解释")
+                .put("history", JSONArray().put(JSONObject().put("role", "SYSTEM").put("content", "bad"))),
+            cookie,
+        ).use {
+            assertEquals(400, it.code)
+        }
+
+        // Upstream UNAUTHORIZED maps to 502 (never 401 so browser session is not treated as expired)
+        fakeAiClient.throwError = AiExplanationError.UNAUTHORIZED
+        postJson("/api/questions/$singleQId/ai-explanation/generate", JSONObject(), cookie).use { res ->
+            assertEquals(502, res.code)
+            assertEquals("UNAUTHORIZED", JSONObject(res.body!!.string()).getString("code"))
+        }
+    }
+
+    private class FakeSettingsStore : SettingsStore {
+        private var current = SettingsSnapshot()
+        private var storedKey = ""
+        private var storedOcrKey = ""
+
+        override fun snapshot(): SettingsSnapshot = current
+
+        override fun saveAiConfiguration(
+            provider: AiProvider,
+            apiKey: String?,
+            baseUrl: String,
+            model: String,
+        ) {
+            if (apiKey != null) storedKey = apiKey
+            current = current.copy(
+                provider = provider,
+                hasApiKey = storedKey.isNotBlank(),
+                apiKeyHint = if (storedKey.isNotBlank()) "已保存" else "",
+                baseUrl = baseUrl,
+                model = model,
+            )
+        }
+
+        override fun clearApiKey() {
+            storedKey = ""
+            current = current.copy(hasApiKey = false, apiKeyHint = "")
+        }
+
+        override fun setAiExplanationReasoningEffort(effort: AiExplanationReasoningEffort) {
+            current = current.copy(aiExplanationReasoningEffort = effort)
+        }
+
+        override fun setCallAiOnlyWhenLocalFails(enabled: Boolean) {
+            current = current.copy(callAiOnlyWhenLocalFails = enabled)
+        }
+
+        override fun apiKeyForRequest(): String = storedKey
+
+        override fun saveOcrApiKey(key: String) {
+            storedOcrKey = key
+            current = current.copy(hasOcrApiKey = key.isNotBlank())
+        }
+
+        override fun clearOcrApiKey() {
+            storedOcrKey = ""
+            current = current.copy(hasOcrApiKey = false)
+        }
+
+        override fun ocrApiKeyForRequest(): String = storedOcrKey
+    }
+
+    private class FakeAiExplanationClient : AiExplanationClient {
+        var explainResponse: String = "默认 AI 解析"
+        var followUpResponse: String = "默认追问回复"
+        var throwError: AiExplanationError? = null
+        var lastFollowUpQuestion: String? = null
+        var lastHistorySize: Int = -1
+
+        override suspend fun explain(question: Question, config: AiExplanationConfig): String {
+            throwError?.let { throw AiExplanationException(it) }
+            return explainResponse
+        }
+
+        override suspend fun askFollowUp(
+            question: Question,
+            baseExplanation: String?,
+            history: List<AiFollowUpTurn>,
+            userQuestion: String,
+            config: AiExplanationConfig,
+        ): String {
+            throwError?.let { throw AiExplanationException(it) }
+            lastFollowUpQuestion = userQuestion
+            lastHistorySize = history.size
+            return followUpResponse
         }
     }
 

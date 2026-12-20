@@ -92,6 +92,7 @@ class AppContainer(
         imageStore = imageStore,
         quizPreferences = quizPreferences,
         scope = appScope,
+        aiExplanationRepository = aiExplanationRepository,
     )
 
     fun start() {

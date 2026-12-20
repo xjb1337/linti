@@ -1,10 +1,13 @@
 /**
- * REST API client for Linti LAN Web server.
+ * REST API client for Linti LAN Web V2 server.
  * Zero external dependencies; uses same-origin HttpOnly session cookies.
+ * Implements gentle 2-strike disconnect detection and exponential backoff reconnect.
  */
 
 const IMAGE_FILE_PATTERN = /^[0-9a-f]{64}\.(jpg|png)$/;
-const DEFAULT_TIMEOUT_MS = 12000;
+const DEFAULT_TIMEOUT_MS = 15000;
+const AI_TIMEOUT_MS = 90000;
+const RECONNECT_DELAYS_MS = [2000, 4000, 8000, 15000];
 
 export class ApiError extends Error {
   /**
@@ -62,11 +65,74 @@ export function resolveSafeImageUrl(fileName, rawUrl) {
 /**
  * @param {{
  *   onUnauthorized?: (err: ApiError) => void,
- *   onConnectionChange?: (connected: boolean) => void,
+ *   onConnectionChange?: (status: 'connected' | 'reconnecting' | 'disconnected', info?: { failures: number, restored: boolean }) => void,
  * }} callbacks
  */
 export function createApiClient(callbacks = {}) {
   const { onUnauthorized, onConnectionChange } = callbacks;
+
+  let consecutiveFailures = 0;
+  let connectionStatus = 'connected'; // 'connected' | 'reconnecting' | 'disconnected'
+  let reconnectAttempt = 0;
+  let reconnectTimer = null;
+  let probeInFlight = false;
+
+  function emitConnection(nextStatus, restored = false) {
+    if (nextStatus === connectionStatus && !restored) return;
+    connectionStatus = nextStatus;
+    if (typeof onConnectionChange === 'function') {
+      onConnectionChange(nextStatus, { failures: consecutiveFailures, restored });
+    }
+  }
+
+  function clearReconnectTimer() {
+    if (reconnectTimer !== null) {
+      window.clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+  }
+
+  function markSuccess() {
+    const wasDisconnected = connectionStatus === 'disconnected';
+    consecutiveFailures = 0;
+    reconnectAttempt = 0;
+    clearReconnectTimer();
+    emitConnection('connected', wasDisconnected);
+  }
+
+  function scheduleReconnect() {
+    if (reconnectTimer !== null) return;
+    const idx = Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1);
+    const delay = RECONNECT_DELAYS_MS[idx];
+    reconnectAttempt += 1;
+    reconnectTimer = window.setTimeout(async () => {
+      reconnectTimer = null;
+      if (connectionStatus === 'connected' || probeInFlight) return;
+      probeInFlight = true;
+      try {
+        await request('/api/auth/status', {
+          method: 'GET',
+          ignoreAuthRedirect: true,
+          timeoutMs: 6000,
+          silentConnection: false,
+        });
+      } catch {
+        // markNetworkFailure already scheduled the next backoff attempt.
+      } finally {
+        probeInFlight = false;
+      }
+    }, delay);
+  }
+
+  function markNetworkFailure() {
+    consecutiveFailures += 1;
+    if (consecutiveFailures >= 2) {
+      emitConnection('disconnected', false);
+    } else {
+      emitConnection('reconnecting', false);
+    }
+    scheduleReconnect();
+  }
 
   /**
    * @param {string} path
@@ -110,8 +176,8 @@ export function createApiClient(callbacks = {}) {
       response = await fetch(path, init);
     } catch (cause) {
       window.clearTimeout(timer);
-      if (!silentConnection && typeof onConnectionChange === 'function') {
-        onConnectionChange(false);
+      if (!silentConnection) {
+        markNetworkFailure();
       }
       const aborted = cause && cause.name === 'AbortError';
       throw new ApiError(
@@ -124,8 +190,8 @@ export function createApiClient(callbacks = {}) {
       window.clearTimeout(timer);
     }
 
-    if (!silentConnection && typeof onConnectionChange === 'function') {
-      onConnectionChange(true);
+    if (!silentConnection) {
+      markSuccess();
     }
 
     const contentType = response.headers.get('content-type') || '';
@@ -158,7 +224,47 @@ export function createApiClient(callbacks = {}) {
     return payload;
   }
 
+  function appendQueryParams(qs, params) {
+    if (!params || typeof params !== 'object') return;
+    for (const [k, v] of Object.entries(params)) {
+      if (v === undefined || v === null || v === '') continue;
+      if (Array.isArray(v)) {
+        if (v.length > 0) qs.set(k, v.join(','));
+      } else {
+        qs.set(k, String(v));
+      }
+    }
+  }
+
+  async function retryNow() {
+    clearReconnectTimer();
+    reconnectAttempt = 0;
+    probeInFlight = true;
+    try {
+      const res = await request('/api/auth/status', {
+        method: 'GET',
+        ignoreAuthRedirect: true,
+        timeoutMs: 6000,
+        silentConnection: false,
+      });
+      return res;
+    } finally {
+      probeInFlight = false;
+    }
+  }
+
   return {
+    getConnectionStatus() {
+      return connectionStatus;
+    },
+
+    retryNow,
+
+    stopReconnect() {
+      clearReconnectTimer();
+    },
+
+    /* ── Auth ──────────────────────────────────────────────── */
     getAuthStatus(options = {}) {
       return request('/api/auth/status', {
         method: 'GET',
@@ -183,6 +289,11 @@ export function createApiClient(callbacks = {}) {
       });
     },
 
+    /* ── Summary & Banks ───────────────────────────────────── */
+    getSummary() {
+      return request('/api/summary', { method: 'GET' });
+    },
+
     getBanks() {
       return request('/api/banks', { method: 'GET' });
     },
@@ -191,10 +302,62 @@ export function createApiClient(callbacks = {}) {
       return request(`/api/banks/${encodeURIComponent(String(bankId))}/meta`, { method: 'GET' });
     },
 
-    getPracticeQuestions(params) {
+    saveSequencePosition(bankId, currentIndex) {
+      return request(`/api/banks/${encodeURIComponent(String(bankId))}/sequence-position`, {
+        method: 'PUT',
+        body: { currentIndex },
+      });
+    },
+
+    /* ── Browse / Wrong / Collections ──────────────────────── */
+    browseQuestions(params = {}) {
+      const qs = new URLSearchParams();
+      appendQueryParams(qs, params);
+      const query = qs.toString();
+      return request(query ? `/api/questions/browse?${query}` : '/api/questions/browse', { method: 'GET' });
+    },
+
+    getWrongList(params = {}) {
+      const qs = new URLSearchParams();
+      appendQueryParams(qs, params);
+      const query = qs.toString();
+      return request(query ? `/api/wrong?${query}` : '/api/wrong', { method: 'GET' });
+    },
+
+    resolveWrong(questionId) {
+      return request(`/api/wrong/${encodeURIComponent(String(questionId))}/resolve`, {
+        method: 'POST',
+      });
+    },
+
+    batchResolveWrong(questionIds) {
+      return request('/api/wrong/batch-resolve', {
+        method: 'POST',
+        body: { questionIds: Array.isArray(questionIds) ? questionIds : [] },
+      });
+    },
+
+    getCollections(params = {}) {
+      const qs = new URLSearchParams();
+      appendQueryParams(qs, params);
+      const query = qs.toString();
+      return request(query ? `/api/collections?${query}` : '/api/collections', { method: 'GET' });
+    },
+
+    batchRestoreMastered(questionIds) {
+      return request('/api/mastered/batch-restore', {
+        method: 'POST',
+        body: { questionIds: Array.isArray(questionIds) ? questionIds : [] },
+      });
+    },
+
+    /* ── Practice Sessions & Submission ────────────────────── */
+    getPracticeQuestions(params = {}) {
       const qs = new URLSearchParams();
       if (params.mode) qs.set('mode', String(params.mode));
-      if (params.bankId !== undefined && params.bankId !== null) qs.set('bankId', String(params.bankId));
+      if (params.bankId !== undefined && params.bankId !== null && params.bankId !== '') {
+        qs.set('bankId', String(params.bankId));
+      }
       if (params.chapterId !== undefined && params.chapterId !== null && params.chapterId !== '') {
         qs.set('chapterId', String(params.chapterId));
       }
@@ -207,6 +370,11 @@ export function createApiClient(callbacks = {}) {
       if (params.count !== undefined && params.count !== null && Number(params.count) > 0) {
         qs.set('count', String(params.count));
       }
+      if (Array.isArray(params.questionIds) && params.questionIds.length > 0) {
+        qs.set('questionIds', params.questionIds.join(','));
+      } else if (typeof params.questionIds === 'string' && params.questionIds.trim()) {
+        qs.set('questionIds', params.questionIds.trim());
+      }
       if (typeof params.skipMastered === 'boolean') {
         qs.set('skipMastered', String(params.skipMastered));
       }
@@ -216,10 +384,20 @@ export function createApiClient(callbacks = {}) {
       return request(`/api/practice/questions?${qs.toString()}`, { method: 'GET' });
     },
 
-    saveSequencePosition(bankId, currentIndex) {
-      return request(`/api/banks/${encodeURIComponent(String(bankId))}/sequence-position`, {
-        method: 'PUT',
-        body: { currentIndex },
+    createPracticeSession(payload = {}) {
+      const body = {
+        questionIds: Array.isArray(payload.questionIds) ? payload.questionIds : [],
+        shuffleOptions: Boolean(payload.shuffleOptions),
+      };
+      if (payload.bankId !== undefined && payload.bankId !== null && payload.bankId !== '') {
+        body.bankId = payload.bankId;
+      }
+      if (payload.mode) {
+        body.mode = String(payload.mode);
+      }
+      return request('/api/practice/session', {
+        method: 'POST',
+        body,
       });
     },
 
@@ -239,6 +417,7 @@ export function createApiClient(callbacks = {}) {
       });
     },
 
+    /* ── Question Annotations & States ─────────────────────── */
     toggleFavorite(questionId) {
       return request(`/api/questions/${encodeURIComponent(String(questionId))}/favorite`, {
         method: 'POST',
@@ -259,9 +438,62 @@ export function createApiClient(callbacks = {}) {
       });
     },
 
-    resolveWrong(questionId) {
-      return request(`/api/wrong/${encodeURIComponent(String(questionId))}/resolve`, {
+    addQuestionHighlight(questionId, span) {
+      return request(`/api/questions/${encodeURIComponent(String(questionId))}/highlights`, {
         method: 'POST',
+        body: {
+          start: Number(span?.start),
+          end: Number(span?.end),
+          color: String(span?.color || 'YELLOW').toUpperCase(),
+        },
+      });
+    },
+
+    clearQuestionHighlights(questionId) {
+      return request(`/api/questions/${encodeURIComponent(String(questionId))}/highlights`, {
+        method: 'DELETE',
+      });
+    },
+
+    setMistakeReason(questionId, reason) {
+      return request(`/api/questions/${encodeURIComponent(String(questionId))}/mistake-reason`, {
+        method: 'PUT',
+        body: { reason: reason || null },
+      });
+    },
+
+    /* ── AI Explanation & Follow-up (90s timeout) ──────────── */
+    getAiExplanation(questionId) {
+      return request(`/api/questions/${encodeURIComponent(String(questionId))}/ai-explanation`, {
+        method: 'GET',
+      });
+    },
+
+    generateAiExplanation(questionId) {
+      return request(`/api/questions/${encodeURIComponent(String(questionId))}/ai-explanation/generate`, {
+        method: 'POST',
+        timeoutMs: AI_TIMEOUT_MS,
+      });
+    },
+
+    askAiFollowUp(questionId, payload = {}) {
+      const body = {
+        preset: payload.preset || null,
+        prompt: payload.prompt !== undefined && payload.prompt !== null ? String(payload.prompt) : null,
+        baseExplanation: payload.baseExplanation !== undefined && payload.baseExplanation !== null
+          ? String(payload.baseExplanation)
+          : null,
+        history: Array.isArray(payload.history)
+          ? payload.history.map((m) => ({
+            role: m.role === 'ASSISTANT' ? 'ASSISTANT' : 'USER',
+            content: String(m.content ?? ''),
+          }))
+          : [],
+      };
+      return request(`/api/questions/${encodeURIComponent(String(questionId))}/ai-followup`, {
+        method: 'POST',
+        body,
+        timeoutMs: AI_TIMEOUT_MS,
       });
     },
   };

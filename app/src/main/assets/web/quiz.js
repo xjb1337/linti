@@ -1,7 +1,19 @@
 /**
- * Quiz renderer and interaction controller supporting all 5 question types,
- * material groups, option elimination, recite mode, auto-advance,
- * inline notes, image lightbox, and debounced sequence position sync.
+ * Quiz main pane renderer and interaction controller (V2).
+ *
+ * Exports:
+ *   - renderQuizMain(root, ctx)
+ *   - cleanupQuiz()
+ *
+ * Features:
+ *   - All 5 question types (SINGLE / MULTI / JUDGE / FILL / ESSAY) & material groups
+ *   - Option elimination, auto-advance on correct (cancelable), image grid & lightbox
+ *   - Debounced sequence position sync, favorite / master / resolve-wrong
+ *   - Stem 3-color UTF-16 highlighting (yellow / green / blue + clear) with floating toolbar
+ *   - Recent 5 attempts micro-trajectory dots
+ *   - Recite "blind recite (默背)" mask mode with Space / button reveal
+ *   - Wrong answer 4 mistake-reason capsules (PUT /api/questions/{id}/mistake-reason)
+ *   - Lightweight Note & AI quick badges that open/focus the persistent companion panel
  */
 
 import { generateSubmissionId, resolveSafeImageUrl } from './api.js';
@@ -11,16 +23,32 @@ import {
   clearChildren,
   TYPE_SHORT_LABELS,
   MODE_LABELS,
+  MISTAKE_REASONS,
+  HIGHLIGHT_COLORS,
   encodeEssayAnswer,
   stripEssayPrefix,
   normalizeJudgeValue,
   formatAnswerDisplay,
+  renderHighlightedText,
+  saveQuizSnapshot,
 } from './state.js';
 
 const DEFAULT_JUDGE_OPTIONS = [
   { label: 'true', badge: 'T', text: '正确' },
   { label: 'false', badge: 'F', text: '错误' },
 ];
+
+// ── Persistent module-level timers & transient runtime state ──
+let autoAdvanceTimer = null;
+let seqSyncTimer = null;
+let pendingSeqSync = null; // { bankId, index }
+let pendingAutoAdvanceMeta = null; // { delayMs }
+let blindRevealedByQuestion = new Set();
+
+// Highlight floating toolbar state
+let hlToolbarEl = null;
+let hlDismissListenersBound = false;
+let activeCtx = null;
 
 function normalizeLetters(raw) {
   return String(raw ?? '')
@@ -57,7 +85,6 @@ function getFillBlankCount(question) {
   if (Array.isArray(question?.acceptedAnswers) && question.acceptedAnswers.length > 0) {
     return question.acceptedAnswers.length;
   }
-  // Fall back to counting blank placeholders in stem if acceptedAnswers isn't structured.
   const stem = String(question?.stem ?? '');
   const matches = stem.match(/(?:_{2,}|（\s*）|\(\s*\))/g);
   if (matches && matches.length > 1) {
@@ -84,612 +111,1101 @@ function parseTags(rawTags) {
     .filter(Boolean);
 }
 
+function getStemSelectionOffsets(stemEl, range) {
+  if (!stemEl || !range || range.collapsed) return null;
+  if (!stemEl.contains(range.startContainer) || !stemEl.contains(range.endContainer)) {
+    return null;
+  }
+  try {
+    const preStart = document.createRange();
+    preStart.selectNodeContents(stemEl);
+    preStart.setEnd(range.startContainer, range.startOffset);
+    const start = preStart.toString().length;
+
+    const preEnd = document.createRange();
+    preEnd.selectNodeContents(stemEl);
+    preEnd.setEnd(range.endContainer, range.endOffset);
+    const end = preEnd.toString().length;
+
+    if (end <= start) return null;
+    return { start, end };
+  } catch {
+    return null;
+  }
+}
+
+function hideHighlightToolbar() {
+  if (hlToolbarEl && hlToolbarEl.parentNode) {
+    hlToolbarEl.parentNode.removeChild(hlToolbarEl);
+  }
+  hlToolbarEl = null;
+}
+
+function handleGlobalPointerDown(event) {
+  if (!hlToolbarEl) return;
+  if (hlToolbarEl.contains(event.target)) return;
+  hideHighlightToolbar();
+}
+
+function handleGlobalScroll() {
+  if (hlToolbarEl) {
+    hideHighlightToolbar();
+  }
+}
+
+function bindGlobalHlDismiss() {
+  if (hlDismissListenersBound) return;
+  hlDismissListenersBound = true;
+  document.addEventListener('mousedown', handleGlobalPointerDown);
+  document.addEventListener('touchstart', handleGlobalPointerDown, { passive: true });
+  window.addEventListener('scroll', handleGlobalScroll, { passive: true });
+  window.addEventListener('resize', handleGlobalScroll, { passive: true });
+}
+
+function unbindGlobalHlDismiss() {
+  if (!hlDismissListenersBound) return;
+  hlDismissListenersBound = false;
+  document.removeEventListener('mousedown', handleGlobalPointerDown);
+  document.removeEventListener('touchstart', handleGlobalPointerDown);
+  window.removeEventListener('scroll', handleGlobalScroll);
+  window.removeEventListener('resize', handleGlobalScroll);
+}
+
 /**
- * Create the quiz interaction controller bound to app state and API.
- * @param {{
- *   state: any,
- *   api: any,
- *   toast: (msg: string, tone?: 'info' | 'success' | 'error') => void,
- *   onRender: () => void,
- *   onOpenLightbox: (img: { url: string, fileName: string }) => void,
- *   onRefreshSheet: () => void,
- * }} deps
+ * Clean up all active quiz timers, floating highlight toolbar, and listeners.
  */
-export function createQuizController(deps) {
-  const { state, api, toast, onRender, onOpenLightbox, onRefreshSheet } = deps;
-
-  let autoAdvanceTimer = null;
-  let seqSyncTimer = null;
-  let pendingSeqSync = null; // { bankId, index }
-  let pendingAutoAdvanceMeta = null; // { delayMs }
-
-  function currentQuestion() {
-    const q = state.quiz;
-    if (!q.questions || q.questions.length === 0) return null;
-    return q.questions[q.currentIndex] || null;
+export function cleanupQuiz() {
+  if (autoAdvanceTimer !== null) {
+    window.clearTimeout(autoAdvanceTimer);
+    autoAdvanceTimer = null;
   }
+  pendingAutoAdvanceMeta = null;
+  if (seqSyncTimer !== null) {
+    window.clearTimeout(seqSyncTimer);
+    seqSyncTimer = null;
+  }
+  pendingSeqSync = null;
+  blindRevealedByQuestion.clear();
+  hideHighlightToolbar();
+  unbindGlobalHlDismiss();
+  activeCtx = null;
+}
 
-  function cancelAutoAdvance(shouldRender = false) {
-    if (autoAdvanceTimer !== null) {
-      window.clearTimeout(autoAdvanceTimer);
-      autoAdvanceTimer = null;
+function callRenderMain(ctx) {
+  if (typeof ctx?.rerenderMain === 'function') ctx.rerenderMain();
+  else if (typeof ctx?.onRender === 'function') ctx.onRender();
+}
+
+function callSyncCompanion(ctx) {
+  if (typeof ctx?.syncCompanion === 'function') ctx.syncCompanion();
+  else if (typeof ctx?.onSyncCompanion === 'function') ctx.onSyncCompanion();
+}
+
+function callBack(ctx) {
+  if (typeof ctx?.exitQuiz === 'function') ctx.exitQuiz();
+  else if (typeof ctx?.onBack === 'function') ctx.onBack();
+}
+
+function callOpenLightbox(ctx, item) {
+  if (typeof ctx?.openLightbox === 'function') ctx.openLightbox(item);
+  else if (typeof ctx?.onOpenLightbox === 'function') ctx.onOpenLightbox(item);
+}
+
+function callToggleHelp(ctx) {
+  if (typeof ctx?.toggleHelp === 'function') ctx.toggleHelp();
+  else if (typeof ctx?.onToggleHelp === 'function') ctx.onToggleHelp();
+}
+
+function callFocusNote(ctx) {
+  if (typeof ctx?.focusNote === 'function') ctx.focusNote();
+  else if (typeof ctx?.onFocusNote === 'function') ctx.onFocusNote();
+}
+
+function callOpenAi(ctx) {
+  if (typeof ctx?.openAiTab === 'function') ctx.openAiTab();
+  else if (typeof ctx?.onOpenAi === 'function') ctx.onOpenAi();
+}
+
+function callToggleCompanion(ctx) {
+  if (typeof ctx?.toggleCompanion === 'function') ctx.toggleCompanion();
+  else if (typeof ctx?.onToggleCompanion === 'function') ctx.onToggleCompanion();
+}
+
+function callOpenSheetMobile(ctx) {
+  if (typeof ctx?.onOpenSheet === 'function') {
+    ctx.onOpenSheet();
+  } else if (typeof ctx?.setCompanionTab === 'function' && typeof ctx?.toggleCompanion === 'function') {
+    ctx.setCompanionTab('sheet');
+    if (!ctx.state?.quiz?.companionOpenMobile) {
+      ctx.toggleCompanion();
     }
-    const hadPending = pendingAutoAdvanceMeta !== null;
+  } else {
+    callToggleCompanion(ctx);
+  }
+}
+
+function notifyStateChange(ctx, opts = {}) {
+  const q = ctx?.state?.quiz;
+  if (q && Array.isArray(q.questions) && q.questions.length > 0) {
+    if (typeof ctx?.saveSnapshot === 'function') ctx.saveSnapshot();
+    else saveQuizSnapshot(q);
+  }
+  if (opts.refreshMain !== false) {
+    callRenderMain(ctx);
+  }
+  if (opts.refreshCompanion) {
+    callSyncCompanion(ctx);
+  }
+  if (opts.stateUpdated && typeof ctx?.onStateUpdated === 'function') {
+    ctx.onStateUpdated();
+  }
+}
+
+function currentQuestion(state) {
+  const q = state?.quiz;
+  if (!q || !Array.isArray(q.questions) || q.questions.length === 0) return null;
+  return q.questions[q.currentIndex] || null;
+}
+
+function cancelAutoAdvance(ctx, shouldRender = false) {
+  if (autoAdvanceTimer !== null) {
+    window.clearTimeout(autoAdvanceTimer);
+    autoAdvanceTimer = null;
+  }
+  const hadPending = pendingAutoAdvanceMeta !== null;
+  pendingAutoAdvanceMeta = null;
+  if (shouldRender && hadPending && ctx) {
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  }
+}
+
+function flushSequenceSync(api) {
+  if (seqSyncTimer !== null) {
+    window.clearTimeout(seqSyncTimer);
+    seqSyncTimer = null;
+  }
+  if (!pendingSeqSync || !api?.saveSequencePosition) return;
+  const { bankId, index } = pendingSeqSync;
+  pendingSeqSync = null;
+  api.saveSequencePosition(bankId, index).catch(() => {
+    // Non-blocking background sync.
+  });
+}
+
+function scheduleSequenceSync(ctx, bankId, index) {
+  if (ctx?.state?.quiz?.mode !== 'SEQUENCE' || !bankId) return;
+  pendingSeqSync = { bankId, index };
+  if (seqSyncTimer !== null) {
+    window.clearTimeout(seqSyncTimer);
+  }
+  seqSyncTimer = window.setTimeout(() => {
+    flushSequenceSync(ctx.api);
+  }, 420);
+}
+
+function scheduleAutoAdvance(ctx) {
+  cancelAutoAdvance(ctx, false);
+  const state = ctx.state;
+  const prefs = state.preferences || {};
+  if (!prefs.autoAdvanceOnCorrect) return;
+  if (state.quiz.practiceMode === 'recite') return;
+  if (state.quiz.currentIndex >= state.quiz.questions.length - 1) return;
+
+  const delayMs = Math.max(400, Number(prefs.autoAdvanceDelayMs) || 1200);
+  pendingAutoAdvanceMeta = { delayMs };
+  autoAdvanceTimer = window.setTimeout(() => {
+    autoAdvanceTimer = null;
     pendingAutoAdvanceMeta = null;
-    if (shouldRender && hadPending) {
-      onRender();
+    if (
+      state.route === 'quiz'
+      && state.quiz.currentIndex < state.quiz.questions.length - 1
+    ) {
+      goToIndex(ctx, state.quiz.currentIndex + 1);
     }
+  }, delayMs);
+}
+
+function goToIndex(ctx, index, opts = {}) {
+  const state = ctx.state;
+  const total = state.quiz.questions.length;
+  if (total === 0) return;
+  const target = Math.max(0, Math.min(total - 1, index));
+  if (target === state.quiz.currentIndex && !opts.force) return;
+  hideHighlightToolbar();
+  cancelAutoAdvance(ctx, false);
+  state.quiz.currentIndex = target;
+  state.quiz.companionOpenMobile = false;
+  state.quiz.sheetOpenMobile = false;
+  scheduleSequenceSync(ctx, state.quiz.bankId, target);
+  if (typeof ctx?.onQuestionChange === 'function') {
+    ctx.onQuestionChange(currentQuestion(state));
   }
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+  window.scrollTo({ top: 0, behavior: 'auto' });
+}
 
-  function scheduleAutoAdvance() {
-    cancelAutoAdvance(false);
-    const prefs = state.preferences || {};
-    if (!prefs.autoAdvanceOnCorrect) return;
-    if (state.quiz.practiceMode === 'recite') return;
-    if (state.quiz.currentIndex >= state.quiz.questions.length - 1) return;
-
-    const delayMs = Math.max(400, Number(prefs.autoAdvanceDelayMs) || 1200);
-    pendingAutoAdvanceMeta = { delayMs };
-    autoAdvanceTimer = window.setTimeout(() => {
-      autoAdvanceTimer = null;
-      pendingAutoAdvanceMeta = null;
-      if (state.view === 'quiz' && state.quiz.currentIndex < state.quiz.questions.length - 1) {
-        goToIndex(state.quiz.currentIndex + 1);
-      }
-    }, delayMs);
+function getEliminatedSet(state, questionId) {
+  let set = state.quiz.eliminatedByQuestion.get(questionId);
+  if (!set) {
+    set = new Set();
+    state.quiz.eliminatedByQuestion.set(questionId, set);
   }
+  return set;
+}
 
-  function scheduleSequenceSync(bankId, index) {
-    if (state.quiz.mode !== 'SEQUENCE' || !bankId) return;
-    pendingSeqSync = { bankId, index };
-    if (seqSyncTimer !== null) {
-      window.clearTimeout(seqSyncTimer);
-    }
-    seqSyncTimer = window.setTimeout(() => {
-      flushSequenceSync();
-    }, 420);
+function getMultiDraftSet(state, questionId) {
+  let set = state.quiz.multiDraftByQuestion.get(questionId);
+  if (!set) {
+    set = new Set();
+    state.quiz.multiDraftByQuestion.set(questionId, set);
   }
+  return set;
+}
 
-  function flushSequenceSync() {
-    if (seqSyncTimer !== null) {
-      window.clearTimeout(seqSyncTimer);
-      seqSyncTimer = null;
-    }
-    if (!pendingSeqSync) return;
-    const { bankId, index } = pendingSeqSync;
-    pendingSeqSync = null;
-    api.saveSequencePosition(bankId, index).catch(() => {
-      // Non-blocking background sync.
+function getFillDraft(state, question) {
+  const count = getFillBlankCount(question);
+  let draft = state.quiz.fillDraftByQuestion.get(question.id);
+  if (!Array.isArray(draft) || draft.length !== count) {
+    draft = question.state?.lastAttempt?.answer
+      ? splitFillDraftFromAnswer(question.state.lastAttempt.answer, count)
+      : Array(count).fill('');
+    state.quiz.fillDraftByQuestion.set(question.id, draft);
+  }
+  return draft;
+}
+
+function getEssayDraft(state, question) {
+  if (!state.quiz.essayDraftByQuestion.has(question.id)) {
+    const initial = question.state?.lastAttempt?.answer
+      ? stripEssayPrefix(question.state.lastAttempt.answer)
+      : '';
+    state.quiz.essayDraftByQuestion.set(question.id, initial);
+  }
+  return state.quiz.essayDraftByQuestion.get(question.id) || '';
+}
+
+function isBlindMasked(state, question) {
+  if (!question) return false;
+  if (state.quiz.practiceMode !== 'recite') return false;
+  if (!state.quiz.blindRecite) return false;
+  return !blindRevealedByQuestion.has(question.id);
+}
+
+function revealBlindRecite(ctx) {
+  const q = currentQuestion(ctx.state);
+  if (!q) return;
+  blindRevealedByQuestion.add(q.id);
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+}
+
+function toggleBlindRecite(ctx) {
+  const state = ctx.state;
+  const next = !state.quiz.blindRecite;
+  state.quiz.blindRecite = next;
+  if (next) {
+    blindRevealedByQuestion.clear();
+  }
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+}
+
+async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
+  const { state, api, toast } = ctx;
+  if (!question || state.quiz.submittingId !== null) return;
+  if (state.quiz.practiceMode === 'recite') return;
+
+  hideHighlightToolbar();
+  cancelAutoAdvance(ctx, false);
+  const submissionId = generateSubmissionId();
+  state.quiz.submittingId = question.id;
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+
+  try {
+    const res = await api.submitAnswer({
+      submissionId,
+      bankId: state.quiz.bankId || question.bankId,
+      questionId: question.id,
+      mode: state.quiz.mode,
+      answer: rawAnswer,
+      currentIndex: state.quiz.currentIndex,
+      roundStartedAt: state.quiz.roundStartedAt,
+      answerViewed: Boolean(opts.answerViewed),
     });
-  }
 
-  function goToIndex(index, opts = {}) {
-    const total = state.quiz.questions.length;
-    if (total === 0) return;
-    const target = Math.max(0, Math.min(total - 1, index));
-    if (target === state.quiz.currentIndex && !opts.force) return;
-    cancelAutoAdvance(false);
-    state.quiz.currentIndex = target;
-    state.quiz.noteOpen = false;
-    state.quiz.sheetOpenMobile = false;
-    scheduleSequenceSync(state.quiz.bankId, target);
-    onRender();
-    window.scrollTo({ top: 0, behavior: 'auto' });
-  }
-
-  function getEliminatedSet(questionId) {
-    let set = state.quiz.eliminatedByQuestion.get(questionId);
-    if (!set) {
-      set = new Set();
-      state.quiz.eliminatedByQuestion.set(questionId, set);
+    if (!question.state) question.state = {};
+    const isCorrect = Boolean(res.isCorrect);
+    question.state.lastAttempt = {
+      answer: rawAnswer,
+      isCorrect,
+    };
+    if (typeof res.isWrongPending === 'boolean') {
+      question.state.isWrongPending = res.isWrongPending;
     }
-    return set;
+    if (typeof res.correctAnswer === 'string' && res.correctAnswer) {
+      question.answer = res.correctAnswer;
+    }
+    if (typeof res.explanation === 'string' && res.explanation) {
+      question.explanation = res.explanation;
+    }
+    // Keep local recentHistory micro-trajectory immediately responsive
+    if (!Array.isArray(question.recentHistory)) {
+      question.recentHistory = [];
+    }
+    question.recentHistory = [...question.recentHistory, isCorrect].slice(-5);
+
+    if (opts.allowAutoAdvance && isCorrect && (question.type === 'SINGLE' || question.type === 'JUDGE')) {
+      scheduleAutoAdvance(ctx);
+    }
+  } catch (err) {
+    toast?.(err?.message || '提交失败，请重试', 'error');
+  } finally {
+    state.quiz.submittingId = null;
+    if (typeof ctx?.onAnswerSubmitted === 'function') {
+      ctx.onAnswerSubmitted(question);
+    }
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+  }
+}
+
+function handleOptionClick(ctx, optionIndex) {
+  const state = ctx.state;
+  const question = currentQuestion(state);
+  if (!question) return;
+  if (state.quiz.practiceMode === 'recite') return;
+  if (question.state?.lastAttempt) return;
+  if (question.type !== 'SINGLE' && question.type !== 'MULTI' && question.type !== 'JUDGE') return;
+
+  const options = getEffectiveOptions(question);
+  const opt = options[optionIndex];
+  if (!opt) return;
+
+  const eliminated = getEliminatedSet(state, question.id);
+  if (eliminated.has(opt.label)) {
+    eliminated.delete(opt.label);
   }
 
-  function getMultiDraftSet(questionId) {
-    let set = state.quiz.multiDraftByQuestion.get(questionId);
-    if (!set) {
-      set = new Set();
-      state.quiz.multiDraftByQuestion.set(questionId, set);
-    }
-    return set;
+  if (question.type === 'SINGLE' || question.type === 'JUDGE') {
+    submitAnswer(ctx, question, opt.label, { allowAutoAdvance: true });
+    return;
   }
 
-  function getFillDraft(question) {
-    const count = getFillBlankCount(question);
-    let draft = state.quiz.fillDraftByQuestion.get(question.id);
-    if (!Array.isArray(draft) || draft.length !== count) {
-      draft = question.state?.lastAttempt?.answer
-        ? splitFillDraftFromAnswer(question.state.lastAttempt.answer, count)
-        : Array(count).fill('');
-      state.quiz.fillDraftByQuestion.set(question.id, draft);
-    }
-    return draft;
-  }
+  const draft = getMultiDraftSet(state, question.id);
+  if (draft.has(opt.label)) draft.delete(opt.label);
+  else draft.add(opt.label);
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+}
 
-  function getEssayDraft(question) {
-    if (!state.quiz.essayDraftByQuestion.has(question.id)) {
-      const initial = question.state?.lastAttempt?.answer
-        ? stripEssayPrefix(question.state.lastAttempt.answer)
-        : '';
-      state.quiz.essayDraftByQuestion.set(question.id, initial);
-    }
-    return state.quiz.essayDraftByQuestion.get(question.id) || '';
-  }
+function handleJudgeShortcut(ctx, value) {
+  const state = ctx.state;
+  const question = currentQuestion(state);
+  if (!question || question.type !== 'JUDGE') return;
+  if (state.quiz.practiceMode === 'recite' || question.state?.lastAttempt) return;
+  submitAnswer(ctx, question, value, { allowAutoAdvance: true });
+}
 
-  async function submitAnswer(question, rawAnswer, opts = {}) {
-    if (!question || state.quiz.submittingId !== null) return;
-    if (state.quiz.practiceMode === 'recite') return;
+function toggleEliminateIndex(ctx, optionIndex) {
+  const state = ctx.state;
+  const question = currentQuestion(state);
+  if (!question) return;
+  if (question.type !== 'SINGLE' && question.type !== 'MULTI' && question.type !== 'JUDGE') return;
+  const options = getEffectiveOptions(question);
+  const opt = options[optionIndex];
+  if (!opt) return;
 
-    cancelAutoAdvance(false);
-    const submissionId = generateSubmissionId();
-    state.quiz.submittingId = question.id;
-    onRender();
-
-    try {
-      const res = await api.submitAnswer({
-        submissionId,
-        bankId: state.quiz.bankId || question.bankId,
-        questionId: question.id,
-        mode: state.quiz.mode,
-        answer: rawAnswer,
-        currentIndex: state.quiz.currentIndex,
-        roundStartedAt: state.quiz.roundStartedAt,
-        answerViewed: Boolean(opts.answerViewed),
-      });
-
-      if (!question.state) question.state = {};
-      question.state.lastAttempt = {
-        answer: rawAnswer,
-        isCorrect: Boolean(res.isCorrect),
-      };
-      if (typeof res.isWrongPending === 'boolean') {
-        question.state.isWrongPending = res.isWrongPending;
-      }
-      if (typeof res.correctAnswer === 'string' && res.correctAnswer) {
-        question.answer = res.correctAnswer;
-      }
-      if (typeof res.explanation === 'string' && res.explanation) {
-        question.explanation = res.explanation;
-      }
-
-      if (opts.allowAutoAdvance && res.isCorrect && (question.type === 'SINGLE' || question.type === 'JUDGE')) {
-        scheduleAutoAdvance();
-      }
-    } catch (err) {
-      toast(err.message || '提交失败，请重试', 'error');
-    } finally {
-      state.quiz.submittingId = null;
-      onRender();
-      onRefreshSheet();
-    }
-  }
-
-  function handleOptionClick(optionIndex) {
-    const question = currentQuestion();
-    if (!question) return;
-    if (state.quiz.practiceMode === 'recite') return;
-    if (question.state?.lastAttempt) return;
-    if (question.type !== 'SINGLE' && question.type !== 'MULTI' && question.type !== 'JUDGE') return;
-
-    const options = getEffectiveOptions(question);
-    const opt = options[optionIndex];
-    if (!opt) return;
-
-    const eliminated = getEliminatedSet(question.id);
-    if (eliminated.has(opt.label)) {
-      eliminated.delete(opt.label);
-    }
-
-    if (question.type === 'SINGLE' || question.type === 'JUDGE') {
-      submitAnswer(question, opt.label, { allowAutoAdvance: true });
-      return;
-    }
-
-    // MULTI toggles selection
-    const draft = getMultiDraftSet(question.id);
-    if (draft.has(opt.label)) {
-      draft.delete(opt.label);
-    } else {
-      draft.add(opt.label);
-    }
-    onRender();
-  }
-
-  function handleJudgeShortcut(value) {
-    const question = currentQuestion();
-    if (!question || question.type !== 'JUDGE') return;
-    if (state.quiz.practiceMode === 'recite' || question.state?.lastAttempt) return;
-    submitAnswer(question, value, { allowAutoAdvance: true });
-  }
-
-  function toggleEliminateIndex(optionIndex) {
-    const question = currentQuestion();
-    if (!question) return;
-    if (question.type !== 'SINGLE' && question.type !== 'MULTI' && question.type !== 'JUDGE') return;
-    const options = getEffectiveOptions(question);
-    const opt = options[optionIndex];
-    if (!opt) return;
-
-    const eliminated = getEliminatedSet(question.id);
-    if (eliminated.has(opt.label)) {
-      eliminated.delete(opt.label);
-    } else {
-      eliminated.add(opt.label);
-      if (question.type === 'MULTI') {
-        getMultiDraftSet(question.id).delete(opt.label);
-      }
-    }
-    onRender();
-  }
-
-  function submitMulti(question) {
-    const draft = getMultiDraftSet(question.id);
-    if (draft.size === 0) {
-      toast('请至少选择一个选项', 'info');
-      return;
-    }
-    const answer = Array.from(draft).sort().join('');
-    submitAnswer(question, answer, { allowAutoAdvance: false });
-  }
-
-  function submitFill(question) {
-    const draft = getFillDraft(question);
-    const hasAny = draft.some((v) => v.trim().length > 0);
-    if (!hasAny) {
-      toast('请输入答案后再提交', 'info');
-      return;
-    }
-    const joined = draft.length === 1
-      ? draft[0].trim()
-      : draft.map((v) => v.trim()).join('；');
-    submitAnswer(question, joined, { allowAutoAdvance: false });
-  }
-
-  function revealEssay(question) {
-    state.quiz.essayRevealedByQuestion.add(question.id);
-    onRender();
-  }
-
-  function gradeEssay(question, isCorrect) {
-    const draftText = getEssayDraft(question);
-    const encoded = encodeEssayAnswer(draftText, isCorrect);
-    submitAnswer(question, encoded, { allowAutoAdvance: false, answerViewed: true });
-  }
-
-  function handlePrimaryEnter() {
-    const question = currentQuestion();
-    if (!question) return;
-    if (state.quiz.practiceMode === 'recite') {
-      goToIndex(state.quiz.currentIndex + 1);
-      return;
-    }
-    if (question.state?.lastAttempt) {
-      goToIndex(state.quiz.currentIndex + 1);
-      return;
-    }
+  const eliminated = getEliminatedSet(state, question.id);
+  if (eliminated.has(opt.label)) {
+    eliminated.delete(opt.label);
+  } else {
+    eliminated.add(opt.label);
     if (question.type === 'MULTI') {
-      submitMulti(question);
-    } else if (question.type === 'FILL') {
-      submitFill(question);
-    } else if (question.type === 'ESSAY' && !state.quiz.essayRevealedByQuestion.has(question.id)) {
-      revealEssay(question);
+      getMultiDraftSet(state, question.id).delete(opt.label);
     }
   }
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+}
 
-  function handleForceSubmit() {
-    const question = currentQuestion();
-    if (!question) return;
-    if (state.quiz.noteOpen) {
-      const noteInput = document.querySelector('#quiz-note-input');
-      if (noteInput && document.activeElement === noteInput) {
-        saveNote(question, noteInput.value);
+function submitMulti(ctx, question) {
+  const draft = getMultiDraftSet(ctx.state, question.id);
+  if (draft.size === 0) {
+    ctx.toast?.('请至少选择一个选项', 'info');
+    return;
+  }
+  const answer = Array.from(draft).sort().join('');
+  submitAnswer(ctx, question, answer, { allowAutoAdvance: false });
+}
+
+function submitFill(ctx, question) {
+  const draft = getFillDraft(ctx.state, question);
+  const hasAny = draft.some((v) => v.trim().length > 0);
+  if (!hasAny) {
+    ctx.toast?.('请输入答案后再提交', 'info');
+    return;
+  }
+  const joined = draft.length === 1
+    ? draft[0].trim()
+    : draft.map((v) => v.trim()).join('；');
+  submitAnswer(ctx, question, joined, { allowAutoAdvance: false });
+}
+
+function revealEssay(ctx, question) {
+  ctx.state.quiz.essayRevealedByQuestion.add(question.id);
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+}
+
+function gradeEssay(ctx, question, isCorrect) {
+  const draftText = getEssayDraft(ctx.state, question);
+  const encoded = encodeEssayAnswer(draftText, isCorrect);
+  submitAnswer(ctx, question, encoded, { allowAutoAdvance: false, answerViewed: true });
+}
+
+function toggleReciteMode(ctx) {
+  cancelAutoAdvance(ctx, false);
+  const state = ctx.state;
+  const nextMode = state.quiz.practiceMode === 'recite' ? 'answer' : 'recite';
+  state.quiz.practiceMode = nextMode;
+  if (nextMode === 'recite' && state.quiz.blindRecite) {
+    blindRevealedByQuestion.clear();
+  }
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+}
+
+function handlePrimaryEnter(ctx) {
+  const state = ctx.state;
+  const question = currentQuestion(state);
+  if (!question) return;
+  if (state.quiz.practiceMode === 'recite') {
+    if (isBlindMasked(state, question)) {
+      revealBlindRecite(ctx);
+    } else {
+      goToIndex(ctx, state.quiz.currentIndex + 1);
+    }
+    return;
+  }
+  if (question.state?.lastAttempt) {
+    goToIndex(ctx, state.quiz.currentIndex + 1);
+    return;
+  }
+  if (question.type === 'MULTI') submitMulti(ctx, question);
+  else if (question.type === 'FILL') submitFill(ctx, question);
+  else if (question.type === 'ESSAY' && !state.quiz.essayRevealedByQuestion.has(question.id)) {
+    revealEssay(ctx, question);
+  }
+}
+
+function handleForceSubmit(ctx) {
+  const state = ctx.state;
+  const question = currentQuestion(state);
+  if (!question) return;
+  if (question.state?.lastAttempt) {
+    goToIndex(ctx, state.quiz.currentIndex + 1);
+    return;
+  }
+  if (question.type === 'FILL') submitFill(ctx, question);
+  else if (question.type === 'MULTI') submitMulti(ctx, question);
+  else if (question.type === 'ESSAY' && !state.quiz.essayRevealedByQuestion.has(question.id)) {
+    revealEssay(ctx, question);
+  }
+}
+
+function handleSpaceShortcut(ctx) {
+  const state = ctx.state;
+  const question = currentQuestion(state);
+  if (!question) return;
+  if (isBlindMasked(state, question)) {
+    revealBlindRecite(ctx);
+    return;
+  }
+  if (
+    question.type === 'ESSAY'
+    && state.quiz.practiceMode === 'answer'
+    && !question.state?.lastAttempt
+    && !state.quiz.essayRevealedByQuestion.has(question.id)
+  ) {
+    revealEssay(ctx, question);
+    return;
+  }
+  toggleReciteMode(ctx);
+}
+
+async function toggleFavorite(ctx) {
+  const { state, api, toast } = ctx;
+  const question = currentQuestion(state);
+  if (!question) return;
+  const prev = Boolean(question.state?.isFavorite);
+  if (!question.state) question.state = {};
+  question.state.isFavorite = !prev;
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+  try {
+    const res = await api.toggleFavorite(question.id);
+    if (typeof res?.isFavorite === 'boolean') {
+      question.state.isFavorite = res.isFavorite;
+    }
+    toast?.(question.state.isFavorite ? '已加入收藏' : '已取消收藏', 'info');
+  } catch (err) {
+    question.state.isFavorite = prev;
+    toast?.(err?.message || '收藏操作失败', 'error');
+  } finally {
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+  }
+}
+
+async function toggleMastered(ctx) {
+  const { state, api, toast } = ctx;
+  const question = currentQuestion(state);
+  if (!question) return;
+  const prev = Boolean(question.state?.isMastered);
+  const next = !prev;
+  if (!question.state) question.state = {};
+  question.state.isMastered = next;
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+  try {
+    const res = await api.setMastered(question.id, next);
+    if (typeof res?.isMastered === 'boolean') {
+      question.state.isMastered = res.isMastered;
+    }
+    toast?.(question.state.isMastered ? '已斩题，后续练习将自动跳过' : '已恢复该题', 'info');
+  } catch (err) {
+    question.state.isMastered = prev;
+    toast?.(err?.message || '操作失败', 'error');
+  } finally {
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+  }
+}
+
+async function resolveWrong(ctx) {
+  const { state, api, toast } = ctx;
+  const question = currentQuestion(state);
+  if (!question) return;
+  try {
+    await api.resolveWrong(question.id);
+    if (!question.state) question.state = {};
+    question.state.isWrongPending = false;
+    toast?.('已移出错题本', 'success');
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+  } catch (err) {
+    toast?.(err?.message || '移出错题本失败', 'error');
+  }
+}
+
+async function updateMistakeReason(ctx, question, reasonValue) {
+  const { api, toast } = ctx;
+  if (!question || !api?.setMistakeReason) return;
+  const prev = question.mistakeReason || null;
+  const next = prev === reasonValue ? null : reasonValue;
+  question.mistakeReason = next;
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  try {
+    const res = await api.setMistakeReason(question.id, next);
+    question.mistakeReason = res?.mistakeReason ?? next;
+    toast?.(question.mistakeReason ? '已标记错因' : '已取消错因标记', 'info');
+  } catch (err) {
+    question.mistakeReason = prev;
+    toast?.(err?.message || '标记错因失败', 'error');
+  } finally {
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  }
+}
+
+async function applyStemHighlight(ctx, question, start, end, color) {
+  const { api, toast } = ctx;
+  if (!question || !api?.addQuestionHighlight) return;
+  hideHighlightToolbar();
+  try {
+    window.getSelection()?.removeAllRanges();
+  } catch {
+    // Ignore selection clear errors
+  }
+  try {
+    const res = await api.addQuestionHighlight(question.id, { start, end, color });
+    if (Array.isArray(res?.highlights)) {
+      question.highlights = res.highlights;
+    }
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  } catch (err) {
+    toast?.(err?.message || '添加高亮失败', 'error');
+  }
+}
+
+async function clearStemHighlights(ctx, question) {
+  const { api, toast } = ctx;
+  if (!question || !api?.clearQuestionHighlights) return;
+  hideHighlightToolbar();
+  try {
+    window.getSelection()?.removeAllRanges();
+  } catch {
+    // Ignore selection clear errors
+  }
+  const prev = Array.isArray(question.highlights) ? [...question.highlights] : [];
+  question.highlights = [];
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  try {
+    const res = await api.clearQuestionHighlights(question.id);
+    question.highlights = Array.isArray(res?.highlights) ? res.highlights : [];
+    toast?.('已清除题干高亮', 'info');
+  } catch (err) {
+    question.highlights = prev;
+    toast?.(err?.message || '清除高亮失败', 'error');
+  } finally {
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  }
+}
+
+function showHighlightToolbar(ctx, question, stemEl, range, offsets) {
+  hideHighlightToolbar();
+  bindGlobalHlDismiss();
+
+  const rect = range.getBoundingClientRect();
+  if (!rect || (rect.width === 0 && rect.height === 0)) return;
+
+  const hasExisting = Array.isArray(question.highlights) && question.highlights.length > 0;
+
+  const toolbar = h(
+    'div',
+    {
+      className: 'highlight-toolbar',
+      role: 'toolbar',
+      'aria-label': '题干高亮工具',
+      onMousedown: (e) => {
+        // Prevent clearing selection before button click fires
+        e.preventDefault();
+        e.stopPropagation();
+      },
+      onTouchstart: (e) => {
+        e.stopPropagation();
+      },
+    },
+    ...HIGHLIGHT_COLORS.map((c) =>
+      h('button', {
+        type: 'button',
+        className: `hl-dot-btn ${c.className}`,
+        title: `标为${c.label}色高亮`,
+        'aria-label': `标为${c.label}色高亮`,
+        onClick: () => applyStemHighlight(ctx, question, offsets.start, offsets.end, c.value),
+      }),
+    ),
+    h('span', { className: 'hl-toolbar-sep', 'aria-hidden': 'true' }),
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'hl-clear-btn',
+        disabled: !hasExisting,
+        title: hasExisting ? '清除本题所有高亮' : '暂无高亮可清除',
+        onClick: () => clearStemHighlights(ctx, question),
+      },
+      '清除高亮',
+    ),
+  );
+
+  document.body.appendChild(toolbar);
+  hlToolbarEl = toolbar;
+
+  const tbRect = toolbar.getBoundingClientRect();
+  const margin = 10;
+  let left = rect.left + rect.width / 2 - tbRect.width / 2;
+  left = Math.max(margin, Math.min(window.innerWidth - tbRect.width - margin, left));
+
+  let top = rect.top - tbRect.height - 10;
+  if (top < margin) {
+    top = rect.bottom + 10;
+  }
+  top = Math.max(margin, Math.min(window.innerHeight - tbRect.height - margin, top));
+
+  toolbar.style.left = `${Math.round(left)}px`;
+  toolbar.style.top = `${Math.round(top)}px`;
+}
+
+function attachStemSelectionHandlers(ctx, question, stemEl) {
+  const handleSelectEnd = () => {
+    window.setTimeout(() => {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
         return;
       }
-    }
-    if (question.state?.lastAttempt) {
-      goToIndex(state.quiz.currentIndex + 1);
-      return;
-    }
-    if (question.type === 'FILL') submitFill(question);
-    else if (question.type === 'MULTI') submitMulti(question);
-    else if (question.type === 'ESSAY' && !state.quiz.essayRevealedByQuestion.has(question.id)) revealEssay(question);
+      const range = sel.getRangeAt(0);
+      const offsets = getStemSelectionOffsets(stemEl, range);
+      if (!offsets) return;
+      showHighlightToolbar(ctx, question, stemEl, range, offsets);
+    }, 10);
+  };
+
+  stemEl.addEventListener('mouseup', handleSelectEnd);
+  stemEl.addEventListener('touchend', handleSelectEnd);
+}
+
+function resetCurrentAttemptForRetry(ctx) {
+  const state = ctx.state;
+  const question = currentQuestion(state);
+  if (!question || !question.state) return;
+  cancelAutoAdvance(ctx, false);
+  question.state.lastAttempt = null;
+  state.quiz.essayRevealedByQuestion.delete(question.id);
+  if (question.type === 'MULTI') {
+    state.quiz.multiDraftByQuestion.delete(question.id);
   }
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+}
 
-  function toggleReciteMode() {
-    cancelAutoAdvance(false);
-    state.quiz.practiceMode = state.quiz.practiceMode === 'recite' ? 'answer' : 'recite';
-    onRender();
-  }
+// ── Section Renderers ──────────────────────────────────────────
 
-  function handleSpaceShortcut() {
-    const question = currentQuestion();
-    if (!question) return;
-    if (
-      question.type === 'ESSAY' &&
-      state.quiz.practiceMode === 'answer' &&
-      !question.state?.lastAttempt &&
-      !state.quiz.essayRevealedByQuestion.has(question.id)
-    ) {
-      revealEssay(question);
-      return;
-    }
-    toggleReciteMode();
-  }
+function renderTopBar(ctx) {
+  const state = ctx.state;
+  const q = state.quiz;
+  const isRecite = q.practiceMode === 'recite';
+  const blindActive = Boolean(q.blindRecite);
+  const companionOpen = typeof ctx.isCompanionOpen === 'function'
+    ? ctx.isCompanionOpen()
+    : (window.innerWidth < 960
+      ? Boolean(state.quiz.companionOpenMobile)
+      : Boolean(state.quiz.companionOpenDesktop));
 
-  async function toggleFavorite() {
-    const question = currentQuestion();
-    if (!question) return;
-    const prev = Boolean(question.state?.isFavorite);
-    if (!question.state) question.state = {};
-    question.state.isFavorite = !prev;
-    onRender();
-    onRefreshSheet();
-    try {
-      const res = await api.toggleFavorite(question.id);
-      if (typeof res?.isFavorite === 'boolean') {
-        question.state.isFavorite = res.isFavorite;
-      }
-      toast(question.state.isFavorite ? '已加入收藏' : '已取消收藏', 'info');
-    } catch (err) {
-      question.state.isFavorite = prev;
-      toast(err.message || '收藏操作失败', 'error');
-    } finally {
-      onRender();
-      onRefreshSheet();
-    }
-  }
-
-  async function toggleMastered() {
-    const question = currentQuestion();
-    if (!question) return;
-    const prev = Boolean(question.state?.isMastered);
-    const next = !prev;
-    if (!question.state) question.state = {};
-    question.state.isMastered = next;
-    onRender();
-    onRefreshSheet();
-    try {
-      const res = await api.setMastered(question.id, next);
-      if (typeof res?.isMastered === 'boolean') {
-        question.state.isMastered = res.isMastered;
-      }
-      toast(question.state.isMastered ? '已斩题，后续练习将自动跳过' : '已恢复该题', 'info');
-    } catch (err) {
-      question.state.isMastered = prev;
-      toast(err.message || '操作失败', 'error');
-    } finally {
-      onRender();
-      onRefreshSheet();
-    }
-  }
-
-  async function resolveWrong() {
-    const question = currentQuestion();
-    if (!question) return;
-    try {
-      await api.resolveWrong(question.id);
-      if (!question.state) question.state = {};
-      question.state.isWrongPending = false;
-      toast('已移出错题本', 'success');
-      onRender();
-      onRefreshSheet();
-    } catch (err) {
-      toast(err.message || '移出错题本失败', 'error');
-    }
-  }
-
-  function toggleNoteDrawer() {
-    cancelAutoAdvance(false);
-    state.quiz.noteOpen = !state.quiz.noteOpen;
-    onRender();
-    if (state.quiz.noteOpen) {
-      window.requestAnimationFrame(() => {
-        const el = document.querySelector('#quiz-note-input');
-        if (el) {
-          el.focus();
-          el.setSelectionRange(el.value.length, el.value.length);
-        }
-      });
-    }
-  }
-
-  async function saveNote(question, content) {
-    if (!question || state.quiz.noteSaving) return;
-    state.quiz.noteSaving = true;
-    onRender();
-    try {
-      const trimmed = String(content ?? '').trim();
-      const res = await api.saveNote(question.id, trimmed);
-      if (!question.state) question.state = {};
-      question.state.note = typeof res?.note === 'string' ? res.note : trimmed;
-      toast(trimmed ? '笔记已保存' : '笔记已清空', 'success');
-      state.quiz.noteOpen = false;
-    } catch (err) {
-      toast(err.message || '保存笔记失败', 'error');
-    } finally {
-      state.quiz.noteSaving = false;
-      onRender();
-    }
-  }
-
-  function resetCurrentAttemptForRetry() {
-    const question = currentQuestion();
-    if (!question || !question.state) return;
-    cancelAutoAdvance(false);
-    question.state.lastAttempt = null;
-    state.quiz.essayRevealedByQuestion.delete(question.id);
-    if (question.type === 'MULTI') {
-      state.quiz.multiDraftByQuestion.delete(question.id);
-    }
-    onRender();
-    onRefreshSheet();
-  }
-
-  function renderMaterialGroup(question) {
-    const group = question.group;
-    if (!group || !group.sharedStem) return null;
-    const gid = group.groupId ?? `g-${question.id}`;
-    const collapsed = state.quiz.groupCollapsedById.has(gid);
-    const label = group.groupType === 'SHARED_OPTIONS' ? '共用备选答案' : '公共材料';
-    const orderBadge = group.groupOrder ? `第 ${group.groupOrder} 小题` : null;
-
-    return h(
-      'section',
-      { className: `material-card${collapsed ? ' is-collapsed' : ''}` },
+  return h(
+    'header',
+    { className: 'quiz-main-topbar' },
+    h(
+      'div',
+      { className: 'quiz-topbar-left' },
       h(
         'button',
         {
           type: 'button',
-          className: 'material-head',
-          'aria-expanded': String(!collapsed),
+          className: 'btn btn-ghost btn-sm quiz-back-btn',
+          'aria-label': '返回',
           onClick: () => {
-            if (collapsed) state.quiz.groupCollapsedById.delete(gid);
-            else state.quiz.groupCollapsedById.add(gid);
-            onRender();
+            flushSequenceSync(ctx.api);
+            callBack(ctx);
           },
         },
-        h(
-          'div',
-          { className: 'material-title-wrap' },
-          h('span', { className: 'material-badge' }, label),
-          orderBadge ? h('span', { className: 'material-order' }, orderBadge) : null,
-        ),
-        icon('chevronDown', { size: 16, className: `material-chevron${collapsed ? ' is-rotated' : ''}` }),
+        icon('back', { size: 17 }),
+        h('span', { className: 'quiz-back-label' }, q.bankName || '返回'),
       ),
-      collapsed
-        ? null
-        : h('div', { className: 'material-body pre-wrap' }, group.sharedStem),
-    );
-  }
-
-  function renderImages(question) {
-    if (!Array.isArray(question.images) || question.images.length === 0) return null;
-    const safeItems = question.images
-      .map((img) => ({
-        url: resolveSafeImageUrl(img?.fileName, img?.url),
-        fileName: img?.fileName || '题图',
-      }))
-      .filter((item) => Boolean(item.url));
-
-    if (safeItems.length === 0) return null;
-
-    return h(
+      h('span', { className: 'quiz-mode-pill' }, MODE_LABELS[q.mode] || q.mode),
+    ),
+    h(
       'div',
-      { className: `question-images count-${Math.min(safeItems.length, 3)}` },
-      ...safeItems.map((item) =>
+      { className: 'quiz-topbar-center' },
+      h(
+        'div',
+        { className: 'segmented-control', role: 'group', 'aria-label': '练习模式' },
         h(
           'button',
           {
             type: 'button',
-            className: 'question-image-btn',
-            'aria-label': '点击放大查看题图',
-            onClick: () => onOpenLightbox(item),
+            className: `seg-btn${!isRecite ? ' is-active' : ''}`,
+            'aria-pressed': String(!isRecite),
+            onClick: () => {
+              if (isRecite) toggleReciteMode(ctx);
+            },
           },
-          h('img', {
-            src: item.url,
-            alt: '题目配图',
-            loading: 'lazy',
-            decoding: 'async',
-          }),
-          h('span', { className: 'image-zoom-hint', 'aria-hidden': 'true' }, icon('zoomIn', { size: 15 })),
+          '答题',
+        ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: `seg-btn${isRecite ? ' is-active' : ''}`,
+            'aria-pressed': String(isRecite),
+            onClick: () => {
+              if (!isRecite) toggleReciteMode(ctx);
+            },
+          },
+          '背题',
+        ),
+      ),
+      isRecite
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: `blind-chip${blindActive ? ' is-active' : ''}`,
+              'aria-pressed': String(blindActive),
+              title: '开启后默认遮罩正确答案与解析，按 Space 或点击翻开',
+              onClick: () => toggleBlindRecite(ctx),
+            },
+            icon(blindActive ? 'eyeOff' : 'eye', { size: 14 }),
+            '默背',
+          )
+        : null,
+    ),
+    h(
+      'div',
+      { className: 'quiz-topbar-right' },
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'icon-btn icon-btn--sm quiz-help-btn',
+          'aria-label': '快捷键说明',
+          title: '快捷键说明 (?)',
+          onClick: () => callToggleHelp(ctx),
+        },
+        icon('keyboard', { size: 17 }),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: `icon-btn icon-btn--sm quiz-companion-toggle${companionOpen ? ' is-active' : ''}`,
+          'aria-label': companionOpen ? '收起伴学栏' : '展开伴学栏',
+          title: '展开 / 折叠伴学栏 (G)',
+          'aria-pressed': String(companionOpen),
+          onClick: () => callToggleCompanion(ctx),
+        },
+        icon('panelRight', { size: 17 }),
+      ),
+    ),
+  );
+}
+
+function renderRecentHistory(history) {
+  if (!Array.isArray(history) || history.length === 0) return null;
+  const recent = history.slice(-5);
+  const desc = recent.map((ok) => (ok ? '对' : '错')).join('、');
+  return h(
+    'span',
+    {
+      className: 'recent-history-dots',
+      title: `近 ${recent.length} 次作答：${desc}`,
+      'aria-label': `近 ${recent.length} 次作答：${desc}`,
+    },
+    ...recent.map((ok) =>
+      h('i', { className: `history-dot ${ok ? 'is-correct' : 'is-wrong'}`, 'aria-hidden': 'true' }),
+    ),
+  );
+}
+
+function renderMaterialGroup(ctx, question) {
+  const group = question.group;
+  if (!group || !group.sharedStem) return null;
+  const gid = group.groupId ?? `g-${question.id}`;
+  const collapsed = ctx.state.quiz.groupCollapsedById.has(gid);
+  const label = group.groupType === 'SHARED_OPTIONS' ? '共用备选答案' : '公共材料';
+  const orderBadge = group.groupOrder ? `第 ${group.groupOrder} 小题` : null;
+
+  return h(
+    'section',
+    { className: `material-card${collapsed ? ' is-collapsed' : ''}` },
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'material-head',
+        'aria-expanded': String(!collapsed),
+        onClick: () => {
+          if (collapsed) ctx.state.quiz.groupCollapsedById.delete(gid);
+          else ctx.state.quiz.groupCollapsedById.add(gid);
+          notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+        },
+      },
+      h(
+        'div',
+        { className: 'material-title-wrap' },
+        h('span', { className: 'material-badge' }, label),
+        orderBadge ? h('span', { className: 'material-order' }, orderBadge) : null,
+      ),
+      icon('chevronDown', { size: 16, className: `material-chevron${collapsed ? ' is-rotated' : ''}` }),
+    ),
+    collapsed ? null : h('div', { className: 'material-body pre-wrap' }, group.sharedStem),
+  );
+}
+
+function renderImages(ctx, question) {
+  if (!Array.isArray(question.images) || question.images.length === 0) return null;
+  const safeItems = question.images
+    .map((img) => ({
+      url: resolveSafeImageUrl(img?.fileName, img?.url),
+      fileName: img?.fileName || '题图',
+    }))
+    .filter((item) => Boolean(item.url));
+
+  if (safeItems.length === 0) return null;
+
+  return h(
+    'div',
+    { className: `question-images count-${Math.min(safeItems.length, 3)}` },
+    ...safeItems.map((item) =>
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'question-image-btn',
+          'aria-label': '点击放大查看题图',
+          onClick: () => callOpenLightbox(ctx, item),
+        },
+        h('img', {
+          src: item.url,
+          alt: '题目配图',
+          loading: 'lazy',
+          decoding: 'async',
+        }),
+        h('span', { className: 'image-zoom-hint', 'aria-hidden': 'true' }, icon('zoomIn', { size: 15 })),
+      ),
+    ),
+  );
+}
+
+function renderOptions(ctx, question) {
+  const state = ctx.state;
+  const options = getEffectiveOptions(question);
+  const attempt = question.state?.lastAttempt || null;
+  const isRecite = state.quiz.practiceMode === 'recite';
+  const blindMasked = isBlindMasked(state, question);
+  const reveal = (Boolean(attempt) || isRecite) && !blindMasked;
+  const eliminated = getEliminatedSet(state, question.id);
+  const multiDraft = getMultiDraftSet(state, question.id);
+
+  const correctSet = new Set();
+  if (question.type === 'JUDGE') {
+    const norm = normalizeJudgeValue(question.answer);
+    if (norm) correctSet.add(norm);
+  } else {
+    for (const ch of normalizeLetters(question.answer)) correctSet.add(ch);
+  }
+
+  const userSet = new Set();
+  if (attempt) {
+    if (question.type === 'JUDGE') {
+      const norm = normalizeJudgeValue(attempt.answer);
+      if (norm) userSet.add(norm);
+    } else {
+      for (const ch of normalizeLetters(attempt.answer)) userSet.add(ch);
+    }
+  }
+
+  const list = h(
+    'div',
+    { className: `options-list${question.type === 'JUDGE' ? ' is-judge' : ''}` },
+    ...options.map((opt, idx) => {
+      const isCorrect = correctSet.has(opt.label);
+      const isPicked = attempt ? userSet.has(opt.label) : multiDraft.has(opt.label);
+      const isElim = eliminated.has(opt.label);
+
+      const classes = ['option-row'];
+      if (isPicked && !reveal && !blindMasked) classes.push('is-selected');
+      if (isElim && !reveal && !isRecite) classes.push('is-eliminated');
+      if (reveal) {
+        if (isCorrect) {
+          classes.push(attempt && !isPicked && question.type === 'MULTI' ? 'is-missed' : 'is-correct');
+        } else if (attempt && isPicked) {
+          classes.push('is-wrong');
+        }
+      }
+
+      const canEliminate = !reveal && !isRecite && question.type !== 'JUDGE';
+      const isDisabled = reveal || isRecite || state.quiz.submittingId === question.id;
+
+      return h(
+        'div',
+        { className: classes.join(' ') },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'option-main',
+            disabled: isDisabled,
+            'aria-pressed': String(isPicked),
+            onClick: () => handleOptionClick(ctx, idx),
+          },
+          h('span', { className: 'option-badge' }, opt.badge),
+          h('span', { className: 'option-text pre-wrap' }, opt.text),
+          reveal && isCorrect
+            ? h('span', { className: 'option-status-icon is-correct' }, icon('check', { size: 17 }))
+            : reveal && attempt && isPicked && !isCorrect
+              ? h('span', { className: 'option-status-icon is-wrong' }, icon('close', { size: 17 }))
+              : null,
+        ),
+        canEliminate
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: `option-elim-btn${isElim ? ' is-active' : ''}`,
+                title: isElim ? `恢复选项 ${opt.badge} (Shift+${opt.badge})` : `排除选项 ${opt.badge} (Shift+${opt.badge})`,
+                'aria-label': isElim ? `恢复选项 ${opt.badge}` : `排除选项 ${opt.badge}`,
+                onClick: (e) => {
+                  e.stopPropagation();
+                  toggleEliminateIndex(ctx, idx);
+                },
+              },
+              icon('slash', { size: 15 }),
+            )
+          : null,
+      );
+    }),
+  );
+
+  const actions = [];
+  if (question.type === 'MULTI' && !reveal && !isRecite) {
+    actions.push(
+      h(
+        'div',
+        { className: 'question-action-row' },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary btn-lg',
+            disabled: state.quiz.submittingId === question.id || multiDraft.size === 0,
+            onClick: () => submitMulti(ctx, question),
+          },
+          state.quiz.submittingId === question.id
+            ? '提交中…'
+            : `确认答案${multiDraft.size > 0 ? ` (${Array.from(multiDraft).sort().join('')})` : ''}`,
         ),
       ),
     );
   }
 
-  function renderOptions(question) {
-    const options = getEffectiveOptions(question);
-    const attempt = question.state?.lastAttempt || null;
-    const isRecite = state.quiz.practiceMode === 'recite';
-    const reveal = Boolean(attempt) || isRecite;
-    const eliminated = getEliminatedSet(question.id);
-    const multiDraft = getMultiDraftSet(question.id);
+  return h('div', { className: 'options-block' }, list, ...actions);
+}
 
-    const correctSet = new Set();
-    if (question.type === 'JUDGE') {
-      const norm = normalizeJudgeValue(question.answer);
-      if (norm) correctSet.add(norm);
-    } else {
-      for (const ch of normalizeLetters(question.answer)) correctSet.add(ch);
-    }
+function renderFill(ctx, question) {
+  const state = ctx.state;
+  const attempt = question.state?.lastAttempt || null;
+  const isRecite = state.quiz.practiceMode === 'recite';
+  const reveal = Boolean(attempt) || isRecite;
+  const draft = getFillDraft(state, question);
+  const count = draft.length;
 
-    const userSet = new Set();
-    if (attempt) {
-      if (question.type === 'JUDGE') {
-        const norm = normalizeJudgeValue(attempt.answer);
-        if (norm) userSet.add(norm);
-      } else {
-        for (const ch of normalizeLetters(attempt.answer)) userSet.add(ch);
-      }
-    }
-
-    const list = h(
-      'div',
-      { className: `options-list${question.type === 'JUDGE' ? ' is-judge' : ''}` },
-      ...options.map((opt, idx) => {
-        const isCorrect = correctSet.has(opt.label);
-        const isPicked = attempt ? userSet.has(opt.label) : multiDraft.has(opt.label);
-        const isElim = eliminated.has(opt.label);
-
-        const classes = ['option-row'];
-        if (isPicked && !reveal) classes.push('is-selected');
-        if (isElim && !reveal) classes.push('is-eliminated');
-        if (reveal) {
-          if (isCorrect) {
-            classes.push(attempt && !isPicked && question.type === 'MULTI' ? 'is-missed' : 'is-correct');
-          } else if (attempt && isPicked) {
-            classes.push('is-wrong');
+  const inputs = draft.map((val, idx) => {
+    const input = h('input', {
+      type: 'text',
+      className: 'fill-input',
+      placeholder: count > 1 ? `第 ${idx + 1} 空` : '输入答案',
+      value: val,
+      disabled: reveal || state.quiz.submittingId === question.id,
+      autocomplete: 'off',
+      autocapitalize: 'off',
+      spellcheck: 'false',
+      onInput: (e) => {
+        draft[idx] = e.target.value;
+        saveQuizSnapshot(state.quiz);
+      },
+      onKeydown: (e) => {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          if (idx < count - 1) {
+            const nextEl = e.target.closest('.fill-list')?.querySelectorAll('.fill-input')[idx + 1];
+            if (nextEl) nextEl.focus();
+          } else {
+            submitFill(ctx, question);
           }
         }
-
-        const keyHint = question.type === 'JUDGE' ? opt.badge : opt.badge;
-        const canEliminate = !reveal && question.type !== 'JUDGE';
-
-        return h(
-          'div',
-          { className: classes.join(' ') },
-          h(
-            'button',
-            {
-              type: 'button',
-              className: 'option-main',
-              disabled: reveal || state.quiz.submittingId === question.id,
-              'aria-pressed': String(isPicked),
-              onClick: () => handleOptionClick(idx),
-            },
-            h('span', { className: 'option-badge' }, keyHint),
-            h('span', { className: 'option-text pre-wrap' }, opt.text),
-            reveal && isCorrect
-              ? h('span', { className: 'option-status-icon is-correct' }, icon('check', { size: 17 }))
-              : reveal && attempt && isPicked && !isCorrect
-                ? h('span', { className: 'option-status-icon is-wrong' }, icon('close', { size: 17 }))
-                : null,
-          ),
-          canEliminate
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  className: `option-elim-btn${isElim ? ' is-active' : ''}`,
-                  title: isElim ? `恢复选项 ${opt.badge} (Shift+${opt.badge})` : `排除选项 ${opt.badge} (Shift+${opt.badge})`,
-                  'aria-label': isElim ? `恢复选项 ${opt.badge}` : `排除选项 ${opt.badge}`,
-                  onClick: (e) => {
-                    e.stopPropagation();
-                    toggleEliminateIndex(idx);
-                  },
-                },
-                icon('slash', { size: 15 }),
-              )
-            : null,
-        );
-      }),
+      },
+    });
+    return h(
+      'label',
+      { className: 'fill-row' },
+      count > 1 ? h('span', { className: 'fill-index' }, `${idx + 1}`) : null,
+      input,
     );
+  });
 
-    const actions = [];
-    if (question.type === 'MULTI' && !reveal) {
-      actions.push(
-        h(
+  return h(
+    'div',
+    { className: 'fill-block' },
+    h('div', { className: 'fill-list' }, ...inputs),
+    !reveal
+      ? h(
           'div',
           { className: 'question-action-row' },
           h(
@@ -697,527 +1213,582 @@ export function createQuizController(deps) {
             {
               type: 'button',
               className: 'btn btn-primary btn-lg',
-              disabled: state.quiz.submittingId === question.id || multiDraft.size === 0,
-              onClick: () => submitMulti(question),
+              disabled: state.quiz.submittingId === question.id,
+              onClick: () => submitFill(ctx, question),
             },
-            state.quiz.submittingId === question.id ? '提交中…' : `确认答案${multiDraft.size > 0 ? ` (${Array.from(multiDraft).sort().join('')})` : ''}`,
-          ),
-        ),
-      );
-    }
-
-    return h('div', { className: 'options-block' }, list, ...actions);
-  }
-
-  function renderFill(question) {
-    const attempt = question.state?.lastAttempt || null;
-    const isRecite = state.quiz.practiceMode === 'recite';
-    const reveal = Boolean(attempt) || isRecite;
-    const draft = getFillDraft(question);
-    const count = draft.length;
-
-    const inputs = draft.map((val, idx) => {
-      const input = h('input', {
-        type: 'text',
-        className: 'fill-input',
-        placeholder: count > 1 ? `第 ${idx + 1} 空` : '输入答案',
-        value: val,
-        disabled: reveal || state.quiz.submittingId === question.id,
-        autocomplete: 'off',
-        autocapitalize: 'off',
-        spellcheck: 'false',
-        onInput: (e) => {
-          draft[idx] = e.target.value;
-        },
-        onKeydown: (e) => {
-          if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
-            e.preventDefault();
-            if (idx < count - 1) {
-              const nextEl = e.target.closest('.fill-list')?.querySelectorAll('.fill-input')[idx + 1];
-              if (nextEl) nextEl.focus();
-            } else {
-              submitFill(question);
-            }
-          }
-        },
-      });
-      return h(
-        'label',
-        { className: 'fill-row' },
-        count > 1 ? h('span', { className: 'fill-index' }, `${idx + 1}`) : null,
-        input,
-      );
-    });
-
-    return h(
-      'div',
-      { className: 'fill-block' },
-      h('div', { className: 'fill-list' }, ...inputs),
-      !reveal
-        ? h(
-            'div',
-            { className: 'question-action-row' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'btn btn-primary btn-lg',
-                disabled: state.quiz.submittingId === question.id,
-                onClick: () => submitFill(question),
-              },
-              state.quiz.submittingId === question.id ? '提交中…' : '提交答案',
-            ),
-          )
-        : null,
-    );
-  }
-
-  function renderEssay(question) {
-    const attempt = question.state?.lastAttempt || null;
-    const isRecite = state.quiz.practiceMode === 'recite';
-    const revealed = Boolean(attempt) || isRecite || state.quiz.essayRevealedByQuestion.has(question.id);
-    const draftText = getEssayDraft(question);
-
-    const textarea = h('textarea', {
-      className: 'essay-textarea',
-      rows: 4,
-      placeholder: '可先写下要点或作答思路（选填）',
-      value: draftText,
-      disabled: state.quiz.submittingId === question.id,
-      onInput: (e) => {
-        state.quiz.essayDraftByQuestion.set(question.id, e.target.value);
-      },
-    });
-
-    const controls = [];
-    if (!revealed) {
-      controls.push(
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'btn btn-primary btn-lg',
-            onClick: () => revealEssay(question),
-          },
-          icon('eye', { size: 17 }),
-          '查看参考答案',
-        ),
-      );
-    } else if (!isRecite && !attempt) {
-      controls.push(
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'btn btn-success btn-lg',
-            disabled: state.quiz.submittingId === question.id,
-            onClick: () => gradeEssay(question, true),
-          },
-          icon('checkCircle', { size: 17 }),
-          '答对了',
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'btn btn-danger btn-lg',
-            disabled: state.quiz.submittingId === question.id,
-            onClick: () => gradeEssay(question, false),
-          },
-          icon('xCircle', { size: 17 }),
-          '需加强',
-        ),
-      );
-    }
-
-    return h(
-      'div',
-      { className: 'essay-block' },
-      textarea,
-      controls.length > 0 ? h('div', { className: 'question-action-row' }, ...controls) : null,
-    );
-  }
-
-  function renderExplanation(question) {
-    const attempt = question.state?.lastAttempt || null;
-    const isRecite = state.quiz.practiceMode === 'recite';
-    const essayRevealed = question.type === 'ESSAY' && state.quiz.essayRevealedByQuestion.has(question.id);
-    if (!attempt && !isRecite && !essayRevealed) return null;
-
-    const correctDisplay = formatAnswerDisplay(question, question.answer);
-    const userDisplay = attempt ? formatAnswerDisplay(question, attempt.answer) : '';
-    const isCorrect = attempt ? Boolean(attempt.isCorrect) : null;
-
-    const toneClass = attempt
-      ? (isCorrect ? 'is-correct' : 'is-wrong')
-      : 'is-neutral';
-
-    const autoBanner = (pendingAutoAdvanceMeta && isCorrect)
-      ? h(
-          'div',
-          { className: 'auto-advance-strip' },
-          h(
-            'div',
-            { className: 'auto-advance-bar' },
-            h('div', {
-              className: 'auto-advance-fill',
-              style: { animationDuration: `${pendingAutoAdvanceMeta.delayMs}ms` },
-            }),
-          ),
-          h(
-            'div',
-            { className: 'auto-advance-meta' },
-            h('span', null, '即将切至下一题'),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'text-btn',
-                onClick: () => cancelAutoAdvance(true),
-              },
-              '留在本题',
-            ),
+            state.quiz.submittingId === question.id ? '提交中…' : '提交答案',
           ),
         )
-      : null;
+      : null,
+  );
+}
 
-    const headerTitle = attempt
-      ? (isCorrect ? '回答正确' : '回答有误')
-      : '参考答案与解析';
+function renderEssay(ctx, question) {
+  const state = ctx.state;
+  const attempt = question.state?.lastAttempt || null;
+  const isRecite = state.quiz.practiceMode === 'recite';
+  const revealed = Boolean(attempt) || isRecite || state.quiz.essayRevealedByQuestion.has(question.id);
+  const draftText = getEssayDraft(state, question);
 
-    const metaChips = [];
-    if (question.knowledgePoint) {
-      metaChips.push(h('span', { className: 'meta-pill is-kp' }, question.knowledgePoint));
-    }
-    for (const tag of parseTags(question.tags)) {
-      metaChips.push(h('span', { className: 'meta-pill' }, `#${tag}`));
-    }
+  const textarea = h('textarea', {
+    className: 'essay-textarea',
+    rows: 4,
+    placeholder: '可先写下要点或作答思路（选填）',
+    value: draftText,
+    disabled: state.quiz.submittingId === question.id,
+    onInput: (e) => {
+      state.quiz.essayDraftByQuestion.set(question.id, e.target.value);
+      saveQuizSnapshot(state.quiz);
+    },
+  });
 
-    const answerRow = h(
-      'div',
-      { className: 'answer-summary-grid' },
+  const controls = [];
+  if (!revealed) {
+    controls.push(
       h(
-        'div',
-        { className: 'answer-summary-item' },
-        h('span', { className: 'answer-summary-label' }, '正确答案'),
-        h('span', { className: 'answer-summary-value is-correct pre-wrap' }, correctDisplay || '（未录入答案）'),
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-primary btn-lg',
+          onClick: () => revealEssay(ctx, question),
+        },
+        icon('eye', { size: 17 }),
+        '查看参考答案',
       ),
-      attempt && question.type !== 'ESSAY'
-        ? h(
-            'div',
-            { className: 'answer-summary-item' },
-            h('span', { className: 'answer-summary-label' }, '你的作答'),
-            h(
-              'span',
-              { className: `answer-summary-value ${isCorrect ? 'is-correct' : 'is-wrong'} pre-wrap` },
-              userDisplay || '—',
-            ),
-          )
-        : null,
     );
-
-    const canResolveWrong = Boolean(question.state?.isWrongPending || state.quiz.mode === 'WRONG') && Boolean(question.state?.isWrongPending);
-
-    return h(
-      'section',
-      { className: `explanation-card ${toneClass}` },
-      autoBanner,
+  } else if (!isRecite && !attempt) {
+    controls.push(
       h(
-        'div',
-        { className: 'explanation-head' },
-        h(
-          'div',
-          { className: 'explanation-title' },
-          icon(attempt ? (isCorrect ? 'checkCircle' : 'xCircle') : 'book', { size: 18 }),
-          h('span', null, headerTitle),
-        ),
-        h(
-          'div',
-          { className: 'explanation-head-actions' },
-          canResolveWrong
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'chip-action',
-                  onClick: () => resolveWrong(),
-                },
-                icon('check', { size: 14 }),
-                '移出错题',
-              )
-            : null,
-          attempt && !isRecite
-            ? h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'chip-action',
-                  onClick: () => resetCurrentAttemptForRetry(),
-                },
-                icon('refresh', { size: 14 }),
-                '重做',
-              )
-            : null,
-        ),
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-success btn-lg',
+          disabled: state.quiz.submittingId === question.id,
+          onClick: () => gradeEssay(ctx, question, true),
+        },
+        icon('checkCircle', { size: 17 }),
+        '答对了',
       ),
-      answerRow,
-      question.explanation
-        ? h(
-            'div',
-            { className: 'explanation-body' },
-            h('div', { className: 'explanation-label' }, '解析'),
-            h('div', { className: 'explanation-text pre-wrap' }, question.explanation),
-          )
-        : null,
-      metaChips.length > 0
-        ? h('div', { className: 'explanation-tags' }, ...metaChips)
-        : null,
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-danger btn-lg',
+          disabled: state.quiz.submittingId === question.id,
+          onClick: () => gradeEssay(ctx, question, false),
+        },
+        icon('xCircle', { size: 17 }),
+        '需加强',
+      ),
     );
   }
 
-  function renderNoteDrawer(question) {
-    const existing = question.state?.note || '';
-    if (!state.quiz.noteOpen) {
-      if (!existing) return null;
+  return h(
+    'div',
+    { className: 'essay-block' },
+    textarea,
+    controls.length > 0 ? h('div', { className: 'question-action-row' }, ...controls) : null,
+  );
+}
+
+function renderBlindMask(ctx) {
+  return h(
+    'section',
+    { className: 'blind-recite-mask' },
+    h('div', { className: 'blind-mask-icon' }, icon('eyeOff', { size: 22 })),
+    h('div', { className: 'blind-mask-title' }, '默背模式 · 答案与解析已遮罩'),
+    h('p', { className: 'blind-mask-hint' }, '先在心里回忆要点与答案，再点击或按 Space 翻开核对'),
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-primary btn-lg',
+        onClick: () => revealBlindRecite(ctx),
+      },
+      icon('eye', { size: 17 }),
+      '翻开答案',
+    ),
+  );
+}
+
+function renderMistakeReasonBar(ctx, question) {
+  const current = question.mistakeReason || null;
+  return h(
+    'div',
+    { className: 'mistake-reason-bar', role: 'group', 'aria-label': '标记错因' },
+    h('span', { className: 'mistake-reason-label' }, '错因'),
+    ...MISTAKE_REASONS.map((item) => {
+      const active = current === item.value;
       return h(
         'button',
         {
           type: 'button',
-          className: 'saved-note-preview',
-          onClick: () => toggleNoteDrawer(),
+          className: `mistake-reason-chip${active ? ' is-active' : ''}`,
+          'aria-pressed': String(active),
+          onClick: () => updateMistakeReason(ctx, question, item.value),
         },
-        h('span', { className: 'saved-note-icon' }, icon('note', { size: 15 })),
-        h('span', { className: 'saved-note-text pre-wrap' }, existing),
+        item.label,
       );
-    }
+    }),
+  );
+}
 
-    const input = h('textarea', {
-      id: 'quiz-note-input',
-      className: 'note-textarea',
-      rows: 3,
-      placeholder: '记下易混点或解题思路…',
-      value: existing,
-    });
+function renderExplanation(ctx, question) {
+  const state = ctx.state;
+  const attempt = question.state?.lastAttempt || null;
+  const isRecite = state.quiz.practiceMode === 'recite';
+  const essayRevealed = question.type === 'ESSAY' && state.quiz.essayRevealedByQuestion.has(question.id);
 
-    return h(
-      'section',
-      { className: 'note-drawer' },
-      h(
-        'div',
-        { className: 'note-drawer-head' },
-        h('span', { className: 'note-drawer-title' }, icon('note', { size: 15 }), '个人笔记'),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'icon-btn icon-btn--sm',
-            'aria-label': '关闭笔记',
-            onClick: () => {
-              state.quiz.noteOpen = false;
-              onRender();
-            },
-          },
-          icon('close', { size: 16 }),
-        ),
-      ),
-      input,
-      h(
-        'div',
-        { className: 'note-drawer-actions' },
-        existing
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'btn btn-ghost btn-sm',
-                disabled: state.quiz.noteSaving,
-                onClick: () => saveNote(question, ''),
-              },
-              '清空',
-            )
-          : h('span', { className: 'kbd-hint-inline' }, 'Ctrl+Enter 保存'),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'btn btn-primary btn-sm',
-            disabled: state.quiz.noteSaving,
-            onClick: () => saveNote(question, input.value),
-          },
-          state.quiz.noteSaving ? '保存中…' : '保存笔记',
-        ),
-      ),
-    );
+  if (isBlindMasked(state, question)) {
+    return renderBlindMask(ctx);
   }
+  if (!attempt && !isRecite && !essayRevealed) return null;
 
-  function renderQuestionView(container) {
-    clearChildren(container);
-    const question = currentQuestion();
+  const correctDisplay = formatAnswerDisplay(question, question.answer);
+  const userDisplay = attempt ? formatAnswerDisplay(question, attempt.answer) : '';
+  const isCorrect = attempt ? Boolean(attempt.isCorrect) : null;
 
-    if (!question) {
-      container.appendChild(
+  const toneClass = attempt
+    ? (isCorrect ? 'is-correct' : 'is-wrong')
+    : 'is-neutral';
+
+  const autoBanner = (pendingAutoAdvanceMeta && isCorrect)
+    ? h(
+        'div',
+        { className: 'auto-advance-strip' },
         h(
           'div',
-          { className: 'empty-card' },
-          h('div', { className: 'empty-title' }, '当前条件下没有题目'),
+          { className: 'auto-advance-bar' },
+          h('div', {
+            className: 'auto-advance-fill',
+            style: { animationDuration: `${pendingAutoAdvanceMeta.delayMs}ms` },
+          }),
+        ),
+        h(
+          'div',
+          { className: 'auto-advance-meta' },
+          h('span', null, '即将切至下一题'),
           h(
             'button',
             {
               type: 'button',
-              className: 'btn btn-primary',
-              onClick: () => {
-                const backBtn = document.querySelector('[data-action="back-workbench"]');
-                if (backBtn) backBtn.click();
-              },
+              className: 'text-btn',
+              onClick: () => cancelAutoAdvance(ctx, true),
             },
-            '返回工作台',
+            '留在本题',
           ),
         ),
-      );
-      return;
-    }
+      )
+    : null;
 
-    const total = state.quiz.questions.length;
-    const idx = state.quiz.currentIndex;
-    const st = question.state || {};
-    const typeLabel = TYPE_SHORT_LABELS[question.type] || question.type;
+  const headerTitle = attempt
+    ? (isCorrect ? '回答正确' : '回答有误')
+    : '参考答案与解析';
 
-    // Question card header
-    const metaBar = h(
-      'div',
-      { className: 'q-meta-bar' },
-      h(
-        'div',
-        { className: 'q-meta-left' },
-        h('span', { className: `type-badge type-${String(question.type).toLowerCase()}` }, typeLabel),
-        h('span', { className: 'q-index' }, `${idx + 1} / ${total}`),
-        question.sourceNumber
-          ? h('span', { className: 'q-source-num' }, `#${question.sourceNumber}`)
-          : null,
-        st.isMastered ? h('span', { className: 'status-pill is-master' }, '已斩') : null,
-        st.isWrongPending ? h('span', { className: 'status-pill is-wrong' }, '错题本') : null,
-      ),
-      h(
-        'div',
-        { className: 'q-meta-actions' },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: `tool-btn${st.isFavorite ? ' is-fav' : ''}`,
-            title: st.isFavorite ? '取消收藏 (S)' : '收藏本题 (S)',
-            'aria-pressed': String(Boolean(st.isFavorite)),
-            onClick: () => toggleFavorite(),
-          },
-          icon('star', { size: 16, filled: Boolean(st.isFavorite) }),
-          h('span', { className: 'tool-label' }, st.isFavorite ? '已收藏' : '收藏'),
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: `tool-btn${state.quiz.noteOpen || st.note ? ' is-active' : ''}`,
-            title: '笔记 (N)',
-            'aria-pressed': String(Boolean(state.quiz.noteOpen)),
-            onClick: () => toggleNoteDrawer(),
-          },
-          icon('note', { size: 16 }),
-          h('span', { className: 'tool-label' }, st.note ? '有笔记' : '笔记'),
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: `tool-btn${st.isMastered ? ' is-master' : ''}`,
-            title: st.isMastered ? '恢复本题 (X)' : '斩题 (X)',
-            'aria-pressed': String(Boolean(st.isMastered)),
-            onClick: () => toggleMastered(),
-          },
-          icon('scissors', { size: 16 }),
-          h('span', { className: 'tool-label' }, st.isMastered ? '恢复' : '斩题'),
-        ),
-      ),
-    );
-
-    const materialCard = renderMaterialGroup(question);
-    const stemEl = h('h1', { className: 'q-stem pre-wrap' }, question.stem || '（题干为空）');
-    const imagesEl = renderImages(question);
-
-    let interactionEl = null;
-    if (question.type === 'FILL') {
-      interactionEl = renderFill(question);
-    } else if (question.type === 'ESSAY') {
-      interactionEl = renderEssay(question);
-    } else {
-      interactionEl = renderOptions(question);
-    }
-
-    const explanationEl = renderExplanation(question);
-    const noteEl = renderNoteDrawer(question);
-
-    // Desktop footer nav
-    const navBar = h(
-      'div',
-      { className: 'q-nav-bar' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'btn btn-secondary',
-          disabled: idx === 0,
-          onClick: () => goToIndex(idx - 1),
-        },
-        icon('back', { size: 16 }),
-        '上一题',
-      ),
-      h(
-        'span',
-        { className: 'q-nav-mode' },
-        MODE_LABELS[state.quiz.mode] || state.quiz.mode,
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: idx < total - 1 ? 'btn btn-primary' : 'btn btn-secondary',
-          disabled: idx >= total - 1,
-          onClick: () => goToIndex(idx + 1),
-        },
-        idx < total - 1 ? '下一题' : '已到末题',
-        icon('next', { size: 16 }),
-      ),
-    );
-
-    const card = h(
-      'article',
-      { className: 'question-card' },
-      metaBar,
-      materialCard,
-      stemEl,
-      imagesEl,
-      interactionEl,
-    );
-
-    container.append(...[card, explanationEl, noteEl, navBar].filter(Boolean));
+  const metaChips = [];
+  if (question.knowledgePoint) {
+    metaChips.push(h('span', { className: 'meta-pill is-kp' }, question.knowledgePoint));
+  }
+  for (const tag of parseTags(question.tags)) {
+    metaChips.push(h('span', { className: 'meta-pill' }, `#${tag}`));
   }
 
+  const answerRow = h(
+    'div',
+    { className: 'answer-summary-grid' },
+    h(
+      'div',
+      { className: 'answer-summary-item' },
+      h('span', { className: 'answer-summary-label' }, '正确答案'),
+      h('span', { className: 'answer-summary-value is-correct pre-wrap' }, correctDisplay || '（未录入答案）'),
+    ),
+    attempt && question.type !== 'ESSAY'
+      ? h(
+          'div',
+          { className: 'answer-summary-item' },
+          h('span', { className: 'answer-summary-label' }, '你的作答'),
+          h(
+            'span',
+            { className: `answer-summary-value ${isCorrect ? 'is-correct' : 'is-wrong'} pre-wrap` },
+            userDisplay || '—',
+          ),
+        )
+      : null,
+  );
+
+  const canResolveWrong = Boolean(question.state?.isWrongPending);
+  const showMistakeReasons = Boolean(attempt && !isCorrect && !isRecite);
+
+  return h(
+    'section',
+    { className: `explanation-card ${toneClass}` },
+    autoBanner,
+    h(
+      'div',
+      { className: 'explanation-head' },
+      h(
+        'div',
+        { className: 'explanation-title' },
+        icon(attempt ? (isCorrect ? 'checkCircle' : 'xCircle') : 'book', { size: 18 }),
+        h('span', null, headerTitle),
+      ),
+      h(
+        'div',
+        { className: 'explanation-head-actions' },
+        canResolveWrong
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'chip-action',
+                onClick: () => resolveWrong(ctx),
+              },
+              icon('check', { size: 14 }),
+              '移出错题',
+            )
+          : null,
+        attempt && !isRecite
+          ? h(
+              'button',
+              {
+                type: 'button',
+                className: 'chip-action',
+                onClick: () => resetCurrentAttemptForRetry(ctx),
+              },
+              icon('refresh', { size: 14 }),
+              '重做',
+            )
+          : null,
+      ),
+    ),
+    showMistakeReasons ? renderMistakeReasonBar(ctx, question) : null,
+    answerRow,
+    question.explanation
+      ? h(
+          'div',
+          { className: 'explanation-body' },
+          h('div', { className: 'explanation-label' }, '解析'),
+          h('div', { className: 'explanation-text pre-wrap' }, question.explanation),
+        )
+      : null,
+    metaChips.length > 0 ? h('div', { className: 'explanation-tags' }, ...metaChips) : null,
+  );
+}
+
+function buildActions(ctx) {
   return {
-    currentQuestion,
-    cancelAutoAdvance,
-    flushSequenceSync,
-    goToIndex,
-    prev: () => goToIndex(state.quiz.currentIndex - 1),
-    next: () => goToIndex(state.quiz.currentIndex + 1),
-    handleOptionClick,
-    handleJudgeShortcut,
-    toggleEliminateIndex,
-    handlePrimaryEnter,
-    handleForceSubmit,
-    toggleReciteMode,
-    handleSpaceShortcut,
-    toggleFavorite,
-    toggleNoteDrawer,
-    toggleMastered,
-    renderQuestionView,
+    getCurrentQuestion: () => currentQuestion(ctx.state),
+    cancelAutoAdvance: (shouldRender = false) => cancelAutoAdvance(ctx, shouldRender),
+    flushSequenceSync: () => flushSequenceSync(ctx.api),
+    flush: () => flushSequenceSync(ctx.api),
+    goToIndex: (index, opts) => goToIndex(ctx, index, opts),
+    prev: () => goToIndex(ctx, ctx.state.quiz.currentIndex - 1),
+    onPrev: () => goToIndex(ctx, ctx.state.quiz.currentIndex - 1),
+    next: () => goToIndex(ctx, ctx.state.quiz.currentIndex + 1),
+    onNext: () => goToIndex(ctx, ctx.state.quiz.currentIndex + 1),
+    handleOptionClick: (idx) => handleOptionClick(ctx, idx),
+    onSelectOption: (idx) => handleOptionClick(ctx, idx),
+    handleJudgeShortcut: (val) => handleJudgeShortcut(ctx, val),
+    onJudgeShortcut: (val) => handleJudgeShortcut(ctx, val),
+    toggleEliminateIndex: (idx) => toggleEliminateIndex(ctx, idx),
+    onToggleEliminate: (idx) => toggleEliminateIndex(ctx, idx),
+    handlePrimaryEnter: () => handlePrimaryEnter(ctx),
+    onPrimaryEnter: () => handlePrimaryEnter(ctx),
+    handleForceSubmit: () => handleForceSubmit(ctx),
+    onForceSubmit: () => handleForceSubmit(ctx),
+    toggleReciteMode: () => toggleReciteMode(ctx),
+    toggleBlindRecite: () => toggleBlindRecite(ctx),
+    revealBlindRecite: () => revealBlindRecite(ctx),
+    handleSpaceShortcut: () => handleSpaceShortcut(ctx),
+    onSpace: () => handleSpaceShortcut(ctx),
+    toggleFavorite: () => toggleFavorite(ctx),
+    onFavorite: () => toggleFavorite(ctx),
+    toggleMastered: () => toggleMastered(ctx),
+    onMaster: () => toggleMastered(ctx),
+    clearHighlightToolbar: () => hideHighlightToolbar(),
   };
+}
+
+/**
+ * Render the main quiz column into `root` without touching the companion panel DOM.
+ * Returns quiz action handlers for keyboard shortcuts & host coordination.
+ * @param {HTMLElement} root
+ * @param {any} ctx
+ */
+export function renderQuizMain(root, ctx) {
+  if (!root || !ctx?.state) return null;
+  activeCtx = ctx;
+  const state = ctx.state;
+
+  // Hide stale floating highlight bar on full re-render
+  hideHighlightToolbar();
+  clearChildren(root);
+
+  const actions = buildActions(ctx);
+  if (typeof ctx.onRegisterHandlers === 'function') {
+    ctx.onRegisterHandlers(actions);
+  }
+  const topBar = ctx.hideTopbar ? null : renderTopBar(ctx);
+  const question = currentQuestion(state);
+
+  if (!question) {
+    const emptyWrap = h(
+      'div',
+      { className: 'quiz-main-inner' },
+      h(
+        'div',
+        { className: 'empty-card' },
+        h('div', { className: 'empty-title' }, '当前条件下没有题目'),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary',
+            onClick: () => callBack(ctx),
+          },
+          '返回学习工作台',
+        ),
+      ),
+    );
+    root.append(...[topBar, emptyWrap].filter(Boolean));
+    return actions;
+  }
+
+  const total = state.quiz.questions.length;
+  const idx = state.quiz.currentIndex;
+  const st = question.state || {};
+  const typeLabel = TYPE_SHORT_LABELS[question.type] || question.type;
+  const hasNote = Boolean(st.note && String(st.note).trim());
+  const hasAi = Boolean(question.hasAiExplanation);
+
+  // Meta bar with recent 5 attempts trajectory & lightweight companion triggers
+  const metaBar = h(
+    'div',
+    { className: 'q-meta-bar' },
+    h(
+      'div',
+      { className: 'q-meta-left' },
+      h('span', { className: `type-badge type-${String(question.type).toLowerCase()}` }, typeLabel),
+      h('span', { className: 'q-index' }, `${idx + 1} / ${total}`),
+      question.sourceNumber
+        ? h('span', { className: 'q-source-num' }, `#${question.sourceNumber}`)
+        : null,
+      renderRecentHistory(question.recentHistory),
+      st.isMastered ? h('span', { className: 'status-pill is-master' }, '已斩') : null,
+      st.isWrongPending ? h('span', { className: 'status-pill is-wrong' }, '错题本') : null,
+    ),
+    h(
+      'div',
+      { className: 'q-meta-actions' },
+      h(
+        'button',
+        {
+          type: 'button',
+          className: `tool-btn${st.isFavorite ? ' is-fav' : ''}`,
+          title: st.isFavorite ? '取消收藏 (S)' : '收藏本题 (S)',
+          'aria-pressed': String(Boolean(st.isFavorite)),
+          onClick: () => toggleFavorite(ctx),
+        },
+        icon('star', { size: 16, filled: Boolean(st.isFavorite) }),
+        h('span', { className: 'tool-label' }, st.isFavorite ? '已收藏' : '收藏'),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: `tool-btn${hasAi ? ' is-ai-cached' : ''}`,
+          title: '打开 AI 助教 (A)',
+          onClick: () => callOpenAi(ctx),
+        },
+        icon('sparkles', { size: 16 }),
+        h('span', { className: 'tool-label' }, 'AI'),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: `tool-btn${hasNote ? ' is-active' : ''}`,
+          title: '打开笔记 (N)',
+          onClick: () => callFocusNote(ctx),
+        },
+        icon('note', { size: 16 }),
+        h('span', { className: 'tool-label' }, hasNote ? '有笔记' : '笔记'),
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: `tool-btn${st.isMastered ? ' is-master' : ''}`,
+          title: st.isMastered ? '恢复本题 (X)' : '斩题 (X)',
+          'aria-pressed': String(Boolean(st.isMastered)),
+          onClick: () => toggleMastered(ctx),
+        },
+        icon('scissors', { size: 16 }),
+        h('span', { className: 'tool-label' }, st.isMastered ? '恢复' : '斩题'),
+      ),
+    ),
+  );
+
+  const materialCard = renderMaterialGroup(ctx, question);
+
+  // Highlightable stem using pure DOM safe renderer
+  const stemEl = h(
+    'h1',
+    { className: 'q-stem q-stem--highlightable pre-wrap' },
+    renderHighlightedText(question.stem || '（题干为空）', question.highlights || [], ''),
+  );
+  attachStemSelectionHandlers(ctx, question, stemEl);
+
+  const stemHintRow = Array.isArray(question.highlights) && question.highlights.length > 0
+    ? h(
+        'div',
+        { className: 'q-highlight-meta' },
+        h('span', { className: 'q-hl-badge' }, icon('highlight', { size: 12 }), `已高亮 ${question.highlights.length} 处`),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'text-btn q-hl-clear-link',
+            onClick: () => clearStemHighlights(ctx, question),
+          },
+          '清除',
+        ),
+      )
+    : null;
+
+  const imagesEl = renderImages(ctx, question);
+
+  let interactionEl = null;
+  if (question.type === 'FILL') {
+    interactionEl = renderFill(ctx, question);
+  } else if (question.type === 'ESSAY') {
+    interactionEl = renderEssay(ctx, question);
+  } else {
+    interactionEl = renderOptions(ctx, question);
+  }
+
+  const explanationEl = renderExplanation(ctx, question);
+
+  // Lightweight note badge (no inline textarea drawer in V2 — redirects to companion panel)
+  const noteBadgeEl = hasNote
+    ? h(
+        'button',
+        {
+          type: 'button',
+          className: 'saved-note-preview',
+          title: '点击在右侧伴学栏编辑笔记',
+          onClick: () => callFocusNote(ctx),
+        },
+        h('span', { className: 'saved-note-icon' }, icon('note', { size: 15 })),
+        h('span', { className: 'saved-note-text pre-wrap' }, st.note),
+        h('span', { className: 'saved-note-jump' }, '编辑'),
+      )
+    : null;
+
+  const navBar = h(
+    'div',
+    { className: 'q-nav-bar' },
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'btn btn-secondary',
+        disabled: idx === 0,
+        onClick: () => goToIndex(ctx, idx - 1),
+      },
+      icon('back', { size: 16 }),
+      '上一题',
+    ),
+    h('span', { className: 'q-nav-mode' }, MODE_LABELS[state.quiz.mode] || state.quiz.mode),
+    h(
+      'button',
+      {
+        type: 'button',
+        className: idx < total - 1 ? 'btn btn-primary' : 'btn btn-secondary',
+        disabled: idx >= total - 1,
+        onClick: () => goToIndex(ctx, idx + 1),
+      },
+      idx < total - 1 ? '下一题' : '已到末题',
+      icon('next', { size: 16 }),
+    ),
+  );
+
+  // Compact mobile bottom toolbar (visible < 960px via CSS)
+  const mobileBar = h(
+    'div',
+    { className: 'quiz-mobile-bar' },
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'mobile-bar-btn',
+        disabled: idx === 0,
+        onClick: () => goToIndex(ctx, idx - 1),
+      },
+      icon('back', { size: 18 }),
+      h('span', null, '上一题'),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        className: 'mobile-bar-btn',
+        onClick: () => callOpenSheetMobile(ctx),
+      },
+      icon('grid', { size: 17 }),
+      h('span', null, `${idx + 1}/${total}`),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        className: `mobile-bar-btn${hasAi ? ' is-accent' : ''}`,
+        onClick: () => callOpenAi(ctx),
+      },
+      icon('sparkles', { size: 17 }),
+      h('span', null, 'AI'),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        className: `mobile-bar-btn${hasNote ? ' is-accent' : ''}`,
+        onClick: () => callFocusNote(ctx),
+      },
+      icon('note', { size: 17 }),
+      h('span', null, '笔记'),
+    ),
+    h(
+      'button',
+      {
+        type: 'button',
+        className: `mobile-bar-btn${idx < total - 1 ? ' is-primary' : ''}`,
+        disabled: idx >= total - 1,
+        onClick: () => goToIndex(ctx, idx + 1),
+      },
+      icon('next', { size: 18 }),
+      h('span', null, '下一题'),
+    ),
+  );
+
+  const card = h(
+    'article',
+    { className: 'question-card' },
+    metaBar,
+    materialCard,
+    stemEl,
+    stemHintRow,
+    imagesEl,
+    interactionEl,
+  );
+
+  const inner = h('div', { className: 'quiz-main-inner' });
+  inner.append(...[card, explanationEl, noteBadgeEl, navBar].filter(Boolean));
+
+  root.append(...[topBar, inner, mobileBar].filter(Boolean));
+  return actions;
+}
+
+export function getQuizActions() {
+  return activeCtx ? buildActions(activeCtx) : null;
 }
