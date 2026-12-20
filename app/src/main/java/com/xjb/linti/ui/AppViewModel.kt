@@ -128,6 +128,11 @@ class LintiViewModel(
         onMessage = { _message.value = it },
     )
 
+    private val lanWebCoordinator = LanWebCoordinator(
+        application = application,
+        controller = container.lanWebController,
+    )
+
     private val importOcr = ImportOcrCoordinator(
         application = application,
         container = container,
@@ -221,6 +226,7 @@ class LintiViewModel(
     )
 
     val updateState: StateFlow<UpdateUiState> = updateCoordinator.state
+    val lanWebState: StateFlow<LanWebUiState> = lanWebCoordinator.state
 
     val fontScale: StateFlow<FontScale> = container.quizPreferences.fontScale
     val appearanceMode: StateFlow<AppearanceMode> = container.quizPreferences.appearanceMode
@@ -1033,6 +1039,17 @@ class LintiViewModel(
     fun consumeMessage() {
         _message.value = null
     }
+
+    // ===== 局域网 Web 刷题 =====
+
+    fun startLanWebServer() = lanWebCoordinator.startServer()
+    fun stopLanWebServer() = lanWebCoordinator.stopServer()
+    fun refreshLanWebCredentials() = lanWebCoordinator.refreshCredentials()
+    fun selectLanWebAddress(index: Int) = lanWebCoordinator.selectAddress(index)
+    fun refreshLanWebAddresses() = lanWebCoordinator.refreshAddresses()
+    fun setLanWebNotificationPermissionDenied(denied: Boolean) = lanWebCoordinator.setNotificationPermissionDenied(denied)
+    fun dismissLanWebError() = lanWebCoordinator.dismissError()
+    fun dismissLanWebIdleNotice() = lanWebCoordinator.dismissIdleNotice()
 
     private fun queryDisplayName(uri: Uri): String? {
         val resolver = getApplication<Application>().contentResolver

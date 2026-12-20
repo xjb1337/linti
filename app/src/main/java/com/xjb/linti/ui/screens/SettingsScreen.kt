@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoCamera
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -81,6 +83,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
     val dailyStudyGoal by viewModel.dailyStudyGoal.collectAsStateWithLifecycle()
     val attemptCount by viewModel.attemptCount.collectAsStateWithLifecycle()
+    val lanWebState by viewModel.lanWebState.collectAsStateWithLifecycle()
     val palette = LocalLintiPalette.current
     val filledIcons = LocalLintiFilledIcons.current
     val colorSummary = appearanceColorSummary(appearanceConfig)
@@ -217,9 +220,22 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SectionHeader(title = "数据与关于")
+                    SectionHeader(title = "工具与关于")
                     LintiCard(shapeRadius = 20.dp) {
                         Column {
+                            LintiMenuRow(
+                                icon = if (filledIcons) Icons.Filled.Devices else Icons.Outlined.Devices,
+                                title = "电脑 / 平板刷题",
+                                subtitle = if (lanWebState.running) {
+                                    val endpoint = lanWebState.primaryAddress?.let { "${it.ip}:${lanWebState.port}" }
+                                        ?: "端口 ${lanWebState.port}"
+                                    "运行中 · $endpoint"
+                                } else {
+                                    "未开启"
+                                },
+                                onClick = { onNavigate(Routes.SettingsLanWeb) },
+                            )
+                            ThinDivider()
                             LintiMenuRow(
                                 icon = if (filledIcons) Icons.Filled.Storage else Icons.Outlined.Storage,
                                 title = "数据备份",

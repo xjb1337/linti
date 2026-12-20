@@ -3,6 +3,7 @@ package com.xjb.linti.ui
 import com.xjb.linti.data.explanation.AiExplanationError
 import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.import.SplitDraftProblem
+import com.xjb.linti.data.lanweb.LanAddressOption
 import com.xjb.linti.data.ocr.OcrFailureKind
 import com.xjb.linti.data.ocr.OcrRecognitionMode
 import com.xjb.linti.data.db.ExamDraftSnapshot
@@ -387,3 +388,25 @@ data class UpdateUiState(
     val messageIsError: Boolean = false,
     val permissionRequired: Boolean = false,
 )
+
+data class LanWebUiState(
+    val running: Boolean = false,
+    val starting: Boolean = false,
+    val port: Int = 8088,
+    val addresses: List<LanAddressOption> = emptyList(),
+    val selectedAddressIndex: Int = 0,
+    val pin: String = "",
+    val qrUrl: String = "",
+    val connectedClients: Int = 0,
+    val clientLabels: List<String> = emptyList(),
+    val lastActivityAt: Long = 0L,
+    val errorMessage: String? = null,
+    val idleStoppedNotice: Boolean = false,
+    val notificationPermissionDenied: Boolean = false,
+) {
+    val primaryAddress: LanAddressOption?
+        get() = addresses.getOrNull(selectedAddressIndex) ?: addresses.firstOrNull()
+
+    val baseUrl: String?
+        get() = primaryAddress?.let { "http://${it.ip}:$port" }
+}

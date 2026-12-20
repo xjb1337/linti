@@ -1,0 +1,465 @@
+package com.xjb.linti.data.lanweb
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.EOFException
+import java.io.IOException
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketException
+import java.net.SocketTimeoutException
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+class LanHttpServer(
+    private val handler: LanHttpHandler,
+    private val onActivity: (Long) -> Unit = {},
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val lifecycleLock = Any()
+    private val runningFlag = AtomicBoolean(false)
+    private val lastActivityRef = AtomicLong(0L)
+    private val activeRequestsRef = AtomicInteger(0)
+
+    @Volatile
+    private var boundPort: Int = 0
+    private var serverSocket: ServerSocket? = null
+    private var serverScope: CoroutineScope? = null
+
+    val isRunning: Boolean
+        get() = runningFlag.get()
+
+    val port: Int
+        get() = boundPort
+
+    val lastActivityAt: Long
+        get() = lastActivityRef.get()
+
+    val activeRequests: Int
+        get() = activeRequestsRef.get()
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun start(preferredPort: Int = DEFAULT_PORT): Int {
+        synchronized(lifecycleLock) {
+            if (runningFlag.get()) {
+                return boundPort
+            }
+            val socket = bindServerSocket(preferredPort)
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val connectionDispatcher = Dispatchers.IO.limitedParallelism(MAX_CONCURRENT_CONNECTIONS)
+
+            serverSocket = socket
+            serverScope = scope
+            boundPort = socket.localPort
+            lastActivityRef.set(clock())
+            runningFlag.set(true)
+
+            scope.launch {
+                acceptLoop(socket, scope, connectionDispatcher)
+            }
+            return boundPort
+        }
+    }
+
+    fun stop() {
+        val socketToClose: ServerSocket?
+        val scopeToCancel: CoroutineScope?
+        synchronized(lifecycleLock) {
+            if (!runningFlag.compareAndSet(true, false)) {
+                return
+            }
+            socketToClose = serverSocket
+            scopeToCancel = serverScope
+            serverSocket = null
+            serverScope = null
+            boundPort = 0
+        }
+        try {
+            socketToClose?.close()
+        } catch (_: IOException) {
+            // Ignored while shutting down.
+        }
+        scopeToCancel?.cancel()
+    }
+
+    private fun bindServerSocket(preferredPort: Int): ServerSocket {
+        val wildcard = InetAddress.getByName("0.0.0.0")
+        val candidates = if (preferredPort == 0) {
+            listOf(0)
+        } else {
+            buildList {
+                add(preferredPort)
+                for (p in DEFAULT_PORT..PORT_RANGE_END) {
+                    if (p != preferredPort) add(p)
+                }
+                add(0)
+            }
+        }
+
+        var lastError: IOException? = null
+        for (candidate in candidates) {
+            val socket = ServerSocket()
+            try {
+                socket.reuseAddress = true
+                socket.bind(InetSocketAddress(wildcard, candidate), BACKLOG)
+                return socket
+            } catch (e: IOException) {
+                lastError = e
+                try {
+                    socket.close()
+                } catch (_: IOException) {
+                    // Ignored.
+                }
+            }
+        }
+        throw lastError ?: IOException("Unable to bind LAN HTTP server socket")
+    }
+
+    private fun acceptLoop(
+        socket: ServerSocket,
+        scope: CoroutineScope,
+        connectionDispatcher: kotlinx.coroutines.CoroutineDispatcher,
+    ) {
+        while (runningFlag.get() && !socket.isClosed) {
+            val client = try {
+                socket.accept()
+            } catch (_: SocketException) {
+                break
+            } catch (_: IOException) {
+                if (!runningFlag.get()) break
+                continue
+            }
+
+            scope.launch(connectionDispatcher) {
+                handleConnection(client)
+            }
+        }
+    }
+
+    private suspend fun handleConnection(socket: Socket) {
+        activeRequestsRef.incrementAndGet()
+        val now = clock()
+        lastActivityRef.set(now)
+        try {
+            onActivity(now)
+        } catch (_: Throwable) {
+            // Activity callbacks must never break HTTP handling.
+        }
+
+        try {
+            socket.soTimeout = SOCKET_TIMEOUT_MS
+            val input = BufferedInputStream(socket.getInputStream())
+            val output = socket.getOutputStream()
+
+            val parseResult = readRequest(input, output)
+            when (parseResult) {
+                is ParseResult.Error -> writeResponse(output, parseResult.response, isHead = false)
+                is ParseResult.Empty -> Unit
+                is ParseResult.Success -> {
+                    val request = parseResult.request
+                    val response = try {
+                        handler.handle(request)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        HttpResponse.error(
+                            status = 500,
+                            reason = "Internal Server Error",
+                            code = "INTERNAL_ERROR",
+                            message = "服务内部错误",
+                        )
+                    }
+                    writeResponse(output, response, isHead = request.method.equals("HEAD", ignoreCase = true))
+                }
+            }
+        } catch (_: SocketTimeoutException) {
+            // Idle/slow client socket closed after timeout.
+        } catch (_: IOException) {
+            // Client disconnected or network error.
+        } finally {
+            activeRequestsRef.decrementAndGet()
+            try {
+                socket.close()
+            } catch (_: IOException) {
+                // Ignored.
+            }
+        }
+    }
+
+    private sealed interface ParseResult {
+        data class Success(val request: HttpRequest) : ParseResult
+        data class Error(val response: HttpResponse) : ParseResult
+        data object Empty : ParseResult
+    }
+
+    private fun readRequest(input: BufferedInputStream, output: OutputStream): ParseResult {
+        val headerBytes = when (val headerResult = readHeaderBlock(input)) {
+            HeaderReadResult.Eof -> return ParseResult.Empty
+            HeaderReadResult.TooLarge -> return ParseResult.Error(
+                HttpResponse.error(
+                    status = 431,
+                    reason = "Request Header Fields Too Large",
+                    code = "HEADER_TOO_LARGE",
+                    message = "请求头过大",
+                ),
+            )
+            is HeaderReadResult.Success -> headerResult.bytes
+        }
+        if (headerBytes.isEmpty()) return ParseResult.Empty
+
+        val headerText = headerBytes.toString(Charsets.ISO_8859_1)
+        val lines = headerText.split("\r\n")
+        if (lines.isEmpty() || lines[0].isBlank()) return ParseResult.Empty
+
+        val requestLineParts = lines[0].split(' ')
+        if (requestLineParts.size < 3) {
+            return ParseResult.Error(
+                HttpResponse.error(400, "Bad Request", "BAD_REQUEST", "请求行格式无效"),
+            )
+        }
+        val method = requestLineParts[0].uppercase(Locale.ROOT)
+        val target = requestLineParts[1]
+        if (!target.startsWith("/")) {
+            return ParseResult.Error(
+                HttpResponse.error(400, "Bad Request", "BAD_REQUEST", "请求路径无效"),
+            )
+        }
+
+        val queryIdx = target.indexOf('?')
+        val rawPath = if (queryIdx >= 0) target.substring(0, queryIdx) else target
+        val rawQuery = if (queryIdx >= 0) target.substring(queryIdx + 1) else ""
+        val decodedPath = percentDecode(rawPath, plusAsSpace = false)
+            ?: return ParseResult.Error(
+                HttpResponse.error(400, "Bad Request", "BAD_REQUEST", "请求路径编码无效"),
+            )
+        val queryParams = parseQueryParams(rawQuery)
+
+        val headers = LinkedHashMap<String, String>()
+        for (i in 1 until lines.size) {
+            val line = lines[i]
+            if (line.isEmpty()) break
+            val colonIdx = line.indexOf(':')
+            if (colonIdx <= 0) continue
+            val key = line.substring(0, colonIdx).trim().lowercase(Locale.ROOT)
+            val value = line.substring(colonIdx + 1).trim()
+            if (key == "cookie" && headers.containsKey("cookie")) {
+                headers["cookie"] = "${headers["cookie"]}; $value"
+            } else {
+                headers[key] = value
+            }
+        }
+
+        val contentLengthHeader = headers["content-length"]
+        val transferEncoding = headers["transfer-encoding"]?.lowercase(Locale.ROOT)
+        if (transferEncoding != null && "chunked" in transferEncoding) {
+            return ParseResult.Error(
+                HttpResponse.error(411, "Length Required", "LENGTH_REQUIRED", "不支持分块请求体"),
+            )
+        }
+
+        val contentLength = if (contentLengthHeader != null) {
+            val parsed = contentLengthHeader.toLongOrNull()
+            if (parsed == null || parsed < 0L) {
+                return ParseResult.Error(
+                    HttpResponse.error(400, "Bad Request", "INVALID_CONTENT_LENGTH", "Content-Length 无效"),
+                )
+            }
+            parsed
+        } else {
+            0L
+        }
+
+        if (contentLength > MAX_BODY_BYTES.toLong()) {
+            return ParseResult.Error(
+                HttpResponse.error(
+                    status = 413,
+                    reason = "Payload Too Large",
+                    code = "BODY_TOO_LARGE",
+                    message = "请求体超过限制",
+                ),
+            )
+        }
+
+        val body = if (contentLength > 0L) {
+            if (headers["expect"]?.equals("100-continue", ignoreCase = true) == true) {
+                output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                output.flush()
+            }
+            readExactBytes(input, contentLength.toInt())
+                ?: return ParseResult.Error(
+                    HttpResponse.error(400, "Bad Request", "INCOMPLETE_BODY", "请求体不完整"),
+                )
+        } else {
+            ByteArray(0)
+        }
+
+        return ParseResult.Success(
+            HttpRequest(
+                method = method,
+                path = decodedPath,
+                rawPath = rawPath,
+                queryParams = queryParams,
+                headers = headers,
+                body = body,
+            ),
+        )
+    }
+
+    private sealed interface HeaderReadResult {
+        data class Success(val bytes: ByteArray) : HeaderReadResult
+        data object TooLarge : HeaderReadResult
+        data object Eof : HeaderReadResult
+    }
+
+    private fun readHeaderBlock(input: BufferedInputStream): HeaderReadResult {
+        val out = ByteArrayOutputStream(512)
+        var state = 0 // Tracks \r\n\r\n sequence
+        while (true) {
+            val b = input.read()
+            if (b == -1) {
+                return HeaderReadResult.Eof
+            }
+            if (out.size() >= MAX_HEADER_BYTES) {
+                return HeaderReadResult.TooLarge
+            }
+            out.write(b)
+            state = when (state) {
+                0 -> if (b == '\r'.code) 1 else 0
+                1 -> if (b == '\n'.code) 2 else if (b == '\r'.code) 1 else 0
+                2 -> if (b == '\r'.code) 3 else 0
+                3 -> if (b == '\n'.code) {
+                    return HeaderReadResult.Success(stripTrailingCrlf(out.toByteArray()))
+                } else if (b == '\r'.code) {
+                    1
+                } else {
+                    0
+                }
+                else -> 0
+            }
+        }
+    }
+
+    private fun stripTrailingCrlf(bytes: ByteArray): ByteArray {
+        val newLen = (bytes.size - 4).coerceAtLeast(0)
+        return bytes.copyOf(newLen)
+    }
+
+    private fun readExactBytes(input: BufferedInputStream, length: Int): ByteArray? {
+        val buffer = ByteArray(length)
+        var offset = 0
+        while (offset < length) {
+            val read = try {
+                input.read(buffer, offset, length - offset)
+            } catch (_: EOFException) {
+                return null
+            }
+            if (read == -1) return null
+            offset += read
+        }
+        return buffer
+    }
+
+    private fun parseQueryParams(rawQuery: String): Map<String, String> {
+        if (rawQuery.isEmpty()) return emptyMap()
+        val params = LinkedHashMap<String, String>()
+        for (pair in rawQuery.split('&')) {
+            if (pair.isEmpty()) continue
+            val eqIdx = pair.indexOf('=')
+            val rawKey = if (eqIdx >= 0) pair.substring(0, eqIdx) else pair
+            val rawVal = if (eqIdx >= 0) pair.substring(eqIdx + 1) else ""
+            val key = percentDecode(rawKey, plusAsSpace = true) ?: rawKey
+            val value = percentDecode(rawVal, plusAsSpace = true) ?: rawVal
+            params[key] = value
+        }
+        return params
+    }
+
+    private fun percentDecode(input: String, plusAsSpace: Boolean): String? {
+        if ('%' !in input && (!plusAsSpace || '+' !in input)) return input
+        val out = ByteArrayOutputStream(input.length)
+        var i = 0
+        while (i < input.length) {
+            val ch = input[i]
+            when {
+                plusAsSpace && ch == '+' -> {
+                    out.write(' '.code)
+                    i++
+                }
+                ch == '%' -> {
+                    if (i + 2 >= input.length) return null
+                    val hi = hexValue(input[i + 1])
+                    val lo = hexValue(input[i + 2])
+                    if (hi < 0 || lo < 0) return null
+                    out.write((hi shl 4) or lo)
+                    i += 3
+                }
+                else -> {
+                    val encoded = ch.toString().toByteArray(Charsets.UTF_8)
+                    out.write(encoded)
+                    i++
+                }
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun hexValue(c: Char): Int = when (c) {
+        in '0'..'9' -> c - '0'
+        in 'a'..'f' -> c - 'a' + 10
+        in 'A'..'F' -> c - 'A' + 10
+        else -> -1
+    }
+
+    private fun writeResponse(output: OutputStream, response: HttpResponse, isHead: Boolean) {
+        val sb = StringBuilder(256)
+        sb.append("HTTP/1.1 ")
+            .append(response.status)
+            .append(' ')
+            .append(sanitizeHeaderValue(response.reason))
+            .append("\r\n")
+
+        val reserved = setOf("connection", "content-length", "x-content-type-options", "x-frame-options")
+        for ((k, v) in response.headers) {
+            if (k.lowercase(Locale.ROOT) in reserved) continue
+            sb.append(sanitizeHeaderValue(k))
+                .append(": ")
+                .append(sanitizeHeaderValue(v))
+                .append("\r\n")
+        }
+        sb.append("Content-Length: ").append(response.body.size).append("\r\n")
+        sb.append("X-Content-Type-Options: nosniff\r\n")
+        sb.append("X-Frame-Options: DENY\r\n")
+        sb.append("Connection: close\r\n\r\n")
+
+        output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
+        if (!isHead && response.body.isNotEmpty()) {
+            output.write(response.body)
+        }
+        output.flush()
+    }
+
+    private fun sanitizeHeaderValue(value: String): String =
+        value.replace("\r", "").replace("\n", "")
+
+    companion object {
+        const val DEFAULT_PORT = 8088
+        private const val PORT_RANGE_END = 8098
+        private const val BACKLOG = 50
+        private const val SOCKET_TIMEOUT_MS = 10_000
+        private const val MAX_CONCURRENT_CONNECTIONS = 16
+        const val MAX_HEADER_BYTES = 16 * 1024
+        const val MAX_BODY_BYTES = 1024 * 1024
+    }
+}

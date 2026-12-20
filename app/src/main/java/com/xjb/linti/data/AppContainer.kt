@@ -25,6 +25,7 @@ import com.xjb.linti.data.aigeneration.OpenAiQuestionClient
 import com.xjb.linti.data.db.LintiDatabase
 import com.xjb.linti.data.explanation.AiExplanationRepository
 import com.xjb.linti.data.explanation.OpenAiExplanationClient
+import com.xjb.linti.data.lanweb.LanWebController
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.CustomFontStore
 import com.xjb.linti.data.ocr.DeepSeekOcrClient
@@ -85,6 +86,13 @@ class AppContainer(
     val confirmImportUseCase = ConfirmImportUseCase(repository)
     val updateClient = UpdateClient(applicationContext.cacheDir)
     val updateInstaller = UpdateInstaller(applicationContext)
+    val lanWebController = LanWebController(
+        context = applicationContext,
+        repository = repository,
+        imageStore = imageStore,
+        quizPreferences = quizPreferences,
+        scope = appScope,
+    )
 
     fun start() {
         appScope.launch {

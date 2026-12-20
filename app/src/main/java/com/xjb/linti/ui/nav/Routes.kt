@@ -20,6 +20,7 @@ object Routes {
     const val SettingsAi = "settings_ai"
     const val SettingsOcr = "settings_ocr"
     const val SettingsData = "settings_data"
+    const val SettingsLanWeb = "settings_lan_web"
     const val SettingsAbout = "settings_about"
 
     const val QuestionAddPattern = "question_add/{bankId}"

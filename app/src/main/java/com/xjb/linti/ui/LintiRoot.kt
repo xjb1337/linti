@@ -74,6 +74,7 @@ import com.xjb.linti.ui.screens.AppearanceSettingsScreen
 import com.xjb.linti.ui.screens.BankDetailBatchSection
 import com.xjb.linti.ui.screens.ChapterScreen
 import com.xjb.linti.ui.screens.DataSettingsScreen
+import com.xjb.linti.ui.screens.LanWebScreen
 import com.xjb.linti.ui.screens.OcrSettingsScreen
 import com.xjb.linti.ui.screens.PastPapersScreen
 import com.xjb.linti.ui.screens.PasteImportScreen
@@ -393,6 +394,9 @@ fun LintiRoot(viewModel: LintiViewModel) {
             }
             page(Routes.SettingsData, edgeToEdgeTop = true) {
                 DataSettingsScreen(viewModel, onBack = { navController.popBackStack() })
+            }
+            page(Routes.SettingsLanWeb, edgeToEdgeTop = true) {
+                LanWebScreen(viewModel = viewModel, onBack = { navController.popBackStack() })
             }
             page(Routes.SettingsAbout, edgeToEdgeTop = true) {
                 AboutSettingsScreen(viewModel, onBack = { navController.popBackStack() })
