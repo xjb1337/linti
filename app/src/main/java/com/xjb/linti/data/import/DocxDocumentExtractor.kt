@@ -61,6 +61,7 @@ class DocxDocumentExtractor : DocumentExtractor {
                         text.append(DocxImages.marker(key))
                     }
                 }
+                "p" -> Unit
                 else -> {
                     var child = node.firstChild
                     while (child != null) { collect(child, text); child = child.nextSibling }
@@ -71,7 +72,10 @@ class DocxDocumentExtractor : DocumentExtractor {
         val nodes = document.getElementsByTagNameNS("*", "p")
         for (index in 0 until nodes.length) {
             val paragraph = nodes.item(index) as? Element ?: continue
-            val text = StringBuilder().also { collect(paragraph, it) }.toString().trim()
+            val text = StringBuilder().also {
+                var child = paragraph.firstChild
+                while (child != null) { collect(child, it); child = child.nextSibling }
+            }.toString().trim()
             if (text.isNotBlank()) paragraphs += text
         }
         return if (paragraphs.isEmpty()) ExtractionResult("", DocumentKind.DOCX, listOf("DOCX 未提取到文本，可改用 TXT 或图片 OCR"))

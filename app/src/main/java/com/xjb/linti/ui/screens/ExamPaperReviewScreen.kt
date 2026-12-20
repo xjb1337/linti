@@ -30,10 +30,8 @@ import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -63,6 +61,7 @@ import com.xjb.linti.domain.matchesCurrentQuestion
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiSheet
 import com.xjb.linti.ui.components.AiExplanationSection
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
@@ -254,17 +253,11 @@ fun ExamPaperReviewScreen(
     }
 
     if (showJumpSheet && review != null && visible.isNotEmpty()) {
-        ModalBottomSheet(
-            onDismissRequest = { showJumpSheet = false },
-            sheetState = rememberModalBottomSheetState(),
+        LintiSheet(
+            title = if (wrongOnly) "本场错题（本场序号）" else "全部试题（本场序号）",
+            onDismiss = { showJumpSheet = false },
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
-                Text(
-                    text = if (wrongOnly) "本场错题（本场序号）" else "全部试题（本场序号）",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = LocalLintiPalette.current.textPrimary,
-                )
-                Spacer(Modifier.height(12.dp))
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(6),
                     contentPadding = PaddingValues(bottom = 20.dp),

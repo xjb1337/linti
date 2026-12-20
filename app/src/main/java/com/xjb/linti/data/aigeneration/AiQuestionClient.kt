@@ -83,7 +83,8 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
                 val responseBody = response.readBodyTextBounded()
                 try {
                     val message = JSONObject(responseBody).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    val content = (message?.opt("content") as? String) ?: throw IllegalArgumentException()
+                    val rawContent = (message?.opt("content") as? String) ?: throw IllegalArgumentException()
+                    val content = stripJsonFenceIfNeeded(rawContent)
                     fun redact(value: String) = value.replace(config.apiKey, "[已隐藏]")
                     AiDraftCodec.parseResponse(content, count).map { fields ->
                         fields.copy(type = redact(fields.type), stem = redact(fields.stem),
@@ -216,10 +217,10 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             if (OcrKeyResolver.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
                 putDeepSeekThinking(this, config.reasoningEffort)
                 put("max_tokens", config.reasoningEffort.generationMaxTokens)
+                put("response_format", JSONObject().put("type", "json_object"))
             } else if (config.reasoningEffort == AiExplanationReasoningEffort.NONE) {
                 put("temperature", 0.1)
             }
-            put("response_format", JSONObject().put("type", "json_object"))
         }.put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", MATERIAL_PROMPT))
             .put(JSONObject().put("role", "user").put("content", input.toString())))
         val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}")
@@ -231,7 +232,8 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
                 val responseBody = response.readBodyTextBounded()
                 try {
                     val message = JSONObject(responseBody).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    val content = message?.opt("content") as? String ?: throw IllegalArgumentException()
+                    val rawContent = message?.opt("content") as? String ?: throw IllegalArgumentException()
+                    val content = stripJsonFenceIfNeeded(rawContent)
                     StrictJson.check(content)
                     val tokener = org.json.JSONTokener(content)
                     val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()

@@ -65,7 +65,7 @@ class CustomFontStore(context: Context) {
             }
             val typeface = try {
                 Typeface.createFromFile(tempFile)
-            } catch (t: Throwable) {
+            } catch (_: RuntimeException) {
                 null
             } ?: throw IllegalArgumentException("字体文件已损坏或无法解析")
 
@@ -87,8 +87,8 @@ class CustomFontStore(context: Context) {
             val rawName = runCatching { displayName(uri) }.getOrNull().orEmpty().ifBlank { target.name }
             val friendlyName = rawName.substringBeforeLast('.').ifBlank { "自定义字体" }
             Result.success(ImportedFont(friendlyName, target.name))
-        } catch (t: Throwable) {
-            Result.failure(t)
+        } catch (e: Exception) {
+            Result.failure(e)
         } finally {
             temp?.delete()
         }
@@ -102,7 +102,7 @@ class CustomFontStore(context: Context) {
         return try {
             val typeface = Typeface.createFromFile(file) ?: return null
             FontFamily(typeface)
-        } catch (t: Throwable) {
+        } catch (_: RuntimeException) {
             null
         }
     }
@@ -113,7 +113,7 @@ class CustomFontStore(context: Context) {
     fun clearCustomFonts() {
         try {
             directory.deleteRecursively()
-        } catch (_: Throwable) {
+        } catch (_: SecurityException) {
             // Best effort cleanup.
         }
     }
@@ -125,7 +125,9 @@ class CustomFontStore(context: Context) {
             val root = directory.canonicalFile
             val file = File(root, fileName).canonicalFile
             if (file.parentFile == root && file.isFile) file else null
-        } catch (t: Throwable) {
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
             null
         }
     }
@@ -174,7 +176,7 @@ class CustomFontStore(context: Context) {
                     }
                 }
             }
-        } catch (t: Throwable) {
+        } catch (_: IOException) {
             false
         }
     }

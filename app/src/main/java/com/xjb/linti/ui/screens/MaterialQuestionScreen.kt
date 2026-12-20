@@ -354,7 +354,7 @@ internal fun MaterialQuestionFormContent(
                 }
             }
         }
-        items(batches.indices.toList()) { index ->
+        items(batches.indices.toList(), key = { batches[it].batch.index }) { index ->
             val batch = batches[index]
             LintiCard(shapeRadius = 14.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

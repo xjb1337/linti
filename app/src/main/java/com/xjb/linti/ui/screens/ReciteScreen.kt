@@ -35,6 +35,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.xjb.linti.ui.components.LintiMarkdownText
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,7 +79,11 @@ fun ReciteScreen(
     val effectiveBankId = bankId ?: selectedBankId
     var typeFilter by rememberSaveable { mutableStateOf<QuestionType?>(null) }
     var hideAnswers by rememberSaveable { mutableStateOf(false) }
-    var revealedIds by remember(effectiveBankId, hideAnswers) { mutableStateOf<Set<Long>>(emptySet()) }
+    var revealedIds by rememberSaveable(
+        effectiveBankId,
+        hideAnswers,
+        stateSaver = listSaver(save = { it.toList() }, restore = { it.toSet() }),
+    ) { mutableStateOf<Set<Long>>(emptySet()) }
 
     LaunchedEffect(effectiveBankId) {
         viewModel.loadBankQuestionCollection(effectiveBankId)
@@ -333,8 +339,8 @@ internal fun ReciteCard(
                         if (question.explanation.isNotBlank()) {
                             Spacer(Modifier.height(4.dp))
                             SelectionContainer {
-                                Text(
-                                    text = question.explanation,
+                                LintiMarkdownText(
+                                    markdown = question.explanation,
                                     style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale.factor),
                                     color = palette.textPrimary,
                                 )

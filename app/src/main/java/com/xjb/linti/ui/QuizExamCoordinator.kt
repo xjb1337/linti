@@ -47,6 +47,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.util.UUID
@@ -120,6 +122,7 @@ internal class QuizExamCoordinator(
     private var examDraftRevision = 0L
     private var leavingExamToken: Long? = null
     private val examDraftWrites = Channel<PendingExamDraftWrite>(Channel.CONFLATED)
+    private val sequenceProgressMutex = Mutex()
     private var sessionTokenCounter = 0L
     private val notifiedCommitted = mutableSetOf<Long>()
     private var examPaperReviewVisible = false
@@ -162,7 +165,8 @@ internal class QuizExamCoordinator(
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w("QuizExamCoordinator", "Failed to persist exam draft", e)
                     reportExamDraftSaveFailure(write.token)
                 }
             }
@@ -855,6 +859,9 @@ internal class QuizExamCoordinator(
                 },
             )
         }
+        _eliminatedOptions.update { current ->
+            if (question.id in current) current - question.id else current
+        }
     }
 
     fun leaveQuiz() {
@@ -1015,7 +1022,9 @@ internal class QuizExamCoordinator(
             reviewZone = flashcardZone,
         )
         scope.launch {
-            repository.commitPracticeAnswer(commit)
+            sequenceProgressMutex.withLock {
+                repository.commitPracticeAnswer(commit)
+            }
         }
     }
 
@@ -1093,8 +1102,12 @@ internal class QuizExamCoordinator(
         val state = _quizState.value
         val bankId = state.bankId ?: return
         if (!state.tracksSequencePosition) return
+        val indexToSave = state.currentIndex
+        val now = clock.nowMillis()
         scope.launch {
-            repository.saveSequencePosition(bankId, state.currentIndex, clock.nowMillis())
+            sequenceProgressMutex.withLock {
+                repository.saveSequencePosition(bankId, indexToSave, now)
+            }
         }
     }
 

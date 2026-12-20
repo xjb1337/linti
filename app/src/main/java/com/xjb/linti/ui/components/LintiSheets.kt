@@ -191,7 +191,7 @@ fun LintiConfirmationSheet(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = palette.error,
-                        contentColor = palette.onPrimary,
+                        contentColor = palette.onError,
                     ),
                 ) {
                     Text(confirmLabel, style = MaterialTheme.typography.labelLarge)

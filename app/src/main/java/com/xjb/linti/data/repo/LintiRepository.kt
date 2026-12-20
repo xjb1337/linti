@@ -796,34 +796,38 @@ class LintiRepository(
     suspend fun getNote(questionId: Long): String? = noteDao.get(questionId)?.content
 
     suspend fun saveNote(questionId: Long, content: String, now: Long) {
-        if (content.isBlank()) {
-            noteDao.delete(questionId)
-            return
+        database.withTransaction {
+            if (content.isBlank()) {
+                noteDao.delete(questionId)
+                return@withTransaction
+            }
+            val existing = noteDao.get(questionId)
+            noteDao.upsert(
+                NoteEntity(
+                    questionId = questionId,
+                    content = content.trim(),
+                    createdAt = existing?.createdAt ?: now,
+                    updatedAt = now,
+                ),
+            )
         }
-        val existing = noteDao.get(questionId)
-        noteDao.upsert(
-            NoteEntity(
-                questionId = questionId,
-                content = content.trim(),
-                createdAt = existing?.createdAt ?: now,
-                updatedAt = now,
-            ),
-        )
     }
 
     suspend fun saveSequencePosition(bankId: Long, currentIndex: Int, now: Long) {
-        val existing = progressDao.get(bankId, PracticeMode.SEQUENCE.name)
-        val roundStartedAt = existing?.roundStartedAt ?: 0L
-        progressDao.upsert(
-            PracticeProgressEntity(
-                bankId = bankId,
-                mode = PracticeMode.SEQUENCE.name,
-                currentIndex = currentIndex.coerceAtLeast(0),
-                answeredCount = attemptDao.countSequenceAnswered(bankId, roundStartedAt),
-                lastOpenedAt = now,
-                roundStartedAt = roundStartedAt,
-            ),
-        )
+        database.withTransaction {
+            val existing = progressDao.get(bankId, PracticeMode.SEQUENCE.name)
+            val roundStartedAt = existing?.roundStartedAt ?: 0L
+            progressDao.upsert(
+                PracticeProgressEntity(
+                    bankId = bankId,
+                    mode = PracticeMode.SEQUENCE.name,
+                    currentIndex = currentIndex.coerceAtLeast(0),
+                    answeredCount = attemptDao.countSequenceAnswered(bankId, roundStartedAt),
+                    lastOpenedAt = now,
+                    roundStartedAt = roundStartedAt,
+                ),
+            )
+        }
     }
 
     suspend fun startNewRound(bankId: Long, now: Long) {
@@ -905,13 +909,19 @@ class LintiRepository(
             if (commit.mode == PracticeMode.SEQUENCE) {
                 val previous = progressDao.get(commit.bankId, PracticeMode.SEQUENCE.name)
                 val roundStartedAt = previous?.roundStartedAt ?: commit.roundStartedAt
+                val newerPositionSaved = previous != null && commit.answeredAt < previous.lastOpenedAt
+                val resolvedIndex = if (newerPositionSaved) {
+                    previous!!.currentIndex
+                } else {
+                    commit.currentIndex ?: previous?.currentIndex ?: 0
+                }
                 progressDao.upsert(
                     PracticeProgressEntity(
                         bankId = commit.bankId,
                         mode = PracticeMode.SEQUENCE.name,
-                        currentIndex = (commit.currentIndex ?: previous?.currentIndex ?: 0).coerceAtLeast(0),
+                        currentIndex = resolvedIndex.coerceAtLeast(0),
                         answeredCount = attemptDao.countSequenceAnswered(commit.bankId, roundStartedAt),
-                        lastOpenedAt = commit.answeredAt,
+                        lastOpenedAt = maxOf(commit.answeredAt, previous?.lastOpenedAt ?: 0L),
                         roundStartedAt = roundStartedAt,
                     ),
                 )
@@ -1610,7 +1620,13 @@ class LintiRepository(
                 payload.examDrafts.forEach { draft ->
                     val snapshot = ExamDraftCodec.decode(draft, examDraftChunksByDraft[draft.draftId].orEmpty())
                     val (entity, rows) = ExamDraftCodec.encodeInitial(
-                        snapshot.copy(questions = snapshot.questions.map { it.copy(questionId = questionIds.getValue(it.questionId)) }),
+                        snapshot.copy(
+                            questions = snapshot.questions.map { it.copy(questionId = questionIds.getValue(it.questionId)) },
+                            answers = snapshot.answers.mapKeys { (qId, _) -> questionIds.getValue(qId) },
+                            committedIds = snapshot.committedIds.mapTo(linkedSetOf()) { questionIds.getValue(it) },
+                            flaggedIds = snapshot.flaggedIds.mapTo(linkedSetOf()) { questionIds.getValue(it) },
+                            bookmarkedIds = snapshot.bookmarkedIds.mapTo(linkedSetOf()) { questionIds.getValue(it) },
+                        ),
                     )
                     examDraftDao.insert(entity)
                     examDraftDao.insertChunks(rows)

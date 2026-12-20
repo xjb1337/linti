@@ -50,6 +50,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
+import android.util.Log
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -113,21 +116,24 @@ fun ImportReviewScreen(
     val context = LocalContext.current
     val palette = LocalLintiPalette.current
 
-    var expandedConfirmed by remember(state.jobId, state.fileName) {
+    val intSetSaver = remember { listSaver<Set<Int>, Int>(save = { it.toList() }, restore = { it.toSet() }) }
+    var expandedConfirmed by rememberSaveable(state.jobId, state.fileName, stateSaver = intSetSaver) {
         mutableStateOf<Set<Int>>(emptySet())
     }
-    var confirmedExpanded by remember(state.jobId, state.fileName) { mutableStateOf(true) }
-    var viewingSourceIndex by remember(state.jobId, state.fileName) { mutableStateOf<Int?>(null) }
+    var confirmedExpanded by rememberSaveable(state.jobId, state.fileName) { mutableStateOf(true) }
+    var viewingSourceIndex by rememberSaveable(state.jobId, state.fileName) { mutableStateOf<Int?>(null) }
 
     // 批量管理状态
-    var batchMode by remember(state.jobId, state.fileName) { mutableStateOf(false) }
-    var selectedIndices by remember(state.jobId, state.fileName) { mutableStateOf<Set<Int>>(emptySet()) }
+    var batchMode by rememberSaveable(state.jobId, state.fileName) { mutableStateOf(false) }
+    var selectedIndices by rememberSaveable(state.jobId, state.fileName, stateSaver = intSetSaver) {
+        mutableStateOf<Set<Int>>(emptySet())
+    }
     BackHandler(enabled = batchMode) {
         batchMode = false
         selectedIndices = emptySet()
     }
-    var showBatchTypeSheet by remember { mutableStateOf(false) }
-    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var showBatchTypeSheet by rememberSaveable { mutableStateOf(false) }
+    var showBatchDeleteConfirm by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.drafts.size) {
         val validRange = state.drafts.indices
@@ -149,7 +155,8 @@ fun ImportReviewScreen(
                     viewModel.getChapters(targetBankId)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w("ImportReviewScreen", "Failed to load review metadata", e)
                     emptyList()
                 }
             }
@@ -167,7 +174,8 @@ fun ImportReviewScreen(
                     loadExistingStems(targetBankId)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w("ImportReviewScreen", "Failed to load review metadata", e)
                     emptyList()
                 }
             }
@@ -176,6 +184,15 @@ fun ImportReviewScreen(
 
     val duplicateResult = remember(state.drafts, existingStems) {
         QuestionDeduplicator.findDuplicates(state.drafts, existingStems)
+    }
+    val stableDraftKeys = remember(state.drafts) {
+        val seen = HashMap<String, Int>(state.drafts.size)
+        state.drafts.map { draft ->
+            val base = "${draft.sourceNumber}|${draft.stem.hashCode()}|${draft.answer.hashCode()}|${draft.options.size}"
+            val ordinal = seen.getOrDefault(base, 0)
+            seen[base] = ordinal + 1
+            "$base#$ordinal"
+        }
     }
 
     fun performBatchDelete(indices: Set<Int>) {
@@ -434,7 +451,7 @@ fun ImportReviewScreen(
                     }
                 }
                 if (confirmedExpanded) {
-                    items(confirmed, key = { "confirmed-${it.first}" }) { pair ->
+                    items(confirmed, key = { "confirmed-${stableDraftKeys.getOrNull(it.first) ?: it.first.toString()}" }) { pair ->
                         val index = pair.first
                         val draft = state.drafts[index]
                         val expanded = !batchMode && index in expandedConfirmed
@@ -509,7 +526,7 @@ fun ImportReviewScreen(
                         }
                     }
                 }
-                items(pending, key = { "pending-${it.first}" }) { pair ->
+                items(pending, key = { "pending-${stableDraftKeys.getOrNull(it.first) ?: it.first.toString()}" }) { pair ->
                     val index = pair.first
                     val draft = state.drafts[index]
                     val dupMatch = duplicateResult.matches[index]
@@ -592,7 +609,7 @@ fun ImportReviewScreen(
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.error,
-                                contentColor = palette.onPrimary,
+                                contentColor = palette.onError,
                                 disabledContainerColor = palette.surfaceContainer,
                                 disabledContentColor = palette.textTertiary,
                             ),

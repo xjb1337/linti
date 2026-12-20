@@ -30,9 +30,14 @@ object ImageOcrBitmaps {
         val matrix = Matrix()
         applyExifTransform(matrix, readExifOrientation(path))
         if (matrix.isIdentity) return decoded
-        val corrected = Bitmap.createBitmap(
-            decoded, 0, 0, decoded.width, decoded.height, matrix, true,
-        )
+        val corrected = try {
+            Bitmap.createBitmap(
+                decoded, 0, 0, decoded.width, decoded.height, matrix, true,
+            )
+        } catch (e: RuntimeException) {
+            decoded.recycle()
+            throw e
+        }
         if (corrected != decoded) decoded.recycle()
         return corrected
     }
@@ -121,14 +126,21 @@ object ImageOcrBitmaps {
             }
             try {
                 val upload = scaledUploadBitmap(cropped)
-                val file = File.createTempFile("ocr_upload_", ".jpg", outputDir)
-                file.outputStream().use { output ->
-                    if (!upload.compress(Bitmap.CompressFormat.JPEG, OcrLimits.UPLOAD_JPEG_QUALITY, output)) {
-                        throw OcrException(OcrFailureKind.BAD_REQUEST, "上传副本生成失败，请重试")
+                var file: File? = null
+                try {
+                    val created = File.createTempFile("ocr_upload_", ".jpg", outputDir)
+                    file = created
+                    created.outputStream().use { output ->
+                        if (!upload.compress(Bitmap.CompressFormat.JPEG, OcrLimits.UPLOAD_JPEG_QUALITY, output)) {
+                            throw OcrException(OcrFailureKind.BAD_REQUEST, "上传副本生成失败，请重试")
+                        }
                     }
+                    file = null
+                    return created
+                } finally {
+                    file?.delete()
+                    if (upload != cropped) upload.recycle()
                 }
-                if (upload != cropped) upload.recycle()
-                return file
             } finally {
                 if (cropped != decoded) cropped.recycle()
             }
