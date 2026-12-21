@@ -14,9 +14,11 @@
 
 import { createApiClient } from './api.js';
 import {
-  createInitialState,
+  state,
   saveTheme,
   saveFontSize,
+  toggleSidebarCollapsed,
+  saveCompanionCollapsed,
   THEMES,
   THEME_LABELS,
   FONT_SIZES,
@@ -32,6 +34,7 @@ import {
 } from './state.js';
 import {
   renderSidebar,
+  renderSidebarExpandButton,
   renderMobileShellHeader,
   renderMobileBottomNav,
   openBankPickerModal,
@@ -55,8 +58,6 @@ const appRoot = document.getElementById('app');
 const connPillRoot = document.getElementById('conn-pill-root');
 const overlayRoot = document.getElementById('overlay-root');
 const toastRoot = document.getElementById('toast-root');
-
-const state = createInitialState();
 
 // Apply stored theme and font size immediately on boot.
 document.documentElement.setAttribute('data-theme', state.theme);
@@ -503,12 +504,67 @@ function isCompanionOpen() {
     : Boolean(state.quiz.companionOpenDesktop);
 }
 
+function syncQuizViewportLock() {
+  const locked = state.view === 'app' && state.route === 'quiz' && !isMobileViewport();
+  document.documentElement.classList.toggle('is-quiz-viewport-locked', locked);
+  document.body.classList.toggle('is-quiz-viewport-locked', locked);
+  if (appRoot) appRoot.classList.toggle('is-quiz-viewport-locked', locked);
+}
+
+function syncSidebarCollapseUi() {
+  const collapsed = Boolean(state.sidebarCollapsed) && !isMobileViewport();
+  const frame = appRoot?.querySelector('.app-frame');
+  if (frame) frame.classList.toggle('is-sidebar-collapsed', collapsed);
+
+  if (state.view === 'app' && state.route === 'quiz' && quizMainHostEl) {
+    const existingFloat = appRoot?.querySelector('.sidebar-expand-btn.is-page-floating');
+    if (existingFloat) existingFloat.remove();
+    const topLeft = quizMainHostEl.querySelector('.quiz-topbar-left');
+    if (topLeft) {
+      const existingInBar = topLeft.querySelector('.sidebar-expand-btn');
+      if (collapsed && !existingInBar) {
+        topLeft.prepend(renderSidebarExpandButton({ onExpand: () => handleToggleSidebar() }));
+      } else if (!collapsed && existingInBar) {
+        existingInBar.remove();
+      }
+    }
+  } else if (state.view === 'app') {
+    const appMain = appRoot?.querySelector('.app-main');
+    if (appMain) {
+      const existingFloat = appMain.querySelector('.sidebar-expand-btn.is-page-floating');
+      if (collapsed && !existingFloat) {
+        appMain.prepend(renderSidebarExpandButton({
+          className: 'is-page-floating',
+          onExpand: () => handleToggleSidebar(),
+        }));
+      } else if (!collapsed && existingFloat) {
+        existingFloat.remove();
+      }
+    }
+  }
+}
+
+function handleToggleSidebar() {
+  if (isMobileViewport()) return;
+  toggleSidebarCollapsed();
+  syncSidebarCollapseUi();
+}
+
+function renderQuizIntoHost() {
+  if (!quizMainHostEl) return null;
+  activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+  syncSidebarCollapseUi();
+  return activeQuizHandlers;
+}
+
 function openCompanionToTab(tab, shouldFocusNote = false) {
   state.quiz.activePanelTab = tab;
   if (isMobileViewport()) {
     state.quiz.companionOpenMobile = true;
   } else {
     state.quiz.companionOpenDesktop = true;
+    state.companionCollapsed = false;
+    saveCompanionCollapsed(false);
   }
   if (companionCtrl) {
     companionCtrl.setOpen(true);
@@ -527,11 +583,14 @@ function toggleCompanionOpen() {
     if (companionCtrl) companionCtrl.setOpen(state.quiz.companionOpenMobile);
   } else {
     state.quiz.companionOpenDesktop = !state.quiz.companionOpenDesktop;
+    state.quiz.sheetOpenDesktop = state.quiz.companionOpenDesktop;
+    state.companionCollapsed = !state.quiz.companionOpenDesktop;
+    saveCompanionCollapsed(state.companionCollapsed);
     if (companionCtrl) companionCtrl.setOpen(state.quiz.companionOpenDesktop);
   }
   syncCompanionLayoutClasses();
   if (state.view === 'app' && state.route === 'quiz' && quizMainHostEl) {
-    activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+    renderQuizIntoHost();
   }
 }
 
@@ -548,7 +607,7 @@ function getQuizContext() {
     },
     onRender: () => {
       if (state.view === 'app' && state.route === 'quiz' && quizMainHostEl) {
-        activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+        renderQuizIntoHost();
       }
       persistQuizSnapshot();
     },
@@ -595,7 +654,7 @@ function mountQuizWorkspace() {
 
   const props = buildShellProps();
   quizMainHostEl = h('div', { className: 'quiz-main-col' });
-  companionHostEl = h('div', { className: 'companion-host', style: { display: 'contents' } });
+  companionHostEl = h('div', { className: 'companion-host' });
   quizShellEl = h(
     'div',
     { className: 'quiz-shell-grid' },
@@ -613,11 +672,12 @@ function mountQuizWorkspace() {
   );
   const shell = h(
     'div',
-    { className: 'app-frame is-quiz-view' },
+    { className: `app-frame is-quiz-view${state.sidebarCollapsed && !isMobileViewport() ? ' is-sidebar-collapsed' : ''}` },
     renderSidebar(props),
     appMain,
   );
   appRoot.appendChild(shell);
+  syncQuizViewportLock();
 
   // Mount persistent companion panel ONCE for the entire quiz session.
   companionCtrl = createCompanionController({
@@ -631,7 +691,7 @@ function mountQuizWorkspace() {
         act.goToIndex(idx);
       } else {
         state.quiz.currentIndex = idx;
-        if (quizMainHostEl) activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+        if (quizMainHostEl) renderQuizIntoHost();
         if (companionCtrl) companionCtrl.update(buildCompanionOptions());
         persistQuizSnapshot();
       }
@@ -651,9 +711,18 @@ function mountQuizWorkspace() {
       persistQuizSnapshot();
     },
     onOpenChange: (open, desktop) => {
-      if (desktop) state.quiz.companionOpenDesktop = Boolean(open);
-      else state.quiz.companionOpenMobile = Boolean(open);
+      if (desktop) {
+        state.quiz.companionOpenDesktop = Boolean(open);
+        state.quiz.sheetOpenDesktop = Boolean(open);
+        state.companionCollapsed = !open;
+        saveCompanionCollapsed(!open);
+      } else {
+        state.quiz.companionOpenMobile = Boolean(open);
+      }
       syncCompanionLayoutClasses();
+      if (state.view === 'app' && state.route === 'quiz' && quizMainHostEl) {
+        renderQuizIntoHost();
+      }
     },
     onNoteSaved: (questionId, content) => {
       const target = state.quiz.questions.find((q) => String(q.id) === String(questionId));
@@ -662,7 +731,7 @@ function mountQuizWorkspace() {
         if (target.state) target.state.note = content;
       }
       if (quizMainHostEl && state.route === 'quiz') {
-        activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+        renderQuizIntoHost();
       }
       persistQuizSnapshot();
     },
@@ -672,7 +741,7 @@ function mountQuizWorkspace() {
         target.hasAiExplanation = Boolean(hasExplanation);
       }
       if (quizMainHostEl && state.route === 'quiz') {
-        activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+        renderQuizIntoHost();
       }
     },
   });
@@ -684,7 +753,7 @@ function mountQuizWorkspace() {
   }
 
   // Render quiz main column independently.
-  activeQuizHandlers = renderQuizMain(quizMainHostEl, getQuizContext());
+  renderQuizIntoHost();
 }
 
 async function startPractice(modeOverride = null) {
@@ -813,7 +882,8 @@ function enterQuizSession(opts) {
     blindRecite: Boolean(opts.blindRecite),
     activePanelTab: opts.activePanelTab || 'sheet',
     sheetFilter: 'all',
-    companionOpenDesktop: true,
+    sheetOpenDesktop: !state.companionCollapsed,
+    companionOpenDesktop: !state.companionCollapsed,
     companionOpenMobile: false,
     noteOpen: false,
     noteSaving: false,
@@ -938,6 +1008,8 @@ function buildShellProps() {
     },
     onLogout: logout,
     onRetryConnection: handleManualRetry,
+    sidebarCollapsed: Boolean(state.sidebarCollapsed),
+    onToggleSidebar: handleToggleSidebar,
   };
 }
 
@@ -1278,7 +1350,7 @@ function render() {
       );
       const shell = h(
         'div',
-        { className: 'app-frame' },
+        { className: `app-frame${state.sidebarCollapsed && !isMobileViewport() ? ' is-sidebar-collapsed' : ''}` },
         renderSidebar(props),
         appMain,
         renderMobileBottomNav(props),
@@ -1287,6 +1359,8 @@ function render() {
       renderRouteContent();
     }
   }
+  syncQuizViewportLock();
+  syncSidebarCollapseUi();
   renderConnPillSlot();
   renderOverlays();
 }
@@ -1297,6 +1371,7 @@ bindShortcuts(() => {
   const q = getCurrentQuestion();
   const isQuizActive = state.view === 'app' && state.route === 'quiz';
   return {
+    isAppActive: state.view === 'app',
     isQuizActive,
     isJudgeQuestion: q?.type === 'JUDGE',
     hasLetterOptions: q?.type === 'SINGLE' || q?.type === 'MULTI',
@@ -1344,6 +1419,7 @@ bindShortcuts(() => {
     onAiTab: () => openCompanionToTab('ai', false),
     onMaster: () => (activeQuizHandlers || getQuizActions())?.toggleMastered?.(),
     onToggleCompanion: () => toggleCompanionOpen(),
+    onToggleSidebar: () => handleToggleSidebar(),
     onToggleSheet: () => toggleCompanionOpen(),
   };
 });
@@ -1370,6 +1446,8 @@ window.addEventListener('hashchange', () => {
 });
 
 window.addEventListener('resize', () => {
+  syncQuizViewportLock();
+  syncSidebarCollapseUi();
   if (state.view === 'app' && state.route === 'quiz' && quizShellEl) {
     syncCompanionLayoutClasses();
     if (companionCtrl) companionCtrl.update(buildCompanionOptions());

@@ -26,6 +26,7 @@ export const SHORTCUT_GROUPS = [
       { keys: ['N'], desc: '切换伴学栏「笔记」并聚焦' },
       { keys: ['A'], desc: '切换「AI 助教」（已作答/背题/非选择题）' },
       { keys: ['X'], desc: '斩题 / 恢复' },
+      { keys: ['['], desc: '收起 / 展开左侧导航' },
       { keys: ['G'], desc: '展开 / 折叠伴学栏' },
       { keys: ['?'], desc: '打开快捷键说明' },
       { keys: ['Esc'], desc: '关闭浮层 / 抽屉 / 图片' },
@@ -66,7 +67,9 @@ function isTextInputElement(target) {
  *   onAiTab?: () => void,
  *   onMaster: () => void,
  *   onToggleCompanion?: () => void,
+ *   onToggleSidebar?: () => void,
  *   onToggleSheet?: () => void,
+ *   isAppActive?: boolean,
  * }} getContext
  */
 export function bindShortcuts(getContext) {
@@ -106,6 +109,15 @@ export function bindShortcuts(getContext) {
     }
 
     if (inInput) return;
+
+    // '[' toggles left navigation sidebar across all authenticated views on desktop.
+    if (key === '[' && !hasModifier && !event.shiftKey && !ctx.hasOverlay) {
+      if (ctx.isAppActive !== false && typeof ctx.onToggleSidebar === 'function') {
+        event.preventDefault();
+        ctx.onToggleSidebar();
+        return;
+      }
+    }
 
     if (key === '?' || (event.shiftKey && key === '/')) {
       if (ctx.isQuizActive && typeof ctx.onToggleHelp === 'function') {

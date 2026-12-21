@@ -21,13 +21,13 @@ class ExamBuilder {
         val warnings = mutableListOf<String>()
         val chosen = mutableListOf<Question>()
 
-        QuestionType.entries.forEach { type ->
-            val requested = config.countFor(type)
+        QuestionDisplayType.entries.forEach { displayType ->
+            val requested = config.countFor(displayType)
             if (requested <= 0) return@forEach
 
-            val available = eligibleQuestions.filter { it.type == type }
+            val available = eligibleQuestions.filter { it.displayType == displayType }
             if (available.isEmpty()) {
-                warnings += "${type.label}题不足：需要 $requested 道，当前 0 道"
+                warnings += "${displayType.label}不足：需要 $requested 道，当前 0 道"
                 return@forEach
             }
 
@@ -42,7 +42,7 @@ class ExamBuilder {
                 warnings = warnings,
             )
             if (ordered.size < requested) {
-                warnings += "${type.label}题不足：需要 $requested 道，实际抽取 ${ordered.size} 道"
+                warnings += "${displayType.label}不足：需要 $requested 道，实际抽取 ${ordered.size} 道"
             }
             chosen += ordered
         }
@@ -54,12 +54,14 @@ class ExamBuilder {
             )
         }
 
+        val groupShuffleSeed = if (config.shuffleOptions) random.nextLong() else null
         val quizQuestions = chosen.map { question ->
             OptionShuffler.toQuizQuestion(
                 question = question,
-                points = config.pointsFor(question.type),
+                points = config.pointsFor(question.displayType),
                 shuffleOptions = config.shuffleOptions,
                 random = random,
+                sharedGroupSeed = groupShuffleSeed,
             )
         }
         val actualMaxScore = quizQuestions.sumOf { it.points }

@@ -14,19 +14,20 @@ object Grader {
             )
         }
         val byId = grades.associateBy { it.questionId }
-        val typeById = questions.associate { it.questionId to it.type }
-        val gradesByType = grades.groupBy { typeById[it.questionId] }
-        val typeStats = QuestionType.entries.mapNotNull { type ->
-            val typed = gradesByType[type].orEmpty()
+        val displayTypeById = questions.associate { it.questionId to it.displayType }
+        val gradesByType = grades.groupBy { displayTypeById[it.questionId] }
+        val typeStats = QuestionDisplayType.entries.mapNotNull { displayType ->
+            val typed = gradesByType[displayType].orEmpty()
             if (typed.isEmpty()) return@mapNotNull null
             TypeStats(
-                type = type,
+                type = displayType.baseType,
                 total = typed.size,
                 correct = typed.count { it.outcome == QuestionOutcome.CORRECT },
                 wrong = typed.count { it.outcome == QuestionOutcome.WRONG },
                 unanswered = typed.count { it.outcome == QuestionOutcome.UNANSWERED },
                 score = typed.sumOf { it.score },
                 maxScore = typed.sumOf { it.maxScore },
+                displayType = displayType,
             )
         }
         val totalScore = grades.sumOf { it.score }

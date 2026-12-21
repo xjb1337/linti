@@ -76,6 +76,8 @@ import com.xjb.linti.domain.DuplicateReason
 import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.domain.QuestionDeduplicator
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.displayType
+import com.xjb.linti.domain.isXPairMatch
 import com.xjb.linti.ui.ImportUiState
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.OcrImportSource
@@ -889,8 +891,20 @@ private fun BatchDraftSelectRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    if (draft.isXPairMatch) {
+                        val (xFg, xBg) = xPairColors(palette)
+                        StatusPill(
+                            text = draft.displayType.shortLabel,
+                            color = xFg,
+                            background = xBg,
+                        )
+                    }
                     Text(
-                        text = "${draft.type.label} · 答案 ${draft.answer.ifBlank { "—" }}",
+                        text = if (draft.isXPairMatch) {
+                            "答案 ${draft.answer.ifBlank { "—" }}"
+                        } else {
+                            "${draft.type.label} · 答案 ${draft.answer.ifBlank { "—" }}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary,
                     )
@@ -982,11 +996,28 @@ private fun ConfirmedDraftRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 QuestionImages(draft.images)
-                Text(
-                    text = "${draft.type.label} · 答案 ${formatReviewAnswer(draft.type, draft.answer)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary,
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (draft.isXPairMatch) {
+                        val (xFg, xBg) = xPairColors(palette)
+                        StatusPill(
+                            text = draft.displayType.shortLabel,
+                            color = xFg,
+                            background = xBg,
+                        )
+                    }
+                    Text(
+                        text = if (draft.isXPairMatch) {
+                            "答案 ${formatReviewAnswer(draft.type, draft.answer)}"
+                        } else {
+                            "${draft.type.label} · 答案 ${formatReviewAnswer(draft.type, draft.answer)}"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                    )
+                }
             }
             if (duplicateMatch != null) {
                 StatusPill(

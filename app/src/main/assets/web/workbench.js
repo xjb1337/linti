@@ -8,12 +8,25 @@
 
 import {
   MODE_LABELS,
-  TYPE_ORDER,
+  QUESTION_DISPLAY_TYPES,
   TYPE_SHORT_LABELS,
   h,
   icon,
   clearChildren,
 } from './state.js';
+
+function formatTopicTypeHint(typeCounts) {
+  if (!typeCounts || typeof typeCounts !== 'object') return '按题型 / 标签专项突破';
+  const parts = [];
+  for (const t of QUESTION_DISPLAY_TYPES) {
+    const cnt = Number(typeCounts[t]) || 0;
+    if (cnt > 0) {
+      parts.push(`${TYPE_SHORT_LABELS[t] || t} ${cnt}`);
+    }
+  }
+  if (parts.length === 0) return '按题型 / 标签专项突破';
+  return parts.length <= 4 ? parts.join(' · ') : `${parts.slice(0, 3).join(' · ')} 等`;
+}
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const COUNT_OPTIONS = [10, 20, 30, 50, 0]; // 0 = 全部
@@ -221,7 +234,7 @@ function renderConfigDrawer(mode, meta, state, ctx) {
 
   if (mode === 'TOPIC') {
     const typeCounts = meta?.typeCounts || {};
-    const availableTypes = TYPE_ORDER.filter((t) => (Number(typeCounts[t]) || 0) > 0);
+    const availableTypes = QUESTION_DISPLAY_TYPES.filter((t) => (Number(typeCounts[t]) || 0) > 0);
     if (availableTypes.length > 0) {
       rows.push(
         h(
@@ -238,6 +251,7 @@ function renderConfigDrawer(mode, meta, state, ctx) {
                 {
                   type: 'button',
                   className: `filter-chip${selected ? ' is-active' : ''}`,
+                  'aria-pressed': String(selected),
                   onClick: () => {
                     state.config.types = selected
                       ? state.config.types.filter((x) => x !== t)
@@ -588,7 +602,7 @@ export function renderWorkbench(root, ctx) {
       id: 'TOPIC',
       name: MODE_LABELS.TOPIC,
       ic: 'target',
-      stat: '按题型 / 标签专项突破',
+      stat: formatTopicTypeHint(meta?.typeCounts),
       direct: false,
     },
     {

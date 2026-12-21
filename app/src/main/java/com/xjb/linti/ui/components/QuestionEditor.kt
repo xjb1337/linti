@@ -34,10 +34,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.domain.DraftQuestion
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.displayType
+import com.xjb.linti.domain.isXPairMatch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -71,19 +77,68 @@ internal fun QuestionDraftEditor(
                     message = "需核对：" + draft.reviewReasons.joinToString("；"),
                 )
             }
+            val palette = LocalLintiPalette.current
+            val isSharedOptions = draft.groupType == QuestionGroupType.SHARED_OPTIONS
+            val isXPair = draft.isXPairMatch
+            val xPairFg = if (palette.background.luminance() < 0.25f) Color(0xFF5EEAD4) else Color(0xFF0F766E)
+            val xPairBg = if (palette.background.luminance() < 0.25f) Color(0xFF133330) else Color(0xFFE6F4F2)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                QuestionType.entries.forEach { type ->
+                if (isSharedOptions) {
                     FilterChip(
-                        selected = draft.type == type,
-                        onClick = { onChange(draft.copy(type = type)) },
-                        label = { Text(type.label, style = MaterialTheme.typography.labelSmall) },
+                        selected = draft.type == QuestionType.SINGLE,
+                        onClick = { onChange(draft.copy(type = QuestionType.SINGLE, explicitType = QuestionType.SINGLE)) },
+                        label = { Text("单选（B型配伍）", style = MaterialTheme.typography.labelSmall) },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = LocalLintiPalette.current.primarySoft,
-                            selectedLabelColor = LocalLintiPalette.current.primary,
+                            selectedContainerColor = palette.primarySoft,
+                            selectedLabelColor = palette.primary,
                         ),
+                        modifier = Modifier.testTag("draft-shared-toggle-single-$index"),
                     )
+                    FilterChip(
+                        selected = draft.type == QuestionType.MULTI,
+                        onClick = { onChange(draft.copy(type = QuestionType.MULTI, explicitType = QuestionType.MULTI)) },
+                        label = { Text("多选（X型配对）", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = xPairBg,
+                            selectedLabelColor = xPairFg,
+                        ),
+                        modifier = Modifier.testTag("draft-shared-toggle-multi-$index"),
+                    )
+                } else {
+                    QuestionType.entries.forEach { type ->
+                        FilterChip(
+                            selected = draft.type == type,
+                            onClick = { onChange(draft.copy(type = type)) },
+                            label = { Text(type.label, style = MaterialTheme.typography.labelSmall) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = palette.primarySoft,
+                                selectedLabelColor = palette.primary,
+                            ),
+                        )
+                    }
+                }
+            }
+            if (isSharedOptions && draft.sharedOptions.isNotEmpty()) {
+                LintiCard(
+                    shapeRadius = 10.dp,
+                    containerColor = if (isXPair) xPairBg.copy(alpha = 0.55f) else palette.primaryPale,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        StatusPill(
+                            text = if (isXPair) "${draft.displayType.shortLabel} · 共用备选答案" else "共用备选答案",
+                            color = if (isXPair) xPairFg else palette.primary,
+                            background = if (isXPair) xPairBg else palette.primarySoft,
+                        )
+                        draft.sharedOptions.forEach { option ->
+                            Text(
+                                text = "${option.label}. ${option.text}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                            )
+                        }
+                    }
                 }
             }
             OutlinedTextField(
@@ -98,7 +153,9 @@ internal fun QuestionDraftEditor(
             )
             QuestionImages(draft.images, if (editImages) ({ images -> onChange(draft.copy(images = images)) }) else null)
             imageControls()
-            if (draft.type == QuestionType.SINGLE || draft.type == QuestionType.MULTI) {
+            val showOwnOptionsEditor = (draft.type == QuestionType.SINGLE || draft.type == QuestionType.MULTI) &&
+                !(isSharedOptions && draft.options.isEmpty() && draft.sharedOptions.isNotEmpty())
+            if (showOwnOptionsEditor) {
                 draft.options.forEachIndexed { optionIndex, option ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),

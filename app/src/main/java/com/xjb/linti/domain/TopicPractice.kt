@@ -41,6 +41,31 @@ object TopicPractice {
         eligibleQuestions(allQuestions, bankIds, setOf(type), chapterIds).size
     }
 
+    fun eligibleQuestionsByDisplayType(
+        allQuestions: List<Question>,
+        bankIds: Set<Long>,
+        displayTypes: Set<QuestionDisplayType>,
+        chapterIds: Set<Long?>? = null,
+        tag: String? = null,
+    ): List<Question> {
+        if (bankIds.isEmpty() || displayTypes.isEmpty()) return emptyList()
+        return allQuestions.filter { question ->
+            question.bankId in bankIds &&
+                question.displayType in displayTypes &&
+                (bankIds.size != 1 || chapterIds == null || question.chapterId in chapterIds) &&
+                (tag == null || tag in parseKnowledgeTags(question.knowledgePoint, question.tags)) &&
+                ExamEligibility.isEligible(question)
+        }
+    }
+
+    fun countsByDisplayType(
+        allQuestions: List<Question>,
+        bankIds: Set<Long>,
+        chapterIds: Set<Long?>? = null,
+    ): Map<QuestionDisplayType, Int> = QuestionDisplayType.entries.associateWith { displayType ->
+        eligibleQuestionsByDisplayType(allQuestions, bankIds, setOf(displayType), chapterIds).size
+    }
+
     fun countOptions(availableCount: Int): List<TopicCountOption> {
         require(availableCount >= 0) { "可练题数不能为负" }
         val fixed = fixedCounts.map { count ->

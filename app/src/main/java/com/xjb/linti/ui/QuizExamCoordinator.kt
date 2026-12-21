@@ -28,8 +28,11 @@ import com.xjb.linti.domain.OptionShuffler
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.PracticeSessionDescriptor
 import com.xjb.linti.domain.Question
+import com.xjb.linti.domain.QuestionDisplayType
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.displayType
 import com.xjb.linti.domain.QuizClock
 import com.xjb.linti.domain.QuizCountdown
 import com.xjb.linti.domain.QuizQuestion
@@ -442,6 +445,45 @@ internal class QuizExamCoordinator(
         return QuizStartResult(true)
     }
 
+    suspend fun startTopicQuizByDisplayType(
+        bankIds: Set<Long>,
+        displayTypes: Set<QuestionDisplayType>,
+        count: Int,
+        random: Random = Random.Default,
+        chapterIds: Set<Long?>? = null,
+    ): QuizStartResult {
+        if (bankIds.isEmpty()) return QuizStartResult(false, "请选择至少一个题库")
+        if (displayTypes.isEmpty()) return QuizStartResult(false, "请选择至少一个题型")
+        val candidates = TopicPractice.eligibleQuestionsByDisplayType(
+            allQuestions = repository.getAllQuestions(),
+            bankIds = bankIds,
+            displayTypes = displayTypes,
+            chapterIds = chapterIds,
+        )
+        val masteredIds = repository.getMasteredQuestionIds()
+        val filteredCandidates = filterMasteredQuestions(candidates, masteredIds)
+        if (filteredCandidates.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
+        val drawn = when (val result = TopicPractice.drawQuestions(filteredCandidates, minOf(count, filteredCandidates.size), random)) {
+            is TopicDrawResult.Failure -> return QuizStartResult(false, result.message)
+            is TopicDrawResult.Success -> result.questions
+        }
+        val bankId = bankIds.singleOrNull()
+        val bankName = bankId?.let { repository.getBank(it)?.name } ?: "专项练习"
+        val quizQuestions = buildPracticeQuestions(drawn)
+        startQuiz(
+            bankId = bankId,
+            bankName = bankName,
+            mode = PracticeMode.TOPIC,
+            questions = quizQuestions,
+            config = ExamConfig(passScore = 0.0),
+            attemptStats = attemptStatsFor(quizQuestions),
+            masteredIds = masteredIds,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
+        )
+        return QuizStartResult(true)
+    }
+
     suspend fun startWeakPointQuiz(
         bankId: Long? = null,
         type: QuestionType? = null,
@@ -546,14 +588,20 @@ internal class QuizExamCoordinator(
     suspend fun examSetupData(bankId: Long): ExamSetupData {
         val questions = repository.getQuestions(bankId)
         val available = ExamEligibility.availableCounts(questions)
+        val eligible = questions.filter(ExamEligibility::isEligible)
+        val availableByDisplayType = QuestionDisplayType.entries.associateWith { displayType ->
+            eligible.count { it.displayType == displayType }
+        }
         val config = ExamConfig(
-            singleCount = minOf(available.getValue(QuestionType.SINGLE), 30),
-            multiCount = minOf(available.getValue(QuestionType.MULTI), 10),
-            judgeCount = minOf(available.getValue(QuestionType.JUDGE), 5),
-            fillCount = minOf(available.getValue(QuestionType.FILL), 5),
-            essayCount = minOf(available.getValue(QuestionType.ESSAY), 5),
+            singleCount = minOf(availableByDisplayType.getValue(QuestionDisplayType.SINGLE), 30),
+            multiCount = minOf(availableByDisplayType.getValue(QuestionDisplayType.MULTI), 10),
+            xPairCount = minOf(availableByDisplayType.getValue(QuestionDisplayType.X_PAIR), 6),
+            judgeCount = minOf(availableByDisplayType.getValue(QuestionDisplayType.JUDGE), 5),
+            fillCount = minOf(availableByDisplayType.getValue(QuestionDisplayType.FILL), 5),
+            essayCount = minOf(availableByDisplayType.getValue(QuestionDisplayType.ESSAY), 5),
             singlePoints = 2.0,
             multiPoints = 2.0,
+            xPairPoints = 2.0,
             judgePoints = 2.0,
             fillPoints = 2.0,
             durationMinutes = 60,
@@ -569,7 +617,11 @@ internal class QuizExamCoordinator(
                 passScore = if (total > 0) (total * 0.6).toInt().coerceAtLeast(1).toDouble().coerceAtMost(total) else 0.0,
             )
         }
-        return ExamSetupData(available = available, config = config)
+        return ExamSetupData(
+            available = available,
+            config = config,
+            availableByDisplayType = availableByDisplayType,
+        )
     }
 
     suspend fun startExam(bankId: Long, config: ExamConfig): QuizStartResult {
@@ -1561,7 +1613,15 @@ internal class QuizExamCoordinator(
         val seed = sessionTokenCounter + 1L
         return questions.map { question ->
             if (shuffle) {
-                OptionShuffler.shuffleDeterministic(question, points = 1.0, seed = seed)
+                val isShared = question.groupType == QuestionGroupType.SHARED_OPTIONS
+                val entityKey = if (isShared && question.groupId != null) question.groupId else question.id
+                OptionShuffler.toQuizQuestion(
+                    question = question,
+                    points = 1.0,
+                    shuffleOptions = true,
+                    random = Random(seed * 31L + entityKey),
+                    sharedGroupSeed = seed,
+                )
             } else {
                 OptionShuffler.toQuizQuestion(question, points = 1.0, shuffleOptions = false)
             }

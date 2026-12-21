@@ -21,7 +21,18 @@ data class ExamPaperQuestion(
     val maxScore: Double,
     val origin: QuestionOrigin = QuestionOrigin.IMPORTED,
     val images: List<QuestionImage> = emptyList(),
+    val groupId: Long? = null,
+    val groupOrder: Int = 0,
+    val sharedStem: String? = null,
+    val groupType: QuestionGroupType? = null,
+    val sharedOptions: List<QuestionOption> = emptyList(),
 )
+
+val ExamPaperQuestion.isXPairMatch: Boolean
+    get() = type == QuestionType.MULTI && groupType == QuestionGroupType.SHARED_OPTIONS
+
+val ExamPaperQuestion.displayType: QuestionDisplayType
+    get() = if (isXPairMatch) QuestionDisplayType.X_PAIR else QuestionDisplayType.fromBase(type)
 
 /** 比较回看快照与题库内容，允许模考调整选项顺序和字母。 */
 fun ExamPaperQuestion.matchesCurrentQuestion(current: Question): Boolean {

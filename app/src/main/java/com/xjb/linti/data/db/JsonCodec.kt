@@ -2,6 +2,7 @@ package com.xjb.linti.data.db
 
 import com.xjb.linti.domain.ExamConfig
 import com.xjb.linti.domain.MultiSelectRule
+import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.domain.QuestionImage
 import com.xjb.linti.data.images.QuestionImageStore
 import com.xjb.linti.domain.QuestionOption
@@ -132,11 +133,13 @@ object JsonCodec {
     fun encodeExamConfig(config: ExamConfig): String = JSONObject()
         .put("singleCount", config.singleCount)
         .put("multiCount", config.multiCount)
+        .put("xPairCount", config.xPairCount)
         .put("judgeCount", config.judgeCount)
         .put("fillCount", config.fillCount)
         .put("essayCount", config.essayCount)
         .put("singlePoints", config.singlePoints)
         .put("multiPoints", config.multiPoints)
+        .put("xPairPoints", config.xPairPoints)
         .put("judgePoints", config.judgePoints)
         .put("fillPoints", config.fillPoints)
         .put("essayPoints", config.essayPoints)
@@ -156,11 +159,13 @@ object JsonCodec {
             ExamConfig(
                 singleCount = value.optInt("singleCount", 0),
                 multiCount = value.optInt("multiCount", 0),
+                xPairCount = value.optInt("xPairCount", 0),
                 judgeCount = value.optInt("judgeCount", 0),
                 fillCount = value.optInt("fillCount", 0),
                 essayCount = value.optInt("essayCount", 0),
                 singlePoints = value.optDouble("singlePoints", 2.0),
                 multiPoints = value.optDouble("multiPoints", 2.0),
+                xPairPoints = value.optDouble("xPairPoints", 2.0),
                 judgePoints = value.optDouble("judgePoints", 2.0),
                 fillPoints = value.optDouble("fillPoints", 2.0),
                 essayPoints = value.optDouble("essayPoints", 2.0),
@@ -188,7 +193,8 @@ object JsonCodec {
                     .put("wrong", stat.wrong)
                     .put("unanswered", stat.unanswered)
                     .put("score", stat.score)
-                    .put("maxScore", stat.maxScore),
+                    .put("maxScore", stat.maxScore)
+                    .apply { stat.displayType?.let { put("displayType", it.name) } },
             )
         }
         return array.toString()
@@ -222,7 +228,11 @@ object JsonCodec {
         if (total < 0 || correct < 0 || wrong < 0 || unanswered < 0) return null
         if (correct + wrong + unanswered != total) return null
         if (score < 0.0 || maxScore < 0.0) return null
-        return TypeStats(type, total, correct, wrong, unanswered, score, maxScore)
+        val rawDisplayType = if (has("displayType") && !isNull("displayType")) optString("displayType") else ""
+        val displayType = rawDisplayType.takeIf { it.isNotBlank() }?.let { name ->
+            QuestionDisplayType.entries.firstOrNull { it.name == name }
+        }
+        return TypeStats(type, total, correct, wrong, unanswered, score, maxScore, displayType)
     }
 
     private fun JSONObject.optFiniteInt(name: String): Int? {

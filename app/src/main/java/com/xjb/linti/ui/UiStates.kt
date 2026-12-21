@@ -25,6 +25,7 @@ import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionBank
+import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuestionTypeStat
 import com.xjb.linti.domain.QuizQuestion
@@ -299,7 +300,11 @@ data class QuizStartResult(
 data class ExamSetupData(
     val available: Map<QuestionType, Int>,
     val config: ExamConfig,
-)
+    val availableByDisplayType: Map<QuestionDisplayType, Int> = emptyMap(),
+) {
+    fun countAvailable(displayType: QuestionDisplayType): Int =
+        availableByDisplayType[displayType] ?: available[displayType.baseType] ?: 0
+}
 
 data class TopicSetupData(
     val banks: List<QuestionBank>,

@@ -260,7 +260,7 @@ fun TypeStatsRow(stats: TypeStats) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = stats.type.label,
+                text = stats.effectiveDisplayType.shortLabel,
                 style = MaterialTheme.typography.titleMedium,
                 color = LocalLintiPalette.current.textPrimary,
                 modifier = Modifier.weight(1f),

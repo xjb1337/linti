@@ -244,4 +244,103 @@ class AiQuestionRepositoryTest {
             approved.map { it.type }.toSet(),
         )
     }
+
+    @Test fun xPairDraftsSkipSingleItemShuffleAndGroupOnApproval() = runBlocking {
+        val sharedOpts = listOf(
+            QuestionOption("A", "选项A"),
+            QuestionOption("B", "选项B"),
+            QuestionOption("C", "选项C"),
+            QuestionOption("D", "选项D"),
+            QuestionOption("E", "选项E"),
+        )
+        val xPairClient = object : AiQuestionClient {
+            override suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields> =
+                error("不应走单题型接口")
+
+            override suspend fun generate(
+                source: AiQuestionSource,
+                counts: Map<QuestionType, Int>,
+                xPairGroupCount: Int,
+                config: AiExplanationConfig,
+            ): List<AiDraftFields> {
+                assertEquals(2, xPairGroupCount)
+                return listOf(
+                    AiDraftFields(
+                        type = "MULTI",
+                        stem = "组一子题1",
+                        options = emptyList(),
+                        answer = "AC",
+                        explanation = "解析1",
+                        expectedType = "MULTI",
+                        draftGroupKey = "xp-1",
+                        groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                        sharedStem = "共用题干一",
+                        sharedOptions = sharedOpts,
+                        groupOrder = 1,
+                    ),
+                    AiDraftFields(
+                        type = "MULTI",
+                        stem = "组一子题2",
+                        options = emptyList(),
+                        answer = "BDE",
+                        explanation = "解析2",
+                        expectedType = "MULTI",
+                        draftGroupKey = "xp-1",
+                        groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                        sharedStem = "共用题干一",
+                        sharedOptions = sharedOpts,
+                        groupOrder = 2,
+                    ),
+                    AiDraftFields(
+                        type = "MULTI",
+                        stem = "组二子题1",
+                        options = emptyList(),
+                        answer = "AD",
+                        explanation = "解析3",
+                        expectedType = "MULTI",
+                        draftGroupKey = "xp-2",
+                        groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                        sharedStem = "共用题干二",
+                        sharedOptions = sharedOpts,
+                        groupOrder = 1,
+                    ),
+                )
+            }
+        }
+        ai = AiQuestionRepository(db, settings, xPairClient, Random(42)) { 789L }
+        ai.generate(
+            target = AiQuestionTarget.Existing(bank),
+            topic = "药理学配对",
+            referenceIds = emptyList(),
+            counts = emptyMap(),
+            xPairGroupCount = 2,
+        )
+        val savedDrafts = db.aiQuestionDraftDao().getByBank(bank).map { it.toDraft() }
+        assertEquals(3, savedDrafts.size)
+        assertTrue(savedDrafts.all { it.problems.isEmpty() })
+        // 答案不得被单题乱序清空
+        assertEquals(listOf("AC", "BDE", "AD"), savedDrafts.map { it.fields.answer })
+
+        // 按组审批 xp-1
+        ai.approveGroup(bank, "xp-1")
+        assertEquals(1, db.aiQuestionDraftDao().getByBank(bank).size)
+        val group1Questions = repo.getQuestions(bank)
+        assertEquals(2, group1Questions.size)
+        val firstGroupId = group1Questions[0].groupId
+        assertNotNull(firstGroupId)
+        assertEquals(firstGroupId, group1Questions[1].groupId)
+        assertEquals(listOf(1, 2), group1Questions.map { it.groupOrder })
+        assertTrue(group1Questions.all { it.isXPairMatch && it.displayType == QuestionDisplayType.X_PAIR })
+        assertEquals(5, group1Questions[0].sharedOptions.size)
+        assertEquals("共用题干一", group1Questions[0].sharedStem)
+
+        // 再审批 xp-2，验证创建了不同的 groupId
+        ai.approveAll(db.aiQuestionDraftDao().getByBank(bank).map { it.id })
+        val allGroups = db.questionGroupDao().getByBank(bank)
+        assertEquals(2, allGroups.size)
+        assertTrue(allGroups.all { it.groupType == QuestionGroupType.SHARED_OPTIONS.name })
+        val allApproved = repo.getQuestions(bank)
+        assertEquals(3, allApproved.size)
+        assertNotEquals(firstGroupId, allApproved.single { it.stem == "组二子题1" }.groupId)
+    }
 }

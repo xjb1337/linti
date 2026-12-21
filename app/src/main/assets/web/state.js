@@ -6,6 +6,8 @@
 
 const STORAGE_THEME_KEY = 'linti.web.theme';
 const STORAGE_FONT_KEY = 'linti.web.fontSize';
+const STORAGE_SIDEBAR_COLLAPSED_KEY = 'linti_sidebar_collapsed';
+const STORAGE_COMPANION_COLLAPSED_KEY = 'linti_companion_collapsed';
 const SESSION_QUIZ_KEY = 'linti.web.quizSnapshot';
 const SESSION_AI_PREFIX = 'linti.web.aiThread.';
 
@@ -32,10 +34,12 @@ export const FONT_SHORT_LABELS = {
 
 export const ROUTES = ['study', 'bank', 'wrong', 'collections', 'quiz'];
 
-export const TYPE_ORDER = ['SINGLE', 'MULTI', 'JUDGE', 'FILL', 'ESSAY'];
+export const QUESTION_DISPLAY_TYPES = ['SINGLE', 'MULTI', 'X_PAIR', 'JUDGE', 'FILL', 'ESSAY'];
+export const TYPE_ORDER = QUESTION_DISPLAY_TYPES;
 export const TYPE_LABELS = {
   SINGLE: '单选题',
   MULTI: '多选题',
+  X_PAIR: 'X型配对题',
   JUDGE: '判断题',
   FILL: '填空题',
   ESSAY: '简答题',
@@ -43,10 +47,25 @@ export const TYPE_LABELS = {
 export const TYPE_SHORT_LABELS = {
   SINGLE: '单选',
   MULTI: '多选',
+  X_PAIR: 'X型配对',
   JUDGE: '判断',
   FILL: '填空',
   ESSAY: '简答',
 };
+
+/**
+ * Resolve display type for a question, distinguishing X型配对 (MULTI + SHARED_OPTIONS)
+ * from ordinary MULTI and B-type (SINGLE + SHARED_OPTIONS).
+ * @param {Record<string, any> | null | undefined} q
+ * @returns {'SINGLE' | 'MULTI' | 'X_PAIR' | 'JUDGE' | 'FILL' | 'ESSAY' | string}
+ */
+export function getQuestionDisplayType(q) {
+  if (!q) return 'SINGLE';
+  if (q.displayType) return String(q.displayType);
+  const groupType = q.group?.type ?? q.group?.groupType;
+  if (q.type === 'MULTI' && groupType === 'SHARED_OPTIONS') return 'X_PAIR';
+  return q.type || 'SINGLE';
+}
 
 export const MODE_LABELS = {
   SEQUENCE: '顺序练习',
@@ -181,6 +200,42 @@ export function saveFontSize(fontSize) {
   if (!FONT_SIZES.includes(fontSize)) return;
   safeSetStorage(STORAGE_FONT_KEY, fontSize);
   document.documentElement.setAttribute('data-font', fontSize);
+}
+
+export function loadSidebarCollapsed() {
+  return safeGetStorage(STORAGE_SIDEBAR_COLLAPSED_KEY) === 'true';
+}
+
+export function saveSidebarCollapsed(collapsed) {
+  safeSetStorage(STORAGE_SIDEBAR_COLLAPSED_KEY, collapsed ? 'true' : 'false');
+}
+
+export function loadCompanionCollapsed() {
+  return safeGetStorage(STORAGE_COMPANION_COLLAPSED_KEY) === 'true';
+}
+
+export function saveCompanionCollapsed(collapsed) {
+  safeSetStorage(STORAGE_COMPANION_COLLAPSED_KEY, collapsed ? 'true' : 'false');
+}
+
+export function toggleSidebarCollapsed(targetState = state) {
+  const s = targetState || state;
+  const next = !s.sidebarCollapsed;
+  s.sidebarCollapsed = next;
+  saveSidebarCollapsed(next);
+  return next;
+}
+
+export function toggleCompanionCollapsed(targetState = state) {
+  const s = targetState || state;
+  const next = !s.companionCollapsed;
+  s.companionCollapsed = next;
+  if (s.quiz) {
+    s.quiz.companionOpenDesktop = !next;
+    s.quiz.sheetOpenDesktop = !next;
+  }
+  saveCompanionCollapsed(next);
+  return next;
 }
 
 /* ── Hash Routing Helpers ─────────────────────────────────────── */
@@ -649,6 +704,7 @@ const ICON_PATHS = {
   checkCircle: [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M9 12l2 2 4-4' }]],
   xCircle: [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M15 9l-6 6M9 9l6 6' }]],
   sidebar: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }], ['line', { x1: '15', y1: '3', x2: '15', y2: '21' }]],
+  panelLeft: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }], ['line', { x1: '9', y1: '3', x2: '9', y2: '21' }]],
   panelRight: [['rect', { x: '3', y: '3', width: '18', height: '18', rx: '2' }], ['line', { x1: '15', y1: '3', x2: '15', y2: '21' }]],
   search: [['circle', { cx: '11', cy: '11', r: '7' }], ['line', { x1: '21', y1: '21', x2: '16.65', y2: '16.65' }]],
   sparkles: [['path', { d: 'M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z' }]],
@@ -705,6 +761,8 @@ export function icon(name, options = {}) {
 export function createInitialState() {
   const savedTheme = loadStoredTheme();
   const savedFont = loadStoredFontSize();
+  const savedSidebarCollapsed = loadSidebarCollapsed();
+  const savedCompanionCollapsed = loadCompanionCollapsed();
   return {
     view: 'boot', // 'boot' | 'pair' | 'app'
     route: 'study', // 'study' | 'bank' | 'wrong' | 'collections' | 'quiz'
@@ -712,6 +770,9 @@ export function createInitialState() {
     connected: true,
     connectionStatus: 'connected', // 'connected' | 'reconnecting' | 'disconnected'
     connectionMessage: '',
+    sidebarCollapsed: savedSidebarCollapsed,
+    companionCollapsed: savedCompanionCollapsed,
+    sheetCollapsedGroups: new Set(), // displayType keys collapsed in answer sheet
     preferences: {
       autoAdvanceOnCorrect: true,
       autoAdvanceDelayMs: 1200,
@@ -790,9 +851,9 @@ export function createInitialState() {
       blindRecite: false,
       activePanelTab: 'sheet', // 'sheet' | 'ai' | 'note'
       sheetFilter: 'all', // 'all' | 'unanswered' | 'wrong' | 'favorite'
-      sheetOpenDesktop: true,
+      sheetOpenDesktop: !savedCompanionCollapsed,
       sheetOpenMobile: false,
-      companionOpenDesktop: true,
+      companionOpenDesktop: !savedCompanionCollapsed,
       companionOpenMobile: false,
       noteOpen: false,
       noteSaving: false,

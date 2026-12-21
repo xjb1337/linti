@@ -107,6 +107,26 @@ object PasteImportTemplates {
                 解析：人民代表大会制度是我国的根本政治制度。
             """.trimIndent(),
         ),
+        PasteTemplateExample(
+            title = "X型配对题",
+            badge = "X型配对",
+            content = """
+                （5~6题共用备选答案，多选）
+                A. 高血压
+                B. 糖尿病
+                C. 高血脂
+                D. 痛风
+                E. 肥胖
+
+                5. 以下属于代谢综合征核心组分的有？
+                答案：ABCE
+                解析：代谢综合征的核心组分包括高血压、高血糖、血脂异常及肥胖。
+
+                6. 与胰岛素抵抗密切相关的疾病包括？
+                答案：ABCDE
+                解析：以上五种均与胰岛素抵抗密切相关。
+            """.trimIndent(),
+        ),
     )
 
     val fullSampleText: String = examples.joinToString("\n\n") { it.content }
@@ -386,10 +406,15 @@ fun PasteImportScreen(
                                         color = palette.textPrimary,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    val (badgeFg, badgeBg) = if (example.badge == "X型配对") {
+                                        xPairColors(palette)
+                                    } else {
+                                        palette.primary to palette.primarySoft
+                                    }
                                     StatusPill(
                                         text = example.badge,
-                                        color = palette.primary,
-                                        background = palette.primarySoft,
+                                        color = badgeFg,
+                                        background = badgeBg,
                                     )
                                 }
                                 Text(

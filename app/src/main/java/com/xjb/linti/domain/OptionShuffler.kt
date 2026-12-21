@@ -14,6 +14,7 @@ object OptionShuffler {
         points: Double,
         shuffleOptions: Boolean = false,
         random: Random = Random.Default,
+        sharedGroupSeed: Long? = null,
     ): QuizQuestion {
         val isSharedOptions = question.groupType == QuestionGroupType.SHARED_OPTIONS
         val effectiveOptions = if (isSharedOptions && question.options.isEmpty() && question.sharedOptions.isNotEmpty()) {
@@ -22,14 +23,21 @@ object OptionShuffler {
             question.options
         }
         val canShuffle = shuffleOptions &&
-            !isSharedOptions &&
             (question.type == QuestionType.SINGLE || question.type == QuestionType.MULTI) &&
-            effectiveOptions.size >= 2
+            effectiveOptions.size >= 2 &&
+            (!isSharedOptions || question.groupId != null)
         if (!canShuffle) {
             return buildQuizQuestion(question = question, points = points, options = effectiveOptions)
         }
+        val effectiveRandom = if (isSharedOptions) {
+            val groupId = requireNotNull(question.groupId)
+            val seed = sharedGroupSeed ?: 0L
+            Random(seed * 31L + groupId)
+        } else {
+            random
+        }
         val correctOldLabels = AnswerNormalizer.lettersIn(question.answer)
-        val shuffled = question.options.shuffled(random)
+        val shuffled = effectiveOptions.shuffled(effectiveRandom)
         val newOptions = shuffled.mapIndexed { index, option ->
             option.copy(label = ('A' + index).toString())
         }
@@ -45,6 +53,7 @@ object OptionShuffler {
             options = newOptions,
             answer = newAnswer.ifBlank { question.answer },
             labelMap = labelMap,
+            sharedOptions = if (isSharedOptions && question.sharedOptions.isNotEmpty()) newOptions else question.sharedOptions,
         )
     }
 
@@ -52,12 +61,17 @@ object OptionShuffler {
         question: Question,
         points: Double,
         seed: Long,
-    ): QuizQuestion = toQuizQuestion(
-        question = question,
-        points = points,
-        shuffleOptions = true,
-        random = Random(seed * 31L + question.id),
-    )
+    ): QuizQuestion {
+        val isSharedOptions = question.groupType == QuestionGroupType.SHARED_OPTIONS
+        val entityKey = if (isSharedOptions && question.groupId != null) question.groupId else question.id
+        return toQuizQuestion(
+            question = question,
+            points = points,
+            shuffleOptions = true,
+            random = Random(seed * 31L + entityKey),
+            sharedGroupSeed = seed,
+        )
+    }
 
     fun mapOriginalAnswerToShuffled(
         originalAnswer: String,
@@ -79,6 +93,7 @@ object OptionShuffler {
         options: List<QuestionOption> = question.options,
         answer: String = question.answer,
         labelMap: Map<String, String> = emptyMap(),
+        sharedOptions: List<QuestionOption> = question.sharedOptions,
     ): QuizQuestion = QuizQuestion(
         questionId = question.id,
         bankId = question.bankId,
@@ -98,6 +113,6 @@ object OptionShuffler {
         groupOrder = question.groupOrder,
         sharedStem = question.sharedStem,
         groupType = question.groupType,
-        sharedOptions = question.sharedOptions,
+        sharedOptions = sharedOptions,
     )
 }

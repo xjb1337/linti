@@ -92,13 +92,22 @@ class GroupedQuestionsAndImportTest {
     }
 
     @Test
-    fun optionShufflerKeepsSharedOptionsUnshuffled() {
-        val shared = listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙"), QuestionOption("C", "丙"))
-        val question = q(1, groupId = 10, groupType = QuestionGroupType.SHARED_OPTIONS, sharedOptions = shared)
-        val quizQ = OptionShuffler.toQuizQuestion(question, points = 1.0, shuffleOptions = true, random = Random(42))
-        assertEquals(shared, quizQ.options)
-        assertTrue(quizQ.labelMap.isEmpty())
-        assertEquals("A", quizQ.correctAnswer)
+    fun optionShufflerShufflesSharedOptionsConsistentlyPerGroupId() {
+        val shared = listOf(
+            QuestionOption("A", "甲"),
+            QuestionOption("B", "乙"),
+            QuestionOption("C", "丙"),
+            QuestionOption("D", "丁"),
+            QuestionOption("E", "戊"),
+        )
+        val first = q(1, groupId = 10, groupOrder = 0, groupType = QuestionGroupType.SHARED_OPTIONS, sharedOptions = shared)
+        val second = q(2, groupId = 10, groupOrder = 1, groupType = QuestionGroupType.SHARED_OPTIONS, sharedOptions = shared).copy(answer = "C")
+        val q1 = OptionShuffler.toQuizQuestion(first, points = 1.0, shuffleOptions = true, sharedGroupSeed = 42L)
+        val q2 = OptionShuffler.toQuizQuestion(second, points = 1.0, shuffleOptions = true, sharedGroupSeed = 42L)
+        assertEquals(q1.options, q2.options)
+        assertEquals(q1.labelMap, q2.labelMap)
+        assertEquals("甲", q1.options.first { it.label == q1.correctAnswer }.text)
+        assertEquals("丙", q2.options.first { it.label == q2.correctAnswer }.text)
     }
 
     @Test

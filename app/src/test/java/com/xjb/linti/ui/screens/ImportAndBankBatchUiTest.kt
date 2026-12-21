@@ -76,8 +76,8 @@ class ImportAndBankBatchUiTest {
         compose.onNodeWithTag("paste-template-btn").performClick()
         compose.onNodeWithTag("paste-fill-sample-btn").performSemanticsAction(SemanticsActions.OnClick)
 
-        // Submit button enabled and estimate shows 4 questions
-        compose.onNodeWithText("预估约 4 题").assertExists()
+        // Submit button enabled and estimate shows 6 questions
+        compose.onNodeWithText("预估约 6 题").assertExists()
         compose.onNodeWithTag("paste-submit-btn").assertIsEnabled()
 
         // Switching to AI without API key disables submit and shows settings link

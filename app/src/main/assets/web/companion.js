@@ -86,6 +86,8 @@ export function createCompanionController(ctx = {}) {
   let mountEl = null;
   let rootEl = null;
   let backdropEl = null;
+  let edgeHandleEl = null;
+  let edgeHandleCountEl = null;
   let tabButtons = {};
   let collapseBtn = null;
   let sheetPane = null;
@@ -180,6 +182,15 @@ export function createCompanionController(ctx = {}) {
     }, 1000);
   }
 
+  function updateEdgeHandleCounter() {
+    if (!edgeHandleCountEl) return;
+    const total = Array.isArray(lastOptions.questions) ? lastOptions.questions.length : 0;
+    const cur = total > 0
+      ? Math.max(1, Math.min(total, Number(lastOptions.currentIndex ?? 0) + 1))
+      : 0;
+    edgeHandleCountEl.textContent = `${cur}/${total}`;
+  }
+
   function syncOpenClasses() {
     if (!rootEl || !backdropEl) return;
     rootEl.classList.toggle('is-mobile-drawer', !isDesktop);
@@ -193,9 +204,15 @@ export function createCompanionController(ctx = {}) {
     backdropEl.hidden = isDesktop || !open;
     backdropEl.classList.toggle('is-open', !isDesktop && open);
 
+    if (edgeHandleEl) {
+      const showHandle = isDesktop && !openDesktop;
+      edgeHandleEl.hidden = !showHandle;
+      updateEdgeHandleCounter();
+    }
+
     if (collapseBtn) {
-      collapseBtn.setAttribute('aria-label', isDesktop ? '折叠伴学栏' : '关闭伴学栏');
-      collapseBtn.title = isDesktop ? '折叠伴学栏 (G)' : '关闭 (Esc)';
+      collapseBtn.setAttribute('aria-label', isDesktop ? '收起伴学栏' : '关闭伴学栏');
+      collapseBtn.title = isDesktop ? '收起伴学栏 (G)' : '关闭 (Esc)';
       clearChildren(collapseBtn);
       collapseBtn.appendChild(icon(isDesktop ? 'panelRight' : 'close', { size: 17 }));
     }
@@ -317,7 +334,9 @@ export function createCompanionController(ctx = {}) {
 
   function renderSheet() {
     if (!sheetPane) return;
+    updateEdgeHandleCounter();
     renderAnswerSheet(sheetPane, {
+      state,
       questions: lastOptions.questions || [],
       currentIndex: lastOptions.currentIndex || 0,
       filter: lastOptions.filter || 'all',
@@ -1398,7 +1417,23 @@ export function createCompanionController(ctx = {}) {
 
     const body = h('div', { className: 'companion-body' }, sheetPane, aiPane, notePane);
 
-    rootEl = h('aside', { className: 'companion-panel', 'aria-label': '伴学栏' }, head, body);
+    rootEl = h('aside', { className: 'companion-panel companion-rail', 'aria-label': '伴学栏' }, head, body);
+
+    edgeHandleCountEl = h('span', { className: 'companion-edge-count' }, '0/0');
+    edgeHandleEl = h(
+      'button',
+      {
+        type: 'button',
+        className: 'companion-edge-handle',
+        title: '展开伴学栏 (G)',
+        'aria-label': '展开伴学栏与答题卡',
+        hidden: true,
+        onClick: () => setOpen(true),
+      },
+      icon('grid', { size: 15 }),
+      edgeHandleCountEl,
+      h('span', { className: 'companion-edge-label' }, '答题卡'),
+    );
   }
 
   function handleMediaChange(ev) {
@@ -1425,6 +1460,9 @@ export function createCompanionController(ctx = {}) {
     }
     clearChildren(container);
     container.append(backdropEl, rootEl);
+    if (edgeHandleEl && edgeHandleEl.parentNode !== document.body) {
+      document.body.appendChild(edgeHandleEl);
+    }
 
     if (mq) {
       isDesktop = mq.matches;
@@ -1486,6 +1524,7 @@ export function createCompanionController(ctx = {}) {
       syncOpenClasses();
     }
 
+    updateEdgeHandleCounter();
     renderSheet();
 
     if ('currentQuestion' in options) {
@@ -1512,8 +1551,13 @@ export function createCompanionController(ctx = {}) {
       clearChildren(mountEl);
       mountEl = null;
     }
+    if (edgeHandleEl && edgeHandleEl.parentNode) {
+      edgeHandleEl.parentNode.removeChild(edgeHandleEl);
+    }
     rootEl = null;
     backdropEl = null;
+    edgeHandleEl = null;
+    edgeHandleCountEl = null;
     tabButtons = {};
     collapseBtn = null;
     sheetPane = null;

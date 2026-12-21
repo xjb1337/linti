@@ -16,6 +16,7 @@ import com.xjb.linti.ui.VolumeKeyDispatcher
 import com.xjb.linti.ui.normalizeEliminationKey
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalLintiFilledIcons
+import com.xjb.linti.ui.theme.LintiPalette
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
@@ -81,6 +82,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.QuestionGroupType
+import com.xjb.linti.domain.displayType
+import com.xjb.linti.domain.isXPairMatch
 import com.xjb.linti.ui.theme.LintiMotion
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -158,6 +161,13 @@ import com.xjb.linti.domain.FontScale
 import com.xjb.linti.ui.QuizUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+
+internal fun xPairColors(palette: LintiPalette): Pair<Color, Color> =
+    if (palette.background.luminance() < 0.25f) {
+        Color(0xFF5EEAD4) to Color(0xFF133330)
+    } else {
+        Color(0xFF0F766E) to Color(0xFFE6F4F2)
+    }
 
 private class PagerScrollGuard {
     var target: Int? = null
@@ -440,7 +450,7 @@ fun QuizScreen(
                     )
                 }
             }
-            if (visibleQuestion != null && !visibleQuestion.sharedStem.isNullOrBlank()) {
+            if (visibleQuestion != null && !visibleQuestion.isXPairMatch && !visibleQuestion.sharedStem.isNullOrBlank()) {
                 val groupMembers = remember(questions, visibleQuestion.groupId) {
                     val gid = visibleQuestion.groupId ?: return@remember emptyList<QuizQuestion>()
                     questions.filter { it.groupId == gid }
@@ -1034,12 +1044,18 @@ private fun QuizQuestionPage(
     } else {
         QuestionOutcome.UNANSWERED
     }
-    val groupPosition = remember(quiz.questions, question.groupId, question.questionId) {
-        val gid = question.groupId ?: return@remember null
-        val members = quiz.questions.filter { it.groupId == gid }
-        val idx = members.indexOfFirst { it.questionId == question.questionId }
-        if (idx >= 0) "${idx + 1}/${members.size}" else null
+    val groupMembersWithIndex = remember(quiz.questions, question.groupId) {
+        val gid = question.groupId ?: return@remember emptyList<Pair<Int, QuizQuestion>>()
+        quiz.questions.mapIndexedNotNull { idx, q ->
+            if (q.groupId == gid) idx to q else null
+        }
     }
+    val groupPosition = remember(groupMembersWithIndex, question.questionId) {
+        val idx = groupMembersWithIndex.indexOfFirst { it.second.questionId == question.questionId }
+        if (idx >= 0) "${idx + 1}/${groupMembersWithIndex.size}" else null
+    }
+    val isXPair = question.isXPairMatch
+    val (xPairFg, xPairBg) = xPairColors(palette)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1047,17 +1063,27 @@ private fun QuizQuestionPage(
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (isXPair) {
+            XPairGroupHeader(
+                currentQuestion = question,
+                groupMembers = groupMembersWithIndex,
+                quiz = quiz,
+                outcomeProvider = viewModel::outcomeFor,
+                fontScale = fontScale,
+                onJumpToIndex = { targetIndex -> viewModel.goToQuestion(targetIndex) },
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             StatusPill(
-                text = question.type.label,
-                color = palette.primary,
-                background = palette.primaryPale,
+                text = if (isXPair) question.displayType.shortLabel else question.type.label,
+                color = if (isXPair) xPairFg else palette.primary,
+                background = if (isXPair) xPairBg else palette.primaryPale,
             )
-            if (question.groupType == QuestionGroupType.SHARED_OPTIONS && question.sharedStem.isNullOrBlank()) {
+            if (!isXPair && question.groupType == QuestionGroupType.SHARED_OPTIONS && question.sharedStem.isNullOrBlank()) {
                 StatusPill(
                     text = if (groupPosition != null) "共用备选答案 $groupPosition" else "共用备选答案",
                     color = palette.primary,
@@ -1293,6 +1319,136 @@ private fun QuizQuestionPage(
                 onWrongBook = onWrongBook,
                 onBackToBank = onBackToBank,
             )
+        }
+    }
+}
+
+@Composable
+internal fun XPairGroupHeader(
+    currentQuestion: QuizQuestion,
+    groupMembers: List<Pair<Int, QuizQuestion>>,
+    quiz: QuizUiState,
+    outcomeProvider: (Long) -> QuestionOutcome,
+    fontScale: Float,
+    onJumpToIndex: (Int) -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    val (xPairFg, xPairBg) = xPairColors(palette)
+    val members = groupMembers.ifEmpty {
+        val fallbackIdx = quiz.questions.indexOfFirst { it.questionId == currentQuestion.questionId }.coerceAtLeast(0)
+        listOf(fallbackIdx to currentQuestion)
+    }
+    val currentPos = members.indexOfFirst { it.second.questionId == currentQuestion.questionId }.coerceAtLeast(0) + 1
+    var stemExpanded by rememberSaveable(quiz.sessionToken, currentQuestion.groupId ?: currentQuestion.questionId) {
+        mutableStateOf(false)
+    }
+    val sharedStem = currentQuestion.sharedStem?.takeIf { it.isNotBlank() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(xPairBg.copy(alpha = if (palette.background.luminance() < 0.25f) 0.72f else 0.8f))
+            .border(1.dp, xPairFg.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("quiz-xpair-header"),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = "X型配对 · 共用备选答案",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = xPairFg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = "第 $currentPos / ${members.size} 小题",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = palette.textSecondary,
+                maxLines = 1,
+            )
+        }
+        if (members.size > 1) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val revealCorrectness = quiz.mode != PracticeMode.EXAM || quiz.config.showAnswerAfterAnswer
+                members.forEachIndexed { idx, (sessionIndex, member) ->
+                    val isCurrent = member.questionId == currentQuestion.questionId
+                    val isCommitted = member.questionId in quiz.committedIds && quiz.revealed(member.questionId)
+                    val outcome = if (isCommitted && revealCorrectness) outcomeProvider(member.questionId) else QuestionOutcome.UNANSWERED
+                    val dotColor = when {
+                        outcome == QuestionOutcome.CORRECT -> palette.success
+                        outcome == QuestionOutcome.WRONG -> palette.error
+                        isCurrent -> xPairFg
+                        else -> Color.Transparent
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (isCurrent) xPairFg else palette.surface.copy(alpha = 0.9f))
+                            .border(
+                                width = 1.dp,
+                                color = if (isCurrent) xPairFg else xPairFg.copy(alpha = 0.25f),
+                                shape = CircleShape,
+                            )
+                            .clickable { onJumpToIndex(sessionIndex) }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .testTag("quiz-xpair-sibling-${idx + 1}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (dotColor != Color.Transparent && !isCurrent) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(dotColor),
+                            )
+                        }
+                        Text(
+                            text = "${idx + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isCurrent) palette.onPrimary else palette.textPrimary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+        if (sharedStem != null) {
+            Text(
+                text = if (stemExpanded) "收起共用说明" else "展开共用说明",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Medium,
+                color = xPairFg,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { stemExpanded = !stemExpanded }
+                    .padding(vertical = 2.dp)
+                    .testTag("quiz-xpair-stem-toggle"),
+            )
+            AnimatedVisibility(visible = stemExpanded) {
+                SelectionContainer {
+                    Text(
+                        text = sharedStem,
+                        style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale),
+                        color = palette.textPrimary,
+                        modifier = Modifier.testTag("quiz-xpair-shared-stem"),
+                    )
+                }
+            }
         }
     }
 }

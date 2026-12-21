@@ -1219,6 +1219,204 @@ class LanHttpServerIntegrationTest {
         }
     }
 
+    @Test
+    fun xPairMetaFilteringSiblingsAndSharedOptionShuffle() = runBlocking {
+        val cookie = authenticateViaQr()
+        val t = nowMs.get()
+        val sharedOptions = listOf(
+            QuestionOption("A", "青霉素"),
+            QuestionOption("B", "头孢曲松"),
+            QuestionOption("C", "阿奇霉素"),
+            QuestionOption("D", "万古霉素"),
+            QuestionOption("E", "左氧氟沙星"),
+        )
+        val xGroupId = db.questionGroupDao().insert(
+            QuestionGroupEntity(
+                bankId = bankId,
+                groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                sharedStem = "共用备选药物：以下抗菌药作用于不同靶点。",
+                sharedOptionsJson = com.xjb.linti.data.db.JsonCodec.encodeOptions(sharedOptions),
+                createdAt = t,
+            ),
+        )
+        val xQ1 = repository.saveQuestion(
+            Question(
+                bankId = bankId,
+                chapterId = chapterId,
+                sourceNumber = "X1",
+                type = QuestionType.MULTI,
+                stem = "抑制细菌细胞壁合成的药物有？",
+                options = emptyList(),
+                answer = "ABD",
+                explanation = "青霉素、头孢曲松与万古霉素抑制细胞壁合成。",
+                sourceFileName = "xpair.txt",
+                groupId = xGroupId,
+                groupOrder = 1,
+                groupType = QuestionGroupType.SHARED_OPTIONS,
+                sharedOptions = sharedOptions,
+                createdAt = t,
+                updatedAt = t,
+            ),
+        )
+        val xQ2 = repository.saveQuestion(
+            Question(
+                bankId = bankId,
+                chapterId = chapterId,
+                sourceNumber = "X2",
+                type = QuestionType.MULTI,
+                stem = "非 β-内酰胺类药物有？",
+                options = emptyList(),
+                answer = "CDE",
+                explanation = "阿奇霉素、万古霉素、左氧氟沙星均非 β-内酰胺类。",
+                sourceFileName = "xpair.txt",
+                groupId = xGroupId,
+                groupOrder = 2,
+                groupType = QuestionGroupType.SHARED_OPTIONS,
+                sharedOptions = sharedOptions,
+                createdAt = t,
+                updatedAt = t,
+            ),
+        )
+
+        // 1. /api/banks/{id}/meta splits MULTI (1) and X_PAIR (2)
+        getJson("/api/banks/$bankId/meta", cookie).use { res ->
+            assertEquals(200, res.code)
+            val typeCounts = JSONObject(res.body!!.string()).getJSONObject("typeCounts")
+            assertEquals(1, typeCounts.getInt("MULTI"))
+            assertEquals(2, typeCounts.getInt("X_PAIR"))
+        }
+
+        // 2. /api/questions/browse filters MULTI vs X_PAIR and exposes displayType
+        getJson("/api/questions/browse?bankId=$bankId&type=X_PAIR", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(2, json.getInt("total"))
+            val items = json.getJSONArray("items")
+            for (i in 0 until items.length()) {
+                assertEquals("X_PAIR", items.getJSONObject(i).getString("displayType"))
+            }
+        }
+        getJson("/api/questions/browse?bankId=$bankId&type=MULTI", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(1, json.getInt("total"))
+            val item = json.getJSONArray("items").getJSONObject(0)
+            assertEquals(multiQId, item.getLong("id"))
+            assertEquals("MULTI", item.getString("displayType"))
+        }
+
+        // 3. /api/practice/questions?types=X_PAIR includes displayType, totalInGroup, siblingIndices
+        getJson("/api/practice/questions?mode=TOPIC&bankId=$bankId&types=X_PAIR&shuffleOptions=false", cookie).use { res ->
+            assertEquals(200, res.code)
+            val questions = JSONObject(res.body!!.string()).getJSONArray("questions")
+            assertEquals(2, questions.length())
+            val first = findQuestion(questions, xQ1)
+            val second = findQuestion(questions, xQ2)
+            assertEquals("X_PAIR", first.getString("displayType"))
+            assertEquals("X_PAIR", second.getString("displayType"))
+
+            val g1 = first.getJSONObject("group")
+            assertEquals(2, g1.getInt("totalInGroup"))
+            assertEquals("SHARED_OPTIONS", g1.getString("groupType"))
+            val siblings = g1.getJSONArray("siblingIndices")
+            assertEquals(2, siblings.length())
+            assertEquals(xQ1, siblings.getJSONObject(0).getLong("questionId"))
+            assertEquals(0, siblings.getJSONObject(0).getInt("index"))
+            assertEquals(1, siblings.getJSONObject(0).getInt("order"))
+            assertEquals(xQ2, siblings.getJSONObject(1).getLong("questionId"))
+            assertEquals(1, siblings.getJSONObject(1).getInt("index"))
+            assertEquals(2, siblings.getJSONObject(1).getInt("order"))
+        }
+        getJson("/api/practice/questions?mode=TOPIC&bankId=$bankId&types=MULTI&shuffleOptions=false", cookie).use { res ->
+            assertEquals(200, res.code)
+            val questions = JSONObject(res.body!!.string()).getJSONArray("questions")
+            assertEquals(1, questions.length())
+            assertEquals(multiQId, questions.getJSONObject(0).getLong("id"))
+        }
+
+        // 4. Shuffled X_PAIR session shares identical A~E permutation across siblings and grades accurately
+        val originalTexts = sharedOptions.map { it.text }
+        var sawPermuted = false
+        var lastShuffledAnswer1 = ""
+        var lastShuffledAnswer2 = ""
+        repeat(12) {
+            getJson("/api/practice/questions?mode=TOPIC&bankId=$bankId&types=X_PAIR&shuffleOptions=true", cookie).use { res ->
+                assertEquals(200, res.code)
+                val questions = JSONObject(res.body!!.string()).getJSONArray("questions")
+                assertEquals(2, questions.length())
+                val first = findQuestion(questions, xQ1)
+                val second = findQuestion(questions, xQ2)
+                val opts1 = optionTexts(first.getJSONArray("options"))
+                val opts2 = optionTexts(second.getJSONArray("options"))
+                val shared1 = optionTexts(first.getJSONObject("group").getJSONArray("sharedOptions"))
+                val shared2 = optionTexts(second.getJSONObject("group").getJSONArray("sharedOptions"))
+                assertEquals(opts1, opts2)
+                assertEquals(opts1, shared1)
+                assertEquals(opts1, shared2)
+                if (opts1 != originalTexts) sawPermuted = true
+                lastShuffledAnswer1 = first.getString("answer")
+                lastShuffledAnswer2 = second.getString("answer")
+            }
+        }
+        assertTrue("Expected at least one non-identity shared-option permutation", sawPermuted)
+
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "sub-xpair-shuffle-1")
+                .put("bankId", bankId)
+                .put("questionId", xQ1)
+                .put("mode", "TOPIC")
+                .put("answer", lastShuffledAnswer1),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertTrue(json.getBoolean("isCorrect"))
+            assertEquals(lastShuffledAnswer1, json.getString("correctAnswer"))
+        }
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "sub-xpair-shuffle-2")
+                .put("bankId", bankId)
+                .put("questionId", xQ2)
+                .put("mode", "TOPIC")
+                .put("answer", lastShuffledAnswer2),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertTrue(json.getBoolean("isCorrect"))
+            assertEquals(lastShuffledAnswer2, json.getString("correctAnswer"))
+        }
+
+        // 5. Wrong endpoint includes displayType & group for X-pair item
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "sub-xpair-wrong")
+                .put("bankId", bankId)
+                .put("questionId", xQ1)
+                .put("mode", "TOPIC")
+                .put("answer", "A"),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            assertFalse(JSONObject(res.body!!.string()).getBoolean("isCorrect"))
+        }
+        getJson("/api/wrong?bankId=$bankId", cookie).use { res ->
+            assertEquals(200, res.code)
+            val items = JSONObject(res.body!!.string()).getJSONArray("items")
+            val wrongItem = findQuestion(items, xQ1)
+            assertEquals("X_PAIR", wrongItem.getString("displayType"))
+            assertEquals("SHARED_OPTIONS", wrongItem.getJSONObject("group").getString("groupType"))
+        }
+    }
+
+    private fun optionTexts(array: JSONArray): List<String> =
+        (0 until array.length()).map { array.getJSONObject(it).getString("text") }
+
     private class FakeSettingsStore : SettingsStore {
         private var current = SettingsSnapshot()
         private var storedKey = ""

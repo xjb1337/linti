@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.Chapter
 import com.xjb.linti.domain.QuestionBank
+import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.TopicPractice
 import com.xjb.linti.ui.LintiViewModel
@@ -107,6 +109,13 @@ fun TopicPracticeSetupScreen(
                 else viewModel.showMessage(result.message ?: "无法开始专项练习")
             }
         },
+        onStartByDisplayType = { bankIds, displayTypes, count, chapterIds ->
+            scope.launch {
+                val result = viewModel.startTopicQuizByDisplayType(bankIds, displayTypes, count, chapterIds = chapterIds)
+                if (result.started) onQuiz()
+                else viewModel.showMessage(result.message ?: "无法开始专项练习")
+            }
+        },
     )
 }
 
@@ -120,7 +129,10 @@ fun TopicPracticeSetupContent(
     onStart: (bankIds: Set<Long>, types: Set<QuestionType>, count: Int, chapterIds: Set<Long?>?) -> Unit,
     modifier: Modifier = Modifier,
     chapters: List<Chapter> = emptyList(),
+    onStartByDisplayType: ((bankIds: Set<Long>, displayTypes: Set<QuestionDisplayType>, count: Int, chapterIds: Set<Long?>?) -> Unit)? = null,
 ) {
+    val palette = LocalLintiPalette.current
+    val (xPairFg, xPairBg) = xPairColors(palette)
     val defaultBankIds = remember(banks, questions, initialBankId) {
         if (initialBankId != null) {
             setOf(initialBankId).filter { id -> banks.any { it.id == id } }.toSet()
@@ -134,7 +146,7 @@ fun TopicPracticeSetupContent(
     var selectedBankIds by remember(banks, questions, initialBankId) {
         mutableStateOf(defaultBankIds)
     }
-    var selectedTypes by remember { mutableStateOf(QuestionType.entries.toSet()) }
+    var selectedDisplayTypes by remember { mutableStateOf(QuestionDisplayType.entries.toSet()) }
     var selectedCount by remember { mutableStateOf<Int?>(null) }
 
     val singleBankId = selectedBankIds.singleOrNull()
@@ -145,10 +157,10 @@ fun TopicPracticeSetupContent(
         mutableStateOf<Set<Long?>>(bankChapters.map { it.id }.toSet() + setOf(null))
     }
     val chapterFilter = if (singleBankId != null) selectedChapterIds else null
-    val countsByType = remember(questions, selectedBankIds, chapterFilter) {
-        TopicPractice.countsByType(questions, selectedBankIds, chapterFilter)
+    val countsByDisplayType = remember(questions, selectedBankIds, chapterFilter) {
+        TopicPractice.countsByDisplayType(questions, selectedBankIds, chapterFilter)
     }
-    val availableCount = selectedTypes.sumOf { countsByType[it] ?: 0 }
+    val availableCount = selectedDisplayTypes.sumOf { countsByDisplayType[it] ?: 0 }
     val countOptions = remember(availableCount) {
         TopicPractice.countOptions(availableCount)
     }
@@ -221,7 +233,12 @@ fun TopicPracticeSetupContent(
                 item {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                         (bankChapters.map { it.id to it.name } + listOf(null to "未分类")).forEach { (chapterId, name) ->
-                            val count = TopicPractice.eligibleQuestions(questions, selectedBankIds, selectedTypes, setOf(chapterId)).size
+                            val count = TopicPractice.eligibleQuestionsByDisplayType(
+                                allQuestions = questions,
+                                bankIds = selectedBankIds,
+                                displayTypes = selectedDisplayTypes,
+                                chapterIds = setOf(chapterId),
+                            ).size
                             FilterChip(
                                 selected = chapterId in selectedChapterIds,
                                 onClick = { selectedChapterIds = if (chapterId in selectedChapterIds) selectedChapterIds - chapterId else selectedChapterIds + chapterId },
@@ -241,20 +258,29 @@ fun TopicPracticeSetupContent(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    QuestionType.entries.forEach { type ->
-                        val count = countsByType[type] ?: 0
+                    QuestionDisplayType.entries.forEach { displayType ->
+                        val count = countsByDisplayType[displayType] ?: 0
+                        val isXPair = displayType == QuestionDisplayType.X_PAIR
                         FilterChip(
-                            selected = type in selectedTypes && count > 0,
+                            selected = displayType in selectedDisplayTypes && count > 0,
                             onClick = {
-                                selectedTypes = if (type in selectedTypes) {
-                                    selectedTypes - type
+                                selectedDisplayTypes = if (displayType in selectedDisplayTypes) {
+                                    selectedDisplayTypes - displayType
                                 } else {
-                                    selectedTypes + type
+                                    selectedDisplayTypes + displayType
                                 }
                             },
                             enabled = count > 0,
-                            label = { Text("${type.label} $count") },
-                            modifier = Modifier.testTag("topic-type-${type.name}"),
+                            label = { Text("${displayType.shortLabel} $count") },
+                            colors = if (isXPair) {
+                                FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = xPairBg,
+                                    selectedLabelColor = xPairFg,
+                                )
+                            } else {
+                                FilterChipDefaults.filterChipColors()
+                            },
+                            modifier = Modifier.testTag("topic-type-${displayType.name}"),
                         )
                     }
                 }
@@ -292,9 +318,18 @@ fun TopicPracticeSetupContent(
                     onClick = {
                         val count = selectedCount ?: return@PrimaryActionButton
                         if (availableCount <= 0) return@PrimaryActionButton
-                        val types = selectedTypes
-                            .filterTo(linkedSetOf()) { (countsByType[it] ?: 0) > 0 }
-                        onStart(selectedBankIds, types, count, chapterFilter)
+                        val displayTypes = selectedDisplayTypes
+                            .filterTo(linkedSetOf()) { (countsByDisplayType[it] ?: 0) > 0 }
+                        if (onStartByDisplayType != null) {
+                            onStartByDisplayType(selectedBankIds, displayTypes, count, chapterFilter)
+                        } else {
+                            onStart(
+                                selectedBankIds,
+                                displayTypes.mapTo(linkedSetOf()) { it.baseType },
+                                count,
+                                chapterFilter,
+                            )
+                        }
                     },
                     enabled = availableCount > 0 && selectedCount != null,
                     modifier = Modifier

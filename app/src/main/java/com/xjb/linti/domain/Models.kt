@@ -8,6 +8,34 @@ enum class QuestionType(val label: String) {
     ESSAY("问答"),
 }
 
+enum class QuestionDisplayType(val label: String, val shortLabel: String) {
+    SINGLE("单选题", "单选"),
+    MULTI("多选题", "多选"),
+    X_PAIR("X型配对题", "X型配对"),
+    JUDGE("判断题", "判断"),
+    FILL("填空题", "填空"),
+    ESSAY("简答题", "问答");
+
+    val baseType: QuestionType
+        get() = when (this) {
+            SINGLE -> QuestionType.SINGLE
+            MULTI, X_PAIR -> QuestionType.MULTI
+            JUDGE -> QuestionType.JUDGE
+            FILL -> QuestionType.FILL
+            ESSAY -> QuestionType.ESSAY
+        }
+
+    companion object {
+        fun fromBase(type: QuestionType): QuestionDisplayType = when (type) {
+            QuestionType.SINGLE -> SINGLE
+            QuestionType.MULTI -> MULTI
+            QuestionType.JUDGE -> JUDGE
+            QuestionType.FILL -> FILL
+            QuestionType.ESSAY -> ESSAY
+        }
+    }
+}
+
 data class QuestionOption(
     val label: String,
     val text: String,
@@ -87,6 +115,12 @@ data class Question(
     val sharedOptions: List<QuestionOption> = emptyList(),
 )
 
+val Question.isXPairMatch: Boolean
+    get() = type == QuestionType.MULTI && groupType == QuestionGroupType.SHARED_OPTIONS
+
+val Question.displayType: QuestionDisplayType
+    get() = if (isXPairMatch) QuestionDisplayType.X_PAIR else QuestionDisplayType.fromBase(type)
+
 data class DraftQuestion(
     val sourceNumber: String,
     val type: QuestionType,
@@ -112,6 +146,12 @@ data class DraftQuestion(
     val sharedOptions: List<QuestionOption> = emptyList(),
     val groupOrder: Int = 0,
 )
+
+val DraftQuestion.isXPairMatch: Boolean
+    get() = type == QuestionType.MULTI && groupType == QuestionGroupType.SHARED_OPTIONS
+
+val DraftQuestion.displayType: QuestionDisplayType
+    get() = if (isXPairMatch) QuestionDisplayType.X_PAIR else QuestionDisplayType.fromBase(type)
 
 data class ParseResult(
     val questions: List<DraftQuestion>,
@@ -203,11 +243,13 @@ enum class MultiSelectRule(val label: String) {
 data class ExamConfig(
     val singleCount: Int = 0,
     val multiCount: Int = 0,
+    val xPairCount: Int = 0,
     val judgeCount: Int = 0,
     val fillCount: Int = 0,
     val essayCount: Int = 0,
     val singlePoints: Double = 2.0,
     val multiPoints: Double = 2.0,
+    val xPairPoints: Double = 2.0,
     val judgePoints: Double = 2.0,
     val fillPoints: Double = 2.0,
     val essayPoints: Double = 2.0,
@@ -220,11 +262,12 @@ data class ExamConfig(
     val showAnswerAfterAnswer: Boolean = false,
 ) {
     val totalQuestions: Int
-        get() = singleCount + multiCount + judgeCount + fillCount + essayCount
+        get() = singleCount + multiCount + xPairCount + judgeCount + fillCount + essayCount
 
     val totalPoints: Double
         get() = singleCount * singlePoints +
             multiCount * multiPoints +
+            xPairCount * xPairPoints +
             judgeCount * judgePoints +
             fillCount * fillPoints +
             essayCount * essayPoints
@@ -237,12 +280,30 @@ data class ExamConfig(
         QuestionType.ESSAY -> essayCount
     }
 
+    fun countFor(type: QuestionDisplayType): Int = when (type) {
+        QuestionDisplayType.SINGLE -> singleCount
+        QuestionDisplayType.MULTI -> multiCount
+        QuestionDisplayType.X_PAIR -> xPairCount
+        QuestionDisplayType.JUDGE -> judgeCount
+        QuestionDisplayType.FILL -> fillCount
+        QuestionDisplayType.ESSAY -> essayCount
+    }
+
     fun pointsFor(type: QuestionType): Double = when (type) {
         QuestionType.SINGLE -> singlePoints
         QuestionType.MULTI -> multiPoints
         QuestionType.JUDGE -> judgePoints
         QuestionType.FILL -> fillPoints
         QuestionType.ESSAY -> essayPoints
+    }
+
+    fun pointsFor(type: QuestionDisplayType): Double = when (type) {
+        QuestionDisplayType.SINGLE -> singlePoints
+        QuestionDisplayType.MULTI -> multiPoints
+        QuestionDisplayType.X_PAIR -> xPairPoints
+        QuestionDisplayType.JUDGE -> judgePoints
+        QuestionDisplayType.FILL -> fillPoints
+        QuestionDisplayType.ESSAY -> essayPoints
     }
 
     fun withCount(type: QuestionType, count: Int): ExamConfig = when (type) {
@@ -253,12 +314,30 @@ data class ExamConfig(
         QuestionType.ESSAY -> copy(essayCount = count.coerceAtLeast(0))
     }
 
+    fun withCount(type: QuestionDisplayType, count: Int): ExamConfig = when (type) {
+        QuestionDisplayType.SINGLE -> copy(singleCount = count.coerceAtLeast(0))
+        QuestionDisplayType.MULTI -> copy(multiCount = count.coerceAtLeast(0))
+        QuestionDisplayType.X_PAIR -> copy(xPairCount = count.coerceAtLeast(0))
+        QuestionDisplayType.JUDGE -> copy(judgeCount = count.coerceAtLeast(0))
+        QuestionDisplayType.FILL -> copy(fillCount = count.coerceAtLeast(0))
+        QuestionDisplayType.ESSAY -> copy(essayCount = count.coerceAtLeast(0))
+    }
+
     fun withPoints(type: QuestionType, points: Double): ExamConfig = when (type) {
         QuestionType.SINGLE -> copy(singlePoints = points.coerceAtLeast(0.0))
         QuestionType.MULTI -> copy(multiPoints = points.coerceAtLeast(0.0))
         QuestionType.JUDGE -> copy(judgePoints = points.coerceAtLeast(0.0))
         QuestionType.FILL -> copy(fillPoints = points.coerceAtLeast(0.0))
         QuestionType.ESSAY -> copy(essayPoints = points.coerceAtLeast(0.0))
+    }
+
+    fun withPoints(type: QuestionDisplayType, points: Double): ExamConfig = when (type) {
+        QuestionDisplayType.SINGLE -> copy(singlePoints = points.coerceAtLeast(0.0))
+        QuestionDisplayType.MULTI -> copy(multiPoints = points.coerceAtLeast(0.0))
+        QuestionDisplayType.X_PAIR -> copy(xPairPoints = points.coerceAtLeast(0.0))
+        QuestionDisplayType.JUDGE -> copy(judgePoints = points.coerceAtLeast(0.0))
+        QuestionDisplayType.FILL -> copy(fillPoints = points.coerceAtLeast(0.0))
+        QuestionDisplayType.ESSAY -> copy(essayPoints = points.coerceAtLeast(0.0))
     }
 }
 
@@ -283,6 +362,12 @@ data class QuizQuestion(
     val groupType: QuestionGroupType? = null,
     val sharedOptions: List<QuestionOption> = emptyList(),
 )
+
+val QuizQuestion.isXPairMatch: Boolean
+    get() = type == QuestionType.MULTI && groupType == QuestionGroupType.SHARED_OPTIONS
+
+val QuizQuestion.displayType: QuestionDisplayType
+    get() = if (isXPairMatch) QuestionDisplayType.X_PAIR else QuestionDisplayType.fromBase(type)
 
 data class ExamBuildResult(
     val questions: List<QuizQuestion> = emptyList(),
@@ -313,7 +398,11 @@ data class TypeStats(
     val unanswered: Int,
     val score: Double,
     val maxScore: Double,
+    val displayType: QuestionDisplayType? = null,
 ) {
+    val effectiveDisplayType: QuestionDisplayType
+        get() = displayType ?: QuestionDisplayType.fromBase(type)
+
     val accuracy: Double
         get() = if (total == 0) 0.0 else correct.toDouble() / total
 }

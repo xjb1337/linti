@@ -165,6 +165,59 @@ class TopicPracticeTest {
         assertEquals(listOf(1L, 3L, 5L), TopicPractice.eligibleQuestions(questions, setOf(1, 2), setOf(QuestionType.SINGLE), emptySet()).map { it.id })
     }
 
+    @Test
+    fun `displayType filters and counts split ordinary MULTI from X_PAIR`() {
+        val shared = listOf(
+            QuestionOption("A", "甲"),
+            QuestionOption("B", "乙"),
+            QuestionOption("C", "丙"),
+            QuestionOption("D", "丁"),
+        )
+        val ordinaryMulti = question(1, 1, QuestionType.MULTI, answer = "AB")
+        val xPair1 = Question(
+            id = 2,
+            bankId = 1,
+            sourceNumber = "2",
+            type = QuestionType.MULTI,
+            stem = "配对子题1",
+            options = emptyList(),
+            answer = "AC",
+            groupId = 10L,
+            groupOrder = 0,
+            groupType = QuestionGroupType.SHARED_OPTIONS,
+            sharedOptions = shared,
+        )
+        val xPair2 = xPair1.copy(id = 3, sourceNumber = "3", stem = "配对子题2", answer = "BD", groupOrder = 1)
+        val bType = xPair1.copy(id = 4, sourceNumber = "4", type = QuestionType.SINGLE, answer = "A", groupId = 11L)
+        val questions = listOf(ordinaryMulti, xPair1, xPair2, bType)
+
+        assertTrue(!ordinaryMulti.isXPairMatch)
+        assertEquals(QuestionDisplayType.MULTI, ordinaryMulti.displayType)
+        assertTrue(xPair1.isXPairMatch)
+        assertEquals(QuestionDisplayType.X_PAIR, xPair1.displayType)
+        assertTrue(!bType.isXPairMatch)
+        assertEquals(QuestionDisplayType.SINGLE, bType.displayType)
+
+        val counts = TopicPractice.countsByDisplayType(questions, setOf(1))
+        assertEquals(1, counts.getValue(QuestionDisplayType.SINGLE))
+        assertEquals(1, counts.getValue(QuestionDisplayType.MULTI))
+        assertEquals(2, counts.getValue(QuestionDisplayType.X_PAIR))
+        assertEquals(0, counts.getValue(QuestionDisplayType.JUDGE))
+        assertEquals(0, counts.getValue(QuestionDisplayType.FILL))
+        assertEquals(0, counts.getValue(QuestionDisplayType.ESSAY))
+
+        assertEquals(
+            listOf(1L),
+            TopicPractice.eligibleQuestionsByDisplayType(questions, setOf(1), setOf(QuestionDisplayType.MULTI)).map { it.id },
+        )
+        assertEquals(
+            listOf(2L, 3L),
+            TopicPractice.eligibleQuestionsByDisplayType(questions, setOf(1), setOf(QuestionDisplayType.X_PAIR)).map { it.id },
+        )
+        // Legacy QuestionType overload stays intact
+        assertEquals(3, TopicPractice.countsByType(questions, setOf(1)).getValue(QuestionType.MULTI))
+    }
+
     private fun assertCounts(
         available: Int,
         enabled: Set<Int>,

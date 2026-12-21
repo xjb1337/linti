@@ -20,6 +20,7 @@ import com.xjb.linti.domain.MultiSelectRule
 import com.xjb.linti.domain.OptionShuffler
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.Question
+import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.domain.QuestionImage
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionOutcome
@@ -28,6 +29,7 @@ import com.xjb.linti.domain.QuizQuestion
 import com.xjb.linti.domain.StudyStatsCalculator
 import com.xjb.linti.domain.TopicPractice
 import com.xjb.linti.domain.WrongQuestionItem
+import com.xjb.linti.domain.displayType
 import com.xjb.linti.domain.parseKnowledgeTags
 import com.xjb.linti.ui.AiFollowUpPreset
 import java.time.Instant
@@ -35,6 +37,7 @@ import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -386,7 +389,7 @@ class LanApiRouter(
         val rawType = request.queryParams["type"]?.trim()?.takeIf { it.isNotEmpty() }
         val typeFilter = if (rawType != null) {
             val upper = rawType.uppercase(Locale.ROOT)
-            QuestionType.entries.firstOrNull { it.name == upper }
+            QuestionDisplayType.entries.firstOrNull { it.name == upper }
                 ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "未知题型: $rawType")
         } else {
             null
@@ -419,7 +422,7 @@ class LanApiRouter(
         }
 
         val filtered = allQuestions.filter { question ->
-            val matchesType = typeFilter == null || question.type == typeFilter
+            val matchesType = typeFilter == null || question.displayType == typeFilter
             val matchesChapter = chapterIdParam == null ||
                 question.chapterId == chapterIdParam.takeIf { it != UNCATEGORIZED_CHAPTER_ID }
             val matchesState = when (filter) {
@@ -528,6 +531,7 @@ class LanApiRouter(
                     .put("bankName", bankNameById[question.bankId] ?: row.bankName)
                     .put("sourceNumber", question.sourceNumber)
                     .put("type", question.type.name)
+                    .put("displayType", question.displayType.name)
                     .put("stem", question.stem)
                     .put("options", encodeOptions(question.options))
                     .put("answer", question.answer)
@@ -538,6 +542,7 @@ class LanApiRouter(
                     .put("chapterId", question.chapterId ?: JSONObject.NULL)
                     .put("chapterName", question.chapterId?.let { chapterNameById[it] } ?: JSONObject.NULL)
                     .put("images", encodeImages(question.images))
+                    .put("group", encodeGroup(question))
                     .put("wrongCount", row.wrongItem.wrongCount)
                     .put("mistakeReason", row.wrongItem.mistakeReason?.name ?: JSONObject.NULL)
                     .put("lastWrongAt", row.wrongItem.lastWrongAt)
@@ -724,10 +729,10 @@ class LanApiRouter(
             )
         }
 
-        val countByType = questions.groupingBy { it.type }.eachCount()
+        val countByDisplayType = questions.groupingBy { it.displayType }.eachCount()
         val typeCounts = JSONObject()
-        QuestionType.entries.forEach { type ->
-            typeCounts.put(type.name, countByType[type] ?: 0)
+        QuestionDisplayType.entries.forEach { displayType ->
+            typeCounts.put(displayType.name, countByDisplayType[displayType] ?: 0)
         }
 
         val tagCounts = mutableMapOf<String, Int>()
@@ -935,7 +940,7 @@ class LanApiRouter(
         skipMastered: Boolean,
         shuffleOptions: Boolean,
         chapterIdParam: Long?,
-        parsedTypes: Set<QuestionType>?,
+        parsedTypes: Set<QuestionDisplayType>?,
         tagParam: String?,
         countParam: Int?,
         sessionToken: String,
@@ -1014,7 +1019,7 @@ class LanApiRouter(
                 "RANDOM" -> {
                     val filtered = allQuestions
                         .filter { q ->
-                            (parsedTypes == null || q.type in parsedTypes) &&
+                            (parsedTypes == null || q.displayType in parsedTypes) &&
                                 (chapterIdParam == null || q.chapterId == chapterIdParam.takeIf { it != UNCATEGORIZED_CHAPTER_ID }) &&
                                 (tagParam == null || tagParam in parseKnowledgeTags(q.knowledgePoint, q.tags)) &&
                                 (!skipMastered || q.id !in masteredIds)
@@ -1023,12 +1028,12 @@ class LanApiRouter(
                     if (takeCount == 0) emptyList() else GroupSelector.drawGroupedQuestions(filtered, takeCount)
                 }
                 "TOPIC" -> {
-                    val types = parsedTypes ?: QuestionType.entries.toSet()
+                    val displayTypes = parsedTypes ?: QuestionDisplayType.entries.toSet()
                     val chapterFilter = chapterIdParam?.let { setOf(it.takeIf { id -> id != UNCATEGORIZED_CHAPTER_ID }) }
-                    val eligible = TopicPractice.eligibleQuestions(
+                    val eligible = TopicPractice.eligibleQuestionsByDisplayType(
                         allQuestions = allQuestions,
                         bankIds = setOf(resolvedBankId),
-                        types = types,
+                        displayTypes = displayTypes,
                         chapterIds = chapterFilter,
                         tag = tagParam,
                     ).let { if (skipMastered) it.filterNot { q -> q.id in masteredIds } else it }
@@ -1064,12 +1069,15 @@ class LanApiRouter(
         val mistakeReasonMap = repository.mistakeReasonsFor(selectedIds)
 
         val labelMapStore = sessionLabelMaps.computeIfAbsent(sessionToken) { ConcurrentHashMap() }
+        val groupShuffleSeed = if (shuffleOptions) Random.nextLong() else null
+        val groupSiblingsMap = buildGroupSiblingsMap(selectedQuestions)
         val questionsArray = JSONArray()
         selectedQuestions.forEach { question ->
             val quizQuestion = OptionShuffler.toQuizQuestion(
                 question = question,
                 points = 1.0,
                 shuffleOptions = shuffleOptions,
+                sharedGroupSeed = groupShuffleSeed,
             )
             if (quizQuestion.labelMap.isNotEmpty()) {
                 labelMapStore[question.id] = quizQuestion.labelMap
@@ -1107,6 +1115,7 @@ class LanApiRouter(
                     mistakeReason = mistakeReasonMap[question.id],
                     recentHistory = recentHistoryMap[question.id].orEmpty(),
                     hasAiExplanation = hasAiExplanation,
+                    groupSiblings = question.groupId?.let { groupSiblingsMap[it] },
                 ),
             )
         }
@@ -1571,6 +1580,7 @@ class LanApiRouter(
                     .put("bankName", bankNameById[question.bankId].orEmpty())
                     .put("sourceNumber", question.sourceNumber)
                     .put("type", question.type.name)
+                    .put("displayType", question.displayType.name)
                     .put("stem", question.stem)
                     .put("options", encodeOptions(question.options))
                     .put("answer", question.answer)
@@ -1623,6 +1633,24 @@ class LanApiRouter(
         return mutex.withLock { block() }
     }
 
+    private data class GroupSiblingEntry(
+        val questionId: Long,
+        val index: Int,
+        val order: Int,
+    )
+
+    private fun buildGroupSiblingsMap(questions: List<Question>): Map<Long, List<GroupSiblingEntry>> {
+        val grouped = mutableMapOf<Long, MutableList<GroupSiblingEntry>>()
+        questions.forEachIndexed { index, question ->
+            val groupId = question.groupId ?: return@forEachIndexed
+            grouped.getOrPut(groupId) { mutableListOf() }
+                .add(GroupSiblingEntry(questionId = question.id, index = index, order = question.groupOrder))
+        }
+        return grouped.mapValues { (_, list) ->
+            list.sortedWith(compareBy<GroupSiblingEntry> { it.order }.thenBy { it.index })
+        }
+    }
+
     private fun encodeQuestionJson(
         question: Question,
         quizQuestion: QuizQuestion,
@@ -1635,6 +1663,7 @@ class LanApiRouter(
         mistakeReason: MistakeReason?,
         recentHistory: List<Boolean>,
         hasAiExplanation: Boolean,
+        groupSiblings: List<GroupSiblingEntry>? = null,
     ): JSONObject {
         val stateJson = JSONObject()
             .put("isFavorite", isFavorite)
@@ -1648,6 +1677,7 @@ class LanApiRouter(
             .put("bankId", question.bankId)
             .put("sourceNumber", question.sourceNumber)
             .put("type", question.type.name)
+            .put("displayType", question.displayType.name)
             .put("stem", question.stem)
             .put("options", encodeOptions(quizQuestion.options))
             .put("answer", quizQuestion.correctAnswer)
@@ -1657,7 +1687,7 @@ class LanApiRouter(
             .put("tags", question.tags ?: JSONObject.NULL)
             .put("chapterId", question.chapterId ?: JSONObject.NULL)
             .put("images", encodeImages(question.images))
-            .put("group", encodeGroup(question))
+            .put("group", encodeGroup(question, groupSiblings, quizQuestion.sharedOptions))
             .put("highlights", encodeHighlights(highlights))
             .put("mistakeReason", mistakeReason?.name ?: JSONObject.NULL)
             .put("recentHistory", encodeBooleanHistory(recentHistory))
@@ -1689,13 +1719,31 @@ class LanApiRouter(
         return imagesArray
     }
 
-    private fun encodeGroup(question: Question): Any = if (question.groupId != null) {
+    private fun encodeGroup(
+        question: Question,
+        siblings: List<GroupSiblingEntry>? = null,
+        sharedOptionsOverride: List<QuestionOption>? = null,
+    ): Any = if (question.groupId != null) {
+        val resolvedSiblings = siblings?.takeIf { it.isNotEmpty() }
+            ?: listOf(GroupSiblingEntry(questionId = question.id, index = 0, order = question.groupOrder))
+        val siblingArray = JSONArray()
+        resolvedSiblings.forEach { entry ->
+            siblingArray.put(
+                JSONObject()
+                    .put("questionId", entry.questionId)
+                    .put("index", entry.index)
+                    .put("order", entry.order),
+            )
+        }
+        val effectiveSharedOptions = sharedOptionsOverride ?: question.sharedOptions
         JSONObject()
             .put("groupId", question.groupId)
             .put("groupOrder", question.groupOrder)
             .put("groupType", question.groupType?.name ?: "SHARED_STEM")
             .put("sharedStem", question.sharedStem.orEmpty())
-            .put("sharedOptions", encodeOptions(question.sharedOptions))
+            .put("sharedOptions", encodeOptions(effectiveSharedOptions))
+            .put("totalInGroup", resolvedSiblings.size)
+            .put("siblingIndices", siblingArray)
     } else {
         JSONObject.NULL
     }
@@ -1845,12 +1893,12 @@ class LanApiRouter(
         return ids.ifEmpty { null }
     }
 
-    private fun parseQuestionTypes(tokens: List<String>): Set<QuestionType>? {
-        val result = mutableSetOf<QuestionType>()
+    private fun parseQuestionTypes(tokens: List<String>): Set<QuestionDisplayType>? {
+        val result = mutableSetOf<QuestionDisplayType>()
         for (token in tokens) {
             val name = token.trim().uppercase(Locale.ROOT)
             if (name.isEmpty()) continue
-            val type = QuestionType.entries.firstOrNull { it.name == name } ?: return null
+            val type = QuestionDisplayType.entries.firstOrNull { it.name == name } ?: return null
             result += type
         }
         return result.ifEmpty { null }

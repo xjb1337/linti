@@ -99,6 +99,7 @@ export function renderSidebar(props = {}) {
     onOpenShortcuts,
     onLogout,
     onRetryConnection,
+    onToggleSidebar,
   } = props;
 
   const bankLabel = resolveActiveBankName(banks, activeBankId, activeBankName);
@@ -159,18 +160,29 @@ export function renderSidebar(props = {}) {
 
   return h('aside', { className: 'app-sidebar', 'aria-label': '主导航' },
     h('div', { className: 'sidebar-top' },
-      h('button', {
-        type: 'button',
-        className: 'sidebar-brand',
-        onClick: () => {
-          if (typeof onNavigate === 'function') onNavigate('study');
+      h('div', { className: 'sidebar-header-row' },
+        h('button', {
+          type: 'button',
+          className: 'sidebar-brand',
+          onClick: () => {
+            if (typeof onNavigate === 'function') onNavigate('study');
+          },
         },
-      },
-      renderBrandMark(),
-      h('span', { className: 'sidebar-brand-text' },
-        h('span', { className: 'sidebar-brand-title' }, '临题'),
-        h('span', { className: 'sidebar-brand-sub' }, '局域网刷题'),
-      ),
+        renderBrandMark(),
+        h('span', { className: 'sidebar-brand-text' },
+          h('span', { className: 'sidebar-brand-title' }, '临题'),
+          h('span', { className: 'sidebar-brand-sub' }, '局域网刷题'),
+        ),
+        ),
+        h('button', {
+          type: 'button',
+          className: 'icon-btn icon-btn--sm sidebar-collapse-btn',
+          title: '收起导航 ([)',
+          'aria-label': '收起导航',
+          onClick: () => {
+            if (typeof onToggleSidebar === 'function') onToggleSidebar();
+          },
+        }, icon('panelLeft', { size: 17 })),
       ),
 
       h('button', {
@@ -258,6 +270,7 @@ export function renderMobileShellHeader(props = {}) {
     onFontChange,
     onLogout,
     onRetryConnection,
+    onToggleSidebar,
   } = props;
 
   const bankLabel = resolveActiveBankName(banks, activeBankId, activeBankName);
@@ -479,6 +492,23 @@ export function openBankPickerModal(banks, activeBankId, onSelect) {
 
   overlayRoot.appendChild(backdrop);
   return close;
+}
+
+/**
+ * Render the compact expand button shown when the desktop sidebar is collapsed.
+ * @param {{ onExpand?: () => void, className?: string }} [props]
+ */
+export function renderSidebarExpandButton(props = {}) {
+  const { onExpand, className = '' } = props;
+  return h('button', {
+    type: 'button',
+    className: `icon-btn icon-btn--sm sidebar-expand-btn${className ? ` ${className}` : ''}`,
+    title: '展开导航 ([)',
+    'aria-label': '展开导航',
+    onClick: () => {
+      if (typeof onExpand === 'function') onExpand();
+    },
+  }, icon('panelLeft', { size: 17 }));
 }
 
 /**

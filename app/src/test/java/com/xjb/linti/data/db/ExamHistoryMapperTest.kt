@@ -1,6 +1,7 @@
 package com.xjb.linti.data.db
 
 import com.xjb.linti.domain.ExamConfig
+import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.TypeStats
 import org.junit.Assert.assertEquals
@@ -377,5 +378,31 @@ class ExamHistoryMapperTest {
         val partial = JsonCodec.decodeExamConfigSnapshot("""{"passScore":null,"durationMinutes":30}""")
         assertNull(partial.passScore)
         assertEquals(30, partial.durationMinutes)
+    }
+
+    @Test
+    fun `JsonCodec round-trips xPair config and displayType stats with legacy defaults`() {
+        val config = ExamConfig(multiCount = 2, xPairCount = 3, xPairPoints = 4.0)
+        val decodedConfig = JsonCodec.decodeExamConfig(JsonCodec.encodeExamConfig(config))
+        assertEquals(3, decodedConfig.xPairCount)
+        assertEquals(4.0, decodedConfig.xPairPoints, 0.0)
+
+        val legacyConfig = JsonCodec.decodeExamConfig("""{"singleCount":5,"multiCount":2,"durationMinutes":30,"passScore":10.0}""")
+        assertEquals(0, legacyConfig.xPairCount)
+        assertEquals(2.0, legacyConfig.xPairPoints, 0.0)
+
+        val stats = listOf(
+            TypeStats(QuestionType.MULTI, 2, 2, 0, 0, 4.0, 4.0, displayType = QuestionDisplayType.MULTI),
+            TypeStats(QuestionType.MULTI, 3, 2, 1, 0, 8.0, 12.0, displayType = QuestionDisplayType.X_PAIR),
+        )
+        val decodedStats = JsonCodec.decodeTypeStats(JsonCodec.encodeTypeStats(stats))
+        assertEquals(stats, decodedStats)
+        assertEquals(QuestionDisplayType.X_PAIR, decodedStats[1].effectiveDisplayType)
+
+        val legacyStats = JsonCodec.decodeTypeStats(
+            """[{"type":"MULTI","total":2,"correct":1,"wrong":1,"unanswered":0,"score":2.0,"maxScore":4.0}]""",
+        )
+        assertNull(legacyStats.single().displayType)
+        assertEquals(QuestionDisplayType.MULTI, legacyStats.single().effectiveDisplayType)
     }
 }

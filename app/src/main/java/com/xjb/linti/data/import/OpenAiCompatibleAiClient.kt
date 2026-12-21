@@ -435,7 +435,8 @@ class OpenAiCompatibleAiClient(
 不得编造答案。每个元素字段：sourceNumber, type(SINGLE/MULTI/JUDGE/FILL/ESSAY), stem,
 options(label/text 数组，最多 A-H), answer, explanation, tags, confidence(0-1),
 needsReview, reviewReasons，以及可选题组字段：
-groupKey(同组唯一标识字符串), groupType(SHARED_STEM/SHARED_OPTIONS), sharedStem(共享题干/材料), sharedOptions(B型配伍题共享备选答案 label/text 数组)。
+groupKey(同组唯一标识字符串), groupType(SHARED_STEM/SHARED_OPTIONS), sharedStem(共享题干/材料), sharedOptions(B型配伍题或X型配对题共享备选答案 label/text 数组)。
+X型配对题（多选配伍题，共用一组备选答案且子题为多选）：请设置 groupType="SHARED_OPTIONS"、共享同一 groupKey、填写 sharedOptions，并将每道子题的 type 设为 "MULTI"（子题 options 可留空数组，answer 为排序后的多选字母串如 "ACD"）。
 普通单题请省略题组字段或置 null。
 多选答案使用排序后的字母串，判断题答案用 true/false，填空题与问答题保留答案原文或要点；
 如果原文中没有给出答案，请将 answer 留空字符串并在 reviewReasons 中说明「缺少答案」。

@@ -182,6 +182,48 @@ class GraderTest {
         assertTrue(resolveFlashcardAnswer(domainEssay) is FlashcardAnswer.Resolved)
     }
 
+    @Test
+    fun `splits typeStats between ordinary MULTI and X_PAIR in display order`() {
+        val shared = listOf(
+            QuestionOption("A", "甲"),
+            QuestionOption("B", "乙"),
+            QuestionOption("C", "丙"),
+        )
+        val questions = listOf(
+            question(1, QuestionType.SINGLE, "A", 1.0),
+            question(2, QuestionType.MULTI, "AB", 2.0, shared),
+            question(3, QuestionType.MULTI, "AC", 3.0, shared).copy(
+                groupId = 77L,
+                groupType = QuestionGroupType.SHARED_OPTIONS,
+                sharedOptions = shared,
+            ),
+            question(4, QuestionType.JUDGE, "true", 1.0),
+        )
+        val result = Grader.grade(
+            questions = questions,
+            answers = mapOf(1L to "A", 2L to "AB", 3L to "A", 4L to "true"),
+            config = ExamConfig(passScore = 0.0, multiSelectRule = MultiSelectRule.LESS_PARTIAL),
+        )
+        assertEquals(
+            listOf(
+                QuestionDisplayType.SINGLE,
+                QuestionDisplayType.MULTI,
+                QuestionDisplayType.X_PAIR,
+                QuestionDisplayType.JUDGE,
+            ),
+            result.typeStats.map { it.effectiveDisplayType },
+        )
+        val multiStat = result.typeStats.first { it.displayType == QuestionDisplayType.MULTI }
+        val xPairStat = result.typeStats.first { it.displayType == QuestionDisplayType.X_PAIR }
+        assertEquals(QuestionType.MULTI, multiStat.type)
+        assertEquals(QuestionType.MULTI, xPairStat.type)
+        assertEquals(1, multiStat.correct)
+        assertEquals(0, xPairStat.correct)
+        assertEquals(1, xPairStat.wrong)
+        assertEquals(1.5, xPairStat.score, 0.0)
+        assertEquals(3.0, xPairStat.maxScore, 0.0)
+    }
+
     private fun question(
         id: Long,
         type: QuestionType,

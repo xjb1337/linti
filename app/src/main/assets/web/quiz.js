@@ -29,6 +29,7 @@ import {
   stripEssayPrefix,
   normalizeJudgeValue,
   formatAnswerDisplay,
+  getQuestionDisplayType,
   renderHighlightedText,
   saveQuizSnapshot,
 } from './state.js';
@@ -37,6 +38,54 @@ const DEFAULT_JUDGE_OPTIONS = [
   { label: 'true', badge: 'T', text: '正确' },
   { label: 'false', badge: 'F', text: '错误' },
 ];
+
+function getGroupId(question) {
+  const g = question?.group;
+  if (!g) return null;
+  if (g.groupId !== undefined && g.groupId !== null && g.groupId !== '') return g.groupId;
+  if (g.id !== undefined && g.id !== null && g.id !== '') return g.id;
+  return null;
+}
+
+function resolveXPairSiblings(state, question) {
+  const group = question?.group;
+  const questions = Array.isArray(state?.quiz?.questions) ? state.quiz.questions : [];
+  const rawSibs = Array.isArray(group?.siblingIndices) ? group.siblingIndices : [];
+
+  if (rawSibs.length > 0) {
+    return rawSibs
+      .map((sib, pos) => {
+        const idx = Number(sib?.index);
+        const qid = sib?.questionId;
+        const matched = (Number.isInteger(idx) && questions[idx] && (qid === undefined || questions[idx].id === qid))
+          ? questions[idx]
+          : questions.find((q) => q.id === qid) || null;
+        return {
+          questionId: qid ?? matched?.id ?? null,
+          index: Number.isInteger(idx) ? idx : questions.indexOf(matched),
+          order: Number(sib?.order) > 0 ? Number(sib.order) : pos + 1,
+          question: matched,
+        };
+      })
+      .filter((s) => s.index >= 0 && s.index < questions.length);
+  }
+
+  const gid = getGroupId(question);
+  if (gid === null) return [];
+
+  const found = [];
+  questions.forEach((q, idx) => {
+    if (getGroupId(q) === gid) {
+      found.push({
+        questionId: q.id,
+        index: idx,
+        order: Number(q.group?.groupOrder) > 0 ? Number(q.group.groupOrder) : found.length + 1,
+        question: q,
+      });
+    }
+  });
+  return found.sort((a, b) => a.order - b.order || a.index - b.index);
+}
 
 // ── Persistent module-level timers & transient runtime state ──
 let autoAdvanceTimer = null;
@@ -973,12 +1022,94 @@ function renderRecentHistory(history) {
   );
 }
 
+function renderXPairHeader(ctx, question) {
+  const state = ctx.state;
+  const group = question.group || {};
+  const gid = getGroupId(question) ?? `xpair-${question.id}`;
+  const siblings = resolveXPairSiblings(state, question);
+  const currentIdx = state.quiz.currentIndex;
+
+  let posInGroup = siblings.findIndex((s) => s.questionId === question.id || s.index === currentIdx);
+  if (posInGroup < 0) {
+    posInGroup = Math.max(0, (Number(group.groupOrder) || 1) - 1);
+  }
+  const totalInGroup = Number(group.totalInGroup) > 0
+    ? Number(group.totalInGroup)
+    : Math.max(siblings.length, posInGroup + 1, 1);
+
+  const sharedStem = typeof group.sharedStem === 'string' ? group.sharedStem.trim() : '';
+  const stemCollapsed = ctx.state.quiz.groupCollapsedById.has(gid);
+
+  const siblingsRow = siblings.length > 0
+    ? h(
+        'div',
+        { className: 'xpair-siblings', role: 'navigation', 'aria-label': '同组小题跳转' },
+        ...siblings.map((sib, i) => {
+          const isActive = sib.index === currentIdx || sib.questionId === question.id;
+          const attempt = sib.question?.state?.lastAttempt || null;
+          const classes = ['xpair-sibling-pill'];
+          if (isActive) classes.push('is-active');
+          if (attempt) {
+            classes.push(attempt.isCorrect ? 'is-correct' : 'is-wrong');
+          }
+          const statusDesc = attempt ? (attempt.isCorrect ? '答对' : '答错') : '未作答';
+          const pillNum = sib.order || i + 1;
+          return h(
+            'button',
+            {
+              type: 'button',
+              className: classes.join(' '),
+              'aria-current': isActive ? 'true' : null,
+              'aria-label': `第 ${pillNum} 小题，${statusDesc}`,
+              title: `第 ${pillNum} 小题 · ${statusDesc}`,
+              onClick: () => goToIndex(ctx, sib.index),
+            },
+            String(pillNum),
+          );
+        }),
+      )
+    : null;
+
+  return h(
+    'section',
+    { className: 'xpair-header', 'aria-label': 'X型配对题组信息' },
+    h(
+      'div',
+      { className: 'xpair-header-top' },
+      h('span', { className: 'xpair-badge' }, 'X型配对 · 共用备选答案'),
+      h('span', { className: 'xpair-position' }, `第 ${posInGroup + 1} / ${totalInGroup} 小题`),
+    ),
+    siblingsRow,
+    sharedStem
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'xpair-stem-toggle',
+            'aria-expanded': String(!stemCollapsed),
+            onClick: () => {
+              if (stemCollapsed) ctx.state.quiz.groupCollapsedById.delete(gid);
+              else ctx.state.quiz.groupCollapsedById.add(gid);
+              notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+            },
+          },
+          h('span', null, stemCollapsed ? '展开共用题干' : '收起共用题干'),
+          icon('chevronDown', { size: 14, className: `material-chevron${stemCollapsed ? ' is-rotated' : ''}` }),
+        )
+      : null,
+    sharedStem && !stemCollapsed
+      ? h('div', { className: 'xpair-shared-stem pre-wrap' }, sharedStem)
+      : null,
+  );
+}
+
 function renderMaterialGroup(ctx, question) {
   const group = question.group;
   if (!group || !group.sharedStem) return null;
-  const gid = group.groupId ?? `g-${question.id}`;
+  const gid = getGroupId(question) ?? `g-${question.id}`;
   const collapsed = ctx.state.quiz.groupCollapsedById.has(gid);
-  const label = group.groupType === 'SHARED_OPTIONS' ? '共用备选答案' : '公共材料';
+  const gType = group.groupType || group.type;
+  const label = gType === 'SHARED_OPTIONS' ? '共用备选答案' : '公共材料';
   const orderBadge = group.groupOrder ? `第 ${group.groupOrder} 小题` : null;
 
   return h(
@@ -1557,7 +1688,9 @@ export function renderQuizMain(root, ctx) {
   const total = state.quiz.questions.length;
   const idx = state.quiz.currentIndex;
   const st = question.state || {};
-  const typeLabel = TYPE_SHORT_LABELS[question.type] || question.type;
+  const displayType = getQuestionDisplayType(question);
+  const isXPair = displayType === 'X_PAIR';
+  const typeLabel = TYPE_SHORT_LABELS[displayType] || displayType;
   const hasNote = Boolean(st.note && String(st.note).trim());
   const hasAi = Boolean(question.hasAiExplanation);
 
@@ -1568,7 +1701,11 @@ export function renderQuizMain(root, ctx) {
     h(
       'div',
       { className: 'q-meta-left' },
-      h('span', { className: `type-badge type-${String(question.type).toLowerCase()}` }, typeLabel),
+      h(
+        'span',
+        { className: `type-badge type-${String(question.type).toLowerCase()}${isXPair ? ' type-badge-xpair' : ''}` },
+        typeLabel,
+      ),
       h('span', { className: 'q-index' }, `${idx + 1} / ${total}`),
       question.sourceNumber
         ? h('span', { className: 'q-source-num' }, `#${question.sourceNumber}`)
@@ -1629,7 +1766,9 @@ export function renderQuizMain(root, ctx) {
     ),
   );
 
-  const materialCard = renderMaterialGroup(ctx, question);
+  const materialCard = isXPair
+    ? renderXPairHeader(ctx, question)
+    : renderMaterialGroup(ctx, question);
 
   // Highlightable stem using pure DOM safe renderer
   const stemEl = h(

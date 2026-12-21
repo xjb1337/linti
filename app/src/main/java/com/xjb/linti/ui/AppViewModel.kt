@@ -52,6 +52,7 @@ import com.xjb.linti.domain.PastPaperSource
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.PracticeSessionDescriptor
 import com.xjb.linti.domain.Question
+import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.domain.QuestionImage
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
@@ -434,6 +435,14 @@ class LintiViewModel(
         random: Random = Random.Default,
         chapterIds: Set<Long?>? = null,
     ): QuizStartResult = quizExam.startTopicQuiz(bankIds, types, count, random, chapterIds)
+
+    suspend fun startTopicQuizByDisplayType(
+        bankIds: Set<Long>,
+        displayTypes: Set<QuestionDisplayType>,
+        count: Int,
+        random: Random = Random.Default,
+        chapterIds: Set<Long?>? = null,
+    ): QuizStartResult = quizExam.startTopicQuizByDisplayType(bankIds, displayTypes, count, random, chapterIds)
 
     suspend fun startChapterDrill(
         bankId: Long,

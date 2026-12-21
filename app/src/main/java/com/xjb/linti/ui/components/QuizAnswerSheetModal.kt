@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -57,8 +58,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.domain.EssayAnswer
 import com.xjb.linti.domain.PracticeMode
+import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.displayType
 import com.xjb.linti.ui.QuizUiState
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
@@ -87,6 +90,7 @@ data class AnswerSheetEntry(
     val flagged: Boolean,
     val bookmarked: Boolean,
     val type: QuestionType = QuestionType.SINGLE,
+    val displayType: QuestionDisplayType = QuestionDisplayType.fromBase(type),
 ) {
     val marked: Boolean get() = flagged || bookmarked
 }
@@ -95,30 +99,30 @@ data class AnswerSheetTypeSection(
     val type: QuestionType,
     val title: String,
     val entries: List<AnswerSheetEntry>,
+    val displayType: QuestionDisplayType = QuestionDisplayType.fromBase(type),
 )
 
-fun questionTypeSectionTitle(type: QuestionType): String = when (type) {
-    QuestionType.SINGLE -> "单选题"
-    QuestionType.MULTI -> "多选题"
-    QuestionType.JUDGE -> "判断题"
-    QuestionType.FILL -> "填空题"
-    QuestionType.ESSAY -> "简答题"
-}
+fun questionTypeSectionTitle(type: QuestionType): String =
+    QuestionDisplayType.fromBase(type).label
+
+fun questionDisplayTypeSectionTitle(displayType: QuestionDisplayType): String =
+    displayType.label
 
 fun groupAnswerSheetEntriesByType(
     entries: List<AnswerSheetEntry>,
 ): List<AnswerSheetTypeSection> {
     if (entries.isEmpty()) return emptyList()
-    val grouped = entries.groupBy { it.type }
-    return QuestionType.entries.mapNotNull { type ->
-        val items = grouped[type]?.sortedBy { it.index }.orEmpty()
+    val grouped = entries.groupBy { it.displayType }
+    return QuestionDisplayType.entries.mapNotNull { displayType ->
+        val items = grouped[displayType]?.sortedBy { it.index }.orEmpty()
         if (items.isEmpty()) {
             null
         } else {
             AnswerSheetTypeSection(
-                type = type,
-                title = questionTypeSectionTitle(type),
+                type = displayType.baseType,
+                title = questionDisplayTypeSectionTitle(displayType),
                 entries = items,
+                displayType = displayType,
             )
         }
     }
@@ -173,6 +177,7 @@ fun buildAnswerSheetEntries(
             flagged = questionId in quiz.flaggedIds,
             bookmarked = questionId in quiz.bookmarkedIds,
             type = question.type,
+            displayType = question.displayType,
         )
     }
 }
@@ -340,7 +345,7 @@ internal fun QuizAnswerSheetModalContent(
             ) {
                 sections.forEachIndexed { sectionIndex, section ->
                     item(
-                        key = "section-${section.type.name}",
+                        key = "section-${section.displayType.name}",
                         span = { GridItemSpan(maxLineSpan) },
                     ) {
                         AnswerSheetSectionHeader(
@@ -423,12 +428,17 @@ internal fun AnswerSheetSectionHeader(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
+    val accent = if (section.displayType == QuestionDisplayType.X_PAIR) {
+        if (palette.background.luminance() < 0.25f) Color(0xFF5EEAD4) else Color(0xFF0F766E)
+    } else {
+        palette.primary
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(top = if (isFirst) 2.dp else 10.dp)
             .semantics { heading() }
-            .testTag("answer-sheet-section-${section.type.name}"),
+            .testTag("answer-sheet-section-${section.displayType.name}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -436,7 +446,7 @@ internal fun AnswerSheetSectionHeader(
                 .width(3.dp)
                 .height(14.dp)
                 .clip(CircleShape)
-                .background(palette.primary),
+                .background(accent),
         )
         Spacer(Modifier.width(8.dp))
         Text(

@@ -218,6 +218,117 @@ class ExamBuilderTest {
         assertTrue(nonfinitePassScore.questions.isEmpty())
     }
 
+    @Test
+    fun `draws X_PAIR whole groups separately from ordinary MULTI and keeps shared options consistent`() {
+        val shared = listOf(
+            QuestionOption("A", "甲"),
+            QuestionOption("B", "乙"),
+            QuestionOption("C", "丙"),
+            QuestionOption("D", "丁"),
+            QuestionOption("E", "戊"),
+        )
+        val ordinaryMulti = question(1, QuestionType.MULTI, "AB")
+        val xPair1 = Question(
+            id = 10,
+            bankId = 1,
+            sourceNumber = "10",
+            type = QuestionType.MULTI,
+            stem = "X配对1",
+            options = emptyList(),
+            answer = "AC",
+            groupId = 500L,
+            groupOrder = 0,
+            groupType = QuestionGroupType.SHARED_OPTIONS,
+            sharedOptions = shared,
+        )
+        val xPair2 = xPair1.copy(id = 11, sourceNumber = "11", stem = "X配对2", answer = "BDE", groupOrder = 1)
+        val xPair3 = xPair1.copy(id = 12, sourceNumber = "12", stem = "X配对3", answer = "AB", groupOrder = 2)
+
+        val config = ExamConfig()
+            .withCount(QuestionDisplayType.MULTI, 1)
+            .withPoints(QuestionDisplayType.MULTI, 2.0)
+            .withCount(QuestionDisplayType.X_PAIR, 3)
+            .withPoints(QuestionDisplayType.X_PAIR, 4.0)
+            .copy(shuffleOptions = true, passScore = 0.0)
+
+        assertEquals(4, config.totalQuestions)
+        assertEquals(14.0, config.totalPoints, 0.0)
+        assertEquals(
+            listOf(
+                QuestionDisplayType.SINGLE,
+                QuestionDisplayType.MULTI,
+                QuestionDisplayType.X_PAIR,
+                QuestionDisplayType.JUDGE,
+                QuestionDisplayType.FILL,
+                QuestionDisplayType.ESSAY,
+            ),
+            QuestionDisplayType.entries,
+        )
+
+        val result = builder.build(
+            config = config,
+            questions = listOf(ordinaryMulti, xPair1, xPair2, xPair3),
+            random = Random(99),
+        )
+
+        assertEquals(null, result.error)
+        assertEquals(listOf(1L, 10L, 11L, 12L), result.questions.map { it.questionId })
+        val ordinaryQuiz = result.questions.first { it.questionId == 1L }
+        assertEquals(QuestionDisplayType.MULTI, ordinaryQuiz.displayType)
+        assertEquals(2.0, ordinaryQuiz.points, 0.0)
+
+        val xPairQuizzes = result.questions.filter { it.isXPairMatch }
+        assertEquals(3, xPairQuizzes.size)
+        assertTrue(xPairQuizzes.all { it.points == 4.0 && it.displayType == QuestionDisplayType.X_PAIR })
+        assertEquals(xPairQuizzes[0].options, xPairQuizzes[1].options)
+        assertEquals(xPairQuizzes[1].options, xPairQuizzes[2].options)
+        assertEquals(xPairQuizzes[0].labelMap, xPairQuizzes[1].labelMap)
+        assertEquals(xPairQuizzes[1].labelMap, xPairQuizzes[2].labelMap)
+        assertEquals(
+            setOf("甲", "丙"),
+            xPairQuizzes[0].options.filter { it.label in AnswerNormalizer.lettersIn(xPairQuizzes[0].correctAnswer) }.map { it.text }.toSet(),
+        )
+    }
+
+    @Test
+    fun `ExamEligibility validates SHARED_OPTIONS using sharedOptions when options is empty`() {
+        val shared = listOf(
+            QuestionOption("A", "甲"),
+            QuestionOption("B", "乙"),
+            QuestionOption("C", "丙"),
+        )
+        val validXPair = Question(
+            id = 100,
+            bankId = 1,
+            type = QuestionType.MULTI,
+            stem = "X配对有效题",
+            options = emptyList(),
+            answer = "AC",
+            groupId = 1L,
+            groupType = QuestionGroupType.SHARED_OPTIONS,
+            sharedOptions = shared,
+        )
+        val validBType = validXPair.copy(id = 101, type = QuestionType.SINGLE, answer = "B")
+        val outOfRange = validXPair.copy(id = 102, answer = "AD")
+        val blankText = validXPair.copy(
+            id = 103,
+            sharedOptions = listOf(QuestionOption("A", "甲"), QuestionOption("B", "  ")),
+        )
+        val tooFew = validXPair.copy(
+            id = 104,
+            answer = "A",
+            sharedOptions = listOf(QuestionOption("A", "甲")),
+        )
+
+        assertTrue(ExamEligibility.isEligible(validXPair))
+        assertTrue(ExamEligibility.isEligible(validBType))
+        assertTrue(!ExamEligibility.isEligible(outOfRange))
+        assertTrue(!ExamEligibility.isEligible(blankText))
+        assertTrue(!ExamEligibility.isEligible(tooFew))
+        assertEquals(1, ExamEligibility.availableCounts(listOf(validXPair, validBType, outOfRange)).getValue(QuestionType.MULTI))
+        assertEquals(1, ExamEligibility.availableCounts(listOf(validXPair, validBType, outOfRange)).getValue(QuestionType.SINGLE))
+    }
+
     private fun sampleQuestions(): List<Question> = listOf(
         question(1, QuestionType.SINGLE, "A"),
         question(2, QuestionType.SINGLE, "B"),

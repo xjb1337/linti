@@ -3,6 +3,7 @@ package com.xjb.linti.data.aigeneration
 import com.xjb.linti.data.db.AiQuestionDraftEntity
 import com.xjb.linti.data.db.JsonCodec
 import com.xjb.linti.data.import.SplitFileMatcher
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import org.json.JSONArray
@@ -23,7 +24,15 @@ data class AiDraftFields(
     val acceptedAnswers: List<List<String>> = emptyList(),
     val material: Boolean = false,
     val generationProblem: String = "",
+    val draftGroupKey: String? = null,
+    val groupType: String? = null,
+    val sharedStem: String? = null,
+    val sharedOptions: List<QuestionOption> = emptyList(),
+    val groupOrder: Int = 0,
 )
+
+val AiDraftFields.isSharedOptions: Boolean
+    get() = groupType == QuestionGroupType.SHARED_OPTIONS.name
 
 data class AiQuestionDraft(val id: Long, val bankId: Long, val fields: AiDraftFields, val problems: List<String>, val createdAt: Long)
 
@@ -38,11 +47,14 @@ object AiDraftValidator {
         if (draft.stem.isBlank()) add("题干为空")
         if (draft.explanation.isBlank()) add("待补解析")
         if (type == QuestionType.SINGLE || type == QuestionType.MULTI) {
-            if (draft.options.size !in 2..8) add("选项数量须为 2–8 个")
-            val labels = draft.options.map { it.label.trim().uppercase() }
-            if (labels.any { it.length != 1 || it[0] !in 'A'..'H' }) add("选项标签须为 A–H")
-            if (labels.distinct().size != labels.size) add("选项标签重复")
-            if (draft.options.any { it.text.isBlank() }) add("选项内容为空")
+            val useSharedOptions = draft.isSharedOptions
+            val candidateOptions = if (useSharedOptions) draft.sharedOptions else draft.options
+            val optionPrefix = if (useSharedOptions) "共用选项" else "选项"
+            if (candidateOptions.size !in 2..8) add("${optionPrefix}数量须为 2–8 个")
+            val labels = candidateOptions.map { it.label.trim().uppercase() }
+            if (labels.any { it.length != 1 || it[0] !in 'A'..'H' }) add("${optionPrefix}标签须为 A–H")
+            if (labels.distinct().size != labels.size) add("${optionPrefix}标签重复")
+            if (candidateOptions.any { it.text.isBlank() }) add("${optionPrefix}内容为空")
             val answer = draft.answer.trim().uppercase()
             val letters = SplitFileMatcher.strictLetters(answer)
             if (answer.isBlank()) add("待补答案")
@@ -53,7 +65,7 @@ object AiDraftValidator {
                 if (rawLetters.length != rawLetters.toSet().size) add("答案选项重复")
                 if (type == QuestionType.SINGLE && letters.length != 1) add("单选题须有一个答案")
                 if (type == QuestionType.MULTI && letters.length < 2) add("多选题须至少有两个答案")
-                if (letters.any { it.toString() !in labels }) add("答案不在选项中")
+                if (letters.any { it.toString() !in labels }) add(if (useSharedOptions) "答案不在共用选项中" else "答案不在选项中")
             }
         } else if (type == QuestionType.JUDGE) {
             if (draft.options.isNotEmpty()) add("判断题不能有选项")
@@ -72,34 +84,74 @@ object AiDraftValidator {
 }
 
 object AiDraftCodec {
+    private fun encodeOptionsArray(options: List<QuestionOption>): JSONArray = JSONArray().apply {
+        options.forEach { put(JSONObject().put("label", it.label).put("text", it.text)) }
+    }
+
+    private fun decodeOptionsArray(array: JSONArray?): List<QuestionOption> =
+        if (array == null) {
+            emptyList()
+        } else {
+            (0 until array.length()).map { index ->
+                val option = array.optJSONObject(index)
+                QuestionOption(option?.opt("label") as? String ?: "", option?.opt("text") as? String ?: "")
+            }
+        }
+
     fun encode(fields: AiDraftFields): String = JSONObject()
         .put("type", fields.type).put("stem", fields.stem)
-        .put("options", JSONArray().apply { fields.options.forEach { put(JSONObject().put("label", it.label).put("text", it.text)) } })
+        .put("options", encodeOptionsArray(fields.options))
         .put("answer", fields.answer).put("explanation", fields.explanation)
         .put("_invalidOptions", fields.invalidOptions).put("_expectedType", fields.expectedType)
         .put("sourceExcerpt", fields.sourceExcerpt).put("_materialText", fields.materialText)
         .put("acceptedAnswers", JSONArray(JsonCodec.encodeAnswerAlternatives(fields.acceptedAnswers)))
-        .put("_material", fields.material).put("_generationProblem", fields.generationProblem).toString()
+        .put("_material", fields.material).put("_generationProblem", fields.generationProblem)
+        .apply {
+            if (fields.draftGroupKey != null) put("draftGroupKey", fields.draftGroupKey)
+            if (fields.groupType != null) put("groupType", fields.groupType)
+            if (fields.sharedStem != null) put("sharedStem", fields.sharedStem)
+            if (fields.sharedOptions.isNotEmpty()) put("sharedOptions", encodeOptionsArray(fields.sharedOptions))
+            if (fields.groupOrder != 0) put("groupOrder", fields.groupOrder)
+        }
+        .toString()
 
     fun decode(payload: String): AiDraftFields {
         val value = JSONObject(payload)
+        val groupType = (value.opt("groupType") as? String)?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        val isSharedOptions = groupType == QuestionGroupType.SHARED_OPTIONS.name
         val options = value.optJSONArray("options")
+        val sharedOptionsArray = value.optJSONArray("sharedOptions")
+        val optionsMissingOrNull = !value.has("options") || value.isNull("options")
+        val invalidOptionsFlag = if (isSharedOptions) {
+            val badRegularOptions = !optionsMissingOrNull && options == null
+            val badSharedOptions = sharedOptionsArray == null
+            badRegularOptions || badSharedOptions || value.optBoolean("_invalidOptions", false)
+        } else {
+            options == null || value.optBoolean("_invalidOptions", false)
+        }
+        val groupOrder = when (val raw = value.opt("groupOrder")) {
+            is Int -> raw
+            is Long -> raw.toInt()
+            else -> 0
+        }
         return AiDraftFields(
             type = value.opt("type") as? String ?: "",
             stem = value.opt("stem") as? String ?: "",
-            options = if (options == null) emptyList() else (0 until options.length()).map { index ->
-                val option = options.optJSONObject(index)
-                QuestionOption(option?.opt("label") as? String ?: "", option?.opt("text") as? String ?: "")
-            },
+            options = decodeOptionsArray(options),
             answer = value.opt("answer") as? String ?: "",
             explanation = value.opt("explanation") as? String ?: "",
-            invalidOptions = options == null || value.optBoolean("_invalidOptions", false),
+            invalidOptions = invalidOptionsFlag,
             expectedType = value.opt("_expectedType") as? String ?: "",
             sourceExcerpt = value.opt("sourceExcerpt") as? String ?: "",
             materialText = value.opt("_materialText") as? String ?: "",
             acceptedAnswers = JsonCodec.decodeAnswerAlternatives(value.optJSONArray("acceptedAnswers")?.toString()),
             material = value.optBoolean("_material", false),
             generationProblem = value.opt("_generationProblem") as? String ?: "",
+            draftGroupKey = (value.opt("draftGroupKey") as? String)?.trim()?.takeIf { it.isNotEmpty() },
+            groupType = groupType,
+            sharedStem = (value.opt("sharedStem") as? String)?.trim()?.takeIf { it.isNotEmpty() },
+            sharedOptions = decodeOptionsArray(sharedOptionsArray),
+            groupOrder = groupOrder,
         )
     }
 

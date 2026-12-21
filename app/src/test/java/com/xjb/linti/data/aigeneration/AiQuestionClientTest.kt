@@ -182,4 +182,187 @@ class AiQuestionClientTest {
 
         assertEquals(AiExplanationError.RESPONSE, reason)
     }
+
+    @Test fun xPairGenerationSupportsFlatGroupedShapesPropagationRedactionAndLimits() = runBlocking {
+        // 1. Flat schema with sharedOptions omitted on second sibling + secret redaction
+        val flatJson = """
+            {
+              "questions": [
+                {"type":"SINGLE","stem":"普通单选","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A","explanation":"单选解析"},
+                {
+                  "type":"MULTI",
+                  "draftGroupKey":"xpair-1",
+                  "groupType":"SHARED_OPTIONS",
+                  "sharedStem":"共用题干 $key",
+                  "sharedOptions":[
+                    {"label":"A","text":"选项A $key"},
+                    {"label":"B","text":"选项B"},
+                    {"label":"C","text":"选项C"},
+                    {"label":"D","text":"选项D"},
+                    {"label":"E","text":"选项E"}
+                  ],
+                  "groupOrder":1,
+                  "stem":"子题一",
+                  "options":[],
+                  "answer":"AC",
+                  "explanation":"解析一"
+                },
+                {
+                  "type":"MULTI",
+                  "draftGroupKey":"xpair-1",
+                  "groupType":"SHARED_OPTIONS",
+                  "groupOrder":2,
+                  "stem":"子题二",
+                  "options":[],
+                  "answer":"BDE",
+                  "explanation":"解析二"
+                }
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setBody(response(flatJson)))
+        val flatResult = client.generate(
+            AiQuestionSource.Topic("药理学"),
+            mapOf(QuestionType.SINGLE to 1),
+            xPairGroupCount = 1,
+            config = explanationConfig(settings),
+        )
+        val reqBody = JSONObject(server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertEquals(
+            OpenAiQuestionClient.MIXED_WITH_XPAIR_SYSTEM_PROMPT,
+            reqBody.getJSONArray("messages").getJSONObject(0).getString("content"),
+        )
+        val sentInput = JSONObject(reqBody.getJSONArray("messages").getJSONObject(1).getString("content"))
+        assertEquals(1, sentInput.getInt("xPairGroupCount"))
+        assertEquals(3, flatResult.size)
+        assertFalse(flatResult.toString().contains(key))
+        assertTrue(flatResult[0].sharedOptions.isEmpty())
+        assertEquals("xpair-1", flatResult[1].draftGroupKey)
+        assertEquals("SHARED_OPTIONS", flatResult[1].groupType)
+        assertEquals(5, flatResult[1].sharedOptions.size)
+        assertEquals(5, flatResult[2].sharedOptions.size)
+        assertEquals("共用题干 [已隐藏]", flatResult[2].sharedStem)
+        assertTrue(flatResult.all { AiDraftValidator.validate(it).isEmpty() })
+
+        // 2. Grouped schema under top-level "groups" array
+        val groupedJson = """
+            {
+              "groups": [
+                {
+                  "draftGroupKey":"g-1",
+                  "groupType":"SHARED_OPTIONS",
+                  "sharedStem":"组提示",
+                  "sharedOptions":[
+                    {"label":"A","text":"甲"},{"label":"B","text":"乙"},{"label":"C","text":"丙"},{"label":"D","text":"丁"},{"label":"E","text":"戊"}
+                  ],
+                  "questions":[
+                    {"type":"MULTI","stem":"子题1","answer":"AB","explanation":"解1"},
+                    {"type":"MULTI","stem":"子题2","answer":"CD","explanation":"解2"}
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setBody(response(groupedJson)))
+        val groupedResult = client.generate(
+            AiQuestionSource.Topic("临床医学"),
+            emptyMap(),
+            xPairGroupCount = 1,
+            config = explanationConfig(settings),
+        )
+        assertEquals(2, groupedResult.size)
+        assertEquals(listOf(1, 2), groupedResult.map { it.groupOrder })
+        assertTrue(groupedResult.all { AiDraftValidator.validate(it).isEmpty() })
+
+        // 3. Shortage adds placeholder draft; excess flags second group
+        val shortageJson = """{"questions":[{"type":"SINGLE","stem":"普通","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A","explanation":"解"}]}"""
+        server.enqueue(MockResponse().setBody(response(shortageJson)))
+        val shortageResult = client.generate(
+            AiQuestionSource.Topic("主题"),
+            mapOf(QuestionType.SINGLE to 1),
+            xPairGroupCount = 1,
+            config = explanationConfig(settings),
+        )
+        assertEquals(2, shortageResult.size)
+        assertEquals("SHARED_OPTIONS", shortageResult[1].groupType)
+        assertEquals("返回数量不足", shortageResult[1].generationProblem)
+
+        val excessJson = """
+            {
+              "groups": [
+                {
+                  "draftGroupKey":"g-1",
+                  "sharedOptions":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],
+                  "questions":[{"type":"MULTI","stem":"子1","answer":"AB","explanation":"解"}]
+                },
+                {
+                  "draftGroupKey":"g-2",
+                  "sharedOptions":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],
+                  "questions":[{"type":"MULTI","stem":"子2","answer":"AB","explanation":"解"}]
+                }
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setBody(response(excessJson)))
+        val excessResult = client.generate(
+            AiQuestionSource.Topic("主题"),
+            emptyMap(),
+            xPairGroupCount = 1,
+            config = explanationConfig(settings),
+        )
+        assertEquals(2, excessResult.size)
+        assertEquals("", excessResult[0].generationProblem)
+        assertEquals("X型配对组数超出要求", excessResult[1].generationProblem)
+
+        // 4. Total estimate guard: normalCount + xPairGroupCount * 3 <= 25
+        val tooBig = runCatching {
+            client.generate(
+                AiQuestionSource.Topic("超限"),
+                mapOf(QuestionType.SINGLE to 10, QuestionType.MULTI to 10),
+                xPairGroupCount = 2,
+                config = explanationConfig(settings),
+            )
+        }.exceptionOrNull()
+        assertTrue(tooBig is IllegalArgumentException)
+    }
+
+    @Test fun materialWithXPairSendsPromptAndPreservesSourceMetadata() = runBlocking {
+        val materialText = "材料段落：甲乙丙丁戊为五种常见药物。"
+        val json = """
+            {
+              "questions": [
+                {
+                  "type":"MULTI",
+                  "draftGroupKey":"mx-1",
+                  "groupType":"SHARED_OPTIONS",
+                  "sharedOptions":[
+                    {"label":"A","text":"甲"},{"label":"B","text":"乙"},{"label":"C","text":"丙"},{"label":"D","text":"丁"},{"label":"E","text":"戊"}
+                  ],
+                  "groupOrder":1,
+                  "stem":"属于材料中的前两项？",
+                  "options":[],
+                  "answer":"AB",
+                  "explanation":"甲乙在前。",
+                  "sourceExcerpt":"甲乙丙丁戊"
+                }
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setBody(response(json)))
+        val result = client.generateMaterial(
+            MaterialBatch(1, materialText, emptyMap()),
+            xPairGroupCount = 1,
+            config = explanationConfig(settings),
+        )
+        val reqBody = JSONObject(server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertEquals(
+            OpenAiQuestionClient.MATERIAL_WITH_XPAIR_PROMPT,
+            reqBody.getJSONArray("messages").getJSONObject(0).getString("content"),
+        )
+        assertEquals(1, JSONObject(reqBody.getJSONArray("messages").getJSONObject(1).getString("content")).getInt("xPairGroupCount"))
+        assertEquals(1, result.size)
+        assertTrue(result[0].material)
+        assertEquals(materialText, result[0].materialText)
+        assertTrue(AiDraftValidator.validate(result[0]).isEmpty())
+    }
 }

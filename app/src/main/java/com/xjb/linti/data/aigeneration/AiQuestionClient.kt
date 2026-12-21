@@ -10,6 +10,8 @@ import com.xjb.linti.data.explanation.putDeepSeekThinking
 import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.domain.Question
+import com.xjb.linti.domain.QuestionGroupType
+import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -37,8 +39,21 @@ interface AiQuestionClient {
         require(active.isNotEmpty())
         return active.flatMap { (type, count) -> generate(source, type, count, config) }
     }
+    suspend fun generate(
+        source: AiQuestionSource,
+        counts: Map<QuestionType, Int>,
+        xPairGroupCount: Int,
+        config: AiExplanationConfig,
+    ): List<AiDraftFields> {
+        if (xPairGroupCount <= 0) return generate(source, counts, config)
+        throw UnsupportedOperationException("当前客户端不支持 X 型配对出题")
+    }
     suspend fun generateMaterial(batch: MaterialBatch, config: AiExplanationConfig): List<AiDraftFields> =
         throw UnsupportedOperationException()
+    suspend fun generateMaterial(batch: MaterialBatch, xPairGroupCount: Int, config: AiExplanationConfig): List<AiDraftFields> {
+        if (xPairGroupCount <= 0) return generateMaterial(batch, config)
+        throw UnsupportedOperationException("当前客户端不支持 X 型配对材料出题")
+    }
 }
 
 class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder()
@@ -99,14 +114,32 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
         }
     }
 
-    override suspend fun generate(source: AiQuestionSource, counts: Map<QuestionType, Int>, config: AiExplanationConfig): List<AiDraftFields> = withContext(Dispatchers.IO) {
+    override suspend fun generate(source: AiQuestionSource, counts: Map<QuestionType, Int>, config: AiExplanationConfig): List<AiDraftFields> =
+        generate(source, counts, xPairGroupCount = 0, config = config)
+
+    override suspend fun generate(
+        source: AiQuestionSource,
+        counts: Map<QuestionType, Int>,
+        xPairGroupCount: Int,
+        config: AiExplanationConfig,
+    ): List<AiDraftFields> = withContext(Dispatchers.IO) {
         val active = counts.filterValues { it > 0 }
         val total = active.values.sum()
-        require(active.isNotEmpty() && active.values.all { it in 1..10 } && total in 1..20)
-        if (active.size == 1) {
-            val (onlyType, onlyCount) = active.entries.single()
-            if (onlyType in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE)) {
-                return@withContext generate(source, onlyType, onlyCount, config)
+        require(xPairGroupCount >= 0) { "X 型配对组数不能为负数" }
+        require(active.isNotEmpty() || xPairGroupCount > 0) { "请至少选择一种题型或 X 型配对组数" }
+        require(active.values.all { it in 1..10 }) { "每种题型单次最多 10 题" }
+        if (xPairGroupCount == 0) {
+            require(total in 1..20) { "单次出题总数须在 1–20 题之间" }
+            if (active.size == 1) {
+                val (onlyType, onlyCount) = active.entries.single()
+                if (onlyType in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE)) {
+                    return@withContext generate(source, onlyType, onlyCount, config)
+                }
+            }
+        } else {
+            val estimate = total + xPairGroupCount * 3
+            require(estimate <= MAX_ESTIMATED_QUESTIONS_WITH_XPAIR) {
+                "单次预估题数不能超过 $MAX_ESTIMATED_QUESTIONS_WITH_XPAIR 题（当前 $estimate 题）"
             }
         }
         val url = config.endpoint.toHttpUrlOrNull()
@@ -120,7 +153,9 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
                 if (n > 0) put(type.name, n)
             }
         }
-        val input = JSONObject().put("counts", countsJson)
+        val input = JSONObject().put("counts", countsJson).apply {
+            if (xPairGroupCount > 0) put("xPairGroupCount", xPairGroupCount)
+        }
         when (source) {
             is AiQuestionSource.Topic -> { require(source.text.isNotBlank()); input.put("topic", source.text.trim()) }
             is AiQuestionSource.References -> {
@@ -132,6 +167,7 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
                 } })
             }
         }
+        val systemPrompt = if (xPairGroupCount > 0) MIXED_WITH_XPAIR_SYSTEM_PROMPT else MIXED_SYSTEM_PROMPT
         val body = JSONObject().put("model", config.model).apply {
             if (OcrKeyResolver.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
                 putDeepSeekThinking(this, config.reasoningEffort)
@@ -140,7 +176,7 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             } else if (config.reasoningEffort == AiExplanationReasoningEffort.NONE) {
                 put("temperature", 0.1)
             }
-        }.put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", MIXED_SYSTEM_PROMPT))
+        }.put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
             .put(JSONObject().put("role", "user").put("content", input.toString())))
         val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
@@ -157,44 +193,15 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
                     val tokener = org.json.JSONTokener(content)
                     val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()
                     if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
-                    val questions = root.opt("questions") as? JSONArray ?: throw IllegalArgumentException()
-                    if (questions.length() == 0) throw IllegalArgumentException()
-                    if (questions.length() > total) throw IllegalArgumentException()
-                    val remaining = active.toMutableMap()
-                    val result = mutableListOf<AiDraftFields>()
-                    fun redact(value: String) = value.replace(config.apiKey, "[已隐藏]")
-                    for (i in 0 until questions.length()) {
-                        val obj = questions.optJSONObject(i) ?: JSONObject()
-                        val decoded = AiDraftCodec.decode(obj.toString())
-                        val type = QuestionType.entries.firstOrNull { it.name == decoded.type }
-                        val available = if (type == null) 0 else remaining[type] ?: 0
-                        if (type != null && available > 0) remaining[type] = available - 1
-                        val answers = decoded.acceptedAnswers.map { alternatives -> alternatives.map(::redact) }
-                        result += decoded.copy(
-                            type = redact(decoded.type),
-                            stem = redact(decoded.stem),
-                            options = decoded.options.map { it.copy(label = redact(it.label), text = redact(it.text)) },
-                            answer = if (type == QuestionType.FILL && answers.isNotEmpty()) {
-                                answers.joinToString("；") { it.firstOrNull().orEmpty() }
-                            } else {
-                                redact(decoded.answer)
-                            },
-                            explanation = redact(decoded.explanation),
-                            acceptedAnswers = answers,
-                            expectedType = if (type != null && available > 0) type.name else "",
-                            generationProblem = if (available <= 0) "题型或数量不符合要求" else "",
-                        )
-                    }
-                    remaining.forEach { (type, missingCount) ->
-                        repeat(missingCount) {
-                            result += AiDraftFields(
-                                type = type.name,
-                                expectedType = type.name,
-                                generationProblem = "返回数量不足",
-                            )
-                        }
-                    }
-                    if (result.size != total) throw IllegalArgumentException()
+                    val result = parseMixedOrMaterialDrafts(
+                        root = root,
+                        requestedCounts = active,
+                        xPairGroupCount = xPairGroupCount,
+                        apiKey = config.apiKey,
+                        materialText = null,
+                        strictUpperBound = xPairGroupCount == 0,
+                    )
+                    if (xPairGroupCount == 0 && result.size != total) throw IllegalArgumentException()
                     result
                 } catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
                 catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
@@ -204,15 +211,33 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
         }
     }
 
-    override suspend fun generateMaterial(batch: MaterialBatch, config: AiExplanationConfig): List<AiDraftFields> = withContext(Dispatchers.IO) {
-        require(batch.text.isNotBlank() && batch.counts.isNotEmpty() && batch.counts.values.all { it > 0 })
+    override suspend fun generateMaterial(batch: MaterialBatch, config: AiExplanationConfig): List<AiDraftFields> =
+        generateMaterial(batch, xPairGroupCount = 0, config = config)
+
+    override suspend fun generateMaterial(
+        batch: MaterialBatch,
+        xPairGroupCount: Int,
+        config: AiExplanationConfig,
+    ): List<AiDraftFields> = withContext(Dispatchers.IO) {
+        val active = batch.counts.filterValues { it > 0 }
+        require(xPairGroupCount >= 0) { "X 型配对组数不能为负数" }
+        require(batch.text.isNotBlank() && (active.isNotEmpty() || xPairGroupCount > 0))
+        if (xPairGroupCount > 0) {
+            val estimate = active.values.sum() + xPairGroupCount * 3
+            require(estimate <= MAX_ESTIMATED_QUESTIONS_WITH_XPAIR) {
+                "单次预估题数不能超过 $MAX_ESTIMATED_QUESTIONS_WITH_XPAIR 题（当前 $estimate 题）"
+            }
+        }
         val url = config.endpoint.toHttpUrlOrNull()
         if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null)
             throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
         if (config.apiKey.isBlank()) throw AiExplanationException(AiExplanationError.NOT_CONFIGURED)
         if (config.apiKey.any { it.code !in 33..126 } || batch.text.contains(config.apiKey)) throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
-        val counts = JSONObject().apply { batch.counts.forEach { (type, count) -> put(type.name, count) } }
-        val input = JSONObject().put("material", batch.text).put("counts", counts)
+        val counts = JSONObject().apply { active.forEach { (type, count) -> put(type.name, count) } }
+        val input = JSONObject().put("material", batch.text).put("counts", counts).apply {
+            if (xPairGroupCount > 0) put("xPairGroupCount", xPairGroupCount)
+        }
+        val systemPrompt = if (xPairGroupCount > 0) MATERIAL_WITH_XPAIR_PROMPT else MATERIAL_PROMPT
         val body = JSONObject().put("model", config.model).apply {
             if (OcrKeyResolver.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
                 putDeepSeekThinking(this, config.reasoningEffort)
@@ -221,7 +246,7 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             } else if (config.reasoningEffort == AiExplanationReasoningEffort.NONE) {
                 put("temperature", 0.1)
             }
-        }.put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", MATERIAL_PROMPT))
+        }.put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
             .put(JSONObject().put("role", "user").put("content", input.toString())))
         val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
@@ -238,29 +263,14 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
                     val tokener = org.json.JSONTokener(content)
                     val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()
                     if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
-                    val questions = root.opt("questions") as? JSONArray ?: throw IllegalArgumentException()
-                    val remaining = batch.counts.toMutableMap()
-                    val result = mutableListOf<AiDraftFields>()
-                    fun redact(value: String) = value.replace(config.apiKey, "[已隐藏]")
-                    for (i in 0 until questions.length()) {
-                        val obj = questions.optJSONObject(i) ?: JSONObject()
-                        val decoded = AiDraftCodec.decode(obj.toString())
-                        val type = QuestionType.entries.firstOrNull { it.name == decoded.type }
-                        val available = if (type == null) 0 else remaining[type] ?: 0
-                        if (type != null && available > 0) remaining[type] = available - 1
-                        val answers = decoded.acceptedAnswers.map { alternatives -> alternatives.map(::redact) }
-                        result += decoded.copy(type = redact(decoded.type), stem = redact(decoded.stem),
-                            options = decoded.options.map { it.copy(label = redact(it.label), text = redact(it.text)) },
-                            answer = if (type == QuestionType.FILL && answers.isNotEmpty()) answers.joinToString("；") { it.firstOrNull().orEmpty() } else redact(decoded.answer),
-                            explanation = redact(decoded.explanation), sourceExcerpt = if (decoded.sourceExcerpt.contains(config.apiKey)) "" else decoded.sourceExcerpt,
-                            acceptedAnswers = answers, materialText = batch.text, material = true,
-                            generationProblem = if (available <= 0) "题型或数量不符合要求" else "")
-                    }
-                    remaining.forEach { (type, count) -> repeat(count) {
-                        result += AiDraftFields(type = type.name, expectedType = type.name, material = true,
-                            materialText = batch.text, generationProblem = "返回数量不足")
-                    } }
-                    result
+                    parseMixedOrMaterialDrafts(
+                        root = root,
+                        requestedCounts = active,
+                        xPairGroupCount = xPairGroupCount,
+                        apiKey = config.apiKey,
+                        materialText = batch.text,
+                        strictUpperBound = false,
+                    )
                 } catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
                 catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
             }
@@ -269,7 +279,234 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
         }
     }
 
+    private fun parseMixedOrMaterialDrafts(
+        root: JSONObject,
+        requestedCounts: Map<QuestionType, Int>,
+        xPairGroupCount: Int,
+        apiKey: String,
+        materialText: String?,
+        strictUpperBound: Boolean,
+    ): List<AiDraftFields> {
+        val rawItems = flattenQuestionsFromRoot(root)
+        val totalRequestedNormal = requestedCounts.values.sum()
+        if (strictUpperBound) {
+            if (rawItems.isEmpty() || rawItems.size > totalRequestedNormal) throw IllegalArgumentException()
+        } else if (xPairGroupCount > 0 && rawItems.isEmpty()) {
+            throw IllegalArgumentException()
+        }
+        val propagatedItems = propagateSharedGroupFields(rawItems)
+        val remaining = requestedCounts.toMutableMap()
+        val seenGroupOrder = linkedMapOf<String, Int>()
+        val result = mutableListOf<AiDraftFields>()
+        val isMaterial = materialText != null
+        fun redact(value: String) = value.replace(apiKey, "[已隐藏]")
+
+        propagatedItems.forEachIndexed { index, obj ->
+            val decoded = AiDraftCodec.decode(obj.toString())
+            val type = QuestionType.entries.firstOrNull { it.name == decoded.type }
+            val answers = decoded.acceptedAnswers.map { alternatives -> alternatives.map(::redact) }
+            val redactedExcerpt = if (decoded.sourceExcerpt.contains(apiKey)) "" else decoded.sourceExcerpt
+
+            if (xPairGroupCount > 0 && decoded.isSharedOptions) {
+                val redactedKey = decoded.draftGroupKey?.let(::redact)?.trim()?.takeIf { it.isNotEmpty() }
+                val problem: String
+                if (redactedKey == null) {
+                    problem = "缺少配对组标识"
+                } else {
+                    val groupNumber = seenGroupOrder.getOrPut(redactedKey) { seenGroupOrder.size + 1 }
+                    problem = if (groupNumber > xPairGroupCount) "X型配对组数超出要求" else ""
+                }
+                val order = if (decoded.groupOrder > 0) decoded.groupOrder else index + 1
+                result += decoded.copy(
+                    type = redact(decoded.type),
+                    stem = redact(decoded.stem),
+                    options = decoded.options.map { it.copy(label = redact(it.label), text = redact(it.text)) },
+                    answer = redact(decoded.answer),
+                    explanation = redact(decoded.explanation),
+                    sourceExcerpt = redactedExcerpt,
+                    acceptedAnswers = answers,
+                    material = isMaterial,
+                    materialText = materialText.orEmpty(),
+                    expectedType = QuestionType.MULTI.name,
+                    draftGroupKey = redactedKey,
+                    groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                    sharedStem = decoded.sharedStem?.let(::redact),
+                    sharedOptions = decoded.sharedOptions.map { it.copy(label = redact(it.label), text = redact(it.text)) },
+                    groupOrder = order,
+                    generationProblem = problem,
+                )
+            } else {
+                val available = if (type == null) 0 else remaining[type] ?: 0
+                if (type != null && available > 0) remaining[type] = available - 1
+                result += decoded.copy(
+                    type = redact(decoded.type),
+                    stem = redact(decoded.stem),
+                    options = decoded.options.map { it.copy(label = redact(it.label), text = redact(it.text)) },
+                    answer = if (type == QuestionType.FILL && answers.isNotEmpty()) {
+                        answers.joinToString("；") { it.firstOrNull().orEmpty() }
+                    } else {
+                        redact(decoded.answer)
+                    },
+                    explanation = redact(decoded.explanation),
+                    sourceExcerpt = redactedExcerpt,
+                    acceptedAnswers = answers,
+                    material = isMaterial,
+                    materialText = materialText.orEmpty(),
+                    expectedType = if (!isMaterial && type != null && available > 0) type.name else "",
+                    draftGroupKey = decoded.draftGroupKey?.let(::redact),
+                    groupType = decoded.groupType?.let(::redact),
+                    sharedStem = decoded.sharedStem?.let(::redact),
+                    sharedOptions = decoded.sharedOptions.map { it.copy(label = redact(it.label), text = redact(it.text)) },
+                    generationProblem = if (available <= 0) "题型或数量不符合要求" else "",
+                )
+            }
+        }
+
+        remaining.forEach { (type, missingCount) ->
+            repeat(missingCount) {
+                result += AiDraftFields(
+                    type = type.name,
+                    expectedType = type.name,
+                    material = isMaterial,
+                    materialText = materialText.orEmpty(),
+                    generationProblem = "返回数量不足",
+                )
+            }
+        }
+
+        if (xPairGroupCount > 0) {
+            val missingGroups = (xPairGroupCount - seenGroupOrder.size).coerceAtLeast(0)
+            for (i in 1..missingGroups) {
+                result += AiDraftFields(
+                    type = QuestionType.MULTI.name,
+                    expectedType = QuestionType.MULTI.name,
+                    groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                    draftGroupKey = "xpair-missing-$i",
+                    groupOrder = 1,
+                    material = isMaterial,
+                    materialText = materialText.orEmpty(),
+                    generationProblem = "返回数量不足",
+                )
+            }
+        }
+        return result
+    }
+
+    private fun flattenQuestionsFromRoot(root: JSONObject): List<JSONObject> {
+        val rawQuestions = root.opt("questions")
+        val rawGroups = root.opt("groups")
+        val hasQuestionsArray = rawQuestions is JSONArray
+        val hasGroupsArray = rawGroups is JSONArray
+        if (!hasQuestionsArray && !hasGroupsArray) throw IllegalArgumentException()
+
+        val flattened = mutableListOf<JSONObject>()
+        var syntheticGroupSeq = 0
+
+        fun appendGroupObject(groupObj: JSONObject) {
+            val nested = (groupObj.opt("questions") as? JSONArray) ?: (groupObj.opt("items") as? JSONArray)
+            if (nested == null) {
+                flattened += groupObj
+                return
+            }
+            syntheticGroupSeq += 1
+            val groupKey = (groupObj.opt("draftGroupKey") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "xpair-$syntheticGroupSeq"
+            val groupType = (groupObj.opt("groupType") as? String)?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+                ?: QuestionGroupType.SHARED_OPTIONS.name
+            val sharedStem = groupObj.opt("sharedStem")
+            val sharedOptions = groupObj.opt("sharedOptions")
+            val groupExcerpt = groupObj.opt("sourceExcerpt")
+            for (j in 0 until nested.length()) {
+                val child = nested.optJSONObject(j)?.let { JSONObject(it.toString()) } ?: JSONObject()
+                if (!child.has("draftGroupKey") || child.isNull("draftGroupKey")) child.put("draftGroupKey", groupKey)
+                if (!child.has("groupType") || child.isNull("groupType")) child.put("groupType", groupType)
+                if ((!child.has("sharedStem") || child.isNull("sharedStem")) && sharedStem != null && sharedStem != JSONObject.NULL) {
+                    child.put("sharedStem", sharedStem)
+                }
+                if ((!child.has("sharedOptions") || child.isNull("sharedOptions")) && sharedOptions is JSONArray) {
+                    child.put("sharedOptions", sharedOptions)
+                }
+                if ((!child.has("groupOrder") || child.isNull("groupOrder")) || child.optInt("groupOrder", 0) <= 0) {
+                    child.put("groupOrder", j + 1)
+                }
+                if (!child.has("options") || child.isNull("options")) {
+                    child.put("options", JSONArray())
+                }
+                if ((!child.has("sourceExcerpt") || child.optString("sourceExcerpt", "").isBlank()) &&
+                    groupExcerpt is String && groupExcerpt.isNotBlank()
+                ) {
+                    child.put("sourceExcerpt", groupExcerpt)
+                }
+                flattened += child
+            }
+        }
+
+        if (rawQuestions is JSONArray) {
+            for (i in 0 until rawQuestions.length()) {
+                val obj = rawQuestions.optJSONObject(i) ?: JSONObject()
+                if (obj.opt("questions") is JSONArray || obj.opt("items") is JSONArray) {
+                    appendGroupObject(obj)
+                } else {
+                    flattened += obj
+                }
+            }
+        }
+        if (rawGroups is JSONArray) {
+            for (i in 0 until rawGroups.length()) {
+                val obj = rawGroups.optJSONObject(i) ?: JSONObject()
+                appendGroupObject(obj)
+            }
+        }
+        return flattened
+    }
+
+    private fun propagateSharedGroupFields(items: List<JSONObject>): List<JSONObject> {
+        val sharedOptionsByKey = mutableMapOf<String, JSONArray>()
+        val sharedStemByKey = mutableMapOf<String, String>()
+        val groupTypeByKey = mutableMapOf<String, String>()
+        val orderCounterByKey = mutableMapOf<String, Int>()
+
+        items.forEach { obj ->
+            val key = (obj.opt("draftGroupKey") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@forEach
+            val options = obj.optJSONArray("sharedOptions")
+            if (options != null && options.length() > 0 && key !in sharedOptionsByKey) {
+                sharedOptionsByKey[key] = options
+            }
+            val stem = (obj.opt("sharedStem") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            if (stem != null && key !in sharedStemByKey) {
+                sharedStemByKey[key] = stem
+            }
+            val type = (obj.opt("groupType") as? String)?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+            if (type != null && key !in groupTypeByKey) {
+                groupTypeByKey[key] = type
+            }
+        }
+
+        return items.map { raw ->
+            val key = (raw.opt("draftGroupKey") as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: return@map raw
+            val copy = JSONObject(raw.toString())
+            val resolvedType = (copy.opt("groupType") as? String)?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+                ?: groupTypeByKey[key]
+            if (resolvedType != null) copy.put("groupType", resolvedType)
+            val existingShared = copy.optJSONArray("sharedOptions")
+            if ((existingShared == null || existingShared.length() == 0) && key in sharedOptionsByKey) {
+                copy.put("sharedOptions", sharedOptionsByKey.getValue(key))
+            }
+            if ((copy.opt("sharedStem") as? String).isNullOrBlank() && key in sharedStemByKey) {
+                copy.put("sharedStem", sharedStemByKey.getValue(key))
+            }
+            val seq = (orderCounterByKey[key] ?: 0) + 1
+            orderCounterByKey[key] = seq
+            if (copy.optInt("groupOrder", 0) <= 0) {
+                copy.put("groupOrder", seq)
+            }
+            copy
+        }
+    }
+
     companion object {
+        const val MAX_ESTIMATED_QUESTIONS_WITH_XPAIR = 25
+
         internal fun stripJsonFenceIfNeeded(raw: String): String {
             val trimmed = raw.trim()
             if (!trimmed.startsWith("```")) return raw
@@ -281,7 +518,9 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
         }
 
         const val MATERIAL_PROMPT = "你是中文出题助手。只依据用户提供的材料和各题型数量出题，不使用材料以外的题库内容。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构为 {\"questions\":[{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\",\"sourceExcerpt\":\"材料中的连续原文片段\"}]}。按 counts 指定的题型和数量出题；每题的 sourceExcerpt 必须逐字摘自本批材料。单选和多选有 2–8 个 A–H 选项，答案为选项标签，单选一个、多选至少两个；判断题答案为 true 或 false。填空题用连续下划线表示每个空，acceptedAnswers 按空的顺序列出每空标准答案及可接受同义写法。问答题在 answer 中提供参考答案要点。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。每题须提供非空题干和解析。单选和多选的正确答案应在各选项位置中随机均匀分布。"
+        const val MATERIAL_WITH_XPAIR_PROMPT = "你是中文出题助手。只依据用户提供的材料、counts 中各普通题型数量和 xPairGroupCount 指定的 X 型配对题组数出题，不使用材料以外的题库内容。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构为 {\"questions\":[...]}。普通题项字段：{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\",\"sourceExcerpt\":\"材料中的连续原文片段\"}。X 型配对题按组展开写入同一 questions 数组：生成 xPairGroupCount 个 SHARED_OPTIONS 组，每组使用唯一 draftGroupKey（如 \"xpair-1\"、\"xpair-2\"），包含 5 个共用备选选项 sharedOptions（标签 A–E）、可选 sharedStem，以及 2–3 道 type 为 \"MULTI\" 的子题（groupOrder 依次为 1、2、3；options 为空数组 []；groupType 为 \"SHARED_OPTIONS\"；每道子题 answer 为 2–4 个正确选项字母如 \"AC\" 或 \"BDE\"；每道子题均须提供非空 stem、explanation 和逐字摘自材料的 sourceExcerpt）。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。单选和多选的正确答案应在各选项位置中随机均匀分布。"
         const val MIXED_SYSTEM_PROMPT = "你是中文出题助手。根据用户给出的主题或参照题，严格按 counts 指定的各题型和数量生成新题，不要照抄参照题。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构必须为 {\"questions\":[{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\"}]}。单选和多选提供 2–8 个标签唯一的 A–H 选项，单选答案为单个选项标签，多选答案为至少两个选项标签的字符串，且正确答案应在各选项位置中随机均匀分布，不要集中在同一位置；判断题 options 为空数组，answer 只能是 true 或 false 字符串；填空题用连续下划线（如 ____）表示每个空，options 为空数组，acceptedAnswers 按空的顺序列出每空标准答案及可接受同义写法；问答题 options 为空数组，在 answer 中提供清晰参考要点。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。每题均须提供非空题干和解析。"
+        const val MIXED_WITH_XPAIR_SYSTEM_PROMPT = "你是中文出题助手。根据用户给出的主题或参照题，严格按 counts 中各普通题型数量和 xPairGroupCount 指定的 X 型配对题组数生成新题，不要照抄参照题。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构必须为 {\"questions\":[...]}。普通题项字段：{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\"}。X 型配对题按组展开写入同一 questions 数组：生成 xPairGroupCount 个 SHARED_OPTIONS 组，每组使用唯一 draftGroupKey（如 \"xpair-1\"、\"xpair-2\"），包含 5 个共用备选选项 sharedOptions（标签 A–E，内容非空）、可选 sharedStem，以及 2–3 道 type 为 \"MULTI\" 的子题（groupType 为 \"SHARED_OPTIONS\"，groupOrder 依次为 1、2、3，options 为空数组 []，每道子题 answer 为 2–4 个正确选项标签字符串如 \"AC\" 或 \"BDE\"，须提供非空 stem 和 explanation，正确答案应在 A–E 中均匀分布）。单选和多选提供 2–8 个标签唯一的 A–H 选项，判断题 options 为空数组且 answer 只能是 true 或 false，填空题用连续下划线表示每个空且 acceptedAnswers 按空列出答案及同义写法，问答题在 answer 中提供参考要点。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。"
         const val SYSTEM_PROMPT = "你是中文出题助手。根据用户给出的主题或参照题，生成指定题型和数量的新题，不要照抄参照题。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构必须为 {\"questions\":[{\"type\":\"SINGLE|MULTI|JUDGE\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案\",\"explanation\":\"解析\"}]}。type 必须等于指定题型；单选和多选提供 2–8 个标签唯一的 A–H 选项，单选答案为一个标签，多选答案为至少两个标签的字符串；判断题 options 为空数组，answer 只能是 true 或 false 字符串。单选和多选的正确答案应在各选项位置中随机均匀分布，不要集中在同一位置。每题均须提供非空题干、答案和解析。"
     }
 }

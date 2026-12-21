@@ -9,15 +9,26 @@
 
 import { resolveSafeImageUrl } from './api.js';
 import {
-  TYPE_ORDER,
+  QUESTION_DISPLAY_TYPES,
   TYPE_LABELS,
   TYPE_SHORT_LABELS,
   formatAnswerDisplay,
+  getQuestionDisplayType,
   renderHighlightedText,
   h,
   icon,
   clearChildren,
 } from './state.js';
+
+function renderTypeBadge(item) {
+  const displayType = getQuestionDisplayType(item);
+  const isXPair = displayType === 'X_PAIR';
+  return h(
+    'span',
+    { className: `lib-badge is-type${isXPair ? ' type-badge-xpair' : ''}` },
+    TYPE_SHORT_LABELS[displayType] || displayType,
+  );
+}
 
 const SEARCH_DEBOUNCE_MS = 300;
 const DEFAULT_PAGE_SIZE = 20;
@@ -78,6 +89,7 @@ const wrongState = {
   scope: 'current', // 'current' | 'all'
   sort: 'recent', // 'recent' | 'frequency'
   reason: '',
+  type: '',
   q: '',
   loading: false,
   error: '',
@@ -176,13 +188,16 @@ function renderRecentDots(history) {
 }
 
 function renderOptionList(item, keyword) {
-  const opts = Array.isArray(item.options) ? item.options : [];
+  const opts = Array.isArray(item.options) && item.options.length > 0
+    ? item.options
+    : (Array.isArray(item.group?.sharedOptions) ? item.group.sharedOptions : []);
   if (opts.length === 0) return null;
   const ansUpper = String(item.answer || '').trim().toUpperCase();
+  const isMultiLike = item.type === 'MULTI' || getQuestionDisplayType(item) === 'X_PAIR';
   const isCorrectLabel = (label) => {
     if (!label) return false;
     const upper = String(label).trim().toUpperCase();
-    if (item.type === 'MULTI') {
+    if (isMultiLike) {
       return ansUpper.includes(upper);
     }
     return ansUpper === upper;
@@ -305,12 +320,17 @@ function renderInlineNoteEditor(item, store, ctx, rerender, onSaved) {
 
 function renderDetailBody(item, keyword, store, ctx, rerender, onNoteSaved) {
   const answerText = formatAnswerDisplay(item, item.answer);
-  const groupBlock = item.group && item.group.material
+  const sharedText = item.group?.sharedStem || item.group?.material || '';
+  const groupBlock = sharedText
     ? h(
         'div',
         { className: 'lib-material-box' },
-        h('div', { className: 'lib-detail-label' }, item.group.title || '共用材料'),
-        h('div', { className: 'lib-material-text' }, item.group.material),
+        h(
+          'div',
+          { className: 'lib-detail-label' },
+          item.group?.title || (getQuestionDisplayType(item) === 'X_PAIR' ? 'X型配对 · 共用备选答案' : '共用材料'),
+        ),
+        h('div', { className: 'lib-material-text' }, sharedText),
       )
     : null;
 
@@ -571,7 +591,7 @@ function paintBankBrowse(root, ctx) {
       },
     },
     h('option', { value: '', selected: browseState.type === '' }, '全部题型'),
-    ...TYPE_ORDER.map((t) =>
+    ...QUESTION_DISPLAY_TYPES.map((t) =>
       h('option', { value: t, selected: browseState.type === t }, TYPE_LABELS[t] || t),
     ),
   );
@@ -658,6 +678,20 @@ function paintBankBrowse(root, ctx) {
             f.label,
           ),
         ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: `filter-chip${browseState.type === 'X_PAIR' ? ' is-active' : ''}`,
+            'aria-pressed': String(browseState.type === 'X_PAIR'),
+            onClick: () => {
+              browseState.type = browseState.type === 'X_PAIR' ? '' : 'X_PAIR';
+              browseState.page = 1;
+              fetchBrowse(ctx, root);
+            },
+          },
+          'X型配对',
+        ),
       ),
       h('div', { className: 'lib-select-group' }, typeSelect, chapterSelect),
     ),
@@ -711,7 +745,7 @@ function paintBankBrowse(root, ctx) {
             browseState.scope === 'all' && item.bankName
               ? h('span', { className: 'lib-badge is-bank' }, item.bankName)
               : null,
-            h('span', { className: 'lib-badge is-type' }, TYPE_SHORT_LABELS[item.type] || item.type),
+            renderTypeBadge(item),
             item.chapterName ? h('span', { className: 'lib-chapter-text' }, item.chapterName) : null,
             item.isWrongPending ? h('span', { className: 'lib-badge is-wrong' }, `错 ${item.wrongCount || 1} 次`) : null,
             item.isMastered ? h('span', { className: 'lib-badge is-mastered' }, '已斩') : null,
@@ -906,7 +940,13 @@ function paintWrongBook(root, ctx) {
   const rerender = () => paintWrongBook(root, ctx);
 
   const selectedCount = wrongState.selectedIds.size;
-  const allChecked = wrongState.items.length > 0 && selectedCount === wrongState.items.length;
+  const visibleItems = wrongState.type
+    ? wrongState.items.filter((it) => getQuestionDisplayType(it) === wrongState.type)
+    : wrongState.items;
+  const visibleMatchedIds = wrongState.type
+    ? visibleItems.map((it) => it.id)
+    : wrongState.matchedIds;
+  const allChecked = visibleItems.length > 0 && visibleItems.every((it) => wrongState.selectedIds.has(it.id));
 
   const header = h(
     'header',
@@ -915,7 +955,7 @@ function paintWrongBook(root, ctx) {
       'div',
       { className: 'lib-header-title-wrap' },
       h('h1', { className: 'lib-page-title' }, '错题本'),
-      h('span', { className: 'lib-count-badge is-warn' }, `${wrongState.total} 道错题`),
+      h('span', { className: 'lib-count-badge is-warn' }, `${wrongState.type ? visibleItems.length : wrongState.total} 道错题`),
     ),
     h(
       'div',
@@ -925,8 +965,8 @@ function paintWrongBook(root, ctx) {
         {
           type: 'button',
           className: 'btn btn-primary btn-sm',
-          disabled: wrongState.matchedIds.length === 0,
-          onClick: () => startSessionFromIds(ctx, wrongState.matchedIds, {
+          disabled: visibleMatchedIds.length === 0,
+          onClick: () => startSessionFromIds(ctx, visibleMatchedIds, {
             mode: 'WRONG',
             practiceMode: 'answer',
             label: '错题重练',
@@ -1027,11 +1067,45 @@ function paintWrongBook(root, ctx) {
             rf.label,
           ),
         ),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: `filter-chip${wrongState.type === 'X_PAIR' ? ' is-active' : ''}`,
+            'aria-pressed': String(wrongState.type === 'X_PAIR'),
+            onClick: () => {
+              wrongState.type = wrongState.type === 'X_PAIR' ? '' : 'X_PAIR';
+              wrongState.selectedIds.clear();
+              rerender();
+            },
+          },
+          'X型配对',
+        ),
+      ),
+      h(
+        'div',
+        { className: 'lib-select-group' },
+        h(
+          'select',
+          {
+            className: 'lib-select',
+            'aria-label': '按题型筛选错题',
+            onChange: (e) => {
+              wrongState.type = e.target.value;
+              wrongState.selectedIds.clear();
+              rerender();
+            },
+          },
+          h('option', { value: '', selected: wrongState.type === '' }, '全部题型'),
+          ...QUESTION_DISPLAY_TYPES.map((t) =>
+            h('option', { value: t, selected: wrongState.type === t }, TYPE_LABELS[t] || t),
+          ),
+        ),
       ),
     ),
   );
 
-  const batchBar = wrongState.items.length > 0
+  const batchBar = visibleItems.length > 0
     ? h(
         'div',
         { className: 'lib-batch-bar' },
@@ -1043,7 +1117,7 @@ function paintWrongBook(root, ctx) {
             checked: allChecked,
             onChange: (e) => {
               if (e.target.checked) {
-                wrongState.items.forEach((it) => wrongState.selectedIds.add(it.id));
+                visibleItems.forEach((it) => wrongState.selectedIds.add(it.id));
               } else {
                 wrongState.selectedIds.clear();
               }
@@ -1093,19 +1167,19 @@ function paintWrongBook(root, ctx) {
         h('button', { type: 'button', className: 'btn btn-primary btn-sm', onClick: () => fetchWrong(ctx, root) }, '重试'),
       ),
     );
-  } else if (wrongState.items.length === 0) {
+  } else if (visibleItems.length === 0) {
     listWrap.appendChild(
       h(
         'div',
         { className: 'empty-card' },
         icon('checkCircle', { size: 30, className: 'empty-icon is-success' }),
-        h('div', { className: 'empty-title' }, wrongState.reason || wrongState.q.trim() ? '当前筛选下没有错题' : '错题本已清空'),
+        h('div', { className: 'empty-title' }, wrongState.reason || wrongState.type || wrongState.q.trim() ? '当前筛选下没有错题' : '错题本已清空'),
         h('div', { className: 'empty-sub' }, '继续保持好状态，刷题时答错会自动收录于此'),
       ),
     );
   } else {
     const keyword = wrongState.q.trim();
-    for (const item of wrongState.items) {
+    for (const item of visibleItems) {
       const expanded = wrongState.expandedIds.has(item.id);
       const checked = wrongState.selectedIds.has(item.id);
       const noteStoreShim = {
@@ -1171,7 +1245,7 @@ function paintWrongBook(root, ctx) {
               wrongState.scope === 'all' && item.bankName
                 ? h('span', { className: 'lib-badge is-bank' }, item.bankName)
                 : null,
-              h('span', { className: 'lib-badge is-type' }, TYPE_SHORT_LABELS[item.type] || item.type),
+              renderTypeBadge(item),
               item.chapterName ? h('span', { className: 'lib-chapter-text' }, item.chapterName) : null,
               renderRecentDots(item.recentHistory),
             ),
@@ -1241,7 +1315,7 @@ function paintWrongBook(root, ctx) {
                 {
                   type: 'button',
                   className: 'btn btn-secondary btn-sm',
-                  onClick: () => startSessionFromIds(ctx, wrongState.matchedIds, {
+                  onClick: () => startSessionFromIds(ctx, visibleMatchedIds, {
                     focusId: item.id,
                     bankId: item.bankId,
                     mode: 'WRONG',
@@ -1620,7 +1694,7 @@ function paintCollections(root, ctx) {
               collectionsState.scope === 'all' && item.bankName
                 ? h('span', { className: 'lib-badge is-bank' }, item.bankName)
                 : null,
-              h('span', { className: 'lib-badge is-type' }, TYPE_SHORT_LABELS[item.type] || item.type),
+              renderTypeBadge(item),
               item.chapterName ? h('span', { className: 'lib-chapter-text' }, item.chapterName) : null,
             ),
             topActions,

@@ -78,4 +78,63 @@ class AiDraftValidatorTest {
             assertEquals("", draft.answer)
         }
     }
+
+    @Test fun validatesAndRoundTripsSharedOptionsXPairDrafts() {
+        val shared = listOf(
+            QuestionOption("A", "选项甲"),
+            QuestionOption("B", "选项乙"),
+            QuestionOption("C", "选项丙"),
+            QuestionOption("D", "选项丁"),
+            QuestionOption("E", "选项戊"),
+        )
+        val xPair = AiDraftFields(
+            type = "MULTI",
+            stem = "属于第一组的选项有？",
+            options = emptyList(),
+            answer = "AC",
+            explanation = "甲和丙符合条件。",
+            draftGroupKey = "xpair-1",
+            groupType = "SHARED_OPTIONS",
+            sharedStem = "共用提示语",
+            sharedOptions = shared,
+            groupOrder = 1,
+        )
+        assertTrue(xPair.isSharedOptions)
+        assertTrue(AiDraftValidator.validate(xPair).isEmpty())
+        assertEquals(xPair, AiDraftCodec.decode(AiDraftCodec.encode(xPair)))
+
+        // 兼容模型省略 options 字段的 SHARED_OPTIONS 返回
+        val parsed = AiDraftCodec.parseResponse(
+            """{"questions":[{"type":"MULTI","draftGroupKey":"xpair-1","groupType":"SHARED_OPTIONS","sharedStem":"提示","sharedOptions":[{"label":"A","text":"甲"},{"label":"B","text":"乙"},{"label":"C","text":"丙"}],"groupOrder":2,"stem":"子题二","answer":"AB","explanation":"解析"}]}""",
+            1,
+        ).single()
+        assertFalse(parsed.invalidOptions)
+        assertTrue(AiDraftValidator.validate(parsed).isEmpty())
+        assertEquals("xpair-1", parsed.draftGroupKey)
+        assertEquals(2, parsed.groupOrder)
+        assertEquals(3, parsed.sharedOptions.size)
+
+        // 旧草稿 JSON 缺省 5 个新字段应安全回退默认值
+        val legacy = AiDraftCodec.decode("""{"type":"SINGLE","stem":"旧题","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A","explanation":"解析"}""")
+        assertNull(legacy.draftGroupKey)
+        assertNull(legacy.groupType)
+        assertNull(legacy.sharedStem)
+        assertTrue(legacy.sharedOptions.isEmpty())
+        assertEquals(0, legacy.groupOrder)
+
+        // 异常校验
+        invalid(xPair.copy(sharedOptions = listOf(QuestionOption("A", "仅一项"))), "共用选项数量")
+        invalid(xPair.copy(sharedOptions = List(9) { QuestionOption(('A' + (it % 8)).toString(), "项$it") }), "共用选项数量")
+        invalid(xPair.copy(sharedOptions = listOf(QuestionOption("A", "甲"), QuestionOption("a", "乙"))), "共用选项标签重复")
+        invalid(xPair.copy(sharedOptions = listOf(QuestionOption("A", ""), QuestionOption("B", "乙"))), "共用选项内容为空")
+        invalid(xPair.copy(answer = "A"), "至少")
+        invalid(xPair.copy(answer = "AF"), "不在共用选项中")
+
+        val missingShared = AiDraftCodec.parseResponse(
+            """{"questions":[{"type":"MULTI","groupType":"SHARED_OPTIONS","stem":"子题","answer":"AB","explanation":"解析"}]}""",
+            1,
+        ).single()
+        assertTrue(missingShared.invalidOptions)
+        invalid(missingShared, "选项格式无效")
+    }
 }

@@ -3,7 +3,54 @@
  * 4-state status filters, star badges, and mastered markers.
  */
 
-import { h, icon, clearChildren, TYPE_ORDER, TYPE_SHORT_LABELS } from './state.js';
+import {
+  h,
+  icon,
+  clearChildren,
+  state,
+  QUESTION_DISPLAY_TYPES,
+  TYPE_SHORT_LABELS,
+  getQuestionDisplayType,
+} from './state.js';
+
+const LONG_GROUP_THRESHOLD = 60;
+
+// Track last navigated question so collapsing the active group manually stays collapsed
+// until the user actually switches to a different question.
+let lastTrackedQuestions = null;
+let lastTrackedIndex = -1;
+let lastTrackedQuestionId = null;
+
+function resolveDisplayType(question) {
+  const t = getQuestionDisplayType(question);
+  return QUESTION_DISPLAY_TYPES.includes(t) ? t : 'SINGLE';
+}
+
+function getCollapsedStore(opts) {
+  if (opts?.collapsedGroups instanceof Set || opts?.collapsedGroups instanceof Map) {
+    return opts.collapsedGroups;
+  }
+  if (state.sheetCollapsedGroups instanceof Set || state.sheetCollapsedGroups instanceof Map) {
+    return state.sheetCollapsedGroups;
+  }
+  state.sheetCollapsedGroups = new Set();
+  return state.sheetCollapsedGroups;
+}
+
+function isGroupCollapsed(store, type) {
+  if (store instanceof Map) return Boolean(store.get(type));
+  return store.has(type);
+}
+
+function setGroupCollapsed(store, type, collapsed) {
+  if (store instanceof Map) {
+    if (collapsed) store.set(type, true);
+    else store.delete(type);
+  } else {
+    if (collapsed) store.add(type);
+    else store.delete(type);
+  }
+}
 
 const FILTERS = [
   { id: 'all', label: '全部' },
@@ -80,6 +127,26 @@ export function renderAnswerSheet(container, opts) {
 
   clearChildren(container);
   const stats = computeSheetStats(questions);
+  const collapsedStore = getCollapsedStore(opts);
+  const currentQ = questions[currentIndex] || null;
+  const currentQId = currentQ?.id ?? null;
+  const questionChanged = questions !== lastTrackedQuestions
+    || currentIndex !== lastTrackedIndex
+    || currentQId !== lastTrackedQuestionId;
+
+  let shouldSmoothScroll = false;
+  if (questionChanged) {
+    lastTrackedQuestions = questions;
+    lastTrackedIndex = currentIndex;
+    lastTrackedQuestionId = currentQId;
+    if (currentQ) {
+      const targetType = resolveDisplayType(currentQ);
+      if (isGroupCollapsed(collapsedStore, targetType)) {
+        setGroupCollapsed(collapsedStore, targetType, false);
+      }
+      shouldSmoothScroll = true;
+    }
+  }
 
   const nodes = [];
 
@@ -191,7 +258,7 @@ export function renderAnswerSheet(container, opts) {
 
   questions.forEach((q, idx) => {
     if (!matchesFilter(q, filter)) return;
-    const t = TYPE_ORDER.includes(q.type) ? q.type : 'SINGLE';
+    const t = resolveDisplayType(q);
     if (!grouped.has(t)) grouped.set(t, []);
     grouped.get(t).push({ question: q, index: idx });
   });
@@ -201,9 +268,17 @@ export function renderAnswerSheet(container, opts) {
       h('div', { className: 'sheet-empty' }, filter === 'all' ? '暂无题目' : '当前筛选下无题目'),
     );
   } else {
-    for (const type of TYPE_ORDER) {
+    for (const type of QUESTION_DISPLAY_TYPES) {
       const items = grouped.get(type);
       if (!items || items.length === 0) continue;
+
+      const label = TYPE_SHORT_LABELS[type] || type;
+      const groupAnswered = items.reduce(
+        (acc, { question }) => acc + (question?.state?.lastAttempt ? 1 : 0),
+        0,
+      );
+      const isCollapsed = isGroupCollapsed(collapsedStore, type);
+      const isLongGroup = items.length > LONG_GROUP_THRESHOLD;
 
       const grid = h(
         'div',
@@ -227,7 +302,7 @@ export function renderAnswerSheet(container, opts) {
             {
               type: 'button',
               className: classes.join(' '),
-              'aria-label': `第 ${index + 1} 题，${TYPE_SHORT_LABELS[type] || ''}，${statusDesc}${st.isFavorite ? '，已标星' : ''}${st.isMastered ? '，已斩' : ''}`,
+              'aria-label': `第 ${index + 1} 题，${label}，${statusDesc}${st.isFavorite ? '，已标星' : ''}${st.isMastered ? '，已斩' : ''}`,
               'aria-current': index === currentIndex ? 'true' : null,
               onClick: () => onSelectIndex?.(index),
             },
@@ -238,17 +313,52 @@ export function renderAnswerSheet(container, opts) {
         }),
       );
 
+      const gridWrapClasses = ['sheet-grid-wrap'];
+      if (isLongGroup) gridWrapClasses.push('is-long');
+      if (isCollapsed) gridWrapClasses.push('is-collapsed');
+
+      const gridWrap = h(
+        'div',
+        {
+          className: gridWrapClasses.join(' '),
+          hidden: isCollapsed,
+        },
+        grid,
+      );
+
+      const headerBtn = h(
+        'button',
+        {
+          type: 'button',
+          className: `sheet-group-header${isCollapsed ? ' is-collapsed' : ''}`,
+          'aria-expanded': String(!isCollapsed),
+          onClick: () => {
+            const nextCollapsed = !isGroupCollapsed(collapsedStore, type);
+            setGroupCollapsed(collapsedStore, type, nextCollapsed);
+            if (typeof opts?.onToggleGroup === 'function') {
+              opts.onToggleGroup(type, nextCollapsed);
+            }
+            renderAnswerSheet(container, opts);
+          },
+        },
+        h('span', { className: 'sheet-group-title' }, `${label} · ${items.length}`),
+        h(
+          'span',
+          { className: 'sheet-group-meta' },
+          h('span', { className: 'sheet-group-count' }, `已答 ${groupAnswered}/${items.length}`),
+          icon('chevronDown', {
+            size: 14,
+            className: `sheet-group-chevron${isCollapsed ? ' is-collapsed' : ''}`,
+          }),
+        ),
+      );
+
       groupsWrap.appendChild(
         h(
           'section',
-          { className: 'sheet-group' },
-          h(
-            'div',
-            { className: 'sheet-group-head' },
-            h('span', { className: 'sheet-group-title' }, TYPE_SHORT_LABELS[type] || type),
-            h('span', { className: 'sheet-group-count' }, `${items.length}`),
-          ),
-          grid,
+          { className: `sheet-group${isCollapsed ? ' is-collapsed' : ''}` },
+          headerBtn,
+          gridWrap,
         ),
       );
     }
@@ -274,7 +384,11 @@ export function renderAnswerSheet(container, opts) {
     if (!container.isConnected || container.offsetParent === null) return;
     const activeCell = container.querySelector('.sheet-cell.is-current');
     if (activeCell && typeof activeCell.scrollIntoView === 'function') {
-      activeCell.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      activeCell.scrollIntoView({
+        block: 'nearest',
+        inline: 'nearest',
+        behavior: shouldSmoothScroll ? 'smooth' : 'auto',
+      });
     }
   });
 }

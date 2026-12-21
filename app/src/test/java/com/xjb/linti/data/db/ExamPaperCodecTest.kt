@@ -3,7 +3,10 @@ package com.xjb.linti.data.db
 import com.xjb.linti.domain.ExamConfig
 import com.xjb.linti.domain.Grader
 import com.xjb.linti.domain.MultiSelectRule
+import com.xjb.linti.domain.QuestionDisplayType
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOrigin
+import com.xjb.linti.domain.displayType
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
@@ -257,5 +260,55 @@ class ExamPaperCodecTest {
             )
         }
         assertTrue(missingChunk.isFailure)
+    }
+
+    @Test
+    fun `round trip preserves group metadata and tolerates legacy papers without group fields`() {
+        val shared = listOf(
+            QuestionOption("A", "甲"),
+            QuestionOption("B", "乙"),
+            QuestionOption("C", "丙"),
+        )
+        val xPair = QuizQuestion(
+            questionId = 20,
+            bankId = 1,
+            sourceNumber = "1",
+            type = QuestionType.MULTI,
+            stem = "X配对原卷",
+            options = shared,
+            correctAnswer = "AC",
+            explanation = "解析",
+            points = 3.0,
+            groupId = 99L,
+            groupOrder = 1,
+            sharedStem = "共用提示",
+            groupType = QuestionGroupType.SHARED_OPTIONS,
+            sharedOptions = shared,
+        )
+        val (entity, rows) = encodeQuestions(listOf(xPair), mapOf(20L to "AC"))
+        val decoded = ExamPaperCodec.decode(entity, rows).single()
+        assertEquals(99L, decoded.groupId)
+        assertEquals(1, decoded.groupOrder)
+        assertEquals("共用提示", decoded.sharedStem)
+        assertEquals(QuestionGroupType.SHARED_OPTIONS, decoded.groupType)
+        assertEquals(shared, decoded.sharedOptions)
+        assertEquals(QuestionDisplayType.X_PAIR, decoded.displayType)
+
+        // Legacy snapshot missing all 5 optional group fields still decodes cleanly
+        val legacyRows = rows.map { row ->
+            if (row.kind == "question") {
+                val json = JSONObject(row.content)
+                listOf("groupId", "groupOrder", "sharedStem", "groupType", "sharedOptions").forEach(json::remove)
+                row.copy(content = json.toString())
+            } else {
+                row
+            }
+        }
+        val legacyDecoded = ExamPaperCodec.decode(entity, legacyRows).single()
+        assertNull(legacyDecoded.groupId)
+        assertEquals(0, legacyDecoded.groupOrder)
+        assertNull(legacyDecoded.sharedStem)
+        assertNull(legacyDecoded.groupType)
+        assertTrue(legacyDecoded.sharedOptions.isEmpty())
     }
 }

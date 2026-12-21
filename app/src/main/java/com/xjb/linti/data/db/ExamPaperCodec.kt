@@ -2,6 +2,7 @@ package com.xjb.linti.data.db
 
 import com.xjb.linti.domain.ExamPaperQuestion
 import com.xjb.linti.domain.GradingResult
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOrigin
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionOutcome
@@ -57,6 +58,11 @@ object ExamPaperCodec {
                 .put("outcome", grade.outcome.name)
                 .put("score", grade.score)
                 .put("maxScore", grade.maxScore)
+                .put("groupId", question.groupId ?: JSONObject.NULL)
+                .put("groupOrder", question.groupOrder)
+                .put("sharedStem", question.sharedStem ?: JSONObject.NULL)
+                .put("groupType", question.groupType?.name ?: JSONObject.NULL)
+                .put("sharedOptions", JSONArray(JsonCodec.encodeOptions(question.sharedOptions)))
             rows += chunks(sessionId, KIND_QUESTION, index, json.toString())
         }
         return ExamPaperEntity(
@@ -142,6 +148,19 @@ object ExamPaperCodec {
         outcome = outcome(json.requiredString("outcome")),
         score = json.requiredFiniteDouble("score"),
         maxScore = json.requiredFiniteDouble("maxScore"),
+        groupId = if (json.has("groupId") && !json.isNull("groupId")) json.getLong("groupId") else null,
+        groupOrder = if (json.has("groupOrder") && !json.isNull("groupOrder")) json.getInt("groupOrder") else 0,
+        sharedStem = if (json.has("sharedStem") && !json.isNull("sharedStem")) json.getString("sharedStem") else null,
+        groupType = if (json.has("groupType") && !json.isNull("groupType")) {
+            QuestionGroupType.entries.firstOrNull { it.name == json.getString("groupType") }
+        } else {
+            null
+        },
+        sharedOptions = if (json.has("sharedOptions") && !json.isNull("sharedOptions")) {
+            JsonCodec.decodeOptions(json.getJSONArray("sharedOptions").toString())
+        } else {
+            emptyList()
+        },
     )
 
     private fun questionType(value: String): QuestionType =

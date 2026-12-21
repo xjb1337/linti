@@ -218,4 +218,10 @@ class OpenAiCompatibleAiClientTest {
         assertEquals("B", result.questions[1].answer)
         assertTrue(result.warnings.any { "文末答案列表自动回填 2 道题" in it })
     }
+
+    @Test fun extractionPromptMentionsXPairMatchingSchema() {
+        assertTrue(OpenAiCompatibleAiClient.SYSTEM_PROMPT.contains("X型配对题"))
+        assertTrue(OpenAiCompatibleAiClient.SYSTEM_PROMPT.contains("SHARED_OPTIONS"))
+        assertTrue(OpenAiCompatibleAiClient.SYSTEM_PROMPT.contains("MULTI"))
+    }
 }

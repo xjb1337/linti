@@ -72,18 +72,29 @@ class ImportBatchCoordinatorTest {
     @Test
     fun pasteTemplatesParseCleanlyWithLocalParserAndEstimateAccurately() {
         val sample = PasteImportTemplates.fullSampleText
-        assertEquals(4, estimateQuestionCount(sample))
+        assertEquals(6, estimateQuestionCount(sample))
 
         val parsed = LocalQuestionParser().parse(sample)
-        assertEquals(4, parsed.questions.size)
+        assertEquals(6, parsed.questions.size)
         assertEquals(
-            listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE, QuestionType.FILL),
+            listOf(
+                QuestionType.SINGLE,
+                QuestionType.MULTI,
+                QuestionType.JUDGE,
+                QuestionType.FILL,
+                QuestionType.MULTI,
+                QuestionType.MULTI,
+            ),
             parsed.questions.map { it.type },
         )
         assertEquals("C", parsed.questions[0].answer)
         assertEquals("ABC", parsed.questions[1].answer)
         assertEquals("true", parsed.questions[2].answer)
         assertEquals("人民代表大会制度", parsed.questions[3].answer)
+        assertEquals(com.xjb.linti.domain.QuestionGroupType.SHARED_OPTIONS, parsed.questions[4].groupType)
+        assertEquals(com.xjb.linti.domain.QuestionGroupType.SHARED_OPTIONS, parsed.questions[5].groupType)
+        assertEquals("ABCE", parsed.questions[4].answer)
+        assertEquals("ABCDE", parsed.questions[5].answer)
         assertTrue(parsed.questions.none { it.needsReview })
     }
 
@@ -95,13 +106,13 @@ class ImportBatchCoordinatorTest {
         assertEquals(ImportNavigationTarget.REVIEW, navTarget)
 
         val state = coordinator.importState.value
-        assertEquals(4, state.drafts.size)
+        assertEquals(6, state.drafts.size)
         assertNotNull(state.jobId)
         assertFalse(coordinator.importProgress.value.isImporting)
 
         val persisted = container.repository.getImportReviewDraft(state.jobId!!)
         assertNotNull(persisted)
-        assertEquals(4, persisted!!.drafts.size)
+        assertEquals(6, persisted!!.drafts.size)
     }
 
     @Test
@@ -115,7 +126,7 @@ class ImportBatchCoordinatorTest {
     @Test
     fun batchDeleteDraftsAndBatchChangeDraftTypeUpdateStateCleanly() = runBlocking {
         assertTrue(coordinator.importFromText(PasteImportTemplates.fullSampleText, ImportMethod.LOCAL_ONLY))
-        assertEquals(4, coordinator.importState.value.drafts.size)
+        assertEquals(6, coordinator.importState.value.drafts.size)
 
         // Batch change indices 0 (SINGLE) and 3 (FILL) to MULTI
         coordinator.batchChangeDraftType(setOf(0, 3), QuestionType.MULTI)
@@ -133,14 +144,19 @@ class ImportBatchCoordinatorTest {
         // Batch delete indices 1 and 3
         val keptStem0 = coordinator.importState.value.drafts[0].stem
         val keptStem2 = coordinator.importState.value.drafts[2].stem
+        val keptStem4 = coordinator.importState.value.drafts[4].stem
+        val keptStem5 = coordinator.importState.value.drafts[5].stem
         coordinator.batchDeleteDrafts(setOf(1, 3))
 
         val afterDelete = coordinator.importState.value.drafts
-        assertEquals(2, afterDelete.size)
-        assertEquals(listOf(keptStem0, keptStem2), afterDelete.map { it.stem })
+        assertEquals(4, afterDelete.size)
+        assertEquals(listOf(keptStem0, keptStem2, keptStem4, keptStem5), afterDelete.map { it.stem })
+        // X-pair group metadata stays intact on surviving drafts
+        assertEquals(com.xjb.linti.domain.QuestionGroupType.SHARED_OPTIONS, afterDelete[2].groupType)
+        assertEquals(com.xjb.linti.domain.QuestionGroupType.SHARED_OPTIONS, afterDelete[3].groupType)
 
         // Deleting all remaining drafts clears jobId and drafts
-        coordinator.batchDeleteDrafts(setOf(0, 1))
+        coordinator.batchDeleteDrafts(setOf(0, 1, 2, 3))
         assertTrue(coordinator.importState.value.drafts.isEmpty())
         assertNull(coordinator.importState.value.jobId)
     }

@@ -192,6 +192,7 @@ class LocalQuestionParser : QuestionParser {
         val range: IntRange,
         val sharedStem: String,
         val sharedOptions: List<QuestionOption>,
+        val forceMulti: Boolean = false,
     )
 
     private data class ExtractedGroups(
@@ -204,17 +205,64 @@ class LocalQuestionParser : QuestionParser {
         starts: List<QuestionStart>,
     ): ExtractedGroups {
         if (lines.isEmpty() || starts.isEmpty()) return ExtractedGroups(emptySet(), emptyMap())
-        val rangeRegex = Regex("""[（(]?\s*第?\s*(\d+)\s*[-~～—至到]\s*(\d+)\s*题\s*共用(题干|备选答案)\s*[）)]?""")
+        val rangeRegex = Regex(
+            """[（(]?\s*第?\s*(\d+)\s*[-~～—至到]\s*(\d+)\s*题\s*共用(题干|备选答案)(?:\s*[,，、;；:：/·]\s*([^）)】\]]+))?\s*[）)]?""",
+        )
+        val xPairHeaderRegex = Regex(
+            """(?:[【\[]\s*(?:[XxＸｘ]\s*型\s*配对题?|多选\s*配伍题?|多选\s*配对题?)\s*[】\]]|(?:^|\s)(?:[XxＸｘ]\s*型\s*配对题?|多选\s*配伍题?|多选\s*配对题?))(?:\s*[（(]?\s*第?\s*(\d+)\s*[-~～—至到]\s*(\d+)\s*题\s*[）)]?)?""",
+        )
+        val xPairQualifier = Regex("""[XxＸｘ]\s*型|配对|多选""")
+        val xPairQualifierPrefix = Regex("""^\s*[（(\[【]?\s*(?:[XxＸｘ]\s*型|配对|多选)""")
         val materialMarker = Regex("""材料如下[:：]\s*(.*)""")
-        val sharedOptLine = Regex("""^\s*([A-H])[.、．:：)）]\s*(.+?)\s*$""")
+        val sharedOptLine = Regex("""^\s*([A-Ha-hＡ-Ｈａ-ｈ])\s*[.、．:：)）]\s*(.+?)\s*$""")
         val startLineIndices = starts.map { it.originalIndex }.toSet()
         val headerLineIndices = mutableSetOf<Int>()
         val specs = mutableListOf<GroupSpec>()
-        val materialSpecs = mutableListOf<Triple<Int, Int, GroupSpec>>()
+        val deferredSpecs = mutableListOf<Triple<Int, Int, GroupSpec>>()
+
+        fun isGroupHeaderStart(text: String): Boolean =
+            rangeRegex.containsMatchIn(text) ||
+                xPairHeaderRegex.containsMatchIn(text) ||
+                materialMarker.containsMatchIn(text)
+
+        fun collectHeaderBody(
+            startCursor: Int,
+            kind: QuestionGroupType,
+            initialStem: String,
+        ): Triple<Int, List<String>, List<QuestionOption>> {
+            val stemLines = mutableListOf<String>()
+            val sharedOpts = mutableListOf<QuestionOption>()
+            if (initialStem.isNotEmpty()) stemLines += initialStem
+            var cursor = startCursor
+            while (cursor < lines.size && lines[cursor].originalIndex !in startLineIndices) {
+                val nextLine = lines[cursor].text.trim()
+                if (nextLine.isEmpty()) {
+                    cursor++
+                    continue
+                }
+                if (isGroupHeaderStart(nextLine)) break
+                headerLineIndices += lines[cursor].originalIndex
+                val optMatch = sharedOptLine.matchEntire(nextLine)
+                if (kind == QuestionGroupType.SHARED_OPTIONS && optMatch != null) {
+                    sharedOpts += QuestionOption(
+                        normalizeOptionLabel(optMatch.groupValues[1]),
+                        optMatch.groupValues[2].trim(),
+                    )
+                } else {
+                    stemLines += nextLine
+                }
+                cursor++
+            }
+            return Triple(cursor, stemLines, sharedOpts)
+        }
 
         var idx = 0
         while (idx < lines.size) {
             val lineObj = lines[idx]
+            if (lineObj.originalIndex in startLineIndices) {
+                idx++
+                continue
+            }
             val line = lineObj.text.trim()
             val rangeMatch = rangeRegex.find(line)
             if (rangeMatch != null) {
@@ -226,28 +274,16 @@ class LocalQuestionParser : QuestionParser {
                     QuestionGroupType.SHARED_STEM
                 }
                 if (from != null && to != null && from <= to) {
-                    val stemLines = mutableListOf<String>()
-                    val sharedOpts = mutableListOf<QuestionOption>()
                     headerLineIndices += lineObj.originalIndex
+                    val modifier = rangeMatch.groupValues[4]
                     val inlineRest = line.substring(rangeMatch.range.last + 1).trim().trimStart(':', '：')
-                    if (inlineRest.isNotEmpty()) stemLines += inlineRest
-                    var cursor = idx + 1
-                    while (cursor < lines.size && lines[cursor].originalIndex !in startLineIndices) {
-                        val nextLine = lines[cursor].text.trim()
-                        if (nextLine.isEmpty()) {
-                            cursor++
-                            continue
-                        }
-                        if (rangeRegex.containsMatchIn(nextLine) || materialMarker.containsMatchIn(nextLine)) break
-                        headerLineIndices += lines[cursor].originalIndex
-                        val optMatch = sharedOptLine.matchEntire(nextLine)
-                        if (kind == QuestionGroupType.SHARED_OPTIONS && optMatch != null) {
-                            sharedOpts += QuestionOption(optMatch.groupValues[1], optMatch.groupValues[2])
-                        } else {
-                            stemLines += nextLine
-                        }
-                        cursor++
-                    }
+                    val forceMulti = kind == QuestionGroupType.SHARED_OPTIONS &&
+                        (xPairQualifier.containsMatchIn(modifier) || xPairQualifierPrefix.containsMatchIn(inlineRest))
+                    val (cursor, stemLines, sharedOpts) = collectHeaderBody(
+                        startCursor = idx + 1,
+                        kind = kind,
+                        initialStem = inlineRest,
+                    )
                     val endOrig = if (cursor < lines.size) lines[cursor].originalIndex else Int.MAX_VALUE
                     specs += GroupSpec(
                         key = "grp_${lineObj.originalIndex}_${from}_$to",
@@ -257,28 +293,59 @@ class LocalQuestionParser : QuestionParser {
                         range = from..to,
                         sharedStem = stemLines.joinToString("\n").trim(),
                         sharedOptions = sharedOpts,
+                        forceMulti = forceMulti,
                     )
                     idx = cursor
                     continue
                 }
             }
+            val xPairMatch = xPairHeaderRegex.find(line)
+            if (xPairMatch != null) {
+                val from = xPairMatch.groupValues[1].toIntOrNull()
+                val to = xPairMatch.groupValues[2].toIntOrNull()
+                headerLineIndices += lineObj.originalIndex
+                val inlineRest = line.substring(xPairMatch.range.last + 1).trim().trimStart(':', '：')
+                val (cursor, stemLines, sharedOpts) = collectHeaderBody(
+                    startCursor = idx + 1,
+                    kind = QuestionGroupType.SHARED_OPTIONS,
+                    initialStem = inlineRest,
+                )
+                val endOrig = if (cursor < lines.size) lines[cursor].originalIndex else Int.MAX_VALUE
+                if (from != null && to != null && from <= to) {
+                    specs += GroupSpec(
+                        key = "xpair_${lineObj.originalIndex}_${from}_$to",
+                        type = QuestionGroupType.SHARED_OPTIONS,
+                        headerStartLine = lineObj.originalIndex,
+                        headerEndLineExclusive = endOrig,
+                        range = from..to,
+                        sharedStem = stemLines.joinToString("\n").trim(),
+                        sharedOptions = sharedOpts,
+                        forceMulti = true,
+                    )
+                } else {
+                    val placeholder = GroupSpec(
+                        key = "xpair_${lineObj.originalIndex}",
+                        type = QuestionGroupType.SHARED_OPTIONS,
+                        headerStartLine = lineObj.originalIndex,
+                        headerEndLineExclusive = endOrig,
+                        range = IntRange.EMPTY,
+                        sharedStem = stemLines.joinToString("\n").trim(),
+                        sharedOptions = sharedOpts,
+                        forceMulti = true,
+                    )
+                    deferredSpecs += Triple(lineObj.originalIndex, endOrig, placeholder)
+                }
+                idx = cursor
+                continue
+            }
             val matMatch = materialMarker.find(line)
             if (matMatch != null) {
-                val stemLines = mutableListOf<String>()
                 headerLineIndices += lineObj.originalIndex
-                matMatch.groupValues[1].trim().takeIf { it.isNotEmpty() }?.let { stemLines += it }
-                var cursor = idx + 1
-                while (cursor < lines.size && lines[cursor].originalIndex !in startLineIndices) {
-                    val nextLine = lines[cursor].text.trim()
-                    if (nextLine.isEmpty()) {
-                        cursor++
-                        continue
-                    }
-                    if (rangeRegex.containsMatchIn(nextLine) || materialMarker.containsMatchIn(nextLine)) break
-                    headerLineIndices += lines[cursor].originalIndex
-                    stemLines += nextLine
-                    cursor++
-                }
+                val (cursor, stemLines, _) = collectHeaderBody(
+                    startCursor = idx + 1,
+                    kind = QuestionGroupType.SHARED_STEM,
+                    initialStem = matMatch.groupValues[1].trim(),
+                )
                 val endOrig = if (cursor < lines.size) lines[cursor].originalIndex else Int.MAX_VALUE
                 if (stemLines.isNotEmpty()) {
                     val placeholder = GroupSpec(
@@ -290,7 +357,7 @@ class LocalQuestionParser : QuestionParser {
                         sharedStem = stemLines.joinToString("\n").trim(),
                         sharedOptions = emptyList(),
                     )
-                    materialSpecs += Triple(lineObj.originalIndex, endOrig, placeholder)
+                    deferredSpecs += Triple(lineObj.originalIndex, endOrig, placeholder)
                 }
                 idx = cursor
                 continue
@@ -298,24 +365,25 @@ class LocalQuestionParser : QuestionParser {
             idx++
         }
 
-        val allGroupHeaderStarts = (specs.map { it.headerStartLine } + materialSpecs.map { it.first }).sorted()
-        materialSpecs.forEach { (startOrig, endOrig, spec) ->
+        val allGroupHeaderStarts = (specs.map { it.headerStartLine } + deferredSpecs.map { it.first }).sorted()
+        deferredSpecs.forEach { (startOrig, endOrig, spec) ->
             val nextHeaderStart = allGroupHeaderStarts.firstOrNull { it > startOrig } ?: Int.MAX_VALUE
             val followingStarts = starts.filter {
                 it.originalIndex >= endOrig && it.originalIndex < nextHeaderStart && it.numberKey != null
             }
-            if (followingStarts.size >= 2) {
+            val minSize = if (spec.type == QuestionGroupType.SHARED_OPTIONS && spec.forceMulti) 1 else 2
+            if (followingStarts.size >= minSize) {
                 val consecutive = mutableListOf(followingStarts.first())
                 for (i in 1 until followingStarts.size) {
                     val prev = consecutive.last().numberKey!!
                     val curr = followingStarts[i].numberKey!!
                     if (curr == prev + 1) consecutive += followingStarts[i] else break
                 }
-                if (consecutive.size >= 2) {
+                if (consecutive.size >= minSize) {
                     val from = consecutive.first().numberKey!!
                     val to = consecutive.last().numberKey!!
                     specs += spec.copy(
-                        key = "mat_${startOrig}_${from}_$to",
+                        key = "${spec.key}_${from}_$to",
                         range = from..to,
                     )
                 }
@@ -377,6 +445,9 @@ class LocalQuestionParser : QuestionParser {
             val lineText = if (index == 0) start.contentAfterNumber else line.text
             if (lineText.isBlank()) return@forEachIndexed
             processLine(lineText, state)
+        }
+        if (groupSpec?.type == QuestionGroupType.SHARED_OPTIONS && groupSpec.forceMulti) {
+            state.explicitType = QuestionType.MULTI
         }
 
         val stem = collapseWhitespace(state.stem.toString())

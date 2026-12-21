@@ -48,7 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.ExamConfig
 import com.xjb.linti.domain.MultiSelectRule
-import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
@@ -74,9 +74,9 @@ fun ExamSetupScreen(
     val examDrafts by viewModel.examDrafts.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     var config by remember(bankId) { mutableStateOf<ExamConfig?>(null) }
-    var available by remember(bankId) { mutableStateOf<Map<QuestionType, Int>>(emptyMap()) }
-    var countInputs by remember(bankId) { mutableStateOf<Map<QuestionType, String>>(emptyMap()) }
-    var pointsInputs by remember(bankId) { mutableStateOf<Map<QuestionType, String>>(emptyMap()) }
+    var available by remember(bankId) { mutableStateOf<Map<QuestionDisplayType, Int>>(emptyMap()) }
+    var countInputs by remember(bankId) { mutableStateOf<Map<QuestionDisplayType, String>>(emptyMap()) }
+    var pointsInputs by remember(bankId) { mutableStateOf<Map<QuestionDisplayType, String>>(emptyMap()) }
     var passScoreText by remember(bankId) { mutableStateOf("60") }
     var starting by remember(bankId) { mutableStateOf(false) }
     var showDiscardConfirm by remember(bankId) { mutableStateOf(false) }
@@ -84,9 +84,9 @@ fun ExamSetupScreen(
 
     LaunchedEffect(bankId) {
         val setup = viewModel.examSetupData(bankId)
-        available = setup.available
-        countInputs = QuestionType.entries.associateWith { setup.config.countFor(it).toString() }
-        pointsInputs = QuestionType.entries.associateWith { formatScore(setup.config.pointsFor(it)) }
+        available = QuestionDisplayType.entries.associateWith { setup.countAvailable(it) }
+        countInputs = QuestionDisplayType.entries.associateWith { setup.config.countFor(it).toString() }
+        pointsInputs = QuestionDisplayType.entries.associateWith { formatScore(setup.config.pointsFor(it)) }
         config = setup.config
         passScoreText = formatScore(setup.config.passScore)
     }
@@ -149,16 +149,17 @@ fun ExamSetupScreen(
         return
     }
 
-    val counts = QuestionType.entries.associateWith { type ->
-        ExamInputValidation.count(countInputs[type].orEmpty(), available[type] ?: 0)
+    val counts = QuestionDisplayType.entries.associateWith { displayType ->
+        ExamInputValidation.count(countInputs[displayType].orEmpty(), available[displayType] ?: 0)
     }
-    val points = QuestionType.entries.associateWith { type ->
-        ExamInputValidation.points(pointsInputs[type].orEmpty())
+    val points = QuestionDisplayType.entries.associateWith { displayType ->
+        ExamInputValidation.points(pointsInputs[displayType].orEmpty())
     }
     val countsValid = counts.values.all { it != null }
     val formConfig = if (countsValid && points.values.all { it != null }) {
-        QuestionType.entries.fold(currentConfig) { current, type ->
-            current.withCount(type, counts.getValue(type)!!).withPoints(type, points.getValue(type)!!)
+        QuestionDisplayType.entries.fold(currentConfig) { current, displayType ->
+            current.withCount(displayType, counts.getValue(displayType)!!)
+                .withPoints(displayType, points.getValue(displayType)!!)
         }
     } else null
     val availableQuestionCount = if (countsValid) counts.values.sumOf { it!! } else null
@@ -224,19 +225,19 @@ fun ExamSetupScreen(
                                 modifier = Modifier.width(78.dp),
                             )
                         }
-                        QuestionType.entries.forEach { type ->
+                        QuestionDisplayType.entries.forEach { displayType ->
                             ExamTypeRow(
-                                type = type,
-                                countText = countInputs[type].orEmpty(),
-                                available = available[type] ?: 0,
-                                pointsText = pointsInputs[type].orEmpty(),
-                                countValid = counts[type] != null,
-                                pointsValid = points[type] != null,
+                                displayType = displayType,
+                                countText = countInputs[displayType].orEmpty(),
+                                available = available[displayType] ?: 0,
+                                pointsText = pointsInputs[displayType].orEmpty(),
+                                countValid = counts[displayType] != null,
+                                pointsValid = points[displayType] != null,
                                 onCountChange = { input ->
-                                    countInputs = countInputs + (type to input)
+                                    countInputs = countInputs + (displayType to input)
                                 },
                                 onPointsChange = { input ->
-                                    pointsInputs = pointsInputs + (type to input)
+                                    pointsInputs = pointsInputs + (displayType to input)
                                 },
                             )
                         }
@@ -409,7 +410,8 @@ fun ExamSetupScreen(
                                     }
                                     onQuiz()
                                 } else {
-                                    available = viewModel.examSetupData(bankId).available
+                                    val refreshed = viewModel.examSetupData(bankId)
+                                    available = QuestionDisplayType.entries.associateWith { refreshed.countAvailable(it) }
                                     viewModel.showMessage(result.message ?: "无法开始考试")
                                 }
                             } finally {
@@ -425,7 +427,7 @@ fun ExamSetupScreen(
 
 @Composable
 private fun ExamTypeRow(
-    type: QuestionType,
+    displayType: QuestionDisplayType,
     countText: String,
     available: Int,
     pointsText: String,
@@ -434,28 +436,39 @@ private fun ExamTypeRow(
     onCountChange: (String) -> Unit,
     onPointsChange: (String) -> Unit,
 ) {
+    val palette = LocalLintiPalette.current
+    val isXPair = displayType == QuestionDisplayType.X_PAIR
+    val (xPairFg, xPairBg) = xPairColors(palette)
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = type.label,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = LocalLintiPalette.current.textPrimary,
-                )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (isXPair) {
+                    StatusPill(
+                        text = displayType.shortLabel,
+                        color = xPairFg,
+                        background = xPairBg,
+                    )
+                } else {
+                    Text(
+                        text = displayType.shortLabel,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = palette.textPrimary,
+                    )
+                }
                 Text(
                     text = "可用 $available 题",
                     style = MaterialTheme.typography.labelSmall,
-                    color = LocalLintiPalette.current.textSecondary,
+                    color = palette.textSecondary,
                 )
             }
             OutlinedTextField(
                 value = countText,
                 onValueChange = onCountChange,
-                modifier = Modifier.width(78.dp).semantics { contentDescription = "${type.label}题量" },
+                modifier = Modifier.width(78.dp).semantics { contentDescription = "${displayType.shortLabel}题量" },
                 singleLine = true,
                 isError = !countValid,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -465,7 +478,7 @@ private fun ExamTypeRow(
             OutlinedTextField(
                 value = pointsText,
                 onValueChange = onPointsChange,
-                modifier = Modifier.width(78.dp).semantics { contentDescription = "${type.label}每题分值" },
+                modifier = Modifier.width(78.dp).semantics { contentDescription = "${displayType.shortLabel}每题分值" },
                 singleLine = true,
                 isError = !pointsValid,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -481,7 +494,7 @@ private fun ExamTypeRow(
             Text(
                 text = errors.joinToString("；"),
                 style = MaterialTheme.typography.labelSmall,
-                color = LocalLintiPalette.current.error,
+                color = palette.error,
             )
         }
     }

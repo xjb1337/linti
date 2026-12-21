@@ -1,6 +1,9 @@
 package com.xjb.linti.data.import
 
+import com.xjb.linti.domain.QuestionDisplayType
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.displayType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -298,6 +301,115 @@ class LocalQuestionParserTest {
         assertEquals(3, question.options.size)
         assertEquals("B", question.answer)
         assertEquals("同一行解析。", question.explanation)
+    }
+
+    @Test
+    fun `parses X-pair group headers, forces MULTI, and auto-classifies multi-letter standard shared options`() {
+        val raw = """
+            （1~2题共用备选答案，多选）
+            A. 阿司匹林
+            B. 氯吡格雷
+            C. 肝素
+            1. 单字母答案仍强制为多选配对？
+            答案：A
+            2. 缺失答案仍强制为多选配对？
+
+            (3-4题共用备选答案，X型)
+            A. 甲
+            B. 乙
+            C. 丙
+            3. 子题三？
+            答案：AC
+            4. 子题四？
+            答案：BC
+
+            【X型配对题】
+            A. 选项一
+            B. 选项二
+            C. 选项三
+            5. 无范围配对五？
+            答案：AB
+            6. 无范围配对六？
+            答案：BC
+
+            【多选配伍题】
+            A. 项甲
+            B. 项乙
+            7. 配伍七？
+            答案：AB
+
+            X型配对题（8~9题）
+            A. 备选甲
+            B. 备选乙
+            C. 备选丙
+            8. 范围后置八？
+            答案：AC
+            9. 范围后置九？
+            答案：B
+
+            （10~11题共用备选答案）
+            A. 东
+            B. 南
+            C. 西
+            D. 北
+            10. 普通B型单选？
+            答案：A
+            11. 多字母答案自动判为X型配对？
+            答案：ACD
+        """.trimIndent()
+
+        val result = parser.parse(raw)
+        assertEquals(11, result.questions.size)
+
+        // (1~2题共用备选答案，多选) -> forced MULTI even for 1-letter or missing answer
+        listOf(0, 1).forEach { idx ->
+            val q = result.questions[idx]
+            assertEquals(QuestionType.MULTI, q.type)
+            assertEquals(QuestionType.MULTI, q.explicitType)
+            assertEquals(QuestionGroupType.SHARED_OPTIONS, q.groupType)
+            assertEquals(QuestionDisplayType.X_PAIR, q.displayType)
+            assertEquals(3, q.sharedOptions.size)
+        }
+        assertEquals(result.questions[0].draftGroupKey, result.questions[1].draftGroupKey)
+
+        // (3-4题共用备选答案，X型)
+        listOf(2, 3).forEach { idx ->
+            val q = result.questions[idx]
+            assertEquals(QuestionDisplayType.X_PAIR, q.displayType)
+            assertEquals(QuestionType.MULTI, q.explicitType)
+        }
+        assertEquals(result.questions[2].draftGroupKey, result.questions[3].draftGroupKey)
+
+        // 【X型配对题】 (no range)
+        listOf(4, 5).forEach { idx ->
+            val q = result.questions[idx]
+            assertEquals(QuestionDisplayType.X_PAIR, q.displayType)
+            assertEquals(QuestionType.MULTI, q.explicitType)
+            assertEquals(3, q.sharedOptions.size)
+        }
+        assertEquals(result.questions[4].draftGroupKey, result.questions[5].draftGroupKey)
+
+        // 【多选配伍题】
+        assertEquals(QuestionDisplayType.X_PAIR, result.questions[6].displayType)
+        assertEquals(QuestionType.MULTI, result.questions[6].explicitType)
+
+        // X型配对题（8~9题）
+        listOf(7, 8).forEach { idx ->
+            val q = result.questions[idx]
+            assertEquals(QuestionDisplayType.X_PAIR, q.displayType)
+            assertEquals(QuestionType.MULTI, q.explicitType)
+        }
+        assertEquals(result.questions[7].draftGroupKey, result.questions[8].draftGroupKey)
+
+        // Standard (10~11题共用备选答案): single-letter -> B-type (SINGLE), multi-letter -> X_PAIR (MULTI)
+        val q10 = result.questions[9]
+        val q11 = result.questions[10]
+        assertEquals(q10.draftGroupKey, q11.draftGroupKey)
+        assertEquals(QuestionType.SINGLE, q10.type)
+        assertEquals(QuestionDisplayType.SINGLE, q10.displayType)
+        assertEquals(QuestionType.MULTI, q11.type)
+        assertEquals(QuestionGroupType.SHARED_OPTIONS, q11.groupType)
+        assertEquals(QuestionDisplayType.X_PAIR, q11.displayType)
     }
 
     private fun resource(path: String): String =
