@@ -81,6 +81,7 @@ export function createCompanionController(ctx = {}) {
     onClose: ctx.onClose || null,
     onNoteSaved: ctx.onNoteSaved || null,
     onAiCached: ctx.onAiCached || null,
+    onSubmitExam: ctx.onSubmitExam || null,
   };
 
   let mountEl = null;
@@ -99,6 +100,11 @@ export function createCompanionController(ctx = {}) {
     questions: [],
     currentIndex: 0,
     filter: 'all',
+    isExam: false,
+    showAnswerAfterAnswer: false,
+    flaggedIds: null,
+    examSubmitting: false,
+    canUseAi: true,
   };
 
   // Current active question reference
@@ -218,8 +224,23 @@ export function createCompanionController(ctx = {}) {
     }
   }
 
+  function isAiAllowed() {
+    if (!lastOptions.isExam) return true;
+    return Boolean(lastOptions.canUseAi);
+  }
+
   function syncTabUi() {
+    const aiAllowed = isAiAllowed();
+    if (!aiAllowed && activeTab === 'ai') {
+      activeTab = 'sheet';
+      if (state?.quiz) state.quiz.activePanelTab = 'sheet';
+    }
+
     for (const [id, btn] of Object.entries(tabButtons)) {
+      if (id === 'ai') {
+        btn.hidden = !aiAllowed;
+        btn.disabled = !aiAllowed;
+      }
       const active = id === activeTab;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-selected', String(active));
@@ -231,7 +252,7 @@ export function createCompanionController(ctx = {}) {
       sheetPane.classList.toggle('is-active', show);
     }
     if (aiPane) {
-      const show = activeTab === 'ai';
+      const show = aiAllowed && activeTab === 'ai';
       aiPane.hidden = !show;
       aiPane.classList.toggle('is-active', show);
     }
@@ -248,7 +269,7 @@ export function createCompanionController(ctx = {}) {
     const aiBtn = tabButtons.ai;
     if (aiBtn) {
       const dot = aiBtn.querySelector('.companion-tab-dot');
-      const hasAi = Boolean(activeQuestion?.hasAiExplanation || (currentAiQuestionId === activeQuestion?.id && aiState.cached));
+      const hasAi = isAiAllowed() && Boolean(activeQuestion?.hasAiExplanation || (currentAiQuestionId === activeQuestion?.id && aiState.cached));
       if (dot) dot.hidden = !hasAi;
     }
     const noteBtn = tabButtons.note;
@@ -263,7 +284,10 @@ export function createCompanionController(ctx = {}) {
   }
 
   function setTab(tab) {
-    const next = ['sheet', 'ai', 'note'].includes(tab) ? tab : 'sheet';
+    let next = ['sheet', 'ai', 'note'].includes(tab) ? tab : 'sheet';
+    if (next === 'ai' && !isAiAllowed()) {
+      next = 'sheet';
+    }
     activeTab = next;
     if (state?.quiz) state.quiz.activePanelTab = next;
     syncTabUi();
@@ -342,6 +366,10 @@ export function createCompanionController(ctx = {}) {
       filter: lastOptions.filter || 'all',
       isDrawer: !isDesktop,
       showHeader: false,
+      isExam: Boolean(lastOptions.isExam),
+      showAnswerAfterAnswer: Boolean(lastOptions.showAnswerAfterAnswer),
+      flaggedIds: lastOptions.flaggedIds || null,
+      examSubmitting: Boolean(lastOptions.examSubmitting),
       onSelectIndex: (idx) => {
         if (!isDesktop) setOpen(false);
         callbacks.onSelectIndex?.(idx);
@@ -351,6 +379,12 @@ export function createCompanionController(ctx = {}) {
         renderSheet();
         callbacks.onFilterChange?.(filterId);
       },
+      onSubmitExam: typeof callbacks.onSubmitExam === 'function'
+        ? () => {
+            if (!isDesktop) setOpen(false);
+            callbacks.onSubmitExam();
+          }
+        : undefined,
     });
   }
 
@@ -1503,16 +1537,22 @@ export function createCompanionController(ctx = {}) {
     if (typeof options.onClose === 'function') callbacks.onClose = options.onClose;
     if (typeof options.onNoteSaved === 'function') callbacks.onNoteSaved = options.onNoteSaved;
     if (typeof options.onAiCached === 'function') callbacks.onAiCached = options.onAiCached;
+    if (typeof options.onSubmitExam === 'function') callbacks.onSubmitExam = options.onSubmitExam;
 
     if (Array.isArray(options.questions)) lastOptions.questions = options.questions;
     if (typeof options.currentIndex === 'number') lastOptions.currentIndex = options.currentIndex;
     if (typeof options.sheetFilter === 'string') lastOptions.filter = options.sheetFilter;
     else if (typeof options.filter === 'string') lastOptions.filter = options.filter;
+    if (typeof options.isExam === 'boolean') lastOptions.isExam = options.isExam;
+    if (typeof options.showAnswerAfterAnswer === 'boolean') lastOptions.showAnswerAfterAnswer = options.showAnswerAfterAnswer;
+    if ('flaggedIds' in options) lastOptions.flaggedIds = options.flaggedIds || null;
+    if (typeof options.examSubmitting === 'boolean') lastOptions.examSubmitting = options.examSubmitting;
+    if (typeof options.canUseAi === 'boolean') lastOptions.canUseAi = options.canUseAi;
 
     if (options.activeTab && ['sheet', 'ai', 'note'].includes(options.activeTab) && options.activeTab !== activeTab) {
-      activeTab = options.activeTab;
-      syncTabUi();
+      activeTab = (options.activeTab === 'ai' && !isAiAllowed()) ? 'sheet' : options.activeTab;
     }
+    syncTabUi();
     const nextOpen = typeof options.isOpen === 'boolean'
       ? options.isOpen
       : typeof options.open === 'boolean'

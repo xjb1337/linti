@@ -34,6 +34,34 @@ export const SHORTCUT_GROUPS = [
   },
 ];
 
+export const EXAM_SHORTCUT_GROUPS = [
+  {
+    title: '模考作答',
+    items: [
+      { keys: ['A–E', '1–5'], desc: '选择或反选对应选项' },
+      { keys: ['1', '2'], desc: '判断题选「正确 / 错误」' },
+      { keys: ['Shift + A–F'], desc: '排除 / 恢复干扰选项' },
+      { keys: ['Enter'], desc: '提交多选/填空，或跳转下一题' },
+      { keys: ['Ctrl / ⌘ + Enter'], desc: '打开交卷确认弹窗' },
+      { keys: ['Ctrl / ⌘ + S'], desc: '保存当前题目笔记' },
+    ],
+  },
+  {
+    title: '模考辅助',
+    items: [
+      { keys: ['←', 'K'], desc: '上一题' },
+      { keys: ['→', 'J'], desc: '下一题' },
+      { keys: ['F'], desc: '标疑 / 取消标疑' },
+      { keys: ['S'], desc: '收藏 / 取消收藏' },
+      { keys: ['N'], desc: '切换伴学栏「笔记」并聚焦' },
+      { keys: ['G'], desc: '展开 / 折叠伴学栏 / 答题卡' },
+      { keys: ['['], desc: '收起 / 展开左侧导航' },
+      { keys: ['?'], desc: '打开快捷键说明' },
+      { keys: ['Esc'], desc: '关闭浮层 / 抽屉 / 图片' },
+    ],
+  },
+];
+
 function isTextInputElement(target) {
   if (!target || !(target instanceof Element)) return false;
   const tag = target.tagName;
@@ -100,10 +128,16 @@ export function bindShortcuts(getContext) {
     }
 
     // Ctrl/Cmd + Enter works inside fill/note/essay/ai inputs.
+    // During EXAM mode it opens the submit confirmation modal instead of single-question submit.
     if (key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.altKey) {
-      if (ctx.isQuizActive && typeof ctx.onForceSubmit === 'function') {
-        event.preventDefault();
-        ctx.onForceSubmit();
+      if (ctx.isQuizActive) {
+        if (ctx.isExam && typeof ctx.onExamSubmitModal === 'function') {
+          event.preventDefault();
+          ctx.onExamSubmitModal();
+        } else if (typeof ctx.onForceSubmit === 'function') {
+          event.preventDefault();
+          ctx.onForceSubmit();
+        }
       }
       return;
     }
@@ -138,6 +172,14 @@ export function bindShortcuts(getContext) {
 
     if (event.shiftKey) return;
 
+    // During EXAM, 'F' toggles flag (unless an active unanswered choice question actually has option F).
+    const canPickOptionF = Boolean(ctx.hasOptionF && !ctx.isAnswered && !ctx.isRecite);
+    if (ctx.isExam && lower === 'f' && !canPickOptionF && typeof ctx.onFlag === 'function') {
+      event.preventDefault();
+      ctx.onFlag();
+      return;
+    }
+
     // Judge T/F and 1/2 shortcuts run before general A-F / 1-6 mapping.
     if (ctx.isJudgeQuestion && (lower === 't' || lower === 'f' || key === '1' || key === '2')) {
       event.preventDefault();
@@ -146,14 +188,16 @@ export function bindShortcuts(getContext) {
     }
 
     // 'A' disambiguates cleanly: pick option A when an objective choice question is active & unanswered;
-    // otherwise switch to the AI Assistant companion tab.
+    // otherwise switch to the AI Assistant companion tab (only when allowed).
     const canPickLetter = ctx.hasLetterOptions !== undefined
       ? (ctx.hasLetterOptions && !ctx.isAnswered && !ctx.isRecite)
       : (!ctx.isAnswered && !ctx.isRecite && !ctx.isJudgeQuestion);
 
-    if (lower === 'a' && !canPickLetter && typeof ctx.onAiTab === 'function') {
-      event.preventDefault();
-      ctx.onAiTab();
+    if (lower === 'a' && !canPickLetter) {
+      if ((!ctx.isExam || ctx.canUseAi) && typeof ctx.onAiTab === 'function') {
+        event.preventDefault();
+        ctx.onAiTab();
+      }
       return;
     }
 
@@ -209,8 +253,10 @@ export function bindShortcuts(getContext) {
       return;
     }
     if (lower === 'x') {
-      event.preventDefault();
-      ctx.onMaster?.();
+      if (!ctx.isExam) {
+        event.preventDefault();
+        ctx.onMaster?.();
+      }
       return;
     }
     if (lower === 'g') {

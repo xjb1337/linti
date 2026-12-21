@@ -64,6 +64,12 @@ class LanApiRouter(
     // Per-question mutex serializing mistake-reason edits with answer commits / wrong resolves.
     private val questionLocks = ConcurrentHashMap<Long, Mutex>()
 
+    private val examHandlers = LanExamHandlers(
+        repository = repository,
+        quizPreferences = quizPreferences,
+        aiExplanationRepository = aiExplanationRepository,
+    )
+
     override suspend fun handle(request: HttpRequest): HttpResponse {
         val method = request.method.uppercase(Locale.ROOT)
         val path = request.path
@@ -256,6 +262,24 @@ class LanApiRouter(
             path == "/api/practice/submit" ->
                 if (method == "POST") handleSubmitAnswer(request, session.token, now) else methodNotAllowed()
 
+            path == "/api/exam/setup" ->
+                if (method == "GET") examHandlers.handleGetExamSetup(request, now) else methodNotAllowed()
+
+            path == "/api/exam/drafts" ->
+                if (method == "GET") examHandlers.handleGetExamDrafts(now) else methodNotAllowed()
+
+            path == "/api/exam/draft" ->
+                if (method == "GET") examHandlers.handleGetExamDraft(request, now) else methodNotAllowed()
+
+            path == "/api/exam/start" ->
+                if (method == "POST") examHandlers.handleStartExam(request, now) else methodNotAllowed()
+
+            path == "/api/exam/history" -> when (method) {
+                "GET" -> examHandlers.handleGetExamHistory()
+                "DELETE" -> examHandlers.handleClearExamHistory()
+                else -> methodNotAllowed()
+            }
+
             path.startsWith("/api/images/") ->
                 if (method == "GET") handleGetImage(path.removePrefix("/api/images/"), request.rawPath)
                 else methodNotAllowed()
@@ -348,6 +372,37 @@ class LanApiRouter(
             val questionId = match.groupValues[1].toLongOrNull()
                 ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的题目 ID")
             return handleAiFollowUp(questionId, request)
+        }
+
+        EXAM_DRAFT_SUBMIT_REGEX.matchEntire(path)?.let { match ->
+            if (method != "POST") return methodNotAllowed()
+            return examHandlers.handleSubmitExam(match.groupValues[1], request, now)
+        }
+
+        EXAM_DRAFT_REGEX.matchEntire(path)?.let { match ->
+            val draftId = match.groupValues[1]
+            return when (method) {
+                "PUT" -> examHandlers.handleSaveExamDraft(draftId, request, now)
+                "DELETE" -> examHandlers.handleDiscardExamDraft(draftId)
+                else -> methodNotAllowed()
+            }
+        }
+
+        EXAM_HISTORY_PAPER_REGEX.matchEntire(path)?.let { match ->
+            if (method != "GET") return methodNotAllowed()
+            val sessionId = match.groupValues[1].toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的会话 ID")
+            return examHandlers.handleGetExamPaperReview(sessionId)
+        }
+
+        EXAM_HISTORY_DETAIL_REGEX.matchEntire(path)?.let { match ->
+            val sessionId = match.groupValues[1].toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的会话 ID")
+            return when (method) {
+                "GET" -> examHandlers.handleGetExamHistoryDetail(sessionId)
+                "DELETE" -> examHandlers.handleDeleteExamHistory(sessionId)
+                else -> methodNotAllowed()
+            }
         }
 
         return HttpResponse.error(404, "Not Found", "NOT_FOUND", "接口不存在")
@@ -2025,6 +2080,10 @@ class LanApiRouter(
         val QUESTION_AI_GENERATE_REGEX = Regex("^/api/questions/(\\d+)/ai-explanation/generate$")
         val QUESTION_AI_FOLLOWUP_REGEX = Regex("^/api/questions/(\\d+)/ai-followup$")
         val WRONG_RESOLVE_REGEX = Regex("^/api/wrong/(\\d+)/resolve$")
+        val EXAM_DRAFT_REGEX = Regex("^/api/exam/drafts/([A-Za-z0-9_-]{1,128})$")
+        val EXAM_DRAFT_SUBMIT_REGEX = Regex("^/api/exam/drafts/([A-Za-z0-9_-]{1,128})/submit$")
+        val EXAM_HISTORY_DETAIL_REGEX = Regex("^/api/exam/history/(\\d+)$")
+        val EXAM_HISTORY_PAPER_REGEX = Regex("^/api/exam/history/(\\d+)/paper$")
 
         val STATIC_CONTENT_TYPES = mapOf(
             "html" to "text/html; charset=utf-8",

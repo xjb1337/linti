@@ -746,6 +746,70 @@ export function renderWorkbench(root, ctx) {
     expandedMode ? renderConfigDrawer(expandedMode, meta, state, ctx) : null,
   );
 
-  wrapper.append(heroCard, modeSection);
+  const draftSummary = (state.exam && state.exam.bankId !== null && String(state.exam.bankId) === String(activeBank.id))
+    ? state.exam.draftSummary
+    : (activeBank.activeDraft || activeBank.examDraft || activeBank.draftSummary || meta?.activeDraft || meta?.examDraft || null);
+  const hasDraft = Boolean(draftSummary && (draftSummary.draftId || draftSummary.exists !== false));
+
+  const draftAnswered = Number(draftSummary?.answeredCount ?? draftSummary?.committedCount ?? 0);
+  const draftTotal = Number(draftSummary?.questionCount ?? draftSummary?.totalQuestions ?? 0);
+  const draftCue = hasDraft
+    ? (draftTotal > 0 ? `未完成试卷 · 已答 ${draftAnswered}/${draftTotal} 题，点击继续` : '检测到未完成模拟考试，点击继续或放弃')
+    : '自定义题型分值与限时，支持自动评分、历史趋势与原卷回看';
+
+  const examBanner = h(
+    'section',
+    {
+      className: `wb-exam-banner${hasDraft ? ' has-draft' : ''}`,
+      role: 'button',
+      tabindex: '0',
+      'aria-label': hasDraft ? '继续未完成的模拟考试' : '进入模拟考试',
+      onClick: () => {
+        if (typeof ctx.navigate === 'function') ctx.navigate('exam');
+      },
+      onKeydown: (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          if (typeof ctx.navigate === 'function') ctx.navigate('exam');
+        }
+      },
+    },
+    h(
+      'div',
+      { className: 'wb-exam-banner-left' },
+      h(
+        'span',
+        { className: 'wb-exam-banner-icon', 'aria-hidden': 'true' },
+        icon(hasDraft ? 'clock' : 'clipboardCheck', { size: 20 }),
+      ),
+      h(
+        'div',
+        { className: 'wb-exam-banner-info' },
+        h(
+          'div',
+          { className: 'wb-exam-banner-title-row' },
+          h('span', { className: 'wb-exam-banner-title' }, '模拟考试'),
+          h(
+            'span',
+            { className: 'wb-exam-banner-badge' },
+            hasDraft ? '有未完成试卷' : '考前冲刺',
+          ),
+        ),
+        h('div', { className: 'wb-exam-banner-sub' }, draftCue),
+      ),
+    ),
+    h(
+      'div',
+      { className: 'wb-exam-banner-right' },
+      h(
+        'span',
+        { className: 'wb-exam-banner-cta' },
+        hasDraft ? '继续考试' : '进入模考',
+        icon('arrowRight', { size: 15 }),
+      ),
+    ),
+  );
+
+  wrapper.append(heroCard, examBanner, modeSection);
   root.appendChild(wrapper);
 }

@@ -21,7 +21,18 @@ const NAV_ITEMS = [
   { route: 'bank', label: '题库与搜题', shortLabel: '题库', iconName: 'search' },
   { route: 'wrong', label: '错题本', shortLabel: '错题', iconName: 'alert' },
   { route: 'collections', label: '收藏与笔记', shortLabel: '收藏', iconName: 'bookmark' },
+  { route: 'exam', label: '模拟考试', shortLabel: '模考', iconName: 'clipboardCheck' },
 ];
+
+function isNavItemActive(itemRoute, route, quizMode = null) {
+  if (route === itemRoute) return true;
+  if (itemRoute === 'exam' && (route === 'exam-result' || route === 'exam-review')) return true;
+  if (route === 'quiz') {
+    if (quizMode === 'EXAM') return itemRoute === 'exam';
+    return itemRoute === 'study';
+  }
+  return false;
+}
 
 const CONN_LABELS = {
   connected: '已连接',
@@ -89,6 +100,8 @@ export function renderSidebar(props = {}) {
     activeBankId = null,
     activeBankName = '',
     pendingWrong = 0,
+    hasExamDraft = false,
+    quizMode = null,
     connectionStatus = 'connected',
     theme = 'light',
     fontSize = 'md',
@@ -114,8 +127,9 @@ export function renderSidebar(props = {}) {
       : '';
 
   const navButtons = NAV_ITEMS.map((item) => {
-    const active = route === item.route || (route === 'quiz' && item.route === 'study');
+    const active = isNavItemActive(item.route, route, quizMode);
     const showWrongBadge = item.route === 'wrong' && Number(pendingWrong) > 0;
+    const showExamBadge = item.route === 'exam' && Boolean(hasExamDraft);
     return h('button', {
       type: 'button',
       className: `sidebar-nav-item${active ? ' is-active' : ''}`,
@@ -128,7 +142,9 @@ export function renderSidebar(props = {}) {
     h('span', { className: 'sidebar-nav-label' }, item.label),
     showWrongBadge
       ? h('span', { className: 'sidebar-nav-badge' }, pendingWrong > 99 ? '99+' : String(pendingWrong))
-      : null,
+      : showExamBadge
+        ? h('span', { className: 'sidebar-nav-badge is-exam' }, '进行中')
+        : null,
     );
   });
 
@@ -387,7 +403,7 @@ export function renderMobileShellHeader(props = {}) {
  * }} props
  */
 export function renderMobileBottomNav(props = {}) {
-  const { route = 'study', pendingWrong = 0, onNavigate } = props;
+  const { route = 'study', pendingWrong = 0, hasExamDraft = false, quizMode = null, onNavigate } = props;
   const hidden = route === 'quiz';
   return h('nav', {
     className: 'mobile-bottom-nav',
@@ -396,8 +412,9 @@ export function renderMobileBottomNav(props = {}) {
   },
   h('div', { className: 'mobile-bottom-capsule' },
     ...NAV_ITEMS.map((item) => {
-      const active = route === item.route;
-      const showBadge = item.route === 'wrong' && Number(pendingWrong) > 0;
+      const active = isNavItemActive(item.route, route, quizMode);
+      const showWrongBadge = item.route === 'wrong' && Number(pendingWrong) > 0;
+      const showExamBadge = item.route === 'exam' && Boolean(hasExamDraft);
       return h('button', {
         type: 'button',
         className: `mobile-nav-item${active ? ' is-active' : ''}`,
@@ -408,7 +425,11 @@ export function renderMobileBottomNav(props = {}) {
       },
       h('span', { className: 'mobile-nav-icon-wrap', 'aria-hidden': 'true' },
         icon(item.iconName, { size: 19 }),
-        showBadge ? h('span', { className: 'mobile-nav-dot', 'aria-hidden': 'true' }) : null,
+        showWrongBadge
+          ? h('span', { className: 'mobile-nav-dot', 'aria-hidden': 'true' })
+          : showExamBadge
+            ? h('span', { className: 'mobile-nav-dot is-exam', 'aria-hidden': 'true' })
+            : null,
       ),
       h('span', { className: 'mobile-nav-label' }, item.shortLabel),
       );

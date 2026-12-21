@@ -52,24 +52,56 @@ function setGroupCollapsed(store, type, collapsed) {
   }
 }
 
-const FILTERS = [
+const BASE_FILTERS = [
   { id: 'all', label: '全部' },
   { id: 'unanswered', label: '未做' },
   { id: 'wrong', label: '错题' },
   { id: 'favorite', label: '标星' },
 ];
 
-export function computeSheetStats(questions) {
+const EXAM_FILTERS_SHOW_ANSWER = [
+  { id: 'all', label: '全部' },
+  { id: 'unanswered', label: '未答' },
+  { id: 'flagged', label: '标疑' },
+  { id: 'wrong', label: '答错' },
+  { id: 'favorite', label: '标星' },
+];
+
+const EXAM_FILTERS_BLIND = [
+  { id: 'all', label: '全部' },
+  { id: 'unanswered', label: '未答' },
+  { id: 'flagged', label: '标疑' },
+  { id: 'favorite', label: '标星' },
+];
+
+function isQuestionFlagged(question, flaggedIds) {
+  if (!question || !flaggedIds) return false;
+  if (flaggedIds instanceof Set) {
+    return flaggedIds.has(question.id) || flaggedIds.has(Number(question.id)) || flaggedIds.has(String(question.id));
+  }
+  if (Array.isArray(flaggedIds)) {
+    return flaggedIds.some((id) => String(id) === String(question.id));
+  }
+  return false;
+}
+
+export function computeSheetStats(questions, opts = {}) {
+  const flaggedIds = opts?.flaggedIds || null;
+  const isExam = Boolean(opts?.isExam);
+  const showResult = !isExam || Boolean(opts?.showAnswerAfterAnswer);
+
   let answered = 0;
   let correct = 0;
   let wrong = 0;
   let favorite = 0;
   let mastered = 0;
+  let flagged = 0;
 
   for (const q of questions || []) {
     const st = q.state || {};
     if (st.isFavorite) favorite += 1;
     if (st.isMastered) mastered += 1;
+    if (isQuestionFlagged(q, flaggedIds)) flagged += 1;
     if (st.lastAttempt) {
       answered += 1;
       if (st.lastAttempt.isCorrect) {
@@ -77,23 +109,27 @@ export function computeSheetStats(questions) {
       } else {
         wrong += 1;
       }
-    } else if (st.isWrongPending) {
+    } else if (!isExam && st.isWrongPending) {
       wrong += 1;
     }
   }
 
   const total = (questions || []).length;
-  const accuracy = answered > 0 ? Math.round((correct / answered) * 100) : null;
+  const unanswered = Math.max(0, total - answered);
+  const accuracy = showResult && answered > 0 ? Math.round((correct / answered) * 100) : null;
   const progress = total > 0 ? Math.round((answered / total) * 100) : 0;
 
-  return { total, answered, correct, wrong, favorite, mastered, accuracy, progress };
+  return { total, answered, unanswered, correct, wrong, favorite, mastered, flagged, accuracy, progress };
 }
 
-function matchesFilter(question, filterId) {
+function matchesFilter(question, filterId, opts = {}) {
   const st = question?.state || {};
+  const isExam = Boolean(opts?.isExam);
   if (filterId === 'unanswered') return !st.lastAttempt;
+  if (filterId === 'flagged') return isQuestionFlagged(question, opts?.flaggedIds);
   if (filterId === 'wrong') {
-    return Boolean((st.lastAttempt && !st.lastAttempt.isCorrect) || st.isWrongPending);
+    if (isExam && !opts?.showAnswerAfterAnswer) return false;
+    return Boolean((st.lastAttempt && !st.lastAttempt.isCorrect) || (!isExam && st.isWrongPending));
   }
   if (filterId === 'favorite') return Boolean(st.isFavorite);
   return true;
@@ -120,13 +156,25 @@ export function renderAnswerSheet(container, opts) {
     filter = 'all',
     isDrawer = false,
     showHeader = true,
+    isExam = false,
+    showAnswerAfterAnswer = false,
+    flaggedIds = null,
+    examSubmitting = false,
     onSelectIndex,
     onFilterChange,
+    onSubmitExam,
     onClose,
   } = opts || {};
 
+  const showResult = !isExam || Boolean(showAnswerAfterAnswer);
+  const filterOpts = { isExam, showAnswerAfterAnswer, flaggedIds };
+  const filters = isExam
+    ? (showResult ? EXAM_FILTERS_SHOW_ANSWER : EXAM_FILTERS_BLIND)
+    : BASE_FILTERS;
+  const effectiveFilter = filters.some((f) => f.id === filter) ? filter : 'all';
+
   clearChildren(container);
-  const stats = computeSheetStats(questions);
+  const stats = computeSheetStats(questions, filterOpts);
   const collapsedStore = getCollapsedStore(opts);
   const currentQ = questions[currentIndex] || null;
   const currentQId = currentQ?.id ?? null;
@@ -188,21 +236,32 @@ export function renderAnswerSheet(container, opts) {
       h(
         'div',
         { className: 'sheet-accuracy-left' },
-        h('span', { className: 'sheet-accuracy-label' }, '本轮进度'),
+        h('span', { className: 'sheet-accuracy-label' }, isExam ? '答题进度' : '本轮进度'),
         h('strong', { className: 'sheet-accuracy-value' }, `${stats.answered}/${stats.total}`),
       ),
-      h(
-        'div',
-        { className: 'sheet-accuracy-right' },
-        h('span', { className: 'sheet-accuracy-label' }, '正确率'),
-        h(
-          'strong',
-          {
-            className: `sheet-accuracy-value${stats.accuracy === null ? '' : stats.accuracy >= 80 ? ' is-success' : stats.accuracy < 60 ? ' is-error' : ''}`,
-          },
-          stats.accuracy === null ? '—' : `${stats.accuracy}%`,
-        ),
-      ),
+      showResult
+        ? h(
+            'div',
+            { className: 'sheet-accuracy-right' },
+            h('span', { className: 'sheet-accuracy-label' }, '正确率'),
+            h(
+              'strong',
+              {
+                className: `sheet-accuracy-value${stats.accuracy === null ? '' : stats.accuracy >= 80 ? ' is-success' : stats.accuracy < 60 ? ' is-error' : ''}`,
+              },
+              stats.accuracy === null ? '—' : `${stats.accuracy}%`,
+            ),
+          )
+        : h(
+            'div',
+            { className: 'sheet-accuracy-right' },
+            h('span', { className: 'sheet-accuracy-label' }, '未答'),
+            h(
+              'strong',
+              { className: `sheet-accuracy-value${stats.unanswered > 0 ? '' : ' is-success'}` },
+              `${stats.unanswered} 题`,
+            ),
+          ),
     ),
     h(
       'div',
@@ -218,31 +277,38 @@ export function renderAnswerSheet(container, opts) {
     h(
       'div',
       { className: 'sheet-metrics-inline' },
-      h('span', { className: 'sheet-stat-chip is-success' }, `对 ${stats.correct}`),
-      h('span', { className: 'sheet-stat-chip is-error' }, `错 ${stats.wrong}`),
+      showResult
+        ? h('span', { className: 'sheet-stat-chip is-success' }, `对 ${stats.correct}`)
+        : h('span', { className: 'sheet-stat-chip' }, `已答 ${stats.answered}`),
+      showResult
+        ? h('span', { className: 'sheet-stat-chip is-error' }, `错 ${stats.wrong}`)
+        : h('span', { className: 'sheet-stat-chip' }, `未答 ${stats.unanswered}`),
+      isExam
+        ? h('span', { className: 'sheet-stat-chip is-flag' }, `标疑 ${stats.flagged}`)
+        : null,
       h('span', { className: 'sheet-stat-chip is-fav' }, `星 ${stats.favorite}`),
-      stats.mastered > 0
+      !isExam && stats.mastered > 0
         ? h('span', { className: 'sheet-stat-chip is-master' }, `已斩 ${stats.mastered}`)
         : null,
     ),
   );
   nodes.push(summary);
 
-  // 4-state filter chips
+  // Filter chips
   const filterRow = h(
     'div',
     { className: 'sheet-filters', role: 'tablist', 'aria-label': '答题卡筛选' },
-    ...FILTERS.map((f) => {
+    ...filters.map((f) => {
       const count = f.id === 'all'
         ? stats.total
-        : questions.filter((q) => matchesFilter(q, f.id)).length;
+        : questions.filter((q) => matchesFilter(q, f.id, filterOpts)).length;
       return h(
         'button',
         {
           type: 'button',
           role: 'tab',
-          'aria-selected': String(filter === f.id),
-          className: `sheet-filter-chip${filter === f.id ? ' is-active' : ''}`,
+          'aria-selected': String(effectiveFilter === f.id),
+          className: `sheet-filter-chip${effectiveFilter === f.id ? ' is-active' : ''}`,
           onClick: () => onFilterChange?.(f.id),
         },
         f.label,
@@ -257,7 +323,7 @@ export function renderAnswerSheet(container, opts) {
   const grouped = new Map();
 
   questions.forEach((q, idx) => {
-    if (!matchesFilter(q, filter)) return;
+    if (!matchesFilter(q, effectiveFilter, filterOpts)) return;
     const t = resolveDisplayType(q);
     if (!grouped.has(t)) grouped.set(t, []);
     grouped.get(t).push({ question: q, index: idx });
@@ -265,7 +331,7 @@ export function renderAnswerSheet(container, opts) {
 
   if (grouped.size === 0) {
     groupsWrap.appendChild(
-      h('div', { className: 'sheet-empty' }, filter === 'all' ? '暂无题目' : '当前筛选下无题目'),
+      h('div', { className: 'sheet-empty' }, effectiveFilter === 'all' ? '暂无题目' : '当前筛选下无题目'),
     );
   } else {
     for (const type of QUESTION_DISPLAY_TYPES) {
@@ -285,16 +351,22 @@ export function renderAnswerSheet(container, opts) {
         { className: 'sheet-grid' },
         ...items.map(({ question, index }) => {
           const st = question.state || {};
+          const flagged = isExam && isQuestionFlagged(question, flaggedIds);
           const classes = ['sheet-cell'];
           if (index === currentIndex) classes.push('is-current');
           if (st.lastAttempt) {
-            classes.push(st.lastAttempt.isCorrect ? 'is-correct' : 'is-wrong');
+            if (showResult) {
+              classes.push(st.lastAttempt.isCorrect ? 'is-correct' : 'is-wrong');
+            } else {
+              classes.push('is-answered');
+            }
           }
+          if (flagged) classes.push('is-flagged');
           if (st.isFavorite) classes.push('is-favorite');
-          if (st.isMastered) classes.push('is-mastered');
+          if (!isExam && st.isMastered) classes.push('is-mastered');
 
           const statusDesc = st.lastAttempt
-            ? (st.lastAttempt.isCorrect ? '答对' : '答错')
+            ? (showResult ? (st.lastAttempt.isCorrect ? '答对' : '答错') : '已作答')
             : '未作答';
 
           return h(
@@ -302,13 +374,14 @@ export function renderAnswerSheet(container, opts) {
             {
               type: 'button',
               className: classes.join(' '),
-              'aria-label': `第 ${index + 1} 题，${label}，${statusDesc}${st.isFavorite ? '，已标星' : ''}${st.isMastered ? '，已斩' : ''}`,
+              'aria-label': `第 ${index + 1} 题，${label}，${statusDesc}${flagged ? '，已标疑' : ''}${st.isFavorite ? '，已标星' : ''}${!isExam && st.isMastered ? '，已斩' : ''}`,
               'aria-current': index === currentIndex ? 'true' : null,
               onClick: () => onSelectIndex?.(index),
             },
             String(index + 1),
+            flagged ? h('span', { className: 'sheet-dot-flag', 'aria-hidden': 'true' }) : null,
             st.isFavorite ? h('span', { className: 'sheet-dot-fav', 'aria-hidden': 'true' }) : null,
-            st.isMastered ? h('span', { className: 'sheet-dot-master', 'aria-hidden': 'true' }) : null,
+            !isExam && st.isMastered ? h('span', { className: 'sheet-dot-master', 'aria-hidden': 'true' }) : null,
           );
         }),
       );
@@ -370,12 +443,42 @@ export function renderAnswerSheet(container, opts) {
     h(
       'div',
       { className: 'sheet-legend', 'aria-hidden': 'true' },
-      h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-correct' }), '答对'),
-      h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-wrong' }), '答错'),
+      showResult
+        ? h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-correct' }), '答对')
+        : h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-answered' }), '已答'),
+      showResult
+        ? h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-wrong' }), '答错')
+        : null,
+      isExam
+        ? h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-flag' }), '标疑')
+        : null,
       h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-fav' }), '标星'),
-      h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-master' }), '已斩'),
+      !isExam
+        ? h('span', { className: 'legend-item' }, h('i', { className: 'legend-swatch is-master' }), '已斩')
+        : null,
     ),
   );
+
+  // Exam submit footer
+  if (isExam && typeof onSubmitExam === 'function') {
+    nodes.push(
+      h(
+        'div',
+        { className: 'sheet-exam-footer' },
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary sheet-submit-btn',
+            disabled: Boolean(examSubmitting),
+            onClick: () => onSubmitExam(),
+          },
+          icon('clipboardCheck', { size: 16 }),
+          examSubmitting ? '正在交卷…' : '交卷',
+        ),
+      ),
+    );
+  }
 
   container.append(...nodes.filter(Boolean));
 

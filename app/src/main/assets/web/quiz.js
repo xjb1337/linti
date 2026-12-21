@@ -25,10 +25,13 @@ import {
   MODE_LABELS,
   MISTAKE_REASONS,
   HIGHLIGHT_COLORS,
+  ESSAY_PREFIX_CORRECT,
+  ESSAY_PREFIX_WRONG,
   encodeEssayAnswer,
   stripEssayPrefix,
   normalizeJudgeValue,
   formatAnswerDisplay,
+  formatScore,
   getQuestionDisplayType,
   renderHighlightedText,
   saveQuizSnapshot,
@@ -94,10 +97,153 @@ let pendingSeqSync = null; // { bankId, index }
 let pendingAutoAdvanceMeta = null; // { delayMs }
 let blindRevealedByQuestion = new Set();
 
+// Exam countdown timer state
+let examTimerInterval = null;
+let examExpiredTriggeredDraftId = null;
+
 // Highlight floating toolbar state
 let hlToolbarEl = null;
 let hlDismissListenersBound = false;
 let activeCtx = null;
+
+function isExamMode(state) {
+  return state?.quiz?.mode === 'EXAM';
+}
+
+function canShowExamAnswer(state) {
+  return Boolean(state?.quiz?.examConfig?.showAnswerAfterAnswer);
+}
+
+function isQuestionFlagged(state, questionId) {
+  const flagged = state?.quiz?.flaggedIds;
+  if (!flagged || questionId === null || questionId === undefined) return false;
+  if (flagged instanceof Set) {
+    return flagged.has(questionId) || flagged.has(Number(questionId)) || flagged.has(String(questionId));
+  }
+  if (Array.isArray(flagged)) {
+    return flagged.some((id) => String(id) === String(questionId));
+  }
+  return false;
+}
+
+function canUseAiForQuestion(state, question) {
+  if (!isExamMode(state)) return true;
+  if (!canShowExamAnswer(state)) return false;
+  return Boolean(question?.state?.lastAttempt);
+}
+
+function computeExamRemainingMs(state) {
+  const startedAt = Number(state?.quiz?.examStartedAt || 0);
+  const durationMinutes = Number(state?.quiz?.examDurationMinutes || state?.quiz?.examConfig?.durationMinutes || 0);
+  if (startedAt <= 0 || durationMinutes <= 0) return null;
+  return Math.max(0, startedAt + durationMinutes * 60_000 - Date.now());
+}
+
+function formatExamCountdown(remainingMs) {
+  const totalSec = Math.max(0, Math.ceil(remainingMs / 1000));
+  const hrs = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+function stopExamTimer() {
+  if (examTimerInterval !== null) {
+    window.clearInterval(examTimerInterval);
+    examTimerInterval = null;
+  }
+}
+
+function updateExamTimerDom(ctx) {
+  const state = ctx?.state;
+  if (!isExamMode(state)) {
+    stopExamTimer();
+    return;
+  }
+  const remainingMs = computeExamRemainingMs(state);
+  if (remainingMs === null) return;
+
+  const pill = document.querySelector('.exam-timer-pill');
+  if (pill) {
+    const textEl = pill.querySelector('.exam-timer-text');
+    if (textEl) textEl.textContent = formatExamCountdown(remainingMs);
+    const isCritical = remainingMs <= 60_000;
+    const isWarning = !isCritical && remainingMs <= 300_000;
+    pill.classList.toggle('is-warning', isWarning);
+    pill.classList.toggle('is-critical', isCritical);
+    pill.setAttribute('aria-label', `剩余时间 ${formatExamCountdown(remainingMs)}`);
+  }
+
+  if (remainingMs <= 0) {
+    const draftId = state?.quiz?.examDraftId || '__active__';
+    if (examExpiredTriggeredDraftId !== draftId && !state?.quiz?.examSubmitting) {
+      examExpiredTriggeredDraftId = draftId;
+      stopExamTimer();
+      ctx?.onExamTimeExpired?.();
+    }
+  }
+}
+
+function ensureExamTimerRunning(ctx) {
+  const state = ctx?.state;
+  if (!isExamMode(state)) {
+    stopExamTimer();
+    return;
+  }
+  updateExamTimerDom(ctx);
+  if (examTimerInterval !== null) return;
+  examTimerInterval = window.setInterval(() => {
+    if (!activeCtx || !isExamMode(activeCtx.state) || activeCtx.state.route !== 'quiz') {
+      stopExamTimer();
+      return;
+    }
+    updateExamTimerDom(activeCtx);
+  }, 1000);
+}
+
+function gradeLocallyForExam(question, rawAnswer) {
+  if (!question) return false;
+  const type = question.type;
+  const correctRaw = String(question.answer ?? '');
+  const userRaw = String(rawAnswer ?? '');
+  if (type === 'JUDGE') {
+    const c = normalizeJudgeValue(correctRaw);
+    const u = normalizeJudgeValue(userRaw);
+    return Boolean(c && u && c === u);
+  }
+  if (type === 'SINGLE') {
+    return normalizeLetters(userRaw) === normalizeLetters(correctRaw);
+  }
+  if (type === 'MULTI') {
+    return normalizeLetters(userRaw) === normalizeLetters(correctRaw);
+  }
+  if (type === 'ESSAY') {
+    if (userRaw.startsWith(ESSAY_PREFIX_CORRECT)) return true;
+    if (userRaw.startsWith(ESSAY_PREFIX_WRONG)) return false;
+    return false;
+  }
+  if (type === 'FILL') {
+    const accepted = Array.isArray(question.acceptedAnswers) && question.acceptedAnswers.length > 0
+      ? question.acceptedAnswers
+      : correctRaw.split(/[；;\n]/).map((s) => s.trim()).filter(Boolean);
+    const userParts = userRaw.split(/[；;\n]/).map((s) => s.trim());
+    if (accepted.length === 0) return false;
+    if (accepted.length === 1) {
+      const target = String(accepted[0]).trim().toLowerCase();
+      return userParts.join('').trim().toLowerCase() === target;
+    }
+    if (userParts.length < accepted.length) return false;
+    return accepted.every((ans, idx) => {
+      const alts = String(ans).split('|').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const val = String(userParts[idx] ?? '').trim().toLowerCase();
+      return alts.length > 0 ? alts.includes(val) : val === String(ans).trim().toLowerCase();
+    });
+  }
+  return userRaw.trim() === correctRaw.trim();
+}
 
 function normalizeLetters(raw) {
   return String(raw ?? '')
@@ -233,11 +379,16 @@ export function cleanupQuiz() {
     window.clearTimeout(seqSyncTimer);
     seqSyncTimer = null;
   }
+  stopExamTimer();
   pendingSeqSync = null;
   blindRevealedByQuestion.clear();
   hideHighlightToolbar();
   unbindGlobalHlDismiss();
   activeCtx = null;
+}
+
+export function resetExamExpiredGuard() {
+  examExpiredTriggeredDraftId = null;
 }
 
 function callRenderMain(ctx) {
@@ -271,8 +422,25 @@ function callFocusNote(ctx) {
 }
 
 function callOpenAi(ctx) {
+  if (!canUseAiForQuestion(ctx?.state, currentQuestion(ctx?.state))) return;
   if (typeof ctx?.openAiTab === 'function') ctx.openAiTab();
   else if (typeof ctx?.onOpenAi === 'function') ctx.onOpenAi();
+}
+
+function callRequestExamLeave(ctx) {
+  if (typeof ctx?.onRequestExamLeave === 'function') ctx.onRequestExamLeave();
+  else callBack(ctx);
+}
+
+function callRequestExamSubmit(ctx) {
+  if (typeof ctx?.onRequestExamSubmit === 'function') ctx.onRequestExamSubmit();
+}
+
+function emitExamDraftChange(ctx, reason = 'change', meta = null) {
+  if (!isExamMode(ctx?.state)) return;
+  if (typeof ctx?.onExamDraftChange === 'function') {
+    ctx.onExamDraftChange(reason, meta);
+  }
 }
 
 function callToggleCompanion(ctx) {
@@ -355,6 +523,7 @@ function scheduleSequenceSync(ctx, bankId, index) {
 function scheduleAutoAdvance(ctx) {
   cancelAutoAdvance(ctx, false);
   const state = ctx.state;
+  if (isExamMode(state)) return;
   const prefs = state.preferences || {};
   if (!prefs.autoAdvanceOnCorrect) return;
   if (state.quiz.practiceMode === 'recite') return;
@@ -374,6 +543,18 @@ function scheduleAutoAdvance(ctx) {
   }, delayMs);
 }
 
+function scrollQuizPaneToTop() {
+  const inner = document.querySelector('.quiz-main-inner');
+  if (inner && typeof inner.scrollTop === 'number') {
+    inner.scrollTop = 0;
+  }
+  const scrollWrap = document.querySelector('.quiz-main-scroll');
+  if (scrollWrap && typeof scrollWrap.scrollTop === 'number') {
+    scrollWrap.scrollTop = 0;
+  }
+  window.scrollTo({ top: 0, behavior: 'auto' });
+}
+
 function goToIndex(ctx, index, opts = {}) {
   const state = ctx.state;
   const total = state.quiz.questions.length;
@@ -385,12 +566,16 @@ function goToIndex(ctx, index, opts = {}) {
   state.quiz.currentIndex = target;
   state.quiz.companionOpenMobile = false;
   state.quiz.sheetOpenMobile = false;
-  scheduleSequenceSync(ctx, state.quiz.bankId, target);
+  if (isExamMode(state)) {
+    emitExamDraftChange(ctx, 'navigate', { currentIndex: target });
+  } else {
+    scheduleSequenceSync(ctx, state.quiz.bankId, target);
+  }
   if (typeof ctx?.onQuestionChange === 'function') {
     ctx.onQuestionChange(currentQuestion(state));
   }
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
-  window.scrollTo({ top: 0, behavior: 'auto' });
+  scrollQuizPaneToTop();
 }
 
 function getEliminatedSet(state, questionId) {
@@ -449,6 +634,7 @@ function revealBlindRecite(ctx) {
 
 function toggleBlindRecite(ctx) {
   const state = ctx.state;
+  if (isExamMode(state)) return;
   const next = !state.quiz.blindRecite;
   state.quiz.blindRecite = next;
   if (next) {
@@ -460,10 +646,26 @@ function toggleBlindRecite(ctx) {
 async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
   const { state, api, toast } = ctx;
   if (!question || state.quiz.submittingId !== null) return;
-  if (state.quiz.practiceMode === 'recite') return;
+  if (!isExamMode(state) && state.quiz.practiceMode === 'recite') return;
 
   hideHighlightToolbar();
   cancelAutoAdvance(ctx, false);
+
+  if (isExamMode(state)) {
+    if (!question.state) question.state = {};
+    const isCorrect = gradeLocallyForExam(question, rawAnswer);
+    question.state.lastAttempt = {
+      answer: rawAnswer,
+      isCorrect,
+    };
+    emitExamDraftChange(ctx, 'commit', { questionId: question.id, answer: rawAnswer });
+    if (typeof ctx?.onAnswerSubmitted === 'function') {
+      ctx.onAnswerSubmitted(question);
+    }
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+    return;
+  }
+
   const submissionId = generateSubmissionId();
   state.quiz.submittingId = question.id;
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
@@ -519,8 +721,11 @@ function handleOptionClick(ctx, optionIndex) {
   const state = ctx.state;
   const question = currentQuestion(state);
   if (!question) return;
-  if (state.quiz.practiceMode === 'recite') return;
-  if (question.state?.lastAttempt) return;
+  const exam = isExamMode(state);
+  const showAns = canShowExamAnswer(state);
+  if (!exam && state.quiz.practiceMode === 'recite') return;
+  // Lock options once committed in practice mode or when exam shows answer immediately.
+  if (question.state?.lastAttempt && (!exam || showAns)) return;
   if (question.type !== 'SINGLE' && question.type !== 'MULTI' && question.type !== 'JUDGE') return;
 
   const options = getEffectiveOptions(question);
@@ -533,22 +738,32 @@ function handleOptionClick(ctx, optionIndex) {
   }
 
   if (question.type === 'SINGLE' || question.type === 'JUDGE') {
-    submitAnswer(ctx, question, opt.label, { allowAutoAdvance: true });
+    submitAnswer(ctx, question, opt.label, { allowAutoAdvance: !exam });
     return;
   }
 
   const draft = getMultiDraftSet(state, question.id);
   if (draft.has(opt.label)) draft.delete(opt.label);
   else draft.add(opt.label);
-  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  if (exam) {
+    // Allow revising MULTI draft even after prior commit when answers are hidden
+    if (!showAns && question.state?.lastAttempt) {
+      question.state.lastAttempt = null;
+    }
+    emitExamDraftChange(ctx, 'draft', { questionId: question.id });
+  }
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: exam });
 }
 
 function handleJudgeShortcut(ctx, value) {
   const state = ctx.state;
   const question = currentQuestion(state);
   if (!question || question.type !== 'JUDGE') return;
-  if (state.quiz.practiceMode === 'recite' || question.state?.lastAttempt) return;
-  submitAnswer(ctx, question, value, { allowAutoAdvance: true });
+  const exam = isExamMode(state);
+  const showAns = canShowExamAnswer(state);
+  if (!exam && state.quiz.practiceMode === 'recite') return;
+  if (question.state?.lastAttempt && (!exam || showAns)) return;
+  submitAnswer(ctx, question, value, { allowAutoAdvance: !exam });
 }
 
 function toggleEliminateIndex(ctx, optionIndex) {
@@ -607,6 +822,7 @@ function gradeEssay(ctx, question, isCorrect) {
 }
 
 function toggleReciteMode(ctx) {
+  if (isExamMode(ctx?.state)) return;
   cancelAutoAdvance(ctx, false);
   const state = ctx.state;
   const nextMode = state.quiz.practiceMode === 'recite' ? 'answer' : 'recite';
@@ -621,7 +837,7 @@ function handlePrimaryEnter(ctx) {
   const state = ctx.state;
   const question = currentQuestion(state);
   if (!question) return;
-  if (state.quiz.practiceMode === 'recite') {
+  if (!isExamMode(state) && state.quiz.practiceMode === 'recite') {
     if (isBlindMasked(state, question)) {
       revealBlindRecite(ctx);
     } else {
@@ -642,6 +858,10 @@ function handlePrimaryEnter(ctx) {
 
 function handleForceSubmit(ctx) {
   const state = ctx.state;
+  if (isExamMode(state)) {
+    callRequestExamSubmit(ctx);
+    return;
+  }
   const question = currentQuestion(state);
   if (!question) return;
   if (question.state?.lastAttempt) {
@@ -659,6 +879,16 @@ function handleSpaceShortcut(ctx) {
   const state = ctx.state;
   const question = currentQuestion(state);
   if (!question) return;
+  if (isExamMode(state)) {
+    if (
+      question.type === 'ESSAY'
+      && !question.state?.lastAttempt
+      && !state.quiz.essayRevealedByQuestion.has(question.id)
+    ) {
+      revealEssay(ctx, question);
+    }
+    return;
+  }
   if (isBlindMasked(state, question)) {
     revealBlindRecite(ctx);
     return;
@@ -675,6 +905,29 @@ function handleSpaceShortcut(ctx) {
   toggleReciteMode(ctx);
 }
 
+function toggleFlag(ctx) {
+  const { state, toast } = ctx;
+  if (!isExamMode(state)) return;
+  const question = currentQuestion(state);
+  if (!question) return;
+  if (!(state.quiz.flaggedIds instanceof Set)) {
+    state.quiz.flaggedIds = new Set(Array.isArray(state.quiz.flaggedIds) ? state.quiz.flaggedIds : []);
+  }
+  const qid = Number(question.id);
+  const key = Number.isFinite(qid) ? qid : question.id;
+  const wasFlagged = isQuestionFlagged(state, key);
+  if (wasFlagged) {
+    state.quiz.flaggedIds.delete(key);
+    state.quiz.flaggedIds.delete(String(key));
+    toast?.('已取消标疑', 'info');
+  } else {
+    state.quiz.flaggedIds.add(key);
+    toast?.('已标疑，交卷前可快速复查', 'info');
+  }
+  emitExamDraftChange(ctx, 'flag', { questionId: key, flagged: !wasFlagged });
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+}
+
 async function toggleFavorite(ctx) {
   const { state, api, toast } = ctx;
   const question = currentQuestion(state);
@@ -682,6 +935,9 @@ async function toggleFavorite(ctx) {
   const prev = Boolean(question.state?.isFavorite);
   if (!question.state) question.state = {};
   question.state.isFavorite = !prev;
+  if (isExamMode(state)) {
+    emitExamDraftChange(ctx, 'bookmark', { questionId: question.id, bookmarked: !prev });
+  }
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
   try {
     const res = await api.toggleFavorite(question.id);
@@ -693,12 +949,16 @@ async function toggleFavorite(ctx) {
     question.state.isFavorite = prev;
     toast?.(err?.message || '收藏操作失败', 'error');
   } finally {
+    if (isExamMode(state)) {
+      emitExamDraftChange(ctx, 'bookmark', { questionId: question.id, bookmarked: Boolean(question.state.isFavorite) });
+    }
     notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
   }
 }
 
 async function toggleMastered(ctx) {
   const { state, api, toast } = ctx;
+  if (isExamMode(state)) return;
   const question = currentQuestion(state);
   if (!question) return;
   const prev = Boolean(question.state?.isMastered);
@@ -722,6 +982,7 @@ async function toggleMastered(ctx) {
 
 async function resolveWrong(ctx) {
   const { state, api, toast } = ctx;
+  if (isExamMode(state)) return;
   const question = currentQuestion(state);
   if (!question) return;
   try {
@@ -736,7 +997,8 @@ async function resolveWrong(ctx) {
 }
 
 async function updateMistakeReason(ctx, question, reasonValue) {
-  const { api, toast } = ctx;
+  const { state, api, toast } = ctx;
+  if (isExamMode(state)) return;
   if (!question || !api?.setMistakeReason) return;
   const prev = question.mistakeReason || null;
   const next = prev === reasonValue ? null : reasonValue;
@@ -883,6 +1145,7 @@ function attachStemSelectionHandlers(ctx, question, stemEl) {
 
 function resetCurrentAttemptForRetry(ctx) {
   const state = ctx.state;
+  if (isExamMode(state) && canShowExamAnswer(state)) return;
   const question = currentQuestion(state);
   if (!question || !question.state) return;
   cancelAutoAdvance(ctx, false);
@@ -891,21 +1154,79 @@ function resetCurrentAttemptForRetry(ctx) {
   if (question.type === 'MULTI') {
     state.quiz.multiDraftByQuestion.delete(question.id);
   }
+  if (isExamMode(state)) {
+    emitExamDraftChange(ctx, 'draft', { questionId: question.id });
+  }
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
 }
 
 // ── Section Renderers ──────────────────────────────────────────
 
+function renderConflictBanner(ctx) {
+  const state = ctx.state;
+  const conflict = state?.quiz?.examConflict;
+  if (!isExamMode(state) || !conflict) return null;
+  const hasLatest = Boolean(conflict.latestDraft);
+
+  return h(
+    'section',
+    { className: 'exam-conflict-banner', role: 'alert' },
+    h('div', { className: 'exam-conflict-icon' }, icon('alert', { size: 20 })),
+    h(
+      'div',
+      { className: 'exam-conflict-body' },
+      h('div', { className: 'exam-conflict-title' }, '草稿版本冲突，已暂停本地覆盖'),
+      h(
+        'div',
+        { className: 'exam-conflict-desc' },
+        conflict.message || (hasLatest
+          ? '检测到手机端存在更新的考试草稿版本。请重新加载手机端最新进度，避免覆盖记录。'
+          : '该考试草稿已在其他设备交卷或丢弃。'),
+      ),
+    ),
+    h(
+      'div',
+      { className: 'exam-conflict-actions' },
+      hasLatest
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-primary btn-sm',
+              onClick: () => ctx.onReloadExamDraft?.(conflict.latestDraft),
+            },
+            icon('refresh', { size: 14 }),
+            '加载最新草稿',
+          )
+        : null,
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
+          onClick: () => ctx.onExitToExamHub?.(),
+        },
+        '返回模拟考试',
+      ),
+    ),
+  );
+}
+
 function renderTopBar(ctx) {
   const state = ctx.state;
   const q = state.quiz;
-  const isRecite = q.practiceMode === 'recite';
+  const exam = isExamMode(state);
+  const isRecite = !exam && q.practiceMode === 'recite';
   const blindActive = Boolean(q.blindRecite);
   const companionOpen = typeof ctx.isCompanionOpen === 'function'
     ? ctx.isCompanionOpen()
     : (window.innerWidth < 960
       ? Boolean(state.quiz.companionOpenMobile)
       : Boolean(state.quiz.companionOpenDesktop));
+
+  const remainingMs = exam ? computeExamRemainingMs(state) : null;
+  const isCritical = remainingMs !== null && remainingMs <= 60_000;
+  const isWarning = remainingMs !== null && !isCritical && remainingMs <= 300_000;
 
   return h(
     'header',
@@ -918,49 +1239,71 @@ function renderTopBar(ctx) {
         {
           type: 'button',
           className: 'btn btn-ghost btn-sm quiz-back-btn',
-          'aria-label': '返回',
+          'aria-label': exam ? '暂存并退出考试' : '返回',
           onClick: () => {
-            flushSequenceSync(ctx.api);
-            callBack(ctx);
+            if (exam) {
+              callRequestExamLeave(ctx);
+            } else {
+              flushSequenceSync(ctx.api);
+              callBack(ctx);
+            }
           },
         },
         icon('back', { size: 17 }),
-        h('span', { className: 'quiz-back-label' }, q.bankName || '返回'),
+        h('span', { className: 'quiz-back-label' }, exam ? '退出' : (q.bankName || '返回')),
       ),
-      h('span', { className: 'quiz-mode-pill' }, MODE_LABELS[q.mode] || q.mode),
+      h(
+        'span',
+        { className: `quiz-mode-pill${exam ? ' is-exam' : ''}` },
+        MODE_LABELS[q.mode] || q.mode,
+      ),
     ),
     h(
       'div',
       { className: 'quiz-topbar-center' },
-      h(
-        'div',
-        { className: 'segmented-control', role: 'group', 'aria-label': '练习模式' },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: `seg-btn${!isRecite ? ' is-active' : ''}`,
-            'aria-pressed': String(!isRecite),
-            onClick: () => {
-              if (isRecite) toggleReciteMode(ctx);
-            },
-          },
-          '答题',
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: `seg-btn${isRecite ? ' is-active' : ''}`,
-            'aria-pressed': String(isRecite),
-            onClick: () => {
-              if (!isRecite) toggleReciteMode(ctx);
-            },
-          },
-          '背题',
-        ),
-      ),
-      isRecite
+      exam
+        ? (remainingMs !== null
+          ? h(
+              'div',
+              {
+                className: `exam-timer-pill${isWarning ? ' is-warning' : ''}${isCritical ? ' is-critical' : ''}`,
+                role: 'timer',
+                'aria-live': 'off',
+                'aria-label': `剩余时间 ${formatExamCountdown(remainingMs)}`,
+              },
+              icon('timer', { size: 15 }),
+              h('span', { className: 'exam-timer-text' }, formatExamCountdown(remainingMs)),
+            )
+          : null)
+        : h(
+            'div',
+            { className: 'segmented-control', role: 'group', 'aria-label': '练习模式' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: `seg-btn${!isRecite ? ' is-active' : ''}`,
+                'aria-pressed': String(!isRecite),
+                onClick: () => {
+                  if (isRecite) toggleReciteMode(ctx);
+                },
+              },
+              '答题',
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: `seg-btn${isRecite ? ' is-active' : ''}`,
+                'aria-pressed': String(isRecite),
+                onClick: () => {
+                  if (!isRecite) toggleReciteMode(ctx);
+                },
+              },
+              '背题',
+            ),
+          ),
+      !exam && isRecite
         ? h(
             'button',
             {
@@ -978,6 +1321,18 @@ function renderTopBar(ctx) {
     h(
       'div',
       { className: 'quiz-topbar-right' },
+      exam
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: 'btn btn-primary btn-sm exam-submit-top-btn',
+              disabled: Boolean(q.examSubmitting),
+              onClick: () => callRequestExamSubmit(ctx),
+            },
+            q.examSubmitting ? '交卷中…' : '交卷',
+          )
+        : null,
       h(
         'button',
         {
@@ -1040,6 +1395,7 @@ function renderXPairHeader(ctx, question) {
   const sharedStem = typeof group.sharedStem === 'string' ? group.sharedStem.trim() : '';
   const stemCollapsed = ctx.state.quiz.groupCollapsedById.has(gid);
 
+  const showResult = !isExamMode(state) || canShowExamAnswer(state);
   const siblingsRow = siblings.length > 0
     ? h(
         'div',
@@ -1050,9 +1406,15 @@ function renderXPairHeader(ctx, question) {
           const classes = ['xpair-sibling-pill'];
           if (isActive) classes.push('is-active');
           if (attempt) {
-            classes.push(attempt.isCorrect ? 'is-correct' : 'is-wrong');
+            if (showResult) {
+              classes.push(attempt.isCorrect ? 'is-correct' : 'is-wrong');
+            } else {
+              classes.push('is-answered');
+            }
           }
-          const statusDesc = attempt ? (attempt.isCorrect ? '答对' : '答错') : '未作答';
+          const statusDesc = attempt
+            ? (showResult ? (attempt.isCorrect ? '答对' : '答错') : '已作答')
+            : '未作答';
           const pillNum = sib.order || i + 1;
           return h(
             'button',
@@ -1178,9 +1540,11 @@ function renderOptions(ctx, question) {
   const state = ctx.state;
   const options = getEffectiveOptions(question);
   const attempt = question.state?.lastAttempt || null;
-  const isRecite = state.quiz.practiceMode === 'recite';
+  const exam = isExamMode(state);
+  const showAns = canShowExamAnswer(state);
+  const isRecite = !exam && state.quiz.practiceMode === 'recite';
   const blindMasked = isBlindMasked(state, question);
-  const reveal = (Boolean(attempt) || isRecite) && !blindMasked;
+  const reveal = (!exam || showAns) && (Boolean(attempt) || isRecite) && !blindMasked;
   const eliminated = getEliminatedSet(state, question.id);
   const multiDraft = getMultiDraftSet(state, question.id);
 
@@ -1207,7 +1571,9 @@ function renderOptions(ctx, question) {
     { className: `options-list${question.type === 'JUDGE' ? ' is-judge' : ''}` },
     ...options.map((opt, idx) => {
       const isCorrect = correctSet.has(opt.label);
-      const isPicked = attempt ? userSet.has(opt.label) : multiDraft.has(opt.label);
+      const isPicked = attempt
+        ? (question.type === 'MULTI' && !reveal && multiDraft.size > 0 ? multiDraft.has(opt.label) : userSet.has(opt.label))
+        : multiDraft.has(opt.label);
       const isElim = eliminated.has(opt.label);
 
       const classes = ['option-row'];
@@ -1292,8 +1658,10 @@ function renderOptions(ctx, question) {
 function renderFill(ctx, question) {
   const state = ctx.state;
   const attempt = question.state?.lastAttempt || null;
-  const isRecite = state.quiz.practiceMode === 'recite';
-  const reveal = Boolean(attempt) || isRecite;
+  const exam = isExamMode(state);
+  const showAns = canShowExamAnswer(state);
+  const isRecite = !exam && state.quiz.practiceMode === 'recite';
+  const reveal = (!exam || showAns) && (Boolean(attempt) || isRecite);
   const draft = getFillDraft(state, question);
   const count = draft.length;
 
@@ -1309,7 +1677,13 @@ function renderFill(ctx, question) {
       spellcheck: 'false',
       onInput: (e) => {
         draft[idx] = e.target.value;
+        if (exam && !showAns && question.state?.lastAttempt) {
+          question.state.lastAttempt = null;
+        }
         saveQuizSnapshot(state.quiz);
+        if (exam) {
+          emitExamDraftChange(ctx, 'input', { questionId: question.id });
+        }
       },
       onKeydown: (e) => {
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -1347,7 +1721,13 @@ function renderFill(ctx, question) {
               disabled: state.quiz.submittingId === question.id,
               onClick: () => submitFill(ctx, question),
             },
-            state.quiz.submittingId === question.id ? '提交中…' : '提交答案',
+            state.quiz.submittingId === question.id
+              ? '提交中…'
+              : exam && attempt
+                ? '更新本题答案'
+                : exam
+                  ? '保存本题答案'
+                  : '提交答案',
           ),
         )
       : null,
@@ -1357,19 +1737,23 @@ function renderFill(ctx, question) {
 function renderEssay(ctx, question) {
   const state = ctx.state;
   const attempt = question.state?.lastAttempt || null;
-  const isRecite = state.quiz.practiceMode === 'recite';
+  const exam = isExamMode(state);
+  const isRecite = !exam && state.quiz.practiceMode === 'recite';
   const revealed = Boolean(attempt) || isRecite || state.quiz.essayRevealedByQuestion.has(question.id);
   const draftText = getEssayDraft(state, question);
 
   const textarea = h('textarea', {
     className: 'essay-textarea',
     rows: 4,
-    placeholder: '可先写下要点或作答思路（选填）',
+    placeholder: exam ? '输入本题作答内容，可点击下方查看参考答案进行自评' : '可先写下要点或作答思路（选填）',
     value: draftText,
     disabled: state.quiz.submittingId === question.id,
     onInput: (e) => {
       state.quiz.essayDraftByQuestion.set(question.id, e.target.value);
       saveQuizSnapshot(state.quiz);
+      if (exam) {
+        emitExamDraftChange(ctx, 'input', { questionId: question.id });
+      }
     },
   });
 
@@ -1384,10 +1768,10 @@ function renderEssay(ctx, question) {
           onClick: () => revealEssay(ctx, question),
         },
         icon('eye', { size: 17 }),
-        '查看参考答案',
+        exam ? '查看参考答案并自评' : '查看参考答案',
       ),
     );
-  } else if (!isRecite && !attempt) {
+  } else if (!isRecite && (!attempt || (exam && !canShowExamAnswer(state)))) {
     controls.push(
       h(
         'button',
@@ -1398,7 +1782,7 @@ function renderEssay(ctx, question) {
           onClick: () => gradeEssay(ctx, question, true),
         },
         icon('checkCircle', { size: 17 }),
-        '答对了',
+        attempt?.isCorrect === true ? '已自评：答对了' : '答对了',
       ),
       h(
         'button',
@@ -1409,7 +1793,7 @@ function renderEssay(ctx, question) {
           onClick: () => gradeEssay(ctx, question, false),
         },
         icon('xCircle', { size: 17 }),
-        '需加强',
+        attempt?.isCorrect === false ? '已自评：需加强' : '需加强',
       ),
     );
   }
@@ -1467,12 +1851,72 @@ function renderMistakeReasonBar(ctx, question) {
 function renderExplanation(ctx, question) {
   const state = ctx.state;
   const attempt = question.state?.lastAttempt || null;
-  const isRecite = state.quiz.practiceMode === 'recite';
+  const exam = isExamMode(state);
+  const showAns = canShowExamAnswer(state);
+  const isRecite = !exam && state.quiz.practiceMode === 'recite';
   const essayRevealed = question.type === 'ESSAY' && state.quiz.essayRevealedByQuestion.has(question.id);
 
-  if (isBlindMasked(state, question)) {
+  if (!exam && isBlindMasked(state, question)) {
     return renderBlindMask(ctx);
   }
+
+  // In EXAM mode without showAnswerAfterAnswer:
+  // - Never reveal objective answers/explanations (show neutral saved notice once answered)
+  // - Allow ESSAY reference answer to show ONLY when user clicked "查看参考答案并自评"
+  if (exam && !showAns) {
+    if (question.type === 'ESSAY' && (essayRevealed || attempt)) {
+      const correctDisplay = formatAnswerDisplay(question, question.answer);
+      return h(
+        'section',
+        { className: 'explanation-card is-neutral' },
+        h(
+          'div',
+          { className: 'explanation-head' },
+          h(
+            'div',
+            { className: 'explanation-title' },
+            icon('book', { size: 18 }),
+            h('span', null, '参考答案（自评依据）'),
+          ),
+        ),
+        h(
+          'div',
+          { className: 'answer-summary-grid' },
+          h(
+            'div',
+            { className: 'answer-summary-item' },
+            h('span', { className: 'answer-summary-label' }, '参考答案'),
+            h('span', { className: 'answer-summary-value is-correct pre-wrap' }, correctDisplay || '（未录入答案）'),
+          ),
+        ),
+        attempt
+          ? h(
+              'div',
+              { className: 'explanation-body' },
+              h('div', { className: 'explanation-label' }, attempt.isCorrect ? '当前自评：答对了' : '当前自评：需加强'),
+            )
+          : null,
+      );
+    }
+    if (attempt) {
+      return h(
+        'section',
+        { className: 'explanation-card is-neutral' },
+        h(
+          'div',
+          { className: 'explanation-head' },
+          h(
+            'div',
+            { className: 'explanation-title' },
+            icon('checkCircle', { size: 18 }),
+            h('span', null, '已保存本题作答，交卷后统一判分'),
+          ),
+        ),
+      );
+    }
+    return null;
+  }
+
   if (!attempt && !isRecite && !essayRevealed) return null;
 
   const correctDisplay = formatAnswerDisplay(question, question.answer);
@@ -1483,7 +1927,7 @@ function renderExplanation(ctx, question) {
     ? (isCorrect ? 'is-correct' : 'is-wrong')
     : 'is-neutral';
 
-  const autoBanner = (pendingAutoAdvanceMeta && isCorrect)
+  const autoBanner = (!exam && pendingAutoAdvanceMeta && isCorrect)
     ? h(
         'div',
         { className: 'auto-advance-strip' },
@@ -1547,8 +1991,8 @@ function renderExplanation(ctx, question) {
       : null,
   );
 
-  const canResolveWrong = Boolean(question.state?.isWrongPending);
-  const showMistakeReasons = Boolean(attempt && !isCorrect && !isRecite);
+  const canResolveWrong = !exam && Boolean(question.state?.isWrongPending);
+  const showMistakeReasons = !exam && Boolean(attempt && !isCorrect && !isRecite);
 
   return h(
     'section',
@@ -1578,7 +2022,7 @@ function renderExplanation(ctx, question) {
               '移出错题',
             )
           : null,
-        attempt && !isRecite
+        !exam && attempt && !isRecite
           ? h(
               'button',
               {
@@ -1634,6 +2078,8 @@ function buildActions(ctx) {
     onSpace: () => handleSpaceShortcut(ctx),
     toggleFavorite: () => toggleFavorite(ctx),
     onFavorite: () => toggleFavorite(ctx),
+    toggleFlag: () => toggleFlag(ctx),
+    onFlag: () => toggleFlag(ctx),
     toggleMastered: () => toggleMastered(ctx),
     onMaster: () => toggleMastered(ctx),
     clearHighlightToolbar: () => hideHighlightToolbar(),
@@ -1650,6 +2096,7 @@ export function renderQuizMain(root, ctx) {
   if (!root || !ctx?.state) return null;
   activeCtx = ctx;
   const state = ctx.state;
+  const exam = isExamMode(state);
 
   // Hide stale floating highlight bar on full re-render
   hideHighlightToolbar();
@@ -1661,6 +2108,12 @@ export function renderQuizMain(root, ctx) {
   }
   const topBar = ctx.hideTopbar ? null : renderTopBar(ctx);
   const question = currentQuestion(state);
+
+  if (exam) {
+    ensureExamTimerRunning(ctx);
+  } else {
+    stopExamTimer();
+  }
 
   if (!question) {
     const emptyWrap = h(
@@ -1675,9 +2128,9 @@ export function renderQuizMain(root, ctx) {
           {
             type: 'button',
             className: 'btn btn-primary',
-            onClick: () => callBack(ctx),
+            onClick: () => (exam ? ctx.onExitToExamHub?.() : callBack(ctx)),
           },
-          '返回学习工作台',
+          exam ? '返回模拟考试' : '返回学习工作台',
         ),
       ),
     );
@@ -1693,6 +2146,9 @@ export function renderQuizMain(root, ctx) {
   const typeLabel = TYPE_SHORT_LABELS[displayType] || displayType;
   const hasNote = Boolean(st.note && String(st.note).trim());
   const hasAi = Boolean(question.hasAiExplanation);
+  const aiAllowed = canUseAiForQuestion(state, question);
+  const flagged = exam && isQuestionFlagged(state, question.id);
+  const pointsVal = Number(question.points);
 
   // Meta bar with recent 5 attempts trajectory & lightweight companion triggers
   const metaBar = h(
@@ -1707,16 +2163,34 @@ export function renderQuizMain(root, ctx) {
         typeLabel,
       ),
       h('span', { className: 'q-index' }, `${idx + 1} / ${total}`),
+      exam && Number.isFinite(pointsVal) && pointsVal > 0
+        ? h('span', { className: 'status-pill' }, `${formatScore(pointsVal)} 分`)
+        : null,
       question.sourceNumber
         ? h('span', { className: 'q-source-num' }, `#${question.sourceNumber}`)
         : null,
-      renderRecentHistory(question.recentHistory),
-      st.isMastered ? h('span', { className: 'status-pill is-master' }, '已斩') : null,
-      st.isWrongPending ? h('span', { className: 'status-pill is-wrong' }, '错题本') : null,
+      !exam ? renderRecentHistory(question.recentHistory) : null,
+      flagged ? h('span', { className: 'status-pill is-flagged' }, '已标疑') : null,
+      !exam && st.isMastered ? h('span', { className: 'status-pill is-master' }, '已斩') : null,
+      !exam && st.isWrongPending ? h('span', { className: 'status-pill is-wrong' }, '错题本') : null,
     ),
     h(
       'div',
       { className: 'q-meta-actions' },
+      exam
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: `tool-btn${flagged ? ' is-flagged' : ''}`,
+              title: flagged ? '取消标疑 (F)' : '标疑待复查 (F)',
+              'aria-pressed': String(Boolean(flagged)),
+              onClick: () => toggleFlag(ctx),
+            },
+            icon('flag', { size: 16, filled: Boolean(flagged) }),
+            h('span', { className: 'tool-label' }, flagged ? '已标疑' : '标疑'),
+          )
+        : null,
       h(
         'button',
         {
@@ -1729,17 +2203,19 @@ export function renderQuizMain(root, ctx) {
         icon('star', { size: 16, filled: Boolean(st.isFavorite) }),
         h('span', { className: 'tool-label' }, st.isFavorite ? '已收藏' : '收藏'),
       ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: `tool-btn${hasAi ? ' is-ai-cached' : ''}`,
-          title: '打开 AI 助教 (A)',
-          onClick: () => callOpenAi(ctx),
-        },
-        icon('sparkles', { size: 16 }),
-        h('span', { className: 'tool-label' }, 'AI'),
-      ),
+      aiAllowed
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: `tool-btn${hasAi ? ' is-ai-cached' : ''}`,
+              title: '打开 AI 助教 (A)',
+              onClick: () => callOpenAi(ctx),
+            },
+            icon('sparkles', { size: 16 }),
+            h('span', { className: 'tool-label' }, 'AI'),
+          )
+        : null,
       h(
         'button',
         {
@@ -1751,20 +2227,24 @@ export function renderQuizMain(root, ctx) {
         icon('note', { size: 16 }),
         h('span', { className: 'tool-label' }, hasNote ? '有笔记' : '笔记'),
       ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: `tool-btn${st.isMastered ? ' is-master' : ''}`,
-          title: st.isMastered ? '恢复本题 (X)' : '斩题 (X)',
-          'aria-pressed': String(Boolean(st.isMastered)),
-          onClick: () => toggleMastered(ctx),
-        },
-        icon('scissors', { size: 16 }),
-        h('span', { className: 'tool-label' }, st.isMastered ? '恢复' : '斩题'),
-      ),
+      !exam
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: `tool-btn${st.isMastered ? ' is-master' : ''}`,
+              title: st.isMastered ? '恢复本题 (X)' : '斩题 (X)',
+              'aria-pressed': String(Boolean(st.isMastered)),
+              onClick: () => toggleMastered(ctx),
+            },
+            icon('scissors', { size: 16 }),
+            h('span', { className: 'tool-label' }, st.isMastered ? '恢复' : '斩题'),
+          )
+        : null,
     ),
   );
+
+  const conflictBanner = renderConflictBanner(ctx);
 
   const materialCard = isXPair
     ? renderXPairHeader(ctx, question)
@@ -1824,6 +2304,7 @@ export function renderQuizMain(root, ctx) {
       )
     : null;
 
+  const isLast = idx >= total - 1;
   const navBar = h(
     'div',
     { className: 'q-nav-bar' },
@@ -1838,18 +2319,42 @@ export function renderQuizMain(root, ctx) {
       icon('back', { size: 16 }),
       '上一题',
     ),
-    h('span', { className: 'q-nav-mode' }, MODE_LABELS[state.quiz.mode] || state.quiz.mode),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: idx < total - 1 ? 'btn btn-primary' : 'btn btn-secondary',
-        disabled: idx >= total - 1,
-        onClick: () => goToIndex(ctx, idx + 1),
-      },
-      idx < total - 1 ? '下一题' : '已到末题',
-      icon('next', { size: 16 }),
-    ),
+    exam && !isLast
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-secondary exam-nav-submit-btn',
+            disabled: Boolean(state.quiz.examSubmitting),
+            onClick: () => callRequestExamSubmit(ctx),
+          },
+          icon('clipboardCheck', { size: 15 }),
+          state.quiz.examSubmitting ? '交卷中…' : '交卷',
+        )
+      : h('span', { className: 'q-nav-mode' }, MODE_LABELS[state.quiz.mode] || state.quiz.mode),
+    exam && isLast
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'btn btn-primary exam-nav-submit-btn',
+            disabled: Boolean(state.quiz.examSubmitting),
+            onClick: () => callRequestExamSubmit(ctx),
+          },
+          icon('clipboardCheck', { size: 15 }),
+          state.quiz.examSubmitting ? '交卷中…' : '完成并交卷',
+        )
+      : h(
+          'button',
+          {
+            type: 'button',
+            className: !isLast ? 'btn btn-primary' : 'btn btn-secondary',
+            disabled: isLast,
+            onClick: () => goToIndex(ctx, idx + 1),
+          },
+          !isLast ? '下一题' : '已到末题',
+          icon('next', { size: 16 }),
+        ),
   );
 
   // Compact mobile bottom toolbar (visible < 960px via CSS)
@@ -1877,32 +2382,55 @@ export function renderQuizMain(root, ctx) {
       icon('grid', { size: 17 }),
       h('span', null, `${idx + 1}/${total}`),
     ),
+    exam
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: `mobile-bar-btn${flagged ? ' is-flagged' : ''}`,
+            onClick: () => toggleFlag(ctx),
+          },
+          icon('flag', { size: 17, filled: Boolean(flagged) }),
+          h('span', null, flagged ? '已标疑' : '标疑'),
+        )
+      : h(
+          'button',
+          {
+            type: 'button',
+            className: `mobile-bar-btn${hasAi ? ' is-accent' : ''}`,
+            onClick: () => callOpenAi(ctx),
+          },
+          icon('sparkles', { size: 17 }),
+          h('span', null, 'AI'),
+        ),
+    exam
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'mobile-bar-btn is-primary',
+            disabled: Boolean(state.quiz.examSubmitting),
+            onClick: () => callRequestExamSubmit(ctx),
+          },
+          icon('clipboardCheck', { size: 17 }),
+          h('span', null, '交卷'),
+        )
+      : h(
+          'button',
+          {
+            type: 'button',
+            className: `mobile-bar-btn${hasNote ? ' is-accent' : ''}`,
+            onClick: () => callFocusNote(ctx),
+          },
+          icon('note', { size: 17 }),
+          h('span', null, '笔记'),
+        ),
     h(
       'button',
       {
         type: 'button',
-        className: `mobile-bar-btn${hasAi ? ' is-accent' : ''}`,
-        onClick: () => callOpenAi(ctx),
-      },
-      icon('sparkles', { size: 17 }),
-      h('span', null, 'AI'),
-    ),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: `mobile-bar-btn${hasNote ? ' is-accent' : ''}`,
-        onClick: () => callFocusNote(ctx),
-      },
-      icon('note', { size: 17 }),
-      h('span', null, '笔记'),
-    ),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: `mobile-bar-btn${idx < total - 1 ? ' is-primary' : ''}`,
-        disabled: idx >= total - 1,
+        className: `mobile-bar-btn${!isLast ? ' is-primary' : ''}`,
+        disabled: isLast,
         onClick: () => goToIndex(ctx, idx + 1),
       },
       icon('next', { size: 18 }),
@@ -1922,7 +2450,7 @@ export function renderQuizMain(root, ctx) {
   );
 
   const inner = h('div', { className: 'quiz-main-inner' });
-  inner.append(...[card, explanationEl, noteBadgeEl, navBar].filter(Boolean));
+  inner.append(...[conflictBanner, card, explanationEl, noteBadgeEl, navBar].filter(Boolean));
 
   root.append(...[topBar, inner, mobileBar].filter(Boolean));
   return actions;

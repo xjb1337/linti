@@ -215,6 +215,11 @@ export function createApiClient(callbacks = {}) {
         ? payload.code
         : `HTTP_${response.status}`;
       const apiErr = new ApiError(message, response.status, code, payload);
+      if (payload && typeof payload === 'object') {
+        if ('latestDraft' in payload) apiErr.latestDraft = payload.latestDraft ?? null;
+        if ('reason' in payload) apiErr.reason = payload.reason ?? null;
+        if ('activeDraft' in payload) apiErr.activeDraft = payload.activeDraft ?? null;
+      }
       if (response.status === 401 && !ignoreAuthRedirect && typeof onUnauthorized === 'function') {
         onUnauthorized(apiErr);
       }
@@ -494,6 +499,118 @@ export function createApiClient(callbacks = {}) {
         method: 'POST',
         body,
         timeoutMs: AI_TIMEOUT_MS,
+      });
+    },
+
+    /* ── Exam Mode ─────────────────────────────────────────── */
+    getExamSetup(bankId) {
+      const qs = new URLSearchParams();
+      if (bankId !== undefined && bankId !== null && bankId !== '') {
+        qs.set('bankId', String(bankId));
+      }
+      const query = qs.toString();
+      return request(query ? `/api/exam/setup?${query}` : '/api/exam/setup', { method: 'GET' });
+    },
+
+    getExamDrafts() {
+      return request('/api/exam/drafts', { method: 'GET' });
+    },
+
+    getExamDraft(bankId) {
+      const qs = new URLSearchParams();
+      if (bankId !== undefined && bankId !== null && bankId !== '') {
+        qs.set('bankId', String(bankId));
+      }
+      const query = qs.toString();
+      return request(query ? `/api/exam/draft?${query}` : '/api/exam/draft', { method: 'GET' });
+    },
+
+    startExam(bankId, config) {
+      return request('/api/exam/start', {
+        method: 'POST',
+        body: {
+          bankId,
+          config,
+        },
+        timeoutMs: 30000,
+      });
+    },
+
+    saveExamDraft(draftId, payload = {}) {
+      const body = {
+        bankId: payload.bankId,
+        baseRevision: Number(payload.baseRevision ?? payload.revision ?? 0),
+        answers: payload.answers && typeof payload.answers === 'object' ? payload.answers : {},
+        committedIds: Array.isArray(payload.committedIds) ? payload.committedIds : [],
+        flaggedIds: Array.isArray(payload.flaggedIds) ? payload.flaggedIds : [],
+        bookmarkedIds: Array.isArray(payload.bookmarkedIds) ? payload.bookmarkedIds : [],
+        currentIndex: Math.max(0, Number(payload.currentIndex ?? 0)),
+      };
+      if (payload.revision !== undefined && payload.revision !== null) {
+        body.revision = Number(payload.revision);
+      }
+      return request(`/api/exam/drafts/${encodeURIComponent(String(draftId))}`, {
+        method: 'PUT',
+        body,
+      });
+    },
+
+    discardExamDraft(draftId) {
+      return request(`/api/exam/drafts/${encodeURIComponent(String(draftId))}`, {
+        method: 'DELETE',
+      });
+    },
+
+    submitExam(draftId, payload = {}) {
+      const body = {
+        bankId: payload.bankId,
+        autoSubmitted: Boolean(payload.autoSubmitted),
+      };
+      if (payload.baseRevision !== undefined && payload.baseRevision !== null) {
+        body.baseRevision = Number(payload.baseRevision);
+      }
+      if (payload.answers && typeof payload.answers === 'object') {
+        body.answers = payload.answers;
+      }
+      if (Array.isArray(payload.committedIds)) {
+        body.committedIds = payload.committedIds;
+      }
+      if (Array.isArray(payload.flaggedIds)) {
+        body.flaggedIds = payload.flaggedIds;
+      }
+      if (Array.isArray(payload.bookmarkedIds)) {
+        body.bookmarkedIds = payload.bookmarkedIds;
+      }
+      return request(`/api/exam/drafts/${encodeURIComponent(String(draftId))}/submit`, {
+        method: 'POST',
+        body,
+        timeoutMs: 30000,
+      });
+    },
+
+    getExamHistory() {
+      return request('/api/exam/history', { method: 'GET' });
+    },
+
+    getExamHistoryDetail(sessionId) {
+      return request(`/api/exam/history/${encodeURIComponent(String(sessionId))}`, {
+        method: 'GET',
+      });
+    },
+
+    deleteExamHistory(sessionId) {
+      return request(`/api/exam/history/${encodeURIComponent(String(sessionId))}`, {
+        method: 'DELETE',
+      });
+    },
+
+    clearExamHistory() {
+      return request('/api/exam/history', { method: 'DELETE' });
+    },
+
+    getExamPaperReview(sessionId) {
+      return request(`/api/exam/history/${encodeURIComponent(String(sessionId))}/paper`, {
+        method: 'GET',
       });
     },
   };

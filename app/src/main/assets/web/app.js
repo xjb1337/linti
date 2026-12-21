@@ -23,6 +23,11 @@ import {
   THEME_LABELS,
   FONT_SIZES,
   FONT_LABELS,
+  ESSAY_PREFIX_PENDING,
+  ESSAY_PREFIX_CORRECT,
+  ESSAY_PREFIX_WRONG,
+  stripEssayPrefix,
+  normalizeJudgeValue,
   parseHashRoute,
   navigateToRoute,
   saveQuizSnapshot,
@@ -47,9 +52,14 @@ import {
   renderCollections,
   resetLibraryCache,
 } from './library.js';
-import { renderQuizMain, cleanupQuiz, getQuizActions } from './quiz.js';
+import {
+  renderExamHub,
+  renderExamResult,
+  renderExamPaperReview,
+} from './exam.js';
+import { renderQuizMain, cleanupQuiz, getQuizActions, resetExamExpiredGuard } from './quiz.js';
 import { createCompanionController } from './companion.js';
-import { bindShortcuts, SHORTCUT_GROUPS } from './shortcuts.js';
+import { bindShortcuts, SHORTCUT_GROUPS, EXAM_SHORTCUT_GROUPS } from './shortcuts.js';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const MOBILE_BREAKPOINT_PX = 960;
@@ -74,6 +84,15 @@ let quizMainHostEl = null;
 let companionHostEl = null;
 let companionCtrl = null;
 let activeQuizHandlers = null; // Optional imperative hooks registered by quiz.js
+let currentRouteParams = new URLSearchParams();
+
+// Active exam modal & serialized draft sync state
+let examLeaveModalOpen = false;
+let examSubmitModalOpen = false;
+let examSaveTimer = null;
+let examSaveInFlight = null;
+let examSavePending = false;
+let examSubmitInFlight = false;
 
 function isMobileViewport() {
   return typeof window !== 'undefined' && window.innerWidth < MOBILE_BREAKPOINT_PX;
@@ -430,6 +449,536 @@ async function loadWorkbenchData(keepBankId = null) {
   }
 }
 
+/* ── Exam Draft Sync & Helpers ───────────────────────────────── */
+
+function isActiveExam() {
+  return state.route === 'quiz' && state.quiz.mode === 'EXAM' && Boolean(state.quiz.examDraftId);
+}
+
+function normalizeLettersLocal(raw) {
+  return String(raw ?? '')
+    .toUpperCase()
+    .replace(/[^A-H]/g, '')
+    .split('')
+    .filter((ch, idx, arr) => arr.indexOf(ch) === idx)
+    .sort()
+    .join('');
+}
+
+function gradeQuestionLocally(question, rawAnswer) {
+  if (!question) return false;
+  const type = question.type;
+  const correctRaw = String(question.answer ?? '');
+  const userRaw = String(rawAnswer ?? '');
+  if (type === 'JUDGE') {
+    const c = normalizeJudgeValue(correctRaw);
+    const u = normalizeJudgeValue(userRaw);
+    return Boolean(c && u && c === u);
+  }
+  if (type === 'SINGLE' || type === 'MULTI') {
+    return normalizeLettersLocal(userRaw) === normalizeLettersLocal(correctRaw);
+  }
+  if (type === 'ESSAY') {
+    if (userRaw.startsWith(ESSAY_PREFIX_CORRECT)) return true;
+    if (userRaw.startsWith(ESSAY_PREFIX_WRONG)) return false;
+    return false;
+  }
+  if (type === 'FILL') {
+    const accepted = Array.isArray(question.acceptedAnswers) && question.acceptedAnswers.length > 0
+      ? question.acceptedAnswers
+      : correctRaw.split(/[；;\n]/).map((s) => s.trim()).filter(Boolean);
+    const userParts = userRaw.split(/[；;\n]/).map((s) => s.trim());
+    if (accepted.length === 0) return false;
+    if (accepted.length === 1) {
+      return userParts.join('').trim().toLowerCase() === String(accepted[0]).trim().toLowerCase();
+    }
+    if (userParts.length < accepted.length) return false;
+    return accepted.every((ans, idx) => {
+      const alts = String(ans).split('|').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const val = String(userParts[idx] ?? '').trim().toLowerCase();
+      return alts.length > 0 ? alts.includes(val) : val === String(ans).trim().toLowerCase();
+    });
+  }
+  return userRaw.trim() === correctRaw.trim();
+}
+
+function clearExamSaveTimer() {
+  if (examSaveTimer !== null) {
+    window.clearTimeout(examSaveTimer);
+    examSaveTimer = null;
+  }
+}
+
+function canUseAiForCurrentQuizQuestion() {
+  if (state.quiz.mode !== 'EXAM') return true;
+  if (!state.quiz.examConfig?.showAnswerAfterAnswer) return false;
+  const q = getCurrentQuestion();
+  return Boolean(q?.state?.lastAttempt);
+}
+
+function buildExamDraftPayload() {
+  const answers = {};
+  const committedIds = [];
+  const bookmarkedIds = [];
+  const questions = Array.isArray(state.quiz.questions) ? state.quiz.questions : [];
+
+  for (const q of questions) {
+    const qidNum = Number(q.id);
+    const qidKey = String(q.id);
+    if (q.state?.isFavorite) {
+      bookmarkedIds.push(Number.isFinite(qidNum) ? qidNum : q.id);
+    }
+
+    if (q.type === 'ESSAY') {
+      const lastAns = q.state?.lastAttempt?.answer;
+      if (typeof lastAns === 'string' && (lastAns.startsWith(ESSAY_PREFIX_CORRECT) || lastAns.startsWith(ESSAY_PREFIX_WRONG))) {
+        answers[qidKey] = lastAns;
+        committedIds.push(Number.isFinite(qidNum) ? qidNum : q.id);
+      } else {
+        const draftText = state.quiz.essayDraftByQuestion?.get(q.id);
+        if (typeof draftText === 'string' && draftText.trim().length > 0) {
+          answers[qidKey] = ESSAY_PREFIX_PENDING + draftText;
+        }
+      }
+      continue;
+    }
+
+    if (q.type === 'FILL') {
+      const lastAns = q.state?.lastAttempt?.answer;
+      if (typeof lastAns === 'string' && lastAns.trim().length > 0) {
+        answers[qidKey] = lastAns;
+        committedIds.push(Number.isFinite(qidNum) ? qidNum : q.id);
+      } else {
+        const draftArr = state.quiz.fillDraftByQuestion?.get(q.id);
+        if (Array.isArray(draftArr) && draftArr.some((v) => String(v || '').trim().length > 0)) {
+          answers[qidKey] = draftArr.length === 1
+            ? String(draftArr[0] || '').trim()
+            : draftArr.map((v) => String(v || '').trim()).join('；');
+        }
+      }
+      continue;
+    }
+
+    if (q.type === 'MULTI') {
+      const lastAns = q.state?.lastAttempt?.answer;
+      if (typeof lastAns === 'string' && lastAns.trim().length > 0) {
+        answers[qidKey] = normalizeLettersLocal(lastAns);
+        committedIds.push(Number.isFinite(qidNum) ? qidNum : q.id);
+      } else {
+        const draftSet = state.quiz.multiDraftByQuestion?.get(q.id);
+        if (draftSet instanceof Set && draftSet.size > 0) {
+          answers[qidKey] = Array.from(draftSet).sort().join('');
+        }
+      }
+      continue;
+    }
+
+    const lastAns = q.state?.lastAttempt?.answer;
+    if (typeof lastAns === 'string' && lastAns.trim().length > 0) {
+      answers[qidKey] = lastAns;
+      committedIds.push(Number.isFinite(qidNum) ? qidNum : q.id);
+    }
+  }
+
+  const flaggedIds = state.quiz.flaggedIds instanceof Set
+    ? Array.from(state.quiz.flaggedIds).map((id) => Number(id)).filter((id) => Number.isFinite(id))
+    : [];
+
+  return {
+    bankId: state.quiz.bankId,
+    baseRevision: Number(state.quiz.examRevision || 0),
+    answers,
+    committedIds,
+    flaggedIds,
+    bookmarkedIds,
+    currentIndex: Math.max(0, Number(state.quiz.currentIndex || 0)),
+  };
+}
+
+function computeExamModalStats() {
+  const questions = Array.isArray(state.quiz.questions) ? state.quiz.questions : [];
+  let answered = 0;
+  let flagged = 0;
+  const ungradedEssayIndices = [];
+
+  questions.forEach((q, idx) => {
+    const qidNum = Number(q.id);
+    const isFlagged = state.quiz.flaggedIds instanceof Set
+      && (state.quiz.flaggedIds.has(q.id) || state.quiz.flaggedIds.has(qidNum) || state.quiz.flaggedIds.has(String(q.id)));
+    if (isFlagged) flagged += 1;
+
+    if (q.type === 'ESSAY') {
+      const lastAns = q.state?.lastAttempt?.answer;
+      const isGraded = typeof lastAns === 'string'
+        && (lastAns.startsWith(ESSAY_PREFIX_CORRECT) || lastAns.startsWith(ESSAY_PREFIX_WRONG));
+      if (isGraded) {
+        answered += 1;
+      } else {
+        ungradedEssayIndices.push(idx);
+      }
+    } else if (q.state?.lastAttempt) {
+      answered += 1;
+    }
+  });
+
+  const total = questions.length;
+  const unanswered = Math.max(0, total - answered);
+  return {
+    total,
+    answered,
+    unanswered,
+    flagged,
+    ungradedEssayCount: ungradedEssayIndices.length,
+    firstUngradedEssayIndex: ungradedEssayIndices.length > 0 ? ungradedEssayIndices[0] : -1,
+  };
+}
+
+function handleExamConflict(err) {
+  clearExamSaveTimer();
+  examSavePending = false;
+  state.quiz.examDirty = false;
+  const latestDraft = err?.latestDraft || err?.data?.latestDraft || null;
+  const reason = err?.reason || err?.data?.reason || '';
+  let message = err?.message || '手机端存在更新的考试草稿版本，已暂停本地覆盖。';
+  if (reason === 'DRAFT_NOT_FOUND') {
+    message = '该考试草稿已在手机端交卷或被丢弃，无法继续保存。';
+  } else if (reason === 'DRAFT_MISMATCH') {
+    message = '当前草稿与手机端正在进行的考试不匹配，已暂停覆盖。';
+  } else if (reason === 'STALE_REVISION') {
+    message = '手机端草稿已被更新，本地修改已暂停覆盖以避免丢失最新进度。';
+  }
+  state.quiz.examConflict = { message, reason, latestDraft };
+  examLeaveModalOpen = false;
+  examSubmitModalOpen = false;
+  toast('草稿版本冲突，请先处理冲突', 'error');
+  if (state.view === 'app' && state.route === 'quiz' && quizMainHostEl) {
+    renderQuizIntoHost();
+  }
+  renderOverlays();
+}
+
+async function flushExamDraftNow() {
+  if (state.quiz.mode !== 'EXAM' || !state.quiz.examDraftId) return { ok: true };
+  if (state.quiz.examConflict) return { ok: false, conflict: true };
+  clearExamSaveTimer();
+
+  if (examSaveInFlight) {
+    examSavePending = true;
+    try {
+      await examSaveInFlight;
+    } catch {
+      // handled in in-flight promise
+    }
+    if (state.quiz.examConflict) return { ok: false, conflict: true };
+    if (!state.quiz.examDirty) return { ok: true };
+  }
+
+  const draftId = state.quiz.examDraftId;
+  const payload = buildExamDraftPayload();
+  examSavePending = false;
+
+  const task = api.saveExamDraft(draftId, payload)
+    .then((res) => {
+      if (state.quiz.examDraftId === draftId) {
+        if (typeof res?.revision === 'number') {
+          state.quiz.examRevision = res.revision;
+        } else {
+          state.quiz.examRevision = Number(state.quiz.examRevision || 0) + 1;
+        }
+        state.quiz.examDirty = examSavePending;
+      }
+      return { ok: true, res };
+    })
+    .catch((err) => {
+      if (err && err.status === 409 && (err.code === 'REVISION_CONFLICT' || err.data?.code === 'REVISION_CONFLICT')) {
+        handleExamConflict(err);
+        return { ok: false, conflict: true };
+      }
+      // Keep dirty flag so next change or exit retries cleanly.
+      state.quiz.examDirty = true;
+      return { ok: false, error: err };
+    })
+    .finally(() => {
+      examSaveInFlight = null;
+      if (examSavePending && !state.quiz.examConflict && state.quiz.mode === 'EXAM' && state.quiz.examDraftId === draftId) {
+        scheduleExamDraftSave(250);
+      }
+    });
+
+  examSaveInFlight = task;
+  return task;
+}
+
+function scheduleExamDraftSave(delayMs = 450) {
+  if (state.quiz.mode !== 'EXAM' || !state.quiz.examDraftId) return;
+  if (state.quiz.examConflict || state.quiz.examSubmitting) return;
+  state.quiz.examDirty = true;
+  clearExamSaveTimer();
+  examSaveTimer = window.setTimeout(() => {
+    examSaveTimer = null;
+    if (state.quiz.mode !== 'EXAM' || !state.quiz.examDraftId || state.quiz.examConflict) return;
+    flushExamDraftNow();
+  }, delayMs);
+}
+
+function sendExamDraftKeepalive() {
+  if (!isActiveExam() || !state.quiz.examDirty || state.quiz.examConflict || examSaveInFlight || examSubmitInFlight) {
+    return;
+  }
+  try {
+    const draftId = state.quiz.examDraftId;
+    const payload = buildExamDraftPayload();
+    fetch(`/api/exam/drafts/${encodeURIComponent(String(draftId))}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      keepalive: true,
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  } catch {
+    // Best-effort only.
+  }
+}
+
+async function leaveExamAndSave() {
+  if (state.quiz.mode !== 'EXAM') {
+    navigateTo('exam');
+    return;
+  }
+  examLeaveModalOpen = false;
+  renderOverlays();
+
+  if (state.quiz.examConflict) {
+    exitToExamHub();
+    return;
+  }
+
+  toast('正在暂存考试进度…', 'info');
+  const res = await flushExamDraftNow();
+  if (res.conflict) return;
+  if (!res.ok) {
+    toast('进度暂存失败，请检查网络连接后重试', 'error');
+    return;
+  }
+  toast('已暂存至手机端', 'success');
+  exitToExamHub();
+}
+
+function exitToExamHub() {
+  examLeaveModalOpen = false;
+  examSubmitModalOpen = false;
+  clearExamSaveTimer();
+  clearQuizSnapshot();
+  state.exam.setup = null;
+  state.exam.bankId = null;
+  navigateTo('exam');
+}
+
+async function executeSubmitExam(autoSubmitted = false) {
+  if (state.quiz.mode !== 'EXAM' || !state.quiz.examDraftId) return;
+  if (examSubmitInFlight || state.quiz.examSubmitting) return;
+  if (state.quiz.examConflict) {
+    toast('请先解决草稿版本冲突后再交卷', 'error');
+    return;
+  }
+
+  examSubmitInFlight = true;
+  state.quiz.examSubmitting = true;
+  examSubmitModalOpen = false;
+  examLeaveModalOpen = false;
+  clearExamSaveTimer();
+  renderOverlays();
+  if (quizMainHostEl && state.route === 'quiz') renderQuizIntoHost();
+  if (companionCtrl) companionCtrl.update(buildCompanionOptions());
+
+  if (autoSubmitted) {
+    toast('考试时间已到，正在自动交卷…', 'info');
+  } else {
+    toast('正在交卷并判分…', 'info');
+  }
+
+  try {
+    if (examSaveInFlight) {
+      await examSaveInFlight;
+    }
+    if (state.quiz.examConflict) {
+      return;
+    }
+    const draftId = state.quiz.examDraftId;
+    const payload = buildExamDraftPayload();
+    const res = await api.submitExam(draftId, {
+      bankId: payload.bankId,
+      baseRevision: payload.baseRevision,
+      answers: payload.answers,
+      committedIds: payload.committedIds,
+      flaggedIds: payload.flaggedIds,
+      bookmarkedIds: payload.bookmarkedIds,
+      autoSubmitted: Boolean(autoSubmitted),
+    });
+
+    clearQuizSnapshot();
+    state.exam.currentResult = res;
+    state.exam.draftSummary = null;
+    state.exam.setup = null;
+    state.exam.bankId = null;
+    state.quiz.examDraftId = null;
+    state.quiz.examDirty = false;
+    state.quiz.examConflict = null;
+    state.quiz.mode = 'SEQUENCE';
+    state.quiz.questions = [];
+
+    teardownQuizSession();
+    state.route = 'exam-result';
+    navigateToRouteSilently('exam-result', false);
+    render();
+    window.scrollTo({ top: 0, behavior: 'auto' });
+    refreshSummary();
+    toast(autoSubmitted ? '时间已到，已自动交卷' : '交卷成功', 'success');
+  } catch (err) {
+    if (err && err.status === 409 && (err.code === 'REVISION_CONFLICT' || err.data?.code === 'REVISION_CONFLICT')) {
+      handleExamConflict(err);
+    } else if (err && err.status !== 401) {
+      toast(err.message || '交卷失败，请稍后重试', 'error');
+    }
+  } finally {
+    examSubmitInFlight = false;
+    state.quiz.examSubmitting = false;
+    if (quizMainHostEl && state.route === 'quiz') renderQuizIntoHost();
+    if (companionCtrl) companionCtrl.update(buildCompanionOptions());
+  }
+}
+
+function enterExamQuiz(draftPayload, warnings = []) {
+  if (!draftPayload || !Array.isArray(draftPayload.questions) || draftPayload.questions.length === 0) {
+    toast('未加载到考试题目，请重试', 'error');
+    return;
+  }
+  clearExamSaveTimer();
+  resetExamExpiredGuard();
+  examLeaveModalOpen = false;
+  examSubmitModalOpen = false;
+
+  const answersObj = draftPayload.answers && typeof draftPayload.answers === 'object' ? draftPayload.answers : {};
+  const committedSet = new Set(
+    (Array.isArray(draftPayload.committedIds) ? draftPayload.committedIds : []).map((id) => String(id)),
+  );
+  const flaggedArr = Array.isArray(draftPayload.flaggedIds) ? draftPayload.flaggedIds : [];
+  const flaggedSet = new Set(flaggedArr.map((id) => Number(id)).filter((id) => Number.isFinite(id)));
+  const bookmarkedSet = new Set(
+    (Array.isArray(draftPayload.bookmarkedIds) ? draftPayload.bookmarkedIds : []).map((id) => String(id)),
+  );
+
+  const multiDraftByQuestion = new Map();
+  const fillDraftByQuestion = new Map();
+  const essayDraftByQuestion = new Map();
+  const essayRevealedByQuestion = new Set();
+
+  const questions = draftPayload.questions.map((q) => {
+    const qCopy = {
+      ...q,
+      state: {
+        ...(q.state || {}),
+        isFavorite: bookmarkedSet.has(String(q.id)) || Boolean(q.state?.isFavorite),
+        lastAttempt: null,
+      },
+    };
+    const qKey = String(q.id);
+    const rawAns = Object.prototype.hasOwnProperty.call(answersObj, qKey)
+      ? String(answersObj[qKey] ?? '')
+      : (Object.prototype.hasOwnProperty.call(answersObj, q.id) ? String(answersObj[q.id] ?? '') : '');
+    const isCommitted = committedSet.has(qKey);
+
+    if (qCopy.type === 'ESSAY') {
+      if (rawAns) {
+        essayDraftByQuestion.set(qCopy.id, stripEssayPrefix(rawAns));
+      }
+      if (rawAns.startsWith(ESSAY_PREFIX_CORRECT) || rawAns.startsWith(ESSAY_PREFIX_WRONG)) {
+        qCopy.state.lastAttempt = {
+          answer: rawAns,
+          isCorrect: rawAns.startsWith(ESSAY_PREFIX_CORRECT),
+        };
+        essayRevealedByQuestion.add(qCopy.id);
+      }
+    } else if (qCopy.type === 'MULTI') {
+      if (rawAns) {
+        const letters = normalizeLettersLocal(rawAns).split('').filter(Boolean);
+        if (letters.length > 0) multiDraftByQuestion.set(qCopy.id, new Set(letters));
+      }
+      if (isCommitted && rawAns) {
+        qCopy.state.lastAttempt = {
+          answer: normalizeLettersLocal(rawAns),
+          isCorrect: gradeQuestionLocally(qCopy, rawAns),
+        };
+      }
+    } else if (qCopy.type === 'FILL') {
+      if (rawAns) {
+        fillDraftByQuestion.set(qCopy.id, rawAns.split(/[；;\n]/));
+      }
+      if (isCommitted && rawAns) {
+        qCopy.state.lastAttempt = {
+          answer: rawAns,
+          isCorrect: gradeQuestionLocally(qCopy, rawAns),
+        };
+      }
+    } else if (isCommitted && rawAns) {
+      qCopy.state.lastAttempt = {
+        answer: rawAns,
+        isCorrect: gradeQuestionLocally(qCopy, rawAns),
+      };
+    }
+
+    return qCopy;
+  });
+
+  if (draftPayload.bankId !== undefined && draftPayload.bankId !== null) {
+    state.activeBankId = draftPayload.bankId;
+  }
+
+  // Compensate slightly for phone vs PC clock skew when serverNow is provided
+  const serverNow = Number(draftPayload.serverNow || 0);
+  const clockSkew = serverNow > 0 ? (Date.now() - serverNow) : 0;
+  const startedAt = Number(draftPayload.startedAt || Date.now()) + clockSkew;
+
+  const warningList = Array.isArray(warnings) ? warnings : [];
+  state.exam.draftSummary = {
+    draftId: draftPayload.draftId,
+    bankId: draftPayload.bankId,
+    bankName: draftPayload.bankName,
+    questionCount: questions.length,
+    revision: Number(draftPayload.revision || 0),
+  };
+
+  enterQuizSession({
+    bankId: draftPayload.bankId ?? state.activeBankId ?? null,
+    bankName: draftPayload.bankName || '',
+    mode: 'EXAM',
+    roundStartedAt: startedAt,
+    questions,
+    currentIndex: Math.max(0, Math.min(questions.length - 1, Number(draftPayload.currentIndex || 0))),
+    practiceMode: 'answer',
+    blindRecite: false,
+    activePanelTab: 'sheet',
+    multiDraftByQuestion,
+    fillDraftByQuestion,
+    essayDraftByQuestion,
+    essayRevealedByQuestion,
+    examDraftId: draftPayload.draftId,
+    examRevision: Number(draftPayload.revision || 0),
+    examConfig: draftPayload.config || {},
+    examStartedAt: startedAt,
+    examDurationMinutes: Number(draftPayload.config?.durationMinutes || 60),
+    examWarnings: warningList,
+    flaggedIds: flaggedSet,
+    examConflict: null,
+    examSubmitting: false,
+    examDirty: false,
+  });
+
+  if (warningList.length > 0) {
+    toast(warningList[0], 'info');
+  }
+}
+
 /* ── Quiz Snapshot & Session Helpers ─────────────────────────── */
 
 function hydrateMapOfSets(obj) {
@@ -474,6 +1023,9 @@ function getCurrentQuestion() {
 }
 
 function teardownQuizSession() {
+  clearExamSaveTimer();
+  examLeaveModalOpen = false;
+  examSubmitModalOpen = false;
   try {
     const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
     if (act) {
@@ -558,6 +1110,9 @@ function renderQuizIntoHost() {
 }
 
 function openCompanionToTab(tab, shouldFocusNote = false) {
+  if (tab === 'ai' && !canUseAiForCurrentQuizQuestion()) {
+    return;
+  }
   state.quiz.activePanelTab = tab;
   if (isMobileViewport()) {
     state.quiz.companionOpenMobile = true;
@@ -602,8 +1157,48 @@ function getQuizContext() {
     hideTopbar: false,
     isCompanionOpen: isCompanionOpen(),
     onBack: () => {
+      if (state.quiz.mode === 'EXAM') {
+        examLeaveModalOpen = true;
+        renderOverlays();
+        return;
+      }
       navigateTo('study');
       loadWorkbenchData(state.activeBankId);
+    },
+    onRequestExamLeave: () => {
+      if (state.quiz.examConflict) {
+        exitToExamHub();
+        return;
+      }
+      examLeaveModalOpen = true;
+      renderOverlays();
+    },
+    onRequestExamSubmit: () => {
+      if (state.quiz.examConflict) {
+        toast('请先解决草稿版本冲突后再交卷', 'error');
+        return;
+      }
+      if (state.quiz.examSubmitting) return;
+      examSubmitModalOpen = true;
+      renderOverlays();
+    },
+    onExamTimeExpired: () => {
+      executeSubmitExam(true);
+    },
+    onExamDraftChange: (reason) => {
+      const delay = reason === 'input' ? 900 : 400;
+      scheduleExamDraftSave(delay);
+    },
+    onReloadExamDraft: (latestDraft) => {
+      if (latestDraft) {
+        toast('已重新加载手机端最新草稿', 'success');
+        enterExamQuiz(latestDraft, []);
+      } else {
+        exitToExamHub();
+      }
+    },
+    onExitToExamHub: () => {
+      exitToExamHub();
     },
     onRender: () => {
       if (state.view === 'app' && state.route === 'quiz' && quizMainHostEl) {
@@ -616,7 +1211,11 @@ function getQuizContext() {
         companionCtrl.update(buildCompanionOptions());
       }
     },
-    onOpenAi: () => openCompanionToTab('ai', false),
+    onOpenAi: () => {
+      if (canUseAiForCurrentQuizQuestion()) {
+        openCompanionToTab('ai', false);
+      }
+    },
     onFocusNote: () => openCompanionToTab('note', true),
     onOpenSheet: () => openCompanionToTab('sheet', false),
     onToggleCompanion: () => toggleCompanionOpen(),
@@ -632,6 +1231,7 @@ function getQuizContext() {
 }
 
 function buildCompanionOptions() {
+  const isExam = state.quiz.mode === 'EXAM';
   return {
     questions: state.quiz.questions,
     currentIndex: state.quiz.currentIndex,
@@ -639,6 +1239,20 @@ function buildCompanionOptions() {
     activeTab: state.quiz.activePanelTab || 'sheet',
     open: isCompanionOpen(),
     question: getCurrentQuestion(),
+    isExam,
+    showAnswerAfterAnswer: Boolean(state.quiz.examConfig?.showAnswerAfterAnswer),
+    flaggedIds: state.quiz.flaggedIds,
+    examSubmitting: Boolean(state.quiz.examSubmitting),
+    canUseAi: canUseAiForCurrentQuizQuestion(),
+    onSubmitExam: isExam ? () => {
+      if (state.quiz.examConflict) {
+        toast('请先解决草稿版本冲突后再交卷', 'error');
+        return;
+      }
+      if (state.quiz.examSubmitting) return;
+      examSubmitModalOpen = true;
+      renderOverlays();
+    } : undefined,
   };
 }
 
@@ -700,6 +1314,8 @@ function mountQuizWorkspace() {
         if (companionCtrl) companionCtrl.setOpen(false);
         syncCompanionLayoutClasses();
       }
+      const inner = document.querySelector('.quiz-main-inner');
+      if (inner && typeof inner.scrollTop === 'number') inner.scrollTop = 0;
       window.scrollTo({ top: 0, behavior: 'auto' });
     },
     onFilterChange: (filterId) => {
@@ -870,6 +1486,7 @@ async function startCustomSession({
 
 function enterQuizSession(opts) {
   teardownQuizSession();
+  const isExam = opts.mode === 'EXAM';
   state.quiz = {
     ...state.quiz,
     bankId: opts.bankId ?? null,
@@ -878,8 +1495,8 @@ function enterQuizSession(opts) {
     roundStartedAt: opts.roundStartedAt || Date.now(),
     questions: opts.questions,
     currentIndex: Math.max(0, Math.min(opts.questions.length - 1, Number(opts.currentIndex) || 0)),
-    practiceMode: opts.practiceMode === 'recite' ? 'recite' : 'answer',
-    blindRecite: Boolean(opts.blindRecite),
+    practiceMode: isExam ? 'answer' : (opts.practiceMode === 'recite' ? 'recite' : 'answer'),
+    blindRecite: isExam ? false : Boolean(opts.blindRecite),
     activePanelTab: opts.activePanelTab || 'sheet',
     sheetFilter: 'all',
     sheetOpenDesktop: !state.companionCollapsed,
@@ -894,6 +1511,16 @@ function enterQuizSession(opts) {
     essayDraftByQuestion: opts.essayDraftByQuestion || new Map(),
     essayRevealedByQuestion: opts.essayRevealedByQuestion || new Set(),
     groupCollapsedById: opts.groupCollapsedById || new Set(),
+    examDraftId: isExam ? (opts.examDraftId ?? null) : null,
+    examRevision: isExam ? Number(opts.examRevision || 0) : 0,
+    examConfig: isExam ? (opts.examConfig || {}) : null,
+    examStartedAt: isExam ? Number(opts.examStartedAt || opts.roundStartedAt || Date.now()) : 0,
+    examDurationMinutes: isExam ? Number(opts.examDurationMinutes || opts.examConfig?.durationMinutes || 0) : 0,
+    examWarnings: isExam && Array.isArray(opts.examWarnings) ? opts.examWarnings : [],
+    flaggedIds: isExam && opts.flaggedIds instanceof Set ? opts.flaggedIds : new Set(),
+    examConflict: isExam ? (opts.examConflict || null) : null,
+    examSubmitting: false,
+    examDirty: false,
   };
   persistQuizSnapshot();
   state.view = 'app';
@@ -907,6 +1534,21 @@ async function restoreQuizSessionFromSnapshot() {
   const snap = loadQuizSnapshot();
   if (!snap || !Array.isArray(snap.questionIds) || snap.questionIds.length === 0) {
     return false;
+  }
+  if (snap.mode === 'EXAM') {
+    if (!snap.bankId) return false;
+    try {
+      const res = await api.getExamDraft(snap.bankId);
+      if (res && res.draft && Array.isArray(res.draft.questions) && res.draft.questions.length > 0) {
+        enterExamQuiz(res.draft, []);
+        return true;
+      }
+      clearQuizSnapshot();
+      toast('未找到进行中的考试草稿，已返回模拟考试', 'info');
+      return false;
+    } catch {
+      return false;
+    }
   }
   try {
     const payload = {
@@ -947,29 +1589,43 @@ async function restoreQuizSessionFromSnapshot() {
 
 /* ── Hash Routing & Shell ────────────────────────────────────── */
 
-function navigateToRouteSilently(route, replace = false) {
+function navigateToRouteSilently(route, replace = false, query = null) {
   suppressNextHashChange = true;
-  navigateToRoute(route, replace);
+  navigateToRoute(route, replace, query);
   window.setTimeout(() => {
     suppressNextHashChange = false;
   }, 0);
 }
 
-function navigateTo(route) {
-  const safe = ['study', 'bank', 'wrong', 'collections', 'quiz'].includes(route) ? route : 'study';
+function navigateTo(route, query = null) {
+  const allowedRoutes = ['study', 'bank', 'wrong', 'collections', 'quiz', 'exam', 'exam-result', 'exam-review'];
+  const safe = allowedRoutes.includes(route) ? route : 'study';
   if (safe === 'quiz' && (!Array.isArray(state.quiz.questions) || state.quiz.questions.length === 0)) {
     restoreQuizSessionFromSnapshot().then((ok) => {
-      if (!ok) navigateTo('study');
+      if (!ok) navigateTo('exam');
     });
     return;
   }
   if (state.route === 'quiz' && safe !== 'quiz') {
+    if (state.quiz.mode === 'EXAM' && state.quiz.examDirty && !state.quiz.examConflict) {
+      flushExamDraftNow();
+    }
     teardownQuizSession();
+  }
+  currentRouteParams = new URLSearchParams();
+  if (query && typeof query === 'object') {
+    for (const [k, v] of Object.entries(query)) {
+      if (v !== null && v !== undefined && v !== '') {
+        currentRouteParams.set(k, String(v));
+      }
+    }
   }
   state.route = safe;
   state.shortcutsOpen = false;
   state.lightboxImage = null;
-  navigateToRouteSilently(safe, false);
+  examLeaveModalOpen = false;
+  examSubmitModalOpen = false;
+  navigateToRouteSilently(safe, false, query);
   render();
   window.scrollTo({ top: 0, behavior: 'auto' });
   if (safe === 'study') {
@@ -1010,6 +1666,8 @@ function buildShellProps() {
     onRetryConnection: handleManualRetry,
     sidebarCollapsed: Boolean(state.sidebarCollapsed),
     onToggleSidebar: handleToggleSidebar,
+    hasExamDraft: Boolean(state.exam?.draftSummary),
+    quizMode: state.route === 'quiz' ? state.quiz.mode : null,
   };
 }
 
@@ -1026,6 +1684,10 @@ function refreshShellChrome() {
 }
 
 function getPageCtx() {
+  const params = new URLSearchParams(currentRouteParams);
+  if (!params.get('sessionId') && state.exam?.reviewSessionId) {
+    params.set('sessionId', String(state.exam.reviewSessionId));
+  }
   return {
     state,
     api,
@@ -1034,9 +1696,12 @@ function getPageCtx() {
     openBankPicker,
     refreshWorkbench: () => loadWorkbenchData(state.activeBankId),
     refreshSummary,
+    refreshShellChrome,
     startPractice,
     startCustomSession,
+    enterExamQuiz,
     navigate: navigateTo,
+    routeParams: params,
     openLightbox: (img) => {
       state.lightboxImage = img;
       renderOverlays();
@@ -1056,6 +1721,12 @@ function renderRouteContent() {
     renderWrongBook(main, ctx);
   } else if (state.route === 'collections') {
     renderCollections(main, ctx);
+  } else if (state.route === 'exam') {
+    renderExamHub(main, ctx);
+  } else if (state.route === 'exam-result') {
+    renderExamResult(main, ctx);
+  } else if (state.route === 'exam-review') {
+    renderExamPaperReview(main, ctx);
   }
 }
 
@@ -1222,6 +1893,8 @@ function renderOverlays() {
   clearChildren(overlayRoot);
 
   if (state.shortcutsOpen) {
+    const isExamShortcuts = state.route === 'quiz' && state.quiz.mode === 'EXAM';
+    const groups = isExamShortcuts ? EXAM_SHORTCUT_GROUPS : SHORTCUT_GROUPS;
     overlayRoot.appendChild(
       h(
         'div',
@@ -1243,7 +1916,7 @@ function renderOverlays() {
           h(
             'div',
             { className: 'modal-header' },
-            h('h3', { className: 'modal-title' }, '桌面快捷键'),
+            h('h3', { className: 'modal-title' }, isExamShortcuts ? '模考快捷键' : '桌面快捷键'),
             h(
               'button',
               {
@@ -1261,7 +1934,7 @@ function renderOverlays() {
           h(
             'div',
             { className: 'modal-body shortcut-grid' },
-            ...SHORTCUT_GROUPS.map((group) =>
+            ...groups.map((group) =>
               h(
                 'section',
                 { className: 'shortcut-group' },
@@ -1278,6 +1951,236 @@ function renderOverlays() {
                     h('span', { className: 'shortcut-desc' }, item.desc),
                   ),
                 ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  if (examLeaveModalOpen && state.route === 'quiz' && state.quiz.mode === 'EXAM') {
+    const stats = computeExamModalStats();
+    overlayRoot.appendChild(
+      h(
+        'div',
+        {
+          className: 'modal-backdrop',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': '退出模拟考试',
+          onClick: (e) => {
+            if (e.target === e.currentTarget) {
+              examLeaveModalOpen = false;
+              renderOverlays();
+            }
+          },
+        },
+        h(
+          'div',
+          { className: 'modal-card exam-modal' },
+          h(
+            'div',
+            { className: 'modal-header' },
+            h('h3', { className: 'modal-title' }, '暂停并退出考试？'),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'icon-btn',
+                'aria-label': '继续答题',
+                onClick: () => {
+                  examLeaveModalOpen = false;
+                  renderOverlays();
+                },
+              },
+              icon('close', { size: 18 }),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'modal-body' },
+            h('p', { className: 'exam-modal-desc' }, '退出前会将当前作答、标疑与收藏同步暂存至手机端，之后可在「模拟考试」继续作答。'),
+            h(
+              'div',
+              { className: 'exam-modal-stats' },
+              h(
+                'div',
+                { className: 'exam-modal-stat' },
+                h('span', { className: 'exam-modal-stat-value' }, String(stats.answered)),
+                h('span', { className: 'exam-modal-stat-label' }, '已答'),
+              ),
+              h(
+                'div',
+                { className: `exam-modal-stat${stats.unanswered > 0 ? ' is-warn' : ''}` },
+                h('span', { className: 'exam-modal-stat-value' }, String(stats.unanswered)),
+                h('span', { className: 'exam-modal-stat-label' }, '未答'),
+              ),
+              h(
+                'div',
+                { className: 'exam-modal-stat' },
+                h('span', { className: 'exam-modal-stat-value' }, String(stats.flagged)),
+                h('span', { className: 'exam-modal-stat-label' }, '标疑'),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'exam-modal-actions' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-secondary',
+                  onClick: () => {
+                    examLeaveModalOpen = false;
+                    renderOverlays();
+                  },
+                },
+                '继续答题',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-primary',
+                  onClick: () => leaveExamAndSave(),
+                },
+                '暂存并退出',
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  if (examSubmitModalOpen && state.route === 'quiz' && state.quiz.mode === 'EXAM') {
+    const stats = computeExamModalStats();
+    const hasUngradedEssay = stats.ungradedEssayCount > 0;
+    overlayRoot.appendChild(
+      h(
+        'div',
+        {
+          className: 'modal-backdrop',
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': '确认交卷',
+          onClick: (e) => {
+            if (e.target === e.currentTarget) {
+              examSubmitModalOpen = false;
+              renderOverlays();
+            }
+          },
+        },
+        h(
+          'div',
+          { className: 'modal-card exam-modal' },
+          h(
+            'div',
+            { className: 'modal-header' },
+            h('h3', { className: 'modal-title' }, '确认交卷？'),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'icon-btn',
+                'aria-label': '取消交卷',
+                onClick: () => {
+                  examSubmitModalOpen = false;
+                  renderOverlays();
+                },
+              },
+              icon('close', { size: 18 }),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'modal-body' },
+            h(
+              'div',
+              { className: 'exam-modal-stats' },
+              h(
+                'div',
+                { className: 'exam-modal-stat' },
+                h('span', { className: 'exam-modal-stat-value' }, String(stats.answered)),
+                h('span', { className: 'exam-modal-stat-label' }, '已答'),
+              ),
+              h(
+                'div',
+                { className: `exam-modal-stat${stats.unanswered > 0 ? ' is-warn' : ''}` },
+                h('span', { className: 'exam-modal-stat-value' }, String(stats.unanswered)),
+                h('span', { className: 'exam-modal-stat-label' }, '未答'),
+              ),
+              h(
+                'div',
+                { className: 'exam-modal-stat' },
+                h('span', { className: 'exam-modal-stat-value' }, String(stats.flagged)),
+                h('span', { className: 'exam-modal-stat-label' }, '标疑'),
+              ),
+              hasUngradedEssay
+                ? h(
+                    'div',
+                    { className: 'exam-modal-stat is-danger' },
+                    h('span', { className: 'exam-modal-stat-value' }, String(stats.ungradedEssayCount)),
+                    h('span', { className: 'exam-modal-stat-label' }, '待自评简答'),
+                  )
+                : null,
+            ),
+            hasUngradedEssay
+              ? h(
+                  'div',
+                  { className: 'exam-modal-warning' },
+                  icon('alert', { size: 16 }),
+                  h('span', null, `仍有 ${stats.ungradedEssayCount} 道简答题未自评；直接交卷将按系统默认规则计分（0 分）。`),
+                  stats.firstUngradedEssayIndex >= 0
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'text-btn',
+                          onClick: () => {
+                            examSubmitModalOpen = false;
+                            renderOverlays();
+                            const act = activeQuizHandlers || getQuizActions();
+                            act?.goToIndex?.(stats.firstUngradedEssayIndex);
+                          },
+                        },
+                        `前往第 ${stats.firstUngradedEssayIndex + 1} 题`,
+                      )
+                    : null,
+                )
+              : (stats.unanswered > 0
+                ? h(
+                    'div',
+                    { className: 'exam-modal-warning' },
+                    icon('alert', { size: 16 }),
+                    h('span', null, `还有 ${stats.unanswered} 题未作答，交卷后无法继续修改。`),
+                  )
+                : null),
+            h(
+              'div',
+              { className: 'exam-modal-actions' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-secondary',
+                  onClick: () => {
+                    examSubmitModalOpen = false;
+                    renderOverlays();
+                  },
+                },
+                '继续答题',
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'btn btn-primary',
+                  disabled: Boolean(state.quiz.examSubmitting),
+                  onClick: () => executeSubmitExam(false),
+                },
+                hasUngradedEssay ? '确认直接交卷' : '确认交卷',
               ),
             ),
           ),
@@ -1370,17 +2273,42 @@ function render() {
 bindShortcuts(() => {
   const q = getCurrentQuestion();
   const isQuizActive = state.view === 'app' && state.route === 'quiz';
+  const isExam = isQuizActive && state.quiz.mode === 'EXAM';
+  const optList = Array.isArray(q?.options) && q.options.length > 0
+    ? q.options
+    : (Array.isArray(q?.group?.sharedOptions) ? q.group.sharedOptions : []);
+  const hasOptionF = (q?.type === 'SINGLE' || q?.type === 'MULTI') && optList.length >= 6;
+
   return {
     isAppActive: state.view === 'app',
     isQuizActive,
+    isExam,
+    canUseAi: canUseAiForCurrentQuizQuestion(),
+    hasOptionF,
     isJudgeQuestion: q?.type === 'JUDGE',
     hasLetterOptions: q?.type === 'SINGLE' || q?.type === 'MULTI',
     isAnswered: Boolean(q?.state?.lastAttempt),
-    isRecite: state.quiz.practiceMode === 'recite',
-    hasOverlay: Boolean(state.shortcutsOpen || state.lightboxImage || (isMobileViewport() && state.quiz.companionOpenMobile)),
+    isRecite: !isExam && state.quiz.practiceMode === 'recite',
+    hasOverlay: Boolean(
+      state.shortcutsOpen
+      || state.lightboxImage
+      || examLeaveModalOpen
+      || examSubmitModalOpen
+      || (isMobileViewport() && state.quiz.companionOpenMobile),
+    ),
     onEscape: () => {
       if (state.lightboxImage) {
         state.lightboxImage = null;
+        renderOverlays();
+        return true;
+      }
+      if (examSubmitModalOpen) {
+        examSubmitModalOpen = false;
+        renderOverlays();
+        return true;
+      }
+      if (examLeaveModalOpen) {
+        examLeaveModalOpen = false;
         renderOverlays();
         return true;
       }
@@ -1402,6 +2330,16 @@ bindShortcuts(() => {
       renderOverlays();
     },
     onForceSubmit: () => (activeQuizHandlers || getQuizActions())?.handleForceSubmit?.(),
+    onExamSubmitModal: () => {
+      if (state.quiz.examConflict) {
+        toast('请先解决草稿版本冲突后再交卷', 'error');
+        return;
+      }
+      if (!state.quiz.examSubmitting) {
+        examSubmitModalOpen = true;
+        renderOverlays();
+      }
+    },
     onSaveNote: () => {
       if (companionCtrl && typeof companionCtrl.saveCurrentNote === 'function') {
         companionCtrl.saveCurrentNote();
@@ -1415,6 +2353,7 @@ bindShortcuts(() => {
     onNext: () => (activeQuizHandlers || getQuizActions())?.next?.(),
     onSpace: () => (activeQuizHandlers || getQuizActions())?.handleSpaceShortcut?.(),
     onFavorite: () => (activeQuizHandlers || getQuizActions())?.toggleFavorite?.(),
+    onFlag: () => (activeQuizHandlers || getQuizActions())?.toggleFlag?.(),
     onNote: () => openCompanionToTab('note', true),
     onAiTab: () => openCompanionToTab('ai', false),
     onMaster: () => (activeQuizHandlers || getQuizActions())?.toggleMastered?.(),
@@ -1426,20 +2365,26 @@ bindShortcuts(() => {
 
 window.addEventListener('hashchange', () => {
   if (suppressNextHashChange || state.view !== 'app') return;
-  const { route } = parseHashRoute();
-  if (route === state.route) return;
+  const { route, params } = parseHashRoute();
+  currentRouteParams = params;
+  if (route === state.route && route !== 'exam-review') return;
   if (route === 'quiz') {
     if (Array.isArray(state.quiz.questions) && state.quiz.questions.length > 0) {
       state.route = 'quiz';
       render();
     } else {
       restoreQuizSessionFromSnapshot().then((ok) => {
-        if (!ok) navigateTo('study');
+        if (!ok) navigateTo('exam');
       });
     }
     return;
   }
-  if (state.route === 'quiz') teardownQuizSession();
+  if (state.route === 'quiz') {
+    if (state.quiz.mode === 'EXAM' && state.quiz.examDirty && !state.quiz.examConflict) {
+      flushExamDraftNow();
+    }
+    teardownQuizSession();
+  }
   state.route = route;
   render();
   if (route === 'study') refreshSummary();
@@ -1454,12 +2399,17 @@ window.addEventListener('resize', () => {
   }
 });
 
+window.addEventListener('beforeunload', () => {
+  sendExamDraftKeepalive();
+});
+
 window.addEventListener('pagehide', () => {
   const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
   if (act && typeof act.flushSequenceSync === 'function') {
     act.flushSequenceSync();
   }
   if (state.view === 'app' && state.route === 'quiz') {
+    sendExamDraftKeepalive();
     persistQuizSnapshot();
   }
 });
@@ -1471,6 +2421,9 @@ document.addEventListener('visibilitychange', () => {
       act.flushSequenceSync();
     }
     if (state.view === 'app' && state.route === 'quiz') {
+      if (isActiveExam() && state.quiz.examDirty && !state.quiz.examConflict) {
+        flushExamDraftNow();
+      }
       persistQuizSnapshot();
     }
   } else if (state.view !== 'boot') {
@@ -1483,7 +2436,9 @@ document.addEventListener('visibilitychange', () => {
 async function bootstrap() {
   render();
   startHeartbeat();
-  const initialRoute = parseHashRoute().route;
+  const parsed = parseHashRoute();
+  const initialRoute = parsed.route;
+  currentRouteParams = parsed.params;
 
   try {
     const status = await api.getAuthStatus();
@@ -1509,7 +2464,10 @@ async function bootstrap() {
     }
 
     state.route = initialRoute;
-    navigateToRouteSilently(initialRoute, true);
+    const initQuery = initialRoute === 'exam-review' && currentRouteParams.get('sessionId')
+      ? { sessionId: currentRouteParams.get('sessionId') }
+      : null;
+    navigateToRouteSilently(initialRoute, true, initQuery);
     render();
     await loadWorkbenchData();
   } catch (err) {

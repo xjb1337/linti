@@ -91,11 +91,13 @@ object ExamDraftCodec {
         val config = ExamConfig(
             singleCount = configJson.getInt("singleCount"),
             multiCount = configJson.getInt("multiCount"),
+            xPairCount = configJson.optInt("xPairCount", 0),
             judgeCount = configJson.getInt("judgeCount"),
             fillCount = configJson.getInt("fillCount"),
             essayCount = configJson.optInt("essayCount", 0),
             singlePoints = configJson.getDouble("singlePoints"),
             multiPoints = configJson.getDouble("multiPoints"),
+            xPairPoints = configJson.optDouble("xPairPoints", 2.0),
             judgePoints = configJson.getDouble("judgePoints"),
             fillPoints = configJson.getDouble("fillPoints"),
             essayPoints = configJson.optDouble("essayPoints", 2.0),

@@ -32,7 +32,7 @@ export const FONT_SHORT_LABELS = {
   xl: '特',
 };
 
-export const ROUTES = ['study', 'bank', 'wrong', 'collections', 'quiz'];
+export const ROUTES = ['study', 'bank', 'wrong', 'collections', 'quiz', 'exam', 'exam-result', 'exam-review'];
 
 export const QUESTION_DISPLAY_TYPES = ['SINGLE', 'MULTI', 'X_PAIR', 'JUDGE', 'FILL', 'ESSAY'];
 export const TYPE_ORDER = QUESTION_DISPLAY_TYPES;
@@ -74,6 +74,7 @@ export const MODE_LABELS = {
   TOPIC: '专项练习',
   WRONG: '错题重练',
   FAVORITE: '收藏重练',
+  EXAM: '模拟考试',
 };
 
 export const MISTAKE_REASONS = [
@@ -248,10 +249,29 @@ export function toggleCompanionCollapsed(targetState = state) {
 export function parseHashRoute(hash = (typeof window !== 'undefined' ? window.location.hash : '')) {
   const raw = String(hash || '').replace(/^#\/?/, '');
   const qIdx = raw.indexOf('?');
-  const pathPart = (qIdx >= 0 ? raw.slice(0, qIdx) : raw).trim().toLowerCase();
+  const pathRaw = (qIdx >= 0 ? raw.slice(0, qIdx) : raw).trim();
+  const pathPart = pathRaw.toLowerCase();
   const queryPart = qIdx >= 0 ? raw.slice(qIdx + 1) : '';
-  const route = ROUTES.includes(pathPart) ? pathPart : 'study';
   const params = new URLSearchParams(queryPart);
+
+  let route = 'study';
+  if (pathPart === 'exam/result' || pathPart === 'exam-result') {
+    route = 'exam-result';
+  } else if (pathPart.startsWith('exam/review/')) {
+    route = 'exam-review';
+    const tail = pathRaw.slice('exam/review/'.length).split('/')[0];
+    if (tail && !params.has('sessionId')) {
+      try {
+        params.set('sessionId', decodeURIComponent(tail));
+      } catch {
+        params.set('sessionId', tail);
+      }
+    }
+  } else if (pathPart === 'exam/review' || pathPart === 'exam-review') {
+    route = 'exam-review';
+  } else if (ROUTES.includes(pathPart)) {
+    route = pathPart;
+  }
   return { route, params };
 }
 
@@ -264,14 +284,23 @@ export function parseHashRoute(hash = (typeof window !== 'undefined' ? window.lo
 export function navigateToRoute(route, replace = false, query = null) {
   const safeRoute = ROUTES.includes(route) ? route : 'study';
   let nextHash = `#/${safeRoute}`;
+  const qs = new URLSearchParams();
+  if (safeRoute === 'exam-result') {
+    nextHash = '#/exam/result';
+  } else if (safeRoute === 'exam-review') {
+    const sid = query && query.sessionId !== null && query.sessionId !== undefined && query.sessionId !== ''
+      ? String(query.sessionId)
+      : '';
+    nextHash = sid ? `#/exam/review/${encodeURIComponent(sid)}` : '#/exam/review';
+  }
   if (query && typeof query === 'object') {
-    const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(query)) {
+      if (safeRoute === 'exam-review' && k === 'sessionId') continue;
       if (v !== null && v !== undefined && v !== '') qs.set(k, String(v));
     }
-    const str = qs.toString();
-    if (str) nextHash += `?${str}`;
   }
+  const str = qs.toString();
+  if (str) nextHash += `?${str}`;
   if (typeof window === 'undefined') return;
   if (replace) {
     window.history.replaceState(null, '', nextHash);
@@ -513,6 +542,25 @@ export function formatAnswerDisplay(question, rawAnswer) {
   return raw;
 }
 
+export function formatScore(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '—';
+  const rounded = Math.round(num * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1).replace(/\.0$/, '');
+}
+
+export function formatDurationText(seconds) {
+  const total = Number(seconds);
+  if (!Number.isFinite(total) || total < 0) return '—';
+  const secs = Math.floor(total);
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  if (h > 0) return `${h}时${m}分${s}秒`;
+  if (m > 0) return `${m}分${String(s).padStart(2, '0')}秒`;
+  return `${s}秒`;
+}
+
 export function isQuestionAnswered(question) {
   return Boolean(question && question.state && question.state.lastAttempt);
 }
@@ -726,6 +774,12 @@ const ICON_PATHS = {
   moreHorizontal: [['circle', { cx: '12', cy: '12', r: '1.5' }], ['circle', { cx: '19', cy: '12', r: '1.5' }], ['circle', { cx: '5', cy: '12', r: '1.5' }]],
   info: [['circle', { cx: '12', cy: '12', r: '9' }], ['line', { x1: '12', y1: '16', x2: '12', y2: '12' }], ['line', { x1: '12', y1: '8', x2: '12.01', y2: '8' }]],
   tag: [['path', { d: 'M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z' }], ['line', { x1: '7', y1: '7', x2: '7.01', y2: '7' }]],
+  flag: [['path', { d: 'M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z' }], ['line', { x1: '4', y1: '22', x2: '4', y2: '15' }]],
+  award: [['circle', { cx: '12', cy: '8', r: '6' }], ['path', { d: 'M15.477 12.89L17 22l-5-3-5 3 1.523-9.11' }]],
+  fileText: [['path', { d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z' }], ['polyline', { points: '14 2 14 8 20 8' }], ['line', { x1: '16', y1: '13', x2: '8', y2: '13' }], ['line', { x1: '16', y1: '17', x2: '8', y2: '17' }], ['line', { x1: '10', y1: '9', x2: '8', y2: '9' }]],
+  clipboardCheck: [['rect', { x: '8', y: '2', width: '8', height: '4', rx: '1', ry: '1' }], ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }], ['path', { d: 'M9 14l2 2 4-4' }]],
+  timer: [['line', { x1: '10', y1: '2', x2: '14', y2: '2' }], ['line', { x1: '12', y1: '14', x2: '15', y2: '11' }], ['circle', { cx: '12', cy: '14', r: '8' }]],
+  history: [['path', { d: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' }], ['path', { d: 'M3 3v5h5' }], ['polyline', { points: '12 7 12 12 15 15' }]],
 };
 
 /**
@@ -850,7 +904,7 @@ export function createInitialState() {
       practiceMode: 'answer', // 'answer' | 'recite'
       blindRecite: false,
       activePanelTab: 'sheet', // 'sheet' | 'ai' | 'note'
-      sheetFilter: 'all', // 'all' | 'unanswered' | 'wrong' | 'favorite'
+      sheetFilter: 'all', // 'all' | 'unanswered' | 'wrong' | 'favorite' | 'flagged'
       sheetOpenDesktop: !savedCompanionCollapsed,
       sheetOpenMobile: false,
       companionOpenDesktop: !savedCompanionCollapsed,
@@ -864,6 +918,43 @@ export function createInitialState() {
       essayDraftByQuestion: new Map(), // questionId -> string
       essayRevealedByQuestion: new Set(), // questionId
       groupCollapsedById: new Set(), // groupId
+      // Active Exam state
+      examDraftId: null,
+      examRevision: 0,
+      examConfig: null,
+      examStartedAt: 0,
+      examDurationMinutes: 0,
+      examWarnings: [],
+      flaggedIds: new Set(),
+      examConflict: null, // null | { message, latestDraft }
+      examSubmitting: false,
+      examDirty: false,
+    },
+
+    // Exam Hub / Result / Paper Review state
+    exam: {
+      tab: 'setup', // 'setup' | 'history'
+      loading: false,
+      error: '',
+      starting: false,
+      discarding: false,
+      bankId: null,
+      setup: null,
+      draftSummary: null,
+      formConfig: null,
+      activePreset: null, // 'quick' | 'standard' | 'full' | null
+      historyLoading: false,
+      historyError: '',
+      history: [],
+      accuracyPoints: [],
+      historyDetail: null,
+      historyDetailLoading: false,
+      currentResult: null,
+      reviewSessionId: null,
+      reviewLoading: false,
+      reviewError: '',
+      review: null,
+      reviewFilter: 'all', // 'all' | 'wrong' | 'unanswered' | 'flagged'
     },
 
     // Overlays
