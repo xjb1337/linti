@@ -151,4 +151,32 @@ class LanWebScreenTest {
         compose.onNodeWithContentDescription("关闭提示").performClick()
         assertTrue(dismissed)
     }
+
+    @Test fun batteryOptimizationBannerTriggersSettingsAction() {
+        var requested = false
+        compose.setContent {
+            LintiTheme {
+                Surface(Modifier.fillMaxSize()) {
+                    LanWebScreenContent(
+                        state = LanWebUiState(running = false),
+                        onBack = {},
+                        onStart = {},
+                        onStop = {},
+                        onRefreshCredentials = {},
+                        onSelectAddress = {},
+                        onRefreshAddresses = {},
+                        onCopyUrl = {},
+                        onDismissError = {},
+                        onDismissIdleNotice = {},
+                        showBatteryOptimizationHint = true,
+                        onRequestIgnoreBatteryOptimizations = { requested = true },
+                    )
+                }
+            }
+        }
+
+        compose.onNodeWithTag("lanweb-battery-banner").assertIsDisplayed()
+        compose.onNodeWithTag("lanweb-battery-action").performClick()
+        assertTrue(requested)
+    }
 }

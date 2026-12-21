@@ -2585,9 +2585,12 @@ mark.hl-blue.kw-hit { box-shadow: inset 0 -2px 0 var(--hl-blue-line); }
 }
 
 .hl-dot-btn:hover { transform: scale(1.16); }
-.hl-dot-btn.is-yellow { background: #FACC15; }
-.hl-dot-btn.is-green { background: #4ADE80; }
-.hl-dot-btn.is-blue { background: #60A5FA; }
+.hl-dot-btn.is-yellow,
+.hl-dot-btn.hl-yellow { background: #FACC15; }
+.hl-dot-btn.is-green,
+.hl-dot-btn.hl-green { background: #4ADE80; }
+.hl-dot-btn.is-blue,
+.hl-dot-btn.hl-blue { background: #60A5FA; }
 
 .hl-clear-btn {
   min-height: 24px;

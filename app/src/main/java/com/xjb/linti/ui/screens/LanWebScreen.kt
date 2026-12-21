@@ -1,8 +1,13 @@
 package com.xjb.linti.ui.screens
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -34,6 +39,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -48,9 +54,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,6 +77,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.lanweb.QrCodeEncoder
 import com.xjb.linti.data.lanweb.QrMatrix
@@ -95,6 +107,18 @@ fun LanWebScreen(
     val state by viewModel.lanWebState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var batteryOptimized by remember { mutableStateOf(!isIgnoringBatteryOptimizations(context)) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                batteryOptimized = !isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -147,7 +171,35 @@ fun LanWebScreen(
         },
         onDismissError = viewModel::dismissLanWebError,
         onDismissIdleNotice = viewModel::dismissLanWebIdleNotice,
+        showBatteryOptimizationHint = batteryOptimized,
+        onRequestIgnoreBatteryOptimizations = {
+            requestIgnoreBatteryOptimizations(context)
+        },
     )
+}
+
+private fun isIgnoringBatteryOptimizations(context: Context): Boolean {
+    val pm = context.getSystemService(PowerManager::class.java) ?: return true
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun requestIgnoreBatteryOptimizations(context: Context) {
+    val directIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+        data = Uri.parse("package:${context.packageName}")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(directIntent) }.isSuccess) return
+
+    val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    if (runCatching { context.startActivity(listIntent) }.isSuccess) return
+
+    val detailsIntent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${context.packageName}")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(detailsIntent) }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -163,6 +215,8 @@ internal fun LanWebScreenContent(
     onCopyUrl: (String) -> Unit,
     onDismissError: () -> Unit,
     onDismissIdleNotice: () -> Unit,
+    showBatteryOptimizationHint: Boolean = false,
+    onRequestIgnoreBatteryOptimizations: () -> Unit = {},
 ) {
     val palette = LocalLintiPalette.current
     val pageListState = rememberLazyListState()
@@ -214,6 +268,45 @@ internal fun LanWebScreenContent(
                         onDismiss = onDismissIdleNotice,
                         testTag = "lanweb-idle-banner",
                     )
+                }
+            }
+
+            if (showBatteryOptimizationHint) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.warningSoft)
+                            .border(
+                                LintiBorders.hairline,
+                                palette.warning.copy(alpha = 0.22f),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+                            .testTag("lanweb-battery-banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.BatterySaver,
+                            contentDescription = null,
+                            tint = palette.warning,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "手机息屏后可能休眠断连，建议允许后台无限制运行。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.warning,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedActionButton(
+                            text = "去设置",
+                            onClick = onRequestIgnoreBatteryOptimizations,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("lanweb-battery-action"),
+                        )
+                    }
                 }
             }
 
