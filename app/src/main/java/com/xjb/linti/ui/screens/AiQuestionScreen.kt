@@ -332,11 +332,24 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                 },
                 onDiscard = { draft -> viewModel.launchTask { repository.discard(draft.id) } },
                 onApproveAll = {
+                    val approvableIds = selectApprovableDraftIds(drafts)
+                    if (approvableIds.isEmpty()) {
+                        viewModel.showMessage("当前没有可整组通过的题目（含问题的配对组已拦截）")
+                        return@AiDraftListContent
+                    }
+                    val skippedGroupCount = drafts
+                        .filter { it.fields.isSharedOptions && !it.fields.draftGroupKey.isNullOrBlank() && it.problems.isNotEmpty() }
+                        .map { it.bankId to it.fields.draftGroupKey!!.trim() }
+                        .distinct()
+                        .size
                     viewModel.launchTask {
                         try {
-                            repository.approveAll(drafts.filter { it.problems.isEmpty() }.map { it.id })
-                        } catch (_: IllegalArgumentException) {
-                            viewModel.showMessage("通过失败，请重试")
+                            repository.approveAll(approvableIds)
+                            if (skippedGroupCount > 0) {
+                                viewModel.showMessage("已跳过 $skippedGroupCount 个含问题的配对组，其余题目已入库")
+                            }
+                        } catch (e: IllegalArgumentException) {
+                            viewModel.showMessage(e.message?.takeIf { it.isNotBlank() } ?: "通过失败，请重试")
                         }
                     }
                 },
@@ -420,7 +433,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                             } catch (e: AiExplanationException) {
                                 uiHolder.onFailure(
                                     reason = e.reason,
-                                    detail = aiErrorDetail(e.reason),
+                                    detail = e.detailMessage?.takeIf { it.isNotBlank() } ?: aiErrorDetail(e.reason),
                                     openSettings = e.reason == AiExplanationError.NOT_CONFIGURED,
                                     message = if (e.reason == AiExplanationError.NOT_CONFIGURED) e.reason.message else null,
                                 )
@@ -1099,6 +1112,23 @@ internal fun AiQuestionFormContent(
     }
 }
 
+internal fun selectApprovableDraftIds(drafts: List<AiQuestionDraft>): List<Long> {
+    val invalidGroupKeys = drafts
+        .filter { it.fields.isSharedOptions && !it.fields.draftGroupKey.isNullOrBlank() && it.problems.isNotEmpty() }
+        .map { it.bankId to it.fields.draftGroupKey!!.trim() }
+        .toSet()
+    return drafts
+        .filter { draft ->
+            if (draft.problems.isNotEmpty()) return@filter false
+            val key = draft.fields.draftGroupKey?.trim()
+            if (draft.fields.isSharedOptions && !key.isNullOrEmpty() && (draft.bankId to key) in invalidGroupKeys) {
+                return@filter false
+            }
+            true
+        }
+        .map { it.id }
+}
+
 @Composable
 internal fun AiDraftListContent(
     drafts: List<AiQuestionDraft>,
@@ -1114,6 +1144,7 @@ internal fun AiDraftListContent(
         drafts.filter { it.fields.isSharedOptions && !it.fields.draftGroupKey.isNullOrBlank() }
             .groupBy { it.fields.draftGroupKey!! }
     }
+    val hasApprovableDrafts = remember(drafts) { selectApprovableDraftIds(drafts).isNotEmpty() }
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("ai-review"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
@@ -1122,7 +1153,7 @@ internal fun AiDraftListContent(
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("待校对 ${drafts.size} 题", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(enabled = drafts.any { it.problems.isEmpty() }, onClick = onApproveAll) { Text("通过全部可入库题目") }
+                TextButton(enabled = hasApprovableDrafts, onClick = onApproveAll) { Text("通过全部可入库题目") }
             }
         }
         if (drafts.isEmpty()) {
@@ -1295,7 +1326,7 @@ private fun AiDraftEditContent(draft: AiQuestionDraft, onSave: (AiDraftFields) -
                 }
             }
             if (editingSharedOptions) {
-                Text("共用备选答案", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                Text("共用备选答案（保存后同步至同组小题）", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
             }
             optionList.forEachIndexed { index, option ->
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {

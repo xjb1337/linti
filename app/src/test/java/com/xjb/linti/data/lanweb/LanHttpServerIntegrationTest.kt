@@ -1760,6 +1760,118 @@ class LanHttpServerIntegrationTest {
         assertEquals(beforeSse, server.lastActivityAt)
     }
 
+    @Test
+    fun phase1bStatsReviewAndHighlightReplace() {
+        // 1. Unauthenticated /api/stats and /api/questions/{id}/review return 401
+        client.newCall(Request.Builder().url("$baseUrl/api/stats").build()).execute().use { res ->
+            assertEquals(401, res.code)
+        }
+        putJson(
+            "/api/questions/$singleQId/review",
+            JSONObject().put("needsReview", true),
+        ).use { res ->
+            assertEquals(401, res.code)
+        }
+
+        val cookie = authenticateViaQr()
+
+        // 2. Submit one wrong answer so stats reflect activity
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "p1b-stats-1")
+                .put("bankId", bankId)
+                .put("questionId", singleQId)
+                .put("mode", "SEQUENCE")
+                .put("answer", "A"),
+            cookie,
+        ).use { assertEquals(200, it.code) }
+
+        // 3. GET /api/stats (all banks) returns 200 with expected schema
+        getJson("/api/stats", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertTrue(json.isNull("bankId"))
+            assertTrue(json.getJSONObject("aggregate").getInt("totalAnswered") >= 1)
+            assertEquals(14, json.getJSONArray("trend14Days").length())
+            assertTrue(json.has("typeStats"))
+            assertTrue(json.has("weakTags"))
+            assertTrue(json.has("weakChapters"))
+        }
+
+        // 4. GET /api/stats?bankId=... validates bankId and scopes data
+        getJson("/api/stats?bankId=$bankId", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(bankId, json.getLong("bankId"))
+            assertTrue(json.getInt("totalQuestions") >= 1)
+            assertEquals(14, json.getJSONArray("trend14Days").length())
+        }
+        getJson("/api/stats?bankId=abc", cookie).use { assertEquals(400, it.code) }
+        getJson("/api/stats?bankId=999999", cookie).use { assertEquals(404, it.code) }
+
+        // 5. PUT /api/questions/{id}/review toggles needsReview & surfaces in browse filter
+        putJson(
+            "/api/questions/$singleQId/review",
+            JSONObject().put("needsReview", true).put("reason", "测试待复核"),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertTrue(json.getBoolean("needsReview"))
+            assertEquals("测试待复核", json.getJSONArray("reviewReasons").getString(0))
+        }
+        getJson("/api/questions/browse?bankId=$bankId&filter=needs_review", cookie).use { res ->
+            assertEquals(200, res.code)
+            val items = JSONObject(res.body!!.string()).getJSONArray("items")
+            assertTrue((0 until items.length()).any { items.getJSONObject(it).getLong("id") == singleQId })
+        }
+        putJson(
+            "/api/questions/$singleQId/review",
+            JSONObject().put("needsReview", false),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertFalse(json.getBoolean("needsReview"))
+            assertEquals(0, json.getJSONArray("reviewReasons").length())
+        }
+
+        // 6. PUT /api/questions/{id}/highlights supports single-span delete / replace and bounds checks
+        postJson(
+            "/api/questions/$singleQId/highlights",
+            JSONObject().put("start", 0).put("end", 2).put("color", "YELLOW"),
+            cookie,
+        ).use { assertEquals(200, it.code) }
+        postJson(
+            "/api/questions/$singleQId/highlights",
+            JSONObject().put("start", 3).put("end", 5).put("color", "GREEN"),
+            cookie,
+        ).use { assertEquals(200, it.code) }
+        putJson(
+            "/api/questions/$singleQId/highlights",
+            JSONObject().put(
+                "highlights",
+                JSONArray().put(JSONObject().put("start", 3).put("end", 5).put("color", "BLUE")),
+            ),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val list = JSONObject(res.body!!.string()).getJSONArray("highlights")
+            assertEquals(1, list.length())
+            assertEquals(3, list.getJSONObject(0).getInt("start"))
+            assertEquals("BLUE", list.getJSONObject(0).getString("color"))
+        }
+        putJson(
+            "/api/questions/$singleQId/highlights",
+            JSONObject().put(
+                "highlights",
+                JSONArray().put(JSONObject().put("start", 0).put("end", 99999).put("color", "YELLOW")),
+            ),
+            cookie,
+        ).use { assertEquals(400, it.code) }
+    }
+
     private fun sendJson(
         method: String,
         path: String,

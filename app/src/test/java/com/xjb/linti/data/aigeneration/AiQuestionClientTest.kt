@@ -365,4 +365,107 @@ class AiQuestionClientTest {
         assertEquals(materialText, result[0].materialText)
         assertTrue(AiDraftValidator.validate(result[0]).isEmpty())
     }
+
+    @Test fun finishReasonLengthIsInterceptedForSingleMixedAndMaterial() = runBlocking {
+        val truncatedResponse = JSONObject()
+            .put(
+                "choices",
+                org.json.JSONArray().put(
+                    JSONObject()
+                        .put("finish_reason", "length")
+                        .put("message", JSONObject().put("content", """{"questions":[""")),
+                ),
+            ).toString()
+
+        server.enqueue(MockResponse().setBody(truncatedResponse))
+        val singleErr = try {
+            client.generate(AiQuestionSource.Topic("主题"), QuestionType.SINGLE, 1, explanationConfig(settings))
+            throw AssertionError("expected length truncation error")
+        } catch (e: AiExplanationException) { e }
+        assertEquals(AiExplanationError.RESPONSE, singleErr.reason)
+        assertTrue(singleErr.message.orEmpty().contains("截断"))
+
+        server.enqueue(MockResponse().setBody(truncatedResponse))
+        val mixedErr = try {
+            client.generate(
+                AiQuestionSource.Topic("主题"),
+                mapOf(QuestionType.SINGLE to 1, QuestionType.JUDGE to 1),
+                explanationConfig(settings),
+            )
+            throw AssertionError("expected length truncation error")
+        } catch (e: AiExplanationException) { e }
+        assertEquals(AiExplanationError.RESPONSE, mixedErr.reason)
+        assertTrue(mixedErr.message.orEmpty().contains("截断"))
+
+        server.enqueue(MockResponse().setBody(truncatedResponse))
+        val matErr = try {
+            client.generateMaterial(
+                MaterialBatch(1, "材料内容", mapOf(QuestionType.SINGLE to 1)),
+                explanationConfig(settings),
+            )
+            throw AssertionError("expected length truncation error")
+        } catch (e: AiExplanationException) { e }
+        assertEquals(AiExplanationError.RESPONSE, matErr.reason)
+        assertTrue(matErr.message.orEmpty().contains("截断"))
+    }
+
+    @Test fun retries429And503AndReports402BalanceError() = runBlocking {
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").addSubjectAlternativeName("127.0.0.1").build()
+        val serverTls = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val retryServer = MockWebServer().apply { useHttps(serverTls.sslSocketFactory(), false); start() }
+        try {
+            val retryClient = OpenAiQuestionClient(
+                httpClient = OkHttpClient.Builder()
+                    .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
+                    .readTimeout(500, TimeUnit.MILLISECONDS)
+                    .callTimeout(2, TimeUnit.SECONDS)
+                    .build(),
+                maxRetries = 2,
+                retryDelayMs = 1L,
+            )
+            val cfg = AiExplanationConfig(retryServer.url("/v1").toString().trimEnd('/'), key, "m", "CUSTOM")
+
+            retryServer.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"message":"rate limit"}}"""))
+            retryServer.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":{"message":"unavailable"}}"""))
+            retryServer.enqueue(MockResponse().setBody(response()))
+            assertEquals(1, retryClient.generate(AiQuestionSource.Topic("主题"), QuestionType.SINGLE, 1, cfg).size)
+            assertEquals(3, retryServer.requestCount)
+
+            retryServer.enqueue(MockResponse().setResponseCode(402).setBody("""{"error":{"message":"insufficient balance $key"}}"""))
+            val balanceErr = try {
+                retryClient.generate(AiQuestionSource.Topic("主题"), QuestionType.SINGLE, 1, cfg)
+                throw AssertionError("expected 402 error")
+            } catch (e: AiExplanationException) { e }
+            assertEquals(AiExplanationError.SERVER, balanceErr.reason)
+            assertTrue(balanceErr.message.orEmpty().contains("余额不足"))
+            assertFalse(balanceErr.message.orEmpty().contains(key))
+            assertEquals(4, retryServer.requestCount)
+        } finally {
+            retryServer.shutdown()
+        }
+    }
+
+    @Test fun mixedGenerationPreservesValidSubsetWhenDuplicateTypeOrBadItemPresent() = runBlocking {
+        val partialJson = """
+            {
+              "questions": [
+                {"type":"SINGLE","stem":"合法单选","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A","explanation":"解析"},
+                {"type":"SINGLE","stem":"多余单选","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"B","explanation":"解析"},
+                "not-an-object"
+              ]
+            }
+        """.trimIndent()
+        server.enqueue(MockResponse().setBody(response(partialJson)))
+        val result = client.generate(
+            AiQuestionSource.Topic("混合主题"),
+            mapOf(QuestionType.SINGLE to 1, QuestionType.JUDGE to 1, QuestionType.FILL to 1),
+            explanationConfig(settings),
+        )
+        assertEquals(1, result.count { it.generationProblem.isBlank() && AiDraftValidator.validate(it).isEmpty() })
+        assertTrue(result.any { it.stem == "合法单选" })
+        assertTrue(result.any { it.generationProblem == "题型或数量不符合要求" })
+        assertTrue(result.any { it.generationProblem == "题目格式异常" })
+        assertEquals(2, result.count { it.generationProblem == "返回数量不足" })
+    }
 }

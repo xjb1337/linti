@@ -54,8 +54,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -185,6 +187,17 @@ fun LintiChoiceCard(
                 contentDescription = description
                 role = if (multiSelect) Role.Checkbox else Role.RadioButton
                 this.selected = selected
+                if (showEliminateAction) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(
+                            label = if (eliminated) "恢复选项 $label" else "排除选项 $label",
+                        ) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggleEliminate()
+                            true
+                        },
+                    )
+                }
             }
     } else if (multiSelect) {
         Modifier

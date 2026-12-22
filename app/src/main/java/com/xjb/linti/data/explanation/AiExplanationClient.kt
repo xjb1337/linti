@@ -1,7 +1,7 @@
 package com.xjb.linti.data.explanation
 
 import com.xjb.linti.data.net.SharedHttp
-import com.xjb.linti.data.net.executeCancellable
+import com.xjb.linti.data.net.awaitResponse
 import com.xjb.linti.data.net.readBodyTextBounded
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
@@ -9,15 +9,22 @@ import com.xjb.linti.data.prefs.SettingsStore
 import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.domain.Question
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedReader
 import java.io.IOException
+import java.io.InputStreamReader
+import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 
 enum class AiExplanationError(val message: String, val needsSettings: Boolean = false) {
@@ -32,7 +39,116 @@ enum class AiExplanationError(val message: String, val needsSettings: Boolean = 
     QUESTION_MISSING("题目已删除"),
 }
 
-class AiExplanationException(val reason: AiExplanationError) : Exception(reason.message)
+class AiExplanationException(
+    val reason: AiExplanationError,
+    val detailMessage: String? = null,
+) : Exception(detailMessage?.takeIf { it.isNotBlank() } ?: reason.message)
+
+internal const val DEFAULT_RETRY_MAX_ATTEMPTS = 2
+internal const val DEFAULT_RETRY_BASE_DELAY_MS = 300L
+private const val MAX_ERROR_BODY_BYTES = 64 * 1024
+private const val MAX_ERROR_SUMMARY_CHARS = 120
+private const val MAX_SSE_BYTES = 8 * 1024 * 1024
+
+internal fun redactSecret(text: String, secret: String): String =
+    if (secret.isEmpty()) text else text.replace(secret, "[已隐藏]")
+
+internal fun extractServerErrorSummary(
+    bodyText: String,
+    apiKey: String,
+    maxChars: Int = MAX_ERROR_SUMMARY_CHARS,
+): String? {
+    if (bodyText.isBlank()) return null
+    val parsedMessage = runCatching {
+        val json = JSONObject(bodyText)
+        json.optJSONObject("error")?.optString("message", "")?.takeIf { it.isNotBlank() }
+            ?: json.optString("message", "").takeIf { it.isNotBlank() }
+    }.getOrNull()
+    val candidate = (parsedMessage ?: bodyText).replace(Regex("\\s+"), " ").trim()
+    if (candidate.isEmpty()) return null
+    return redactSecret(candidate, apiKey).take(maxChars)
+}
+
+internal fun mapHttpError(code: Int, bodyText: String, apiKey: String): AiExplanationException {
+    val summary = if (code in 300..399) null else extractServerErrorSummary(bodyText, apiKey)
+    val suffix = summary?.let { "：$it" }.orEmpty()
+    return when {
+        code == 401 || code == 403 -> AiExplanationException(
+            AiExplanationError.UNAUTHORIZED,
+            "AI 认证失败（HTTP $code），请检查 API Key 或访问权限$suffix",
+        )
+        code == 400 -> AiExplanationException(
+            AiExplanationError.SERVER,
+            "AI 请求参数有误（HTTP 400）$suffix",
+        )
+        code == 402 -> AiExplanationException(
+            AiExplanationError.SERVER,
+            "AI 账户余额不足（HTTP 402），请充值后重试$suffix",
+        )
+        code == 429 -> AiExplanationException(
+            AiExplanationError.SERVER,
+            "AI 请求过于频繁或触发限流（HTTP 429），请稍后重试$suffix",
+        )
+        code == 500 -> AiExplanationException(
+            AiExplanationError.SERVER,
+            "AI 服务内部错误（HTTP 500），请稍后重试$suffix",
+        )
+        code == 503 -> AiExplanationException(
+            AiExplanationError.SERVER,
+            "AI 服务暂时不可用（HTTP 503），请稍后重试$suffix",
+        )
+        code in 300..399 -> AiExplanationException(
+            AiExplanationError.SERVER,
+            "AI 接口返回重定向（HTTP $code），已拒绝跳转，请检查接口地址",
+        )
+        else -> AiExplanationException(
+            AiExplanationError.SERVER,
+            "AI 服务请求失败（HTTP $code）$suffix",
+        )
+    }
+}
+
+internal fun isRetryableStatus(code: Int): Boolean = code == 429 || code == 503
+
+internal suspend fun <T> executeWithRetry(
+    client: OkHttpClient,
+    request: Request,
+    apiKey: String,
+    maxRetries: Int = DEFAULT_RETRY_MAX_ATTEMPTS,
+    retryDelayMs: Long = DEFAULT_RETRY_BASE_DELAY_MS,
+    onResponse: suspend (Response) -> T,
+): T {
+    var attempt = 0
+    while (true) {
+        val response = try {
+            client.awaitResponse(request)
+        } catch (e: IOException) {
+            throw AiExplanationException(
+                if (e is InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK,
+            )
+        }
+        if (isRetryableStatus(response.code) && attempt < maxRetries) {
+            response.close()
+            val delayMs = retryDelayMs * (1L shl attempt)
+            if (delayMs > 0L) delay(delayMs)
+            attempt++
+            continue
+        }
+        return try {
+            response.use { res ->
+                if (res.code == 401 || res.code == 403 || !res.isSuccessful) {
+                    val errorBody = runCatching { res.readBodyTextBounded(MAX_ERROR_BODY_BYTES) }.getOrDefault("")
+                    throw mapHttpError(res.code, errorBody, apiKey)
+                }
+                onResponse(res)
+            }
+        } catch (e: IOException) {
+            throw AiExplanationException(
+                if (e is InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK,
+            )
+        }
+    }
+}
 
 // 普通类避免默认 toString 把密钥写入日志。
 /** 规范化 OpenAI 兼容 Base URL：若用户粘贴了完整 /chat/completions 端点则自动还原为 Base URL。 */
@@ -94,6 +210,16 @@ data class AiFollowUpTurn(
 interface AiExplanationClient {
     suspend fun explain(question: Question, config: AiExplanationConfig): String
 
+    suspend fun explainStream(
+        question: Question,
+        config: AiExplanationConfig,
+        onDelta: ((String) -> Unit)? = null,
+    ): String {
+        val result = explain(question, config)
+        if (onDelta != null && result.isNotEmpty()) onDelta(result)
+        return result
+    }
+
     suspend fun askFollowUp(
         question: Question,
         baseExplanation: String?,
@@ -102,6 +228,19 @@ interface AiExplanationClient {
         config: AiExplanationConfig,
     ): String {
         throw AiExplanationException(AiExplanationError.SERVER)
+    }
+
+    suspend fun askFollowUpStream(
+        question: Question,
+        baseExplanation: String?,
+        history: List<AiFollowUpTurn>,
+        userQuestion: String,
+        config: AiExplanationConfig,
+        onDelta: ((String) -> Unit)? = null,
+    ): String {
+        val result = askFollowUp(question, baseExplanation, history, userQuestion, config)
+        if (onDelta != null && result.isNotEmpty()) onDelta(result)
+        return result
     }
 }
 
@@ -122,16 +261,25 @@ class OpenAiExplanationClient(
         .callTimeout(120, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .build(),
+    private val maxRetries: Int = DEFAULT_RETRY_MAX_ATTEMPTS,
+    private val retryDelayMs: Long = DEFAULT_RETRY_BASE_DELAY_MS,
 ) : AiExplanationClient {
     // 不允许重定向带走 Authorization，尤其不能降级到 HTTP。
     private val client = httpClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
-    override suspend fun explain(question: Question, config: AiExplanationConfig): String = withContext(Dispatchers.IO) {
+    override suspend fun explain(question: Question, config: AiExplanationConfig): String =
+        explainStream(question, config, onDelta = null)
+
+    override suspend fun explainStream(
+        question: Question,
+        config: AiExplanationConfig,
+        onDelta: ((String) -> Unit)?,
+    ): String = withContext(Dispatchers.IO) {
         val questionJson = buildQuestionJson(question)
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
             .put(JSONObject().put("role", "user").put("content", questionJson.toString()))
-        executeChatCompletion(messages, config)
+        executeChatCompletion(messages, config, onDelta = onDelta)
     }
 
     override suspend fun askFollowUp(
@@ -140,6 +288,22 @@ class OpenAiExplanationClient(
         history: List<AiFollowUpTurn>,
         userQuestion: String,
         config: AiExplanationConfig,
+    ): String = askFollowUpStream(
+        question = question,
+        baseExplanation = baseExplanation,
+        history = history,
+        userQuestion = userQuestion,
+        config = config,
+        onDelta = null,
+    )
+
+    override suspend fun askFollowUpStream(
+        question: Question,
+        baseExplanation: String?,
+        history: List<AiFollowUpTurn>,
+        userQuestion: String,
+        config: AiExplanationConfig,
+        onDelta: ((String) -> Unit)?,
     ): String = withContext(Dispatchers.IO) {
         val trimmedQuestion = userQuestion.trim()
         if (trimmedQuestion.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
@@ -157,10 +321,10 @@ class OpenAiExplanationClient(
             }
         }
         messages.put(JSONObject().put("role", AiFollowUpRole.USER.apiValue).put("content", trimmedQuestion))
-        executeChatCompletion(messages, config)
+        executeChatCompletion(messages, config, onDelta = onDelta)
     }
 
-    private fun buildQuestionJson(question: Question): JSONObject = JSONObject()
+    internal fun buildQuestionJson(question: Question): JSONObject = JSONObject()
         .put("type", question.type.label)
         .put("stem", question.stem)
         .put("options", JSONArray().apply {
@@ -168,8 +332,22 @@ class OpenAiExplanationClient(
         })
         .put("answer", question.answer)
         .put("explanation", question.explanation)
+        .apply {
+            question.groupType?.let { put("groupType", it.name) }
+            val sharedStem = question.sharedStem?.trim()
+            if (!sharedStem.isNullOrEmpty()) put("sharedStem", sharedStem)
+            if (question.sharedOptions.isNotEmpty()) {
+                put("sharedOptions", JSONArray().apply {
+                    question.sharedOptions.forEach { put(JSONObject().put("label", it.label).put("text", it.text)) }
+                })
+            }
+        }
 
-    private suspend fun executeChatCompletion(messages: JSONArray, config: AiExplanationConfig): String {
+    private suspend fun executeChatCompletion(
+        messages: JSONArray,
+        config: AiExplanationConfig,
+        onDelta: ((String) -> Unit)? = null,
+    ): String {
         val url = config.endpoint.toHttpUrlOrNull()
         if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() ||
             url.query != null || url.fragment != null) throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
@@ -184,31 +362,127 @@ class OpenAiExplanationClient(
                 } else if (config.reasoningEffort == AiExplanationReasoningEffort.NONE) {
                     put("temperature", 0.1)
                 }
+                if (onDelta != null) put("stream", true)
             }
             .put("messages", messages)
-        val request = Request.Builder().url(url)
+        val requestBuilder = Request.Builder().url(url)
             .header("Authorization", "Bearer ${config.apiKey}")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        try {
-            return client.executeCancellable(request) { response ->
-                if (response.code == 401 || response.code == 403) throw AiExplanationException(AiExplanationError.UNAUTHORIZED)
-                if (!response.isSuccessful) throw AiExplanationException(AiExplanationError.SERVER)
-                val responseBody = response.readBodyTextBounded()
-                val content = try {
-                    val root = JSONObject(responseBody)
-                    val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    (message?.opt("content") as? String).orEmpty().replace(config.apiKey, "[已隐藏]").trim()
-                } catch (_: Exception) {
-                    throw AiExplanationException(AiExplanationError.RESPONSE)
-                }
-                if (content.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
-                content
-            }
-        } catch (e: IOException) {
-            // SocketTimeoutException 是 InterruptedIOException 的子类；OkHttp callTimeout 也会以 InterruptedIOException 抛出。
-            throw AiExplanationException(if (e is java.io.InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK)
+        if (onDelta != null) {
+            requestBuilder.header("Accept", "text/event-stream")
         }
+        return executeWithRetry(
+            client = client,
+            request = requestBuilder.build(),
+            apiKey = config.apiKey,
+            maxRetries = maxRetries,
+            retryDelayMs = retryDelayMs,
+        ) { response ->
+            val contentType = response.header("Content-Type").orEmpty().lowercase()
+            if (onDelta != null && contentType.contains("text/event-stream")) {
+                return@executeWithRetry readSseStream(response, config.apiKey, onDelta)
+            }
+            val responseBody = response.readBodyTextBounded()
+            if (onDelta != null && looksLikeSseBody(responseBody)) {
+                return@executeWithRetry parseSseBody(responseBody, config.apiKey, onDelta)
+            }
+            val content = parseStandardContent(responseBody, config.apiKey)
+            if (onDelta != null) onDelta(content)
+            content
+        }
+    }
+
+    private fun parseStandardContent(responseBody: String, apiKey: String): String {
+        val content = try {
+            val root = JSONObject(responseBody)
+            val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+            redactSecret((message?.opt("content") as? String).orEmpty(), apiKey).trim()
+        } catch (_: Exception) {
+            throw AiExplanationException(AiExplanationError.RESPONSE)
+        }
+        if (content.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
+        return content
+    }
+
+    private fun looksLikeSseBody(body: String): Boolean {
+        val firstNonEmpty = body.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return false
+        return firstNonEmpty.startsWith("data:") || firstNonEmpty.startsWith("event:")
+    }
+
+    private suspend fun parseSseBody(
+        rawBody: String,
+        apiKey: String,
+        onDelta: (String) -> Unit,
+    ): String {
+        val total = StringBuilder()
+        for (line in rawBody.lineSequence()) {
+            currentCoroutineContext().ensureActive()
+            if (!consumeSseLine(line, apiKey, total, onDelta)) break
+        }
+        val content = redactSecret(total.toString(), apiKey).trim()
+        if (content.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
+        return content
+    }
+
+    private suspend fun readSseStream(
+        response: Response,
+        apiKey: String,
+        onDelta: (String) -> Unit,
+    ): String {
+        val body = response.body ?: throw AiExplanationException(AiExplanationError.RESPONSE)
+        val total = StringBuilder()
+        var bytesReadApprox = 0
+        BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val line = reader.readLine() ?: break
+                bytesReadApprox += line.length + 1
+                if (bytesReadApprox > MAX_SSE_BYTES) {
+                    throw IOException("响应体积超过上限")
+                }
+                if (!consumeSseLine(line, apiKey, total, onDelta)) break
+            }
+        }
+        val content = redactSecret(total.toString(), apiKey).trim()
+        if (content.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
+        return content
+    }
+
+    /** 返回 false 表示遇到 `[DONE]` 终止符。 */
+    private fun consumeSseLine(
+        rawLine: String,
+        apiKey: String,
+        total: StringBuilder,
+        onDelta: (String) -> Unit,
+    ): Boolean {
+        val line = rawLine.trim()
+        if (line.isEmpty() || line.startsWith(":") || line.startsWith("event:") || line.startsWith("id:") || line.startsWith("retry:")) {
+            return true
+        }
+        if (!line.startsWith("data:")) return true
+        val payload = line.removePrefix("data:").trim()
+        if (payload == "[DONE]") return false
+        val root = try {
+            JSONObject(payload)
+        } catch (_: Exception) {
+            throw AiExplanationException(AiExplanationError.RESPONSE)
+        }
+        root.optJSONObject("error")?.let {
+            val summary = extractServerErrorSummary(payload, apiKey)
+            throw AiExplanationException(
+                AiExplanationError.SERVER,
+                "AI 流式服务返回错误${summary?.let { "：$it" }.orEmpty()}",
+            )
+        }
+        val choice = root.optJSONArray("choices")?.optJSONObject(0)
+        // 仅读取 content 字段，绝不把 reasoning_content 暴露给用户
+        val delta = (choice?.optJSONObject("delta")?.opt("content") as? String)
+            ?: (choice?.optJSONObject("message")?.opt("content") as? String)
+        if (!delta.isNullOrEmpty()) {
+            total.append(delta)
+            onDelta(redactSecret(delta, apiKey))
+        }
+        return true
     }
 
     private companion object {

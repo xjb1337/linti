@@ -85,4 +85,57 @@ class AiQuestionContentTest {
         compose.setContent { LintiTheme { Surface(Modifier.fillMaxSize()) { ReciteCard(question) } } }
         compose.onNodeWithText("AI 出题").assertExists()
     }
+
+    @Test fun selectApprovableDraftIdsBlocksBrokenPairGroupAtomically() {
+        val sharedOpts = listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙"))
+        val brokenGroupMemberOk = AiQuestionDraft(
+            id = 1,
+            bankId = 7,
+            fields = valid.copy(
+                type = "MULTI",
+                answer = "AB",
+                groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                draftGroupKey = "g-bad",
+                sharedOptions = sharedOpts,
+            ),
+            problems = emptyList(),
+            createdAt = 1,
+        )
+        val brokenGroupMemberBad = AiQuestionDraft(
+            id = 2,
+            bankId = 7,
+            fields = valid.copy(
+                type = "MULTI",
+                answer = "",
+                groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                draftGroupKey = "g-bad",
+                sharedOptions = sharedOpts,
+            ),
+            problems = listOf("待补答案"),
+            createdAt = 2,
+        )
+        val goodGroupMember = AiQuestionDraft(
+            id = 3,
+            bankId = 7,
+            fields = valid.copy(
+                type = "MULTI",
+                answer = "AB",
+                groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                draftGroupKey = "g-ok",
+                sharedOptions = sharedOpts,
+            ),
+            problems = emptyList(),
+            createdAt = 3,
+        )
+        val singleValid = AiQuestionDraft(id = 4, bankId = 7, fields = valid, problems = emptyList(), createdAt = 4)
+        assertEquals(
+            listOf(3L, 4L),
+            selectApprovableDraftIds(listOf(brokenGroupMemberOk, brokenGroupMemberBad, goodGroupMember, singleValid)),
+        )
+        // 仅存在残缺配对组时，“通过全部可入库题目”按钮必须禁用
+        compose.setContent { LintiTheme { Surface(Modifier.fillMaxSize()) {
+            AiDraftListContent(listOf(brokenGroupMemberOk, brokenGroupMemberBad), {}, {}, {}, {})
+        } } }
+        compose.onNodeWithText("通过全部可入库题目").assertIsNotEnabled()
+    }
 }

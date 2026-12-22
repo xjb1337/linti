@@ -343,4 +343,67 @@ class AiQuestionRepositoryTest {
         assertEquals(3, allApproved.size)
         assertNotEquals(firstGroupId, allApproved.single { it.stem == "组二子题1" }.groupId)
     }
+
+    @Test fun updateSharedOptionsSyncsSiblingsAndApproveAllBlocksPartialGroup() = runBlocking {
+        val sharedOpts = listOf(
+            QuestionOption("A", "旧A"),
+            QuestionOption("B", "旧B"),
+            QuestionOption("C", "旧C"),
+        )
+        val xPairClient = object : AiQuestionClient {
+            override suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields> =
+                error("不应走单题型接口")
+
+            override suspend fun generate(
+                source: AiQuestionSource,
+                counts: Map<QuestionType, Int>,
+                xPairGroupCount: Int,
+                config: AiExplanationConfig,
+            ): List<AiDraftFields> = listOf(
+                AiDraftFields(
+                    type = "MULTI",
+                    stem = "子题一",
+                    answer = "AB",
+                    explanation = "解析一",
+                    expectedType = "MULTI",
+                    draftGroupKey = "sync-g1",
+                    groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                    sharedOptions = sharedOpts,
+                    groupOrder = 1,
+                ),
+                AiDraftFields(
+                    type = "MULTI",
+                    stem = "子题二",
+                    answer = "BC",
+                    explanation = "解析二",
+                    expectedType = "MULTI",
+                    draftGroupKey = "sync-g1",
+                    groupType = QuestionGroupType.SHARED_OPTIONS.name,
+                    sharedOptions = sharedOpts,
+                    groupOrder = 2,
+                ),
+            )
+        }
+        ai = AiQuestionRepository(db, settings, xPairClient, Random(7)) { 999L }
+        ai.generate(AiQuestionTarget.Existing(bank), "同步测试", emptyList(), emptyMap(), xPairGroupCount = 1)
+        val saved = db.aiQuestionDraftDao().getByBank(bank).map { it.toDraft() }
+        assertEquals(2, saved.size)
+
+        // 只选其中 1 道题通过必须被拦截（不能拆散配对组）
+        assertTrue(runCatching { ai.approveAll(listOf(saved[0].id)) }.isFailure)
+        assertTrue(db.questionDao().getByBank(bank).isEmpty())
+
+        // 编辑第 1 道子题的 sharedOptions，第 2 道兄弟草稿应同步更新并重新校验
+        val updatedOpts = listOf(
+            QuestionOption("A", "新A"),
+            QuestionOption("B", "新B"),
+        )
+        ai.update(saved[0].id, saved[0].fields.copy(sharedOptions = updatedOpts))
+        val reloaded = db.aiQuestionDraftDao().getByBank(bank).map { it.toDraft() }
+        assertEquals(updatedOpts, reloaded[0].fields.sharedOptions)
+        assertEquals(updatedOpts, reloaded[1].fields.sharedOptions)
+        // 子题二答案为 BC，删除 C 后应自动产生校验错误
+        assertTrue(reloaded[0].problems.isEmpty())
+        assertTrue(reloaded[1].problems.any { it.contains("不在共用选项中") })
+    }
 }

@@ -15,6 +15,7 @@ import com.xjb.linti.domain.Grader
 import com.xjb.linti.domain.GroupSelector
 import com.xjb.linti.domain.HighlightColor
 import com.xjb.linti.domain.HighlightSpan
+import com.xjb.linti.domain.HighlightSpans
 import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.MultiSelectRule
 import com.xjb.linti.domain.OptionShuffler
@@ -268,6 +269,9 @@ class LanApiRouter(
             path == "/api/summary" ->
                 if (method == "GET") handleGetSummary(now) else methodNotAllowed()
 
+            path == "/api/stats" ->
+                if (method == "GET") handleGetStats(request, now) else methodNotAllowed()
+
             path == "/api/banks" ->
                 if (method == "GET") handleGetBanks() else methodNotAllowed()
 
@@ -368,6 +372,13 @@ class LanApiRouter(
             return handleSetMastered(questionId, request, now)
         }
 
+        QUESTION_REVIEW_REGEX.matchEntire(path)?.let { match ->
+            if (method != "PUT") return methodNotAllowed()
+            val questionId = match.groupValues[1].toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的题目 ID")
+            return handleSetQuestionReview(questionId, request, now)
+        }
+
         WRONG_RESOLVE_REGEX.matchEntire(path)?.let { match ->
             if (method != "POST") return methodNotAllowed()
             val questionId = match.groupValues[1].toLongOrNull()
@@ -380,6 +391,7 @@ class LanApiRouter(
                 ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的题目 ID")
             return when (method) {
                 "POST" -> handleAddHighlight(questionId, request, now)
+                "PUT" -> handleReplaceHighlights(questionId, request, now)
                 "DELETE" -> handleClearHighlights(questionId)
                 else -> methodNotAllowed()
             }
@@ -461,6 +473,102 @@ class LanApiRouter(
             .put("totalAnswered", aggregate.totalAnswered)
             .put("accuracy", if (aggregate.totalAnswered == 0) JSONObject.NULL else aggregate.accuracy)
             .put("pendingWrong", pendingWrong)
+        return noStoreOkJson(payload.toString())
+    }
+
+    private suspend fun handleGetStats(request: HttpRequest, now: Long): HttpResponse {
+        val rawBankId = request.queryParams["bankId"]
+        val bankId = parseOptionalBankId(rawBankId)
+            ?: if (!rawBankId.isNullOrBlank()) {
+                return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "bankId 参数无效")
+            } else {
+                null
+            }
+        if (bankId != null && repository.getBank(bankId) == null) {
+            return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+        }
+
+        val zone = ZoneId.systemDefault()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val stats = repository.studyStatsData(bankId = bankId, today = today, zone = zone)
+        val agg = stats.aggregate
+        val aggGraded = (agg.totalAnswered - agg.viewedCount).coerceAtLeast(0)
+
+        val trendArray = JSONArray()
+        stats.trend14Days.forEach { point ->
+            val graded = (point.answeredCount - point.viewedCount).coerceAtLeast(0)
+            trendArray.put(
+                JSONObject()
+                    .put("date", point.date.toString())
+                    .put("answeredCount", point.answeredCount)
+                    .put("correctCount", point.correctCount)
+                    .put("viewedCount", point.viewedCount)
+                    .put("accuracy", if (graded == 0) JSONObject.NULL else point.accuracy),
+            )
+        }
+
+        val typeArray = JSONArray()
+        stats.typeStats.forEach { item ->
+            val graded = (item.answeredCount - item.viewedCount).coerceAtLeast(0)
+            typeArray.put(
+                JSONObject()
+                    .put("type", item.type.name)
+                    .put("answeredCount", item.answeredCount)
+                    .put("correctCount", item.correctCount)
+                    .put("viewedCount", item.viewedCount)
+                    .put("questionCount", item.questionCount)
+                    .put("accuracy", if (graded == 0) JSONObject.NULL else item.accuracy),
+            )
+        }
+
+        val weakTagArray = JSONArray()
+        stats.weakTags.forEach { tag ->
+            val graded = tag.correctCount + tag.wrongCount
+            weakTagArray.put(
+                JSONObject()
+                    .put("tag", tag.tag)
+                    .put("answeredCount", tag.answeredCount)
+                    .put("correctCount", tag.correctCount)
+                    .put("wrongCount", tag.wrongCount)
+                    .put("viewedCount", tag.viewedCount)
+                    .put("questionCount", tag.questionCount)
+                    .put("accuracy", if (graded == 0) JSONObject.NULL else tag.accuracy),
+            )
+        }
+
+        val weakChapterArray = JSONArray()
+        stats.weakChapters.forEach { chapter ->
+            weakChapterArray.put(
+                JSONObject()
+                    .put("chapterId", chapter.chapterId)
+                    .put("name", chapter.name)
+                    .put("accuracy", chapter.accuracy)
+                    .put("answered", chapter.answered)
+                    .put("total", chapter.total)
+                    .put("weakScore", chapter.weakScore)
+                    .put("attemptCount", chapter.attemptCount),
+            )
+        }
+
+        val payload = JSONObject()
+            .put("bankId", bankId ?: JSONObject.NULL)
+            .put(
+                "aggregate",
+                JSONObject()
+                    .put("totalAnswered", agg.totalAnswered)
+                    .put("todayAnswered", agg.todayAnswered)
+                    .put("totalCorrect", agg.totalCorrect)
+                    .put("viewedCount", agg.viewedCount)
+                    .put("streakDays", agg.streakDays)
+                    .put("sessionCount", agg.sessionCount)
+                    .put("accuracy", if (aggGraded == 0) JSONObject.NULL else agg.accuracy),
+            )
+            .put("pendingWrong", stats.pendingWrong)
+            .put("totalQuestions", stats.totalQuestions)
+            .put("trend14Days", trendArray)
+            .put("typeStats", typeArray)
+            .put("weakTags", weakTagArray)
+            .put("weakChapters", weakChapterArray)
         return noStoreOkJson(payload.toString())
     }
 
@@ -1527,6 +1635,55 @@ class LanApiRouter(
         return noStoreOkJson(JSONObject().put("isMastered", mastered).toString())
     }
 
+    private suspend fun handleSetQuestionReview(
+        questionId: Long,
+        request: HttpRequest,
+        now: Long,
+    ): HttpResponse {
+        val body = parseJsonObject(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+        if (!body.has("needsReview") || body.isNull("needsReview")) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少 needsReview 字段")
+        }
+        val needsReview = body.opt("needsReview") as? Boolean
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "needsReview 必须为布尔值")
+        val rawReason = if (body.has("reason") && !body.isNull("reason")) {
+            (body.opt("reason") as? String)?.trim()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "reason 参数无效")
+        } else {
+            null
+        }
+        if (rawReason != null && rawReason.length > 200) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "复核备注过长（最多 200 字）")
+        }
+
+        val updated = withQuestionLock(questionId) {
+            val question = repository.getQuestion(questionId) ?: return@withQuestionLock null
+            val nextReasons = if (needsReview) {
+                listOf(rawReason?.takeIf { it.isNotEmpty() } ?: "局域网端标记待复核")
+            } else {
+                emptyList()
+            }
+            val nextQuestion = question.copy(
+                needsReview = needsReview,
+                reviewReasons = nextReasons,
+                updatedAt = now,
+            )
+            repository.saveQuestion(nextQuestion)
+            nextQuestion
+        } ?: return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+
+        val reasonsArray = JSONArray()
+        updated.reviewReasons.forEach { reasonsArray.put(it) }
+        return noStoreOkJson(
+            JSONObject()
+                .put("id", updated.id)
+                .put("needsReview", updated.needsReview)
+                .put("reviewReasons", reasonsArray)
+                .toString(),
+        )
+    }
+
     private suspend fun handleResolveWrong(questionId: Long, now: Long): HttpResponse {
         if (repository.getQuestion(questionId) == null) {
             return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
@@ -1542,17 +1699,12 @@ class LanApiRouter(
         request: HttpRequest,
         now: Long,
     ): HttpResponse {
-        val question = repository.getQuestion(questionId)
-            ?: return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
         val body = parseJsonObject(request)
             ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
         val start = parseStrictInt(body, "start")
             ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "start 必须为整数")
         val end = parseStrictInt(body, "end")
             ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "end 必须为整数")
-        if (start < 0 || start >= end || end > question.stem.length) {
-            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "高亮区间超出题干范围")
-        }
         val color = if (!body.has("color") || body.isNull("color")) {
             HighlightColor.YELLOW
         } else {
@@ -1561,22 +1713,95 @@ class LanApiRouter(
             HighlightColor.entries.firstOrNull { it.name == rawColor }
                 ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的高亮颜色: $rawColor")
         }
-        val updated = repository.addQuestionHighlight(
-            questionId = questionId,
-            stemLength = question.stem.length,
-            start = start,
-            end = end,
-            color = color,
-            now = now,
-        )
+        val result = withQuestionLock(questionId) {
+            val question = repository.getQuestion(questionId) ?: return@withQuestionLock null to false
+            if (start < 0 || start >= end || end > question.stem.length) {
+                return@withQuestionLock emptyList<HighlightSpan>() to true
+            }
+            repository.addQuestionHighlight(
+                questionId = questionId,
+                stemLength = question.stem.length,
+                start = start,
+                end = end,
+                color = color,
+                now = now,
+            ) to false
+        }
+        val (updated, outOfBounds) = result
+        if (updated == null) {
+            return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+        }
+        if (outOfBounds) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "高亮区间超出题干范围")
+        }
         return noStoreOkJson(JSONObject().put("highlights", encodeHighlights(updated)).toString())
     }
 
+    private suspend fun handleReplaceHighlights(
+        questionId: Long,
+        request: HttpRequest,
+        now: Long,
+    ): HttpResponse {
+        val body = parseJsonObject(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+        val rawArray = body.optJSONArray("highlights")
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "highlights 必须为数组")
+        if (rawArray.length() > MAX_HIGHLIGHTS) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "高亮数量超过上限 ($MAX_HIGHLIGHTS)")
+        }
+
+        val parsed = mutableListOf<HighlightSpan>()
+        for (i in 0 until rawArray.length()) {
+            val item = rawArray.optJSONObject(i)
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "高亮项必须为对象")
+            val start = parseStrictInt(item, "start")
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "start 必须为整数")
+            val end = parseStrictInt(item, "end")
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "end 必须为整数")
+            if (start < 0 || start >= end) {
+                return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "高亮区间无效")
+            }
+            val color = if (!item.has("color") || item.isNull("color")) {
+                HighlightColor.YELLOW
+            } else {
+                val rawColor = (item.opt("color") as? String)?.trim()?.uppercase(Locale.ROOT)
+                    ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "color 参数无效")
+                HighlightColor.entries.firstOrNull { it.name == rawColor }
+                    ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的高亮颜色: $rawColor")
+            }
+            parsed += HighlightSpan(start, end, color)
+        }
+
+        val saved = withQuestionLock(questionId) {
+            val question = repository.getQuestion(questionId) ?: return@withQuestionLock null
+            if (parsed.any { it.end > question.stem.length }) {
+                return@withQuestionLock emptyList<HighlightSpan>() to true
+            }
+            val normalized = HighlightSpans.trimToLength(parsed, question.stem.length)
+            if (normalized.isEmpty()) {
+                repository.clearQuestionHighlights(questionId)
+            } else {
+                repository.saveQuestionHighlights(questionId, normalized, now)
+            }
+            normalized to false
+        } ?: return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+
+        val (highlights, outOfBounds) = saved
+        if (outOfBounds) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "高亮区间超出题干范围")
+        }
+        return noStoreOkJson(JSONObject().put("highlights", encodeHighlights(highlights)).toString())
+    }
+
     private suspend fun handleClearHighlights(questionId: Long): HttpResponse {
-        if (repository.getQuestion(questionId) == null) {
+        val exists = withQuestionLock(questionId) {
+            if (repository.getQuestion(questionId) == null) return@withQuestionLock false
+            repository.clearQuestionHighlights(questionId)
+            true
+        }
+        if (!exists) {
             return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
         }
-        repository.clearQuestionHighlights(questionId)
         return noStoreOkJson(JSONObject().put("highlights", JSONArray()).toString())
     }
 
@@ -2430,6 +2655,7 @@ class LanApiRouter(
         const val MAX_PRACTICE_IDS = 500
         const val MAX_FOLLOWUP_HISTORY = 40
         const val RECENT_HISTORY_LIMIT = 5
+        const val MAX_HIGHLIGHTS = 200
         const val MAX_PRACTICE_SESSIONS = 64
         const val PRACTICE_SESSION_TTL_MS = 24L * 60L * 60L * 1000L
         const val GZIP_MIN_BYTES = 512
@@ -2447,6 +2673,7 @@ class LanApiRouter(
         val QUESTION_FAVORITE_REGEX = Regex("^/api/questions/(\\d+)/favorite$")
         val QUESTION_NOTE_REGEX = Regex("^/api/questions/(\\d+)/note$")
         val QUESTION_MASTERED_REGEX = Regex("^/api/questions/(\\d+)/mastered$")
+        val QUESTION_REVIEW_REGEX = Regex("^/api/questions/(\\d+)/review$")
         val QUESTION_HIGHLIGHTS_REGEX = Regex("^/api/questions/(\\d+)/highlights$")
         val QUESTION_MISTAKE_REASON_REGEX = Regex("^/api/questions/(\\d+)/mistake-reason$")
         val QUESTION_AI_EXPLANATION_REGEX = Regex("^/api/questions/(\\d+)/ai-explanation$")

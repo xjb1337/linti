@@ -65,11 +65,13 @@ import com.xjb.linti.domain.WrongItemState
 import com.xjb.linti.domain.WrongQuestionItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -97,6 +99,8 @@ class LintiViewModel(
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages: Flow<String> = _messages.receiveAsFlow()
 
     /** 「从材料出题」的输入状态挂在 ViewModel 上，去设置页或转屏后仍保留。 */
     internal val materialQuestionState: com.xjb.linti.ui.screens.MaterialQuestionState =
@@ -134,7 +138,7 @@ class LintiViewModel(
         scope = viewModelScope,
         updateClient = container.updateClient,
         updateInstaller = container.updateInstaller,
-        onMessage = { _message.value = it },
+        onMessage = ::showMessage,
     )
 
     private val lanWebCoordinator = LanWebCoordinator(
@@ -151,7 +155,7 @@ class LintiViewModel(
         queryDisplayName = ::queryDisplayName,
         releaseQuestionImages = ::releaseQuestionImages,
         onSettingsChanged = { _settings.value = it },
-        onMessage = { _message.value = it },
+        onMessage = ::showMessage,
     )
 
     private val quizExam = QuizExamCoordinator(
@@ -162,7 +166,7 @@ class LintiViewModel(
         scope = viewModelScope,
         shouldShufflePractice = { container.quizPreferences.shufflePracticeOptions.value },
         shouldSkipMastered = { container.quizPreferences.skipMasteredInPractice.value },
-        onMessage = { _message.value = it },
+        onMessage = ::showMessage,
     )
 
     val banks: StateFlow<List<BankSummary>> = repository.bankSummaries.stateIn(
@@ -288,9 +292,9 @@ class LintiViewModel(
                 container.quizPreferences.setCustomFontName(font.name)
                 container.quizPreferences.setCustomFontFileName(font.fileName)
                 container.quizPreferences.setAppFontFamily(AppFontFamily.CUSTOM)
-                _message.value = "已导入字体「${font.name}」"
+                showMessage("已导入字体「${font.name}」")
             }.onFailure { error ->
-                _message.value = "字体导入失败：${error.message ?: "字体文件无法解析"}"
+                showMessage("字体导入失败：${error.message ?: "字体文件无法解析"}")
             }
         }
     }
@@ -303,7 +307,7 @@ class LintiViewModel(
             if (container.quizPreferences.appearanceConfig.value.fontFamily == AppFontFamily.CUSTOM) {
                 container.quizPreferences.setAppFontFamily(AppFontFamily.SYSTEM)
             }
-            _message.value = "已移除自定义字体"
+            showMessage("已移除自定义字体")
         }
     }
 
@@ -602,13 +606,13 @@ class LintiViewModel(
 
     suspend fun createBank(name: String, note: String? = null): Long {
         val id = repository.createBank(name, note)
-        _message.value = "题库「${name.trim()}」已创建"
+        showMessage("题库「${name.trim()}」已创建")
         return id
     }
 
     suspend fun updateBank(bankId: Long, name: String, note: String?) {
         repository.updateBank(bankId, name, note)
-        _message.value = "题库已更新"
+        showMessage("题库已更新")
     }
 
     suspend fun deleteBank(bankId: Long) {
@@ -618,12 +622,12 @@ class LintiViewModel(
             container.quizPreferences.setActiveBankId(null)
         }
         if (_questionCollection.value?.bankId == bankId) _questionCollection.value = null
-        _message.value = "题库已删除"
+        showMessage("题库已删除")
     }
 
     suspend fun clearBankQuestions(bankId: Long) {
         repository.deleteQuestionsInBank(bankId)
-        _message.value = "已清空题库内的全部题目"
+        showMessage("已清空题库内的全部题目")
     }
 
     suspend fun addQuestionsToPastPaper(paperId: Long, ids: List<Long>) = repository.addQuestionsToPastPaper(paperId, ids)
@@ -646,12 +650,12 @@ class LintiViewModel(
         viewModelScope.launch {
             try {
                 repository.deleteQuestions(ids)
-                _message.value = "已删除 ${ids.size} 道题目"
+                showMessage("已删除 ${ids.size} 道题目")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("AppViewModel", "deleteQuestionsBatch failed", error)
-                _message.value = "删除题目失败：${error.message ?: "请重试"}"
+                showMessage("删除题目失败：${error.message ?: "请重试"}")
             }
         }
     }
@@ -661,16 +665,18 @@ class LintiViewModel(
         viewModelScope.launch {
             try {
                 repository.moveQuestionsToChapter(ids, chapterId, clock.nowMillis())
-                _message.value = if (chapterId == null) {
-                    "已将 ${ids.size} 道题目设为未归类"
-                } else {
-                    "已归类 ${ids.size} 道题目"
-                }
+                showMessage(
+                    if (chapterId == null) {
+                        "已将 ${ids.size} 道题目设为未归类"
+                    } else {
+                        "已归类 ${ids.size} 道题目"
+                    }
+                )
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("AppViewModel", "moveQuestionsToChapterBatch failed", error)
-                _message.value = "归类题目失败：${error.message ?: "请重试"}"
+                showMessage("归类题目失败：${error.message ?: "请重试"}")
             }
         }
     }
@@ -680,12 +686,12 @@ class LintiViewModel(
         viewModelScope.launch {
             try {
                 repository.moveQuestionsToBank(ids, bankId)
-                _message.value = "已将 ${ids.size} 道题目移到其他题库"
+                showMessage("已将 ${ids.size} 道题目移到其他题库")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("AppViewModel", "moveQuestionsToBankBatch failed", error)
-                _message.value = "移动题目失败：${error.message ?: "请重试"}"
+                showMessage("移动题目失败：${error.message ?: "请重试"}")
             }
         }
     }
@@ -717,7 +723,7 @@ class LintiViewModel(
 
     suspend fun saveNote(questionId: Long, content: String): Boolean {
         repository.saveNote(questionId, content, System.currentTimeMillis())
-        _message.value = if (content.isBlank()) "笔记已删除" else "笔记已保存"
+        showMessage(if (content.isBlank()) "笔记已删除" else "笔记已保存")
         return true
     }
 
@@ -726,12 +732,12 @@ class LintiViewModel(
         if (trimmed.isEmpty()) return false
         val existing = repository.getNote(questionId).orEmpty().trim()
         if (existing.contains(trimmed)) {
-            _message.value = "笔记中已包含该解析"
+            showMessage("笔记中已包含该解析")
             return false
         }
         val merged = if (existing.isEmpty()) trimmed else "$existing\n\n$trimmed"
         repository.saveNote(questionId, merged, clock.nowMillis())
-        _message.value = "已追加到本题笔记"
+        showMessage("已追加到本题笔记")
         return true
     }
 
@@ -837,7 +843,7 @@ class LintiViewModel(
             if (parsed == null || parsed.scheme != "https" || parsed.username.isNotEmpty() ||
                 parsed.password.isNotEmpty() || parsed.query != null || parsed.fragment != null
             ) {
-                _message.value = "接口地址无效：仅支持不含参数与凭据的 HTTPS 地址"
+                showMessage("接口地址无效：仅支持不含参数与凭据的 HTTPS 地址")
                 return false
             }
         }
@@ -848,18 +854,20 @@ class LintiViewModel(
             model = model.trim(),
         )
         _settings.value = container.settingsStore.snapshot()
-        _message.value = if (container.settingsStore.apiKeyForRequest().isBlank()) {
-            "设置已保存；尚未填写 API Key"
-        } else {
-            "AI 设置已保存在本机"
-        }
+        showMessage(
+            if (container.settingsStore.apiKeyForRequest().isBlank()) {
+                "设置已保存；尚未填写 API Key"
+            } else {
+                "AI 设置已保存在本机"
+            }
+        )
         return true
     }
 
     fun clearApiKey() {
         container.settingsStore.clearApiKey()
         _settings.value = container.settingsStore.snapshot()
-        _message.value = "API Key 已清除"
+        showMessage("API Key 已清除")
     }
 
     fun resetAiEndpointToDefault() {
@@ -870,7 +878,7 @@ class LintiViewModel(
             model = "",
         )
         _settings.value = container.settingsStore.snapshot()
-        _message.value = "已恢复默认 DeepSeek 接口与模型"
+        showMessage("已恢复默认 DeepSeek 接口与模型")
     }
 
     fun setAiExplanationReasoningEffort(effort: AiExplanationReasoningEffort) {
@@ -933,17 +941,17 @@ class LintiViewModel(
 
     fun startExportBackup(uri: Uri) {
         if (!_backupBusy.compareAndSet(false, true)) {
-            _message.value = "正在处理备份，请稍候"
+            showMessage("正在处理备份，请稍候")
             return
         }
         viewModelScope.launch {
             try {
                 exportBackup(uri)
-                _message.value = "备份已导出"
+                showMessage("备份已导出")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _message.value = "导出失败：${error.message ?: "无法写入文件"}"
+                showMessage("导出失败：${error.message ?: "无法写入文件"}")
             } finally {
                 _backupBusy.value = false
             }
@@ -954,19 +962,19 @@ class LintiViewModel(
         try {
             val input = requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)) { "无法读取备份" }
             input.use { repository.restoreBackup(it) }
-            _message.value = "备份已恢复"
+            showMessage("备份已恢复")
             true
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            _message.value = "备份恢复失败：${error.message ?: "文件格式不正确"}"
+            showMessage("备份恢复失败：${error.message ?: "文件格式不正确"}")
             false
         }
     }
 
     fun startRestoreBackup(uri: Uri) {
         if (!_backupBusy.compareAndSet(false, true)) {
-            _message.value = "正在处理备份，请稍候"
+            showMessage("正在处理备份，请稍候")
             return
         }
         viewModelScope.launch {
@@ -991,7 +999,7 @@ class LintiViewModel(
 
     fun startExportBankShare(bankId: Long, uri: Uri) {
         if (!_bankShareBusy.compareAndSet(false, true)) {
-            _message.value = "正在处理题库分享包，请稍候"
+            showMessage("正在处理题库分享包，请稍候")
             return
         }
         viewModelScope.launch {
@@ -1000,11 +1008,11 @@ class LintiViewModel(
                     val output = requireNotNull(getApplication<Application>().contentResolver.openOutputStream(uri)) { "无法写入分享包" }
                     output.use { repository.exportBankShare(bankId, it) }
                 }
-                _message.value = "已导出「${result.bankName}」（${result.questionCount} 题）"
+                showMessage("已导出「${result.bankName}」（${result.questionCount} 题）")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _message.value = "导出题库失败：${error.message ?: "无法写入文件"}"
+                showMessage("导出题库失败：${error.message ?: "无法写入文件"}")
             } finally {
                 _bankShareBusy.value = false
             }
@@ -1013,7 +1021,7 @@ class LintiViewModel(
 
     fun startImportBankShare(uri: Uri, onImported: ((Long) -> Unit)? = null) {
         if (!_bankShareBusy.compareAndSet(false, true)) {
-            _message.value = "正在处理题库分享包，请稍候"
+            showMessage("正在处理题库分享包，请稍候")
             return
         }
         viewModelScope.launch {
@@ -1022,12 +1030,12 @@ class LintiViewModel(
                     val input = requireNotNull(getApplication<Application>().contentResolver.openInputStream(uri)) { "无法读取分享包" }
                     input.use { repository.importBankShare(it) }
                 }
-                _message.value = "已导入分享题库「${result.bankName}」（${result.questionCount} 题）"
+                showMessage("已导入分享题库「${result.bankName}」（${result.questionCount} 题）")
                 onImported?.invoke(result.bankId)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _message.value = "导入分享题库失败：${error.message ?: "文件格式不正确"}"
+                showMessage("导入分享题库失败：${error.message ?: "文件格式不正确"}")
             } finally {
                 _bankShareBusy.value = false
             }
@@ -1037,12 +1045,13 @@ class LintiViewModel(
     fun loadSampleData() {
         viewModelScope.launch {
             val bankId = repository.loadSampleDataIfMissing()
-            _message.value = if (bankId != null) "示例题库已载入" else "示例题库已存在"
+            showMessage(if (bankId != null) "示例题库已载入" else "示例题库已存在")
         }
     }
 
     fun showMessage(text: String) {
         _message.value = text
+        _messages.trySend(text)
     }
 
     fun setScratchpadStrokes(
@@ -1145,7 +1154,7 @@ class LintiViewModel(
                 if (latest?.key == key) {
                     _questionEditSession.value = latest.copy(addingImage = false)
                 }
-                _message.value = "添加图片失败：${error.message ?: "无法读取图片"}"
+                showMessage("添加图片失败：${error.message ?: "无法读取图片"}")
             } finally {
                 cameraFile?.delete()
             }
@@ -1161,24 +1170,24 @@ class LintiViewModel(
         val currentDraft = current.draft ?: return
         val original = current.original ?: return
         if (currentDraft.stem.isBlank()) {
-            _message.value = "题干不能为空"
+            showMessage("题干不能为空")
             return
         }
         if (currentDraft.type == QuestionType.ESSAY && currentDraft.answer.isBlank()) {
-            _message.value = "请填写参考答案"
+            showMessage("请填写参考答案")
             return
         }
         if (currentDraft.type == QuestionType.FILL && currentDraft.acceptedAnswers.isNotEmpty()) {
             val blanks = Regex("_{2,}|＿{2,}|（\\s*）|\\(\\s*\\)").findAll(currentDraft.stem).count()
             if (blanks != currentDraft.acceptedAnswers.size || currentDraft.acceptedAnswers.any { it.isEmpty() || it.any(String::isBlank) }) {
-                _message.value = "空数与答案数不一致，或答案为空"
+                showMessage("空数与答案数不一致，或答案为空")
                 return
             }
         }
         if ((currentDraft.type == QuestionType.SINGLE || currentDraft.type == QuestionType.MULTI) &&
             currentDraft.options.isEmpty()
         ) {
-            _message.value = "请至少保留一个选项"
+            showMessage("请至少保留一个选项")
             return
         }
         _questionEditSession.value = current.copy(saving = true)
@@ -1208,10 +1217,10 @@ class LintiViewModel(
                 _questionEditSession.value = latest.copy(saving = false, saved = saved)
             }
             if (saved) {
-                _message.value = "已保存"
+                showMessage("已保存")
                 if (latest?.key == key) onSaved()
             } else {
-                _message.value = "保存失败，请重试"
+                showMessage("保存失败，请重试")
             }
         }
     }

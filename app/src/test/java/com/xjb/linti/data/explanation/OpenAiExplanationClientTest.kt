@@ -214,6 +214,128 @@ class OpenAiExplanationClientTest {
         assertEquals(0, server.requestCount)
     }
 
+    @Test fun groupContextInjectedIntoQuestionJsonWhenPresent() = runBlocking {
+        val groupedQuestion = question.copy(
+            type = QuestionType.MULTI,
+            options = emptyList(),
+            groupType = com.xjb.linti.domain.QuestionGroupType.SHARED_OPTIONS,
+            sharedStem = "共用材料：以下是五种药物。",
+            sharedOptions = listOf(QuestionOption("A", "甲药"), QuestionOption("B", "乙药")),
+            answer = "AB",
+        )
+        server.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"题组解析"}}]}"""))
+        assertEquals("题组解析", client.explain(groupedQuestion, explanationConfig(settings)))
+        val sent = JSONObject(
+            JSONObject(server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+                .getJSONArray("messages").getJSONObject(1).getString("content"),
+        )
+        assertEquals("SHARED_OPTIONS", sent.getString("groupType"))
+        assertEquals("共用材料：以下是五种药物。", sent.getString("sharedStem"))
+        assertEquals(2, sent.getJSONArray("sharedOptions").length())
+        assertEquals("甲药", sent.getJSONArray("sharedOptions").getJSONObject(0).getString("text"))
+    }
+
+    @Test fun httpErrorsIncludeDetailRedactionAndRetry429And503() = runBlocking {
+        // 使用独立信任证书并注入短退避 retryDelayMs = 1ms
+        val cert = HeldCertificate.Builder().addSubjectAlternativeName("localhost").addSubjectAlternativeName("127.0.0.1").build()
+        val serverTls = HandshakeCertificates.Builder().heldCertificate(cert).build()
+        val clientTls = HandshakeCertificates.Builder().addTrustedCertificate(cert.certificate).build()
+        val retryServer = MockWebServer().apply { useHttps(serverTls.sslSocketFactory(), false); start() }
+        try {
+            val retryClient = OpenAiExplanationClient(
+                httpClient = OkHttpClient.Builder()
+                    .sslSocketFactory(clientTls.sslSocketFactory(), clientTls.trustManager)
+                    .readTimeout(500, TimeUnit.MILLISECONDS)
+                    .callTimeout(2, TimeUnit.SECONDS)
+                    .build(),
+                maxRetries = 2,
+                retryDelayMs = 1L,
+            )
+            val retryConfig = AiExplanationConfig(retryServer.url("/v1").toString().trimEnd('/'), key, "m", "CUSTOM")
+
+            // 400 / 402 / 500 / 302 不重试，附带脱敏摘要
+            val cases = listOf(
+                400 to "HTTP 400",
+                402 to "余额不足",
+                500 to "HTTP 500",
+                302 to "重定向",
+            )
+            cases.forEach { (code, expectedText) ->
+                retryServer.enqueue(
+                    MockResponse().setResponseCode(code)
+                        .setHeader("Location", "https://evil.example")
+                        .setBody("""{"error":{"message":"bad secret $key"}}"""),
+                )
+                val e = try {
+                    retryClient.explain(question, retryConfig)
+                    throw AssertionError("expected failure for $code")
+                } catch (ex: AiExplanationException) { ex }
+                assertEquals(AiExplanationError.SERVER, e.reason)
+                assertTrue("HTTP $code message=$e", e.message.orEmpty().contains(expectedText))
+                assertFalse(e.message.orEmpty().contains(key))
+                if (code != 302) assertTrue(e.message.orEmpty().contains("[已隐藏]"))
+            }
+            assertEquals(4, retryServer.requestCount)
+
+            // 429 -> 503 -> 200 重试两次后成功
+            retryServer.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"message":"rate limit"}}"""))
+            retryServer.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":{"message":"busy"}}"""))
+            retryServer.enqueue(MockResponse().setBody("""{"choices":[{"message":{"content":"重试成功"}}]}"""))
+            assertEquals("重试成功", retryClient.explain(question, retryConfig))
+            assertEquals(7, retryServer.requestCount)
+
+            // 连续 3 次 429：最多重试 2 次（共 3 次请求）后抛出限流详情
+            repeat(3) {
+                retryServer.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"message":"still limited $key"}}"""))
+            }
+            val rateErr = try {
+                retryClient.explain(question, retryConfig)
+                throw AssertionError("expected 429 failure")
+            } catch (ex: AiExplanationException) { ex }
+            assertEquals(AiExplanationError.SERVER, rateErr.reason)
+            assertTrue(rateErr.message.orEmpty().contains("429"))
+            assertFalse(rateErr.message.orEmpty().contains(key))
+            assertEquals(10, retryServer.requestCount)
+        } finally {
+            retryServer.shutdown()
+        }
+    }
+
+    @Test fun explainStreamParsesIncrementalSseAndFallsBackToJson() = runBlocking {
+        val ssePayload = buildString {
+            appendLine(": keepalive")
+            appendLine("""data: {"choices":[{"delta":{"reasoning_content":"私有思考"}}]}""")
+            appendLine("""data: {"choices":[{"delta":{"content":"第一段"}}]}""")
+            appendLine("""data: {"choices":[{"delta":{"content":"第二段 $key"}}]}""")
+            appendLine("data: [DONE]")
+        }
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "text/event-stream; charset=utf-8")
+                .setBody(ssePayload),
+        )
+        val chunks = mutableListOf<String>()
+        val result = client.explainStream(question, explanationConfig(settings)) { chunks += it }
+        assertEquals("第一段第二段 [已隐藏]", result)
+        assertEquals(listOf("第一段", "第二段 [已隐藏]"), chunks)
+        val sseReq = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertTrue(JSONObject(sseReq.body.readUtf8()).getBoolean("stream"))
+        assertEquals("text/event-stream", sseReq.getHeader("Accept"))
+
+        // 服务端忽略 stream:true 返回普通 JSON 时无缝兜底降级
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "application/json")
+                .setBody("""{"choices":[{"message":{"content":"普通 JSON 兜底"}}]}"""),
+        )
+        val fallbackChunks = mutableListOf<String>()
+        val fallbackResult = client.explainStream(question, explanationConfig(settings)) { fallbackChunks += it }
+        assertEquals("普通 JSON 兜底", fallbackResult)
+        assertEquals(listOf("普通 JSON 兜底"), fallbackChunks)
+    }
+
     private suspend fun failure(block: suspend () -> Any): AiExplanationError {
         val e = try { block(); throw AssertionError("expected error") } catch (e: AiExplanationException) { e }
         assertFalse(e.toString().contains(key)); assertFalse(e.message.orEmpty().contains(key)); assertNull(e.cause)

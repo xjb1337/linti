@@ -118,8 +118,6 @@ fun resolveLintiPalette(
 val LocalAppearanceConfig = staticCompositionLocalOf { AppearanceConfig() }
 val LocalLintiFilledIcons = staticCompositionLocalOf { false }
 
-private val customFontFamilyCache = java.util.concurrent.ConcurrentHashMap<String, FontFamily>()
-
 private const val FALLBACK_DYNAMIC_SEED_ARGB = 0xFF1D4ED8.toInt()
 
 private fun legacyStaticThemeFor(config: AppearanceConfig): ColorTheme? {
@@ -416,26 +414,16 @@ fun LintiTheme(
         resolveAppearancePalette(config, systemDark, dynamicPrimary)
     }
     val customFontKey = if (config.fontFamily == AppFontFamily.CUSTOM) config.customFontFileName else null
-    val cachedCustomFont = remember(customFontKey) { customFontKey?.let { customFontFamilyCache[it] } }
     val loadedCustomFont = androidx.compose.runtime.produceState<FontFamily?>(
-        initialValue = cachedCustomFont,
+        initialValue = null,
         key1 = customFontKey,
+        key2 = context,
     ) {
-        if (customFontKey == null) {
-            value = null
-            return@produceState
+        value = if (customFontKey == null) {
+            null
+        } else {
+            CustomFontStore(context).loadCustomFontFamilyAsync(customFontKey)
         }
-        customFontFamilyCache[customFontKey]?.let {
-            value = it
-            return@produceState
-        }
-        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            CustomFontStore(context).loadCustomFontFamily(customFontKey)
-        }
-        if (loaded != null) {
-            customFontFamilyCache[customFontKey] = loaded
-        }
-        value = loaded
     }.value
     val typography = remember(config.fontFamily, loadedCustomFont) {
         buildLintiTypography(config.fontFamily, loadedCustomFont)

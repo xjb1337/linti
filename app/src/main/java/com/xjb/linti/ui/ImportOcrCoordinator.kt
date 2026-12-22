@@ -53,7 +53,9 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -61,9 +63,12 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 /** 导题、分文件校对、未入库草稿持久化与 DeepSeek 在线 OCR 协调器。 */
@@ -110,6 +115,7 @@ internal class ImportOcrCoordinator(
     private data class CachedPdfOcr(
         val pages: List<OcrPageData>,
         val purpose: String,
+        val scanPageIndices: List<Int>? = null,
     )
 
     private var activeImportJob: Job? = null
@@ -1446,70 +1452,114 @@ internal class ImportOcrCoordinator(
             }
         }
         val deferred = scope.async {
-            var currentUploadFile: File? = null
+            val cacheMutex = Mutex()
+            val inFlightUploadFiles = mutableSetOf<File>()
             var ocrStageCompleted = allPagesCached
             try {
-                val pageTexts = mutableListOf<String>()
-                val uploadPaths = mutableListOf<String>()
+                val pageTexts = arrayOfNulls<String>(pagesSnapshot.size)
+                val uploadPaths = arrayOfNulls<String>(pagesSnapshot.size)
+                val uncachedItems = mutableListOf<Pair<Int, ImageOcrPageItem>>()
                 pagesSnapshot.forEachIndexed { index, page ->
                     val existing = imageOcrCache[page.id]?.takeIf {
                         it.purpose == purpose && File(it.uploadCopyPath).exists()
                     }
                     if (existing != null) {
-                        pageTexts += existing.text
-                        uploadPaths += existing.uploadCopyPath
-                        return@forEachIndexed
+                        pageTexts[index] = existing.text
+                        uploadPaths[index] = existing.uploadCopyPath
+                    } else {
+                        uncachedItems += index to page
                     }
-                    val pagePrefix = if (pagesSnapshot.size > 1) "（第 ${index + 1}/${pagesSnapshot.size} 张）" else ""
-                    updateStatus(OcrPhase.PREPARING, "正在准备图片$pagePrefix…")
-                    val uploadFile = withContext(Dispatchers.IO) {
-                        ImageOcrBitmaps.prepareUploadCopy(
-                            sourcePath = page.sourcePath,
-                            rotationDegrees = page.rotationDegrees,
-                            previewCropRect = CropRect(page.crop.left, page.crop.top, page.crop.right, page.crop.bottom),
-                            previewWidth = 1f,
-                            previewHeight = 1f,
-                            outputDir = ocrTempDir(),
-                        )
-                    }.also { currentUploadFile = it }
-                    if (ocrGeneration.get() != generation) {
-                        uploadFile.delete()
-                        return@async false
-                    }
-                    updateStatus(OcrPhase.RUNNING, "正在上传至 DeepSeek 识别$pagePrefix…")
-                    val success = requireNotNull(client).recognizeFile(
-                        file = uploadFile,
-                        fileName = OcrUploadNaming.imageUploadFileName(page.fileName),
-                        knownPageCount = 1,
-                        purpose = purpose,
-                    )
-                    if (ocrGeneration.get() != generation) {
-                        uploadFile.delete()
-                        return@async false
-                    }
-                    if (success.pages.size != 1) {
-                        throw OcrException(
-                            OcrFailureKind.PAGE_MISMATCH,
-                            "OCR 返回页数与图片不符（期望 1 页，实际 ${success.pages.size} 页），本次结果不可用",
-                        )
-                    }
-                    val recognizedText = success.pages.single().text.trim()
-                    imageOcrCache[page.id] = CachedImageOcr(
-                        text = recognizedText,
-                        purpose = purpose,
-                        uploadCopyPath = uploadFile.absolutePath,
-                    )
-                    currentUploadFile = null
-                    _imageOcrState.update { current ->
-                        current.copy(
-                            pages = current.pages.map { item ->
-                                if (item.id == page.id) item.copy(hasCachedOcr = true) else item
-                            },
-                        )
-                    }
-                    pageTexts += recognizedText
-                    uploadPaths += uploadFile.absolutePath
                 }
+                if (uncachedItems.isNotEmpty()) {
+                    val semaphore = Semaphore(IMAGE_OCR_CONCURRENCY)
+                    val completedCount = AtomicInteger(pagesSnapshot.size - uncachedItems.size)
+                    val ocrClient = requireNotNull(client)
+                    updateStatus(
+                        OcrPhase.RUNNING,
+                        if (pagesSnapshot.size > 1) {
+                            "正在并发上传至 DeepSeek 识别（已完成 ${completedCount.get()}/${pagesSnapshot.size} 张）…"
+                        } else {
+                            "正在上传至 DeepSeek 识别…"
+                        },
+                    )
+                    coroutineScope {
+                        uncachedItems.map { (index, page) ->
+                            async {
+                                semaphore.withPermit {
+                                    if (ocrGeneration.get() != generation) return@withPermit
+                                    val pagePrefix = if (pagesSnapshot.size > 1) "（第 ${index + 1}/${pagesSnapshot.size} 张）" else ""
+                                    if (pagesSnapshot.size == 1) {
+                                        updateStatus(OcrPhase.PREPARING, "正在准备图片$pagePrefix…")
+                                    }
+                                    val uploadFile = withContext(Dispatchers.IO) {
+                                        ImageOcrBitmaps.prepareUploadCopy(
+                                            sourcePath = page.sourcePath,
+                                            rotationDegrees = page.rotationDegrees,
+                                            previewCropRect = CropRect(page.crop.left, page.crop.top, page.crop.right, page.crop.bottom),
+                                            previewWidth = 1f,
+                                            previewHeight = 1f,
+                                            outputDir = ocrTempDir(),
+                                        )
+                                    }
+                                    cacheMutex.withLock { inFlightUploadFiles += uploadFile }
+                                    try {
+                                        if (ocrGeneration.get() != generation) {
+                                            return@withPermit
+                                        }
+                                        if (pagesSnapshot.size == 1) {
+                                            updateStatus(OcrPhase.RUNNING, "正在上传至 DeepSeek 识别$pagePrefix…")
+                                        }
+                                        val success = ocrClient.recognizeFile(
+                                            file = uploadFile,
+                                            fileName = OcrUploadNaming.imageUploadFileName(page.fileName),
+                                            knownPageCount = 1,
+                                            purpose = purpose,
+                                        )
+                                        if (ocrGeneration.get() != generation) {
+                                            return@withPermit
+                                        }
+                                        if (success.pages.size != 1) {
+                                            throw OcrException(
+                                                OcrFailureKind.PAGE_MISMATCH,
+                                                "OCR 返回页数与图片不符（期望 1 页，实际 ${success.pages.size} 页），本次结果不可用",
+                                            )
+                                        }
+                                        val recognizedText = success.pages.single().text.trim()
+                                        cacheMutex.withLock {
+                                            inFlightUploadFiles -= uploadFile
+                                            imageOcrCache[page.id] = CachedImageOcr(
+                                                text = recognizedText,
+                                                purpose = purpose,
+                                                uploadCopyPath = uploadFile.absolutePath,
+                                            )
+                                        }
+                                        _imageOcrState.update { current ->
+                                            current.copy(
+                                                pages = current.pages.map { item ->
+                                                    if (item.id == page.id) item.copy(hasCachedOcr = true) else item
+                                                },
+                                            )
+                                        }
+                                        pageTexts[index] = recognizedText
+                                        uploadPaths[index] = uploadFile.absolutePath
+                                        val done = completedCount.incrementAndGet()
+                                        if (pagesSnapshot.size > 1) {
+                                            updateStatus(OcrPhase.RUNNING, "已完成 $done/${pagesSnapshot.size} 张图片识别…")
+                                        }
+                                    } finally {
+                                        val shouldDelete = cacheMutex.withLock { inFlightUploadFiles.remove(uploadFile) }
+                                        if (shouldDelete) uploadFile.delete()
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    if (ocrGeneration.get() != generation) {
+                        return@async false
+                    }
+                }
+                val orderedPageTexts = pageTexts.map { it.orEmpty() }
+                val orderedUploadPaths = uploadPaths.mapNotNull { it }
                 ocrStageCompleted = true
                 val extraWarnings = buildList {
                     val countNote = if (pagesSnapshot.size > 1) "共 ${pagesSnapshot.size} 张图片，" else ""
@@ -1519,17 +1569,17 @@ internal class ImportOcrCoordinator(
                     source = OcrImportSource.IMAGE,
                     kind = kind,
                     fileName = fileName,
-                    pageTexts = pageTexts,
+                    pageTexts = orderedPageTexts,
                     extraWarnings = extraWarnings,
-                    previewPath = uploadPaths.firstOrNull(),
-                    previewPaths = uploadPaths,
+                    previewPath = orderedUploadPaths.firstOrNull(),
+                    previewPaths = orderedUploadPaths,
                     pdfPath = null,
                     sourcePagesAllFirst = pagesSnapshot.size == 1,
                     importMethod = importMethod,
                     onStatus = { status -> updateStatus(status = status) },
                 )
                 if (importState == null) {
-                    val hasAnyText = pageTexts.any { it.isNotBlank() }
+                    val hasAnyText = orderedPageTexts.any { it.isNotBlank() }
                     val errorText = if (hasAnyText) {
                         "OCR 已转写文字，但未识别出题目；可切换「AI 整理」重试（无需重新上传图片）"
                     } else {
@@ -1571,10 +1621,12 @@ internal class ImportOcrCoordinator(
                 }
                 true
             } catch (cancelled: CancellationException) {
-                currentUploadFile?.delete()
+                inFlightUploadFiles.toList().forEach { it.delete() }
+                inFlightUploadFiles.clear()
                 throw cancelled
             } catch (error: Exception) {
-                currentUploadFile?.delete()
+                inFlightUploadFiles.toList().forEach { it.delete() }
+                inFlightUploadFiles.clear()
                 if (ocrGeneration.get() != generation) {
                     return@async false
                 }
@@ -1744,13 +1796,51 @@ internal class ImportOcrCoordinator(
     suspend fun recognizeMaterialPdf(): MaterialFileResult {
         val file = materialPdf ?: return MaterialFileResult.Failed("请重新选择文件")
         val client = ocrClientFactory() ?: return MaterialFileResult.Failed("尚未配置 DeepSeek OCR Key", true)
+        var subsetFile: File? = null
         return try {
             val inspection = materialInspection
-            val result = client.recognizeFile(file, OcrUploadNaming.pdfUploadFileName(materialPdfName), inspection?.pageCount)
-            val text = if (inspection == null) {
-                result.pages.joinToString("\n") { it.text }
+            val scanPages = inspection?.scanPages.orEmpty()
+            val canSubset = inspection != null && scanPages.isNotEmpty() && inspection.usablePageCount > 0
+            val text = if (canSubset) {
+                val extracted = withContext(Dispatchers.IO) {
+                    val temp = File.createTempFile("ocr_mat_scans_", ".pdf", ocrTempDir())
+                    subsetFile = temp
+                    runCatching {
+                        PdfOcrMerger.extractPagesPdf(file, scanPages, temp)
+                        temp.takeIf { it.length() in 1L..OcrLimits.MAX_FILE_BYTES }
+                    }.getOrNull()
+                }
+                if (extracted != null) {
+                    val result = client.recognizeFile(
+                        file = extracted,
+                        fileName = OcrUploadNaming.pdfUploadFileName(materialPdfName),
+                        knownPageCount = scanPages.size,
+                        allowPartialTruncation = true,
+                    )
+                    PdfOcrMerger.mergeSubset(inspection!!, scanPages, result.pages).joinedText
+                } else {
+                    subsetFile?.delete()
+                    subsetFile = null
+                    val result = client.recognizeFile(
+                        file = file,
+                        fileName = OcrUploadNaming.pdfUploadFileName(materialPdfName),
+                        knownPageCount = inspection!!.pageCount,
+                        allowPartialTruncation = true,
+                    )
+                    PdfOcrMerger.merge(inspection, result.pages, PdfOcrMergeMode.SCANS_ONLY).joinedText
+                }
             } else {
-                PdfOcrMerger.merge(inspection, result.pages, PdfOcrMergeMode.SCANS_ONLY).joinedText
+                val result = client.recognizeFile(
+                    file = file,
+                    fileName = OcrUploadNaming.pdfUploadFileName(materialPdfName),
+                    knownPageCount = inspection?.pageCount,
+                    allowPartialTruncation = true,
+                )
+                if (inspection == null) {
+                    result.pages.joinToString("\n") { it.text }
+                } else {
+                    PdfOcrMerger.merge(inspection, result.pages, PdfOcrMergeMode.SCANS_ONLY).joinedText
+                }
             }
             if (text.isBlank()) {
                 MaterialFileResult.Failed("文件未识别到文字")
@@ -1766,6 +1856,8 @@ internal class ImportOcrCoordinator(
         } catch (e: Exception) {
             Log.w("ImportOcrCoordinator", "Failed to recognize material PDF", e)
             MaterialFileResult.Failed("OCR 识别失败，请检查网络后重试")
+        } finally {
+            subsetFile?.delete()
         }
     }
 
@@ -1874,7 +1966,12 @@ internal class ImportOcrCoordinator(
         val state = _pdfOcrState.value
         if (state.isRunning || state.sourcePath == null) return false
         val purpose = state.recognitionMode.purpose
-        val cached = cachedPdfOcr?.takeIf { it.purpose == purpose }
+        val inspection = pdfInspection
+        val effectiveMode = if (inspection == null) PdfOcrMergeMode.FULL_OCR else mode
+        // 仅扫描页缓存不能用于 FULL_OCR；整份缓存可同时复用于 SCANS_ONLY 和 FULL_OCR
+        val cached = cachedPdfOcr?.takeIf {
+            it.purpose == purpose && (effectiveMode == PdfOcrMergeMode.SCANS_ONLY || it.scanPageIndices == null)
+        }
         if (cached == null && state.pendingBillingConfirm && !billingConfirmed) return false
         val client = if (cached != null) null else {
             ocrClientFactory() ?: run {
@@ -1885,14 +1982,18 @@ internal class ImportOcrCoordinator(
         val generation = ocrGeneration.get()
         val sourcePath = state.sourcePath
         val fileName = state.fileName.ifBlank { "scan.pdf" }
-        val inspection = pdfInspection
-        val effectiveMode = if (inspection == null) PdfOcrMergeMode.FULL_OCR else mode
         val importMethod = state.importMethod
         val modeLabel = state.recognitionMode.label
+        val willTrySubset = effectiveMode == PdfOcrMergeMode.SCANS_ONLY &&
+            inspection != null && inspection.scanPages.isNotEmpty() && inspection.usablePageCount > 0
         _pdfOcrState.update {
             it.copy(
                 phase = OcrPhase.PREPARING,
-                statusText = if (cached != null) "复用已识别的 OCR 文字，正在整理题目…" else "正在准备上传整份 PDF…",
+                statusText = when {
+                    cached != null -> "复用已识别的 OCR 文字，正在整理题目…"
+                    willTrySubset -> "正在拆分 ${inspection!!.scanPages.size} 个扫描页…"
+                    else -> "正在准备上传整份 PDF…"
+                },
                 error = null,
                 pendingBillingConfirm = false,
                 isBackgrounded = false,
@@ -1916,52 +2017,130 @@ internal class ImportOcrCoordinator(
         val file = File(sourcePath)
         val deferred = scope.async {
             var ocrStageCompleted = cached != null
+            var subsetTempFile: File? = null
             try {
+                var usedScanPageIndices: List<Int>? = cached?.scanPageIndices
+                val uploadNotes = mutableListOf<String>()
                 val ocrPages = if (cached != null) {
                     cached.pages
                 } else {
-                    if (file.length() > OcrLimits.MAX_FILE_BYTES) {
-                        throw OcrException(
-                            OcrFailureKind.TOO_LARGE,
-                            "PDF 超过 ${OcrLimits.MAX_FILE_BYTES / (1024 * 1024)} MB 上限，请压缩或拆分后再试",
-                        )
+                    val scanPages = inspection?.scanPages.orEmpty()
+                    val canSubset = effectiveMode == PdfOcrMergeMode.SCANS_ONLY &&
+                        inspection != null && scanPages.isNotEmpty() && inspection.usablePageCount > 0
+                    val extractedSubset = if (canSubset) {
+                        withContext(Dispatchers.IO) {
+                            val temp = File.createTempFile("ocr_pdf_scans_", ".pdf", ocrTempDir())
+                            subsetTempFile = temp
+                            try {
+                                PdfOcrMerger.extractPagesPdf(file, scanPages, temp)
+                                temp.takeIf { it.length() in 1L..OcrLimits.MAX_FILE_BYTES }
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Failed to extract scan pages subset PDF, falling back to full upload", e)
+                                temp.delete()
+                                subsetTempFile = null
+                                null
+                            }
+                        }
+                    } else {
+                        null
                     }
-                    if (inspection != null && inspection.pageCount > OcrLimits.MAX_PAGES) {
-                        throw OcrException(
-                            OcrFailureKind.TOO_MANY_PAGES,
-                            "PDF 超过 ${OcrLimits.MAX_PAGES} 页上限（当前 ${inspection.pageCount} 页），请拆分后再试",
+                    if (extractedSubset != null && inspection != null) {
+                        updateStatus(
+                            OcrPhase.RUNNING,
+                            "仅上传 ${scanPages.size} 个扫描页（共 ${inspection.pageCount} 页）至 DeepSeek 识别中…",
                         )
+                        val success = requireNotNull(client).recognizeFile(
+                            file = extractedSubset,
+                            fileName = OcrUploadNaming.pdfUploadFileName(fileName),
+                            knownPageCount = scanPages.size,
+                            purpose = purpose,
+                            allowPartialTruncation = true,
+                        )
+                        if (ocrGeneration.get() != generation) return@async false
+                        usedScanPageIndices = scanPages
+                        cachedPdfOcr = CachedPdfOcr(
+                            pages = success.pages,
+                            purpose = purpose,
+                            scanPageIndices = scanPages,
+                        )
+                        _pdfOcrState.update { it.copy(hasCachedOcrText = true) }
+                        if (success.truncatedPageIndices.isNotEmpty()) {
+                            val originalLabels = success.truncatedPageIndices
+                                .mapNotNull { scanPages.getOrNull(it) }
+                                .joinToString("、") { "第 ${it + 1} 页" }
+                            uploadNotes += "$originalLabels 识别被截断，已保留其余已计费页结果"
+                        }
+                        success.pages
+                    } else {
+                        if (canSubset) {
+                            subsetTempFile?.delete()
+                            subsetTempFile = null
+                            uploadNotes += "扫描页拆分失败，已自动回退为整份 PDF 上传识别"
+                        }
+                        if (file.length() > OcrLimits.MAX_FILE_BYTES) {
+                            throw OcrException(
+                                OcrFailureKind.TOO_LARGE,
+                                "PDF 超过 ${OcrLimits.MAX_FILE_BYTES / (1024 * 1024)} MB 上限，请压缩或拆分后再试",
+                            )
+                        }
+                        if (inspection != null && inspection.pageCount > OcrLimits.MAX_PAGES) {
+                            throw OcrException(
+                                OcrFailureKind.TOO_MANY_PAGES,
+                                "PDF 超过 ${OcrLimits.MAX_PAGES} 页上限（当前 ${inspection.pageCount} 页），请拆分后再试",
+                            )
+                        }
+                        updateStatus(OcrPhase.RUNNING, "整份 PDF 上传至 DeepSeek 识别中…")
+                        val success = requireNotNull(client).recognizeFile(
+                            file = file,
+                            fileName = OcrUploadNaming.pdfUploadFileName(fileName),
+                            knownPageCount = inspection?.pageCount,
+                            purpose = purpose,
+                            allowPartialTruncation = true,
+                        )
+                        if (ocrGeneration.get() != generation) return@async false
+                        usedScanPageIndices = null
+                        cachedPdfOcr = CachedPdfOcr(
+                            pages = success.pages,
+                            purpose = purpose,
+                            scanPageIndices = null,
+                        )
+                        _pdfOcrState.update { it.copy(hasCachedOcrText = true) }
+                        success.warning?.let { uploadNotes += it }
+                        success.pages
                     }
-                    updateStatus(OcrPhase.RUNNING, "整份 PDF 上传至 DeepSeek 识别中…")
-                    val success = requireNotNull(client).recognizeFile(
-                        file = file,
-                        fileName = OcrUploadNaming.pdfUploadFileName(fileName),
-                        knownPageCount = inspection?.pageCount,
-                        purpose = purpose,
-                    )
-                    if (ocrGeneration.get() != generation) return@async false
-                    cachedPdfOcr = CachedPdfOcr(pages = success.pages, purpose = purpose)
-                    _pdfOcrState.update { it.copy(hasCachedOcrText = true) }
-                    success.pages
                 }
                 ocrStageCompleted = true
-                val merged = if (inspection != null) {
-                    PdfOcrMerger.merge(inspection, ocrPages, effectiveMode)
+                val activeScanPages = usedScanPageIndices
+                val merged = when {
+                    inspection != null && activeScanPages != null -> {
+                        PdfOcrMerger.mergeSubset(inspection, activeScanPages, ocrPages)
+                    }
+                    inspection != null -> {
+                        PdfOcrMerger.merge(inspection, ocrPages, effectiveMode)
+                    }
+                    else -> {
+                        val truncatedWarnings = ocrPages
+                            .filter { it.finishReason == DeepSeekOcrClient.FINISH_LENGTH }
+                            .map { "第 ${it.index + 1} 页识别被截断（达到输出上限），已保留其余页结果，请核对补录" }
+                        PdfOcrMergeResult(
+                            pages = ocrPages.map { page ->
+                                MergedPdfPage(index = page.index, text = page.text.trim(), fromOcr = true)
+                            },
+                            warnings = truncatedWarnings + "整份 PDF 已采用在线识别文字（本地未解析出文字层）",
+                        )
+                    }
+                }
+                val provenanceNote = if (activeScanPages != null) {
+                    "题目文字来自 DeepSeek 在线识别（$modeLabel），仅上传 ${activeScanPages.size} 个扫描页至 DeepSeek 官方服务"
                 } else {
-                    PdfOcrMergeResult(
-                        pages = ocrPages.map { page ->
-                            MergedPdfPage(index = page.index, text = page.text.trim(), fromOcr = true)
-                        },
-                        warnings = listOf("整份 PDF 已采用在线识别文字（本地未解析出文字层）"),
-                    )
+                    "题目文字来自 DeepSeek 在线识别（$modeLabel），整份 PDF 已上传至 DeepSeek 官方服务"
                 }
                 val importState = buildOcrImportState(
                     source = OcrImportSource.PDF,
                     kind = DocumentKind.PDF,
                     fileName = fileName,
                     pageTexts = merged.pages.map { it.text },
-                    extraWarnings = merged.warnings +
-                        "题目文字来自 DeepSeek 在线识别（$modeLabel），整份 PDF 已上传至 DeepSeek 官方服务",
+                    extraWarnings = (merged.warnings + uploadNotes + provenanceNote).distinct(),
                     previewPath = null,
                     previewPaths = emptyList(),
                     pdfPath = file.absolutePath,
@@ -2020,6 +2199,8 @@ internal class ImportOcrCoordinator(
                 Log.w(TAG, "PDF OCR failed", error)
                 handlePdfOcrFailure(error, ocrStageCompleted = ocrStageCompleted)
                 false
+            } finally {
+                subsetTempFile?.delete()
             }
         }
         ocrJob = deferred
@@ -2340,6 +2521,7 @@ internal class ImportOcrCoordinator(
 
     private companion object {
         const val MAX_BATCH_IMAGES = 20
+        const val IMAGE_OCR_CONCURRENCY = 3
         const val MAX_PREVIEW_CACHE_KB = 32 * 1024
         const val PASTE_IMPORT_LABEL = "文本粘贴导入"
         const val PASTE_IMPORT_FILE_NAME = "paste_import.txt"

@@ -491,6 +491,40 @@ export function createApiClient(callbacks = {}) {
       });
     },
 
+    replaceQuestionHighlights(questionId, highlights) {
+      return request(`/api/questions/${encodeURIComponent(String(questionId))}/highlights`, {
+        method: 'PUT',
+        body: {
+          highlights: Array.isArray(highlights)
+            ? highlights.map((span) => ({
+              start: Number(span?.start),
+              end: Number(span?.end),
+              color: String(span?.color || 'YELLOW').toUpperCase(),
+            }))
+            : [],
+        },
+      });
+    },
+
+    setQuestionReview(questionId, needsReview, reason = null) {
+      return request(`/api/questions/${encodeURIComponent(String(questionId))}/review`, {
+        method: 'PUT',
+        body: {
+          needsReview: Boolean(needsReview),
+          reason: reason !== undefined && reason !== null ? String(reason) : null,
+        },
+      });
+    },
+
+    getStats(bankId) {
+      const qs = new URLSearchParams();
+      if (bankId !== undefined && bankId !== null && bankId !== '') {
+        qs.set('bankId', String(bankId));
+      }
+      const query = qs.toString();
+      return request(query ? `/api/stats?${query}` : '/api/stats', { method: 'GET' });
+    },
+
     setMistakeReason(questionId, reason) {
       return request(`/api/questions/${encodeURIComponent(String(questionId))}/mistake-reason`, {
         method: 'PUT',

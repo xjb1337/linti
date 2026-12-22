@@ -19,6 +19,7 @@ import {
   saveAiThread,
 } from './state.js';
 import { renderAnswerSheet } from './sheet.js';
+import { renderMarkdown } from './markdown.js';
 
 const DESKTOP_MEDIA = '(min-width: 960px)';
 
@@ -685,7 +686,7 @@ export function createCompanionController(ctx = {}) {
             ),
             makeAiActionButtons('【AI 解析】', cached.content),
           ),
-          h('div', { className: 'ai-card-content pre-wrap' }, cached.content),
+          h('div', { className: 'ai-card-content' }, renderMarkdown(cached.content || '')),
           metaParts.length > 0 || cached.stale
             ? h(
                 'div',
@@ -741,7 +742,7 @@ export function createCompanionController(ctx = {}) {
                 h('span', { className: 'ai-bubble-role' }, 'AI 助教'),
                 makeAiActionButtons('【AI 追问】', msg.content),
               ),
-              h('div', { className: 'ai-bubble-body pre-wrap' }, msg.content),
+              h('div', { className: 'ai-bubble-body' }, renderMarkdown(msg.content || '')),
             ),
           ),
         );
@@ -1223,17 +1224,26 @@ export function createCompanionController(ctx = {}) {
     try {
       const res = await api.saveNote(qid, content);
       const saved = typeof res?.note === 'string' ? res.note : content;
-      noteDraftsByQuestion.delete(qid);
       if (activeQuestion && activeQuestion.id === qid) {
         if (!activeQuestion.state) activeQuestion.state = {};
         activeQuestion.state.note = saved;
       }
-      if (currentNoteQuestionId === qid) {
+      if (currentNoteQuestionId === qid && noteTextareaEl) {
         noteSavedValue = saved;
-        if (noteTextareaEl && noteTextareaEl.value.trim() === content) {
+        if (noteTextareaEl.value.trim() === content) {
           noteTextareaEl.value = saved;
+          noteDraftsByQuestion.delete(qid);
+          noteStatus = 'saved';
+        } else {
+          // User kept typing while save was in flight: preserve newer text as dirty draft
+          noteDraftsByQuestion.set(qid, noteTextareaEl.value);
+          noteStatus = 'dirty';
         }
-        noteStatus = 'saved';
+      } else {
+        const draft = noteDraftsByQuestion.get(qid);
+        if (draft === undefined || String(draft).trim() === content) {
+          noteDraftsByQuestion.delete(qid);
+        }
       }
       callbacks.onNoteSaved?.(qid, saved);
       toast(saved ? '笔记已保存' : '笔记已清空', 'success');
@@ -1251,11 +1261,13 @@ export function createCompanionController(ctx = {}) {
   /**
    * Append AI explanation or follow-up content into the current question's note,
    * preserving any existing note text, saving to backend, and refreshing the Note tab.
+   * Guarded by the shared noteSaving mutex and dirty-input comparison so concurrent
+   * edits by the user are never overwritten.
    * @param {string} tagLabel e.g. '【AI 解析】' or '【AI 追问】'
    * @param {string} content
    */
   async function appendNoteFromAi(tagLabel, content) {
-    if (!activeQuestion || !noteTextareaEl || !api?.saveNote) return;
+    if (!activeQuestion || !noteTextareaEl || noteSaving || !api?.saveNote) return;
     const clean = String(content || '').trim();
     if (!clean) return;
 
@@ -1267,26 +1279,37 @@ export function createCompanionController(ctx = {}) {
     const appendedBlock = `${tagLabel}\n${clean}`;
     const nextValue = baseText ? `${baseText}\n\n${appendedBlock}` : appendedBlock;
 
+    noteSaving = true;
+    noteDraftsByQuestion.set(qid, nextValue);
     if (currentNoteQuestionId === qid) {
       noteTextareaEl.value = nextValue;
-      noteDraftsByQuestion.set(qid, nextValue);
       noteStatus = 'saving';
-      noteSaving = true;
-      updateNoteMeta();
     }
+    updateNoteMeta();
 
     try {
       const res = await api.saveNote(qid, nextValue);
       const saved = typeof res?.note === 'string' ? res.note : nextValue;
-      noteDraftsByQuestion.delete(qid);
       if (activeQuestion && activeQuestion.id === qid) {
         if (!activeQuestion.state) activeQuestion.state = {};
         activeQuestion.state.note = saved;
       }
-      if (currentNoteQuestionId === qid) {
+      if (currentNoteQuestionId === qid && noteTextareaEl) {
         noteSavedValue = saved;
-        noteTextareaEl.value = saved;
-        noteStatus = 'saved';
+        if (noteTextareaEl.value.trim() === nextValue) {
+          noteTextareaEl.value = saved;
+          noteDraftsByQuestion.delete(qid);
+          noteStatus = 'saved';
+        } else {
+          // User edited note while append request was in flight: keep new input intact
+          noteDraftsByQuestion.set(qid, noteTextareaEl.value);
+          noteStatus = 'dirty';
+        }
+      } else {
+        const draft = noteDraftsByQuestion.get(qid);
+        if (draft === undefined || String(draft).trim() === nextValue) {
+          noteDraftsByQuestion.delete(qid);
+        }
       }
       callbacks.onNoteSaved?.(qid, saved);
       toast(`已追加存入笔记（${tagLabel}）`, 'success');

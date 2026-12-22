@@ -5,8 +5,11 @@ import android.view.KeyEvent
 import android.widget.EditText
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.ui.LintiRoot
 import com.xjb.linti.ui.LintiViewModel
@@ -21,6 +24,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
             val app = application as LintiApp
@@ -38,10 +42,19 @@ class MainActivity : ComponentActivity() {
         viewModel.onAppResumed()
     }
 
+    private fun isImeVisible(): Boolean =
+        ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (event != null &&
             currentFocus !is EditText &&
-            VolumeKeyDispatcher.dispatchKeyEvent(keyCode, KeyEvent.ACTION_DOWN, event.repeatCount)
+            VolumeKeyDispatcher.dispatchKeyEvent(
+                keyCode = keyCode,
+                action = KeyEvent.ACTION_DOWN,
+                repeatCount = event.repeatCount,
+                metaState = event.metaState,
+                inputFocused = isImeVisible(),
+            )
         ) {
             return true
         }
@@ -51,7 +64,13 @@ class MainActivity : ComponentActivity() {
     override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
         if (event != null &&
             currentFocus !is EditText &&
-            VolumeKeyDispatcher.dispatchKeyEvent(keyCode, KeyEvent.ACTION_UP, event.repeatCount)
+            VolumeKeyDispatcher.dispatchKeyEvent(
+                keyCode = keyCode,
+                action = KeyEvent.ACTION_UP,
+                repeatCount = event.repeatCount,
+                metaState = event.metaState,
+                inputFocused = isImeVisible(),
+            )
         ) {
             return true
         }

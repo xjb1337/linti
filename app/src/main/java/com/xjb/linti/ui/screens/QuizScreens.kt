@@ -209,6 +209,7 @@ fun QuizScreen(
     var showScratchpad by rememberSaveable { mutableStateOf(false) }
     var highlightClearSheetOpen by remember { mutableStateOf(false) }
     var hasInputFocus by remember { mutableStateOf(false) }
+    var hasFollowUpFocus by remember { mutableStateOf(false) }
     var noteRefresh by remember { mutableIntStateOf(0) }
     var autoNextCancelToken by remember(quiz.sessionToken) { mutableIntStateOf(0) }
     val isSubmitting = submittingToken == quiz.sessionToken
@@ -216,7 +217,8 @@ fun QuizScreen(
     var isRestoring by remember { mutableStateOf(false) }
     val hasOpenOverlay = showSettings || showAnswerSheet || showSubmitConfirm ||
         showExitConfirm || showRetryConfirm || noteDialogFor != null ||
-        showNoteDiscardConfirm || showScratchpad || highlightClearSheetOpen || hasInputFocus
+        showNoteDiscardConfirm || showScratchpad || highlightClearSheetOpen ||
+        hasInputFocus || hasFollowUpFocus
     val latestReciting by rememberUpdatedState(quiz.reciting)
     val latestHasOverlay by rememberUpdatedState(
         showSettings || showAnswerSheet || showSubmitConfirm ||
@@ -224,20 +226,98 @@ fun QuizScreen(
             showNoteDiscardConfirm || showScratchpad || highlightClearSheetOpen,
     )
     val volumeNavEnabled = quiz.active && quiz.currentQuestion != null && volumeKeyNavigation && !hasOpenOverlay
+    val keyboardNavEnabled = quiz.active && quiz.currentQuestion != null && !hasOpenOverlay
     LaunchedEffect(quiz.currentIndex, quiz.sessionToken) {
         hasInputFocus = false
+        hasFollowUpFocus = false
     }
     val onNextQuestion by rememberUpdatedState(viewModel::nextQuestion)
     val onPrevQuestion by rememberUpdatedState(viewModel::previousQuestion)
+    val selectOptionByIndex: (Int) -> Boolean = { index ->
+        val question = quiz.currentQuestion
+        if (question == null || (quiz.reciting && quiz.canSwitchRecite) || quiz.revealed(question.questionId)) {
+            false
+        } else {
+            val qid = question.questionId
+            when (question.type) {
+                QuestionType.SINGLE, QuestionType.MULTI -> {
+                    val option = question.options.getOrNull(index)
+                    if (option != null) {
+                        viewModel.selectAnswer(qid, option.label)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                QuestionType.JUDGE -> when (index) {
+                    0 -> {
+                        viewModel.selectAnswer(qid, "true")
+                        true
+                    }
+                    1 -> {
+                        viewModel.selectAnswer(qid, "false")
+                        true
+                    }
+                    else -> false
+                }
+                QuestionType.FILL, QuestionType.ESSAY -> false
+            }
+        }
+    }
+    val onSelectOptionByIndex by rememberUpdatedState(selectOptionByIndex)
+    val confirmOrNext: () -> Boolean = {
+        val question = quiz.currentQuestion
+        if (question == null) {
+            false
+        } else {
+            val qid = question.questionId
+            if (quiz.reciting && quiz.canSwitchRecite) {
+                if (quiz.currentIndex < quiz.questions.lastIndex) {
+                    viewModel.nextQuestion()
+                    true
+                } else {
+                    false
+                }
+            } else if (question.type == QuestionType.ESSAY) {
+                val currentAnswer = quiz.answers[qid].orEmpty()
+                val essayShown = qid in quiz.essayRevealedIds ||
+                    com.xjb.linti.domain.EssayAnswer.isAssessed(currentAnswer)
+                if (!essayShown) {
+                    viewModel.revealEssay(qid)
+                    true
+                } else if (quiz.currentIndex < quiz.questions.lastIndex) {
+                    viewModel.nextQuestion()
+                    true
+                } else {
+                    false
+                }
+            } else if (!quiz.revealed(qid) && viewModel.needsConfirm(qid)) {
+                if (viewModel.canCommit(qid)) {
+                    viewModel.commitAnswer(qid)
+                }
+                true
+            } else if (quiz.currentIndex < quiz.questions.lastIndex) {
+                viewModel.nextQuestion()
+                true
+            } else {
+                false
+            }
+        }
+    }
+    val onConfirmOrNextAction by rememberUpdatedState(confirmOrNext)
     val volumeRegistration = remember {
         VolumeKeyDispatcher.register(
             enabled = volumeNavEnabled,
             onNext = { onNextQuestion() },
             onPrev = { onPrevQuestion() },
+            keyboardEnabled = keyboardNavEnabled,
+            onSelectOption = { index -> onSelectOptionByIndex(index) },
+            onConfirmOrNext = { onConfirmOrNextAction() },
         )
     }
     SideEffect {
         VolumeKeyDispatcher.updateEnabled(volumeRegistration, volumeNavEnabled)
+        VolumeKeyDispatcher.updateKeyboardEnabled(volumeRegistration, keyboardNavEnabled)
     }
     DisposableEffect(volumeRegistration) {
         onDispose { VolumeKeyDispatcher.unregister(volumeRegistration) }
@@ -588,6 +668,7 @@ fun QuizScreen(
                             },
                             onHighlightClearSheetChange = { open -> highlightClearSheetOpen = open },
                             onInputFocusChanged = { focused -> hasInputFocus = focused },
+                            onFollowUpFocusChanged = { focused -> hasFollowUpFocus = focused },
                             allCommitted = quiz.committedIds.size == questions.size,
                             isLast = page == questions.lastIndex,
                             correctCount = correctCount,
@@ -701,7 +782,7 @@ fun QuizScreen(
             }
         }
         val activeQuestion = quiz.currentQuestion
-        val showBottomConfirm = quiz.mode != PracticeMode.EXAM &&
+        val showBottomConfirm = (quiz.mode != PracticeMode.EXAM || quiz.config.showAnswerAfterAnswer) &&
             activeQuestion != null &&
             !quiz.revealed(activeQuestion.questionId) &&
             viewModel.needsConfirm(activeQuestion.questionId)
@@ -1188,6 +1269,7 @@ private fun QuizQuestionPage(
     onNoteSaved: () -> Unit,
     onHighlightClearSheetChange: (Boolean) -> Unit,
     onInputFocusChanged: (Boolean) -> Unit,
+    onFollowUpFocusChanged: (Boolean) -> Unit = {},
     allCommitted: Boolean,
     isLast: Boolean,
     correctCount: Int,
@@ -1347,14 +1429,6 @@ private fun QuizQuestionPage(
                         shakeOnWrong = pageState.mode != PracticeMode.EXAM,
                     )
                 }
-                if (pageState.mode == PracticeMode.EXAM && !reveal && viewModel.needsConfirm(question.questionId)) {
-                    PrimaryActionButton(
-                        text = "确认答案",
-                        onClick = { viewModel.commitAnswer(question.questionId) },
-                        enabled = viewModel.canCommit(question.questionId),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
             }
 
             QuestionType.JUDGE -> {
@@ -1409,14 +1483,6 @@ private fun QuizQuestionPage(
                         .fillMaxWidth()
                         .onFocusChanged { onInputFocusChanged(it.isFocused) },
                 )
-                if (pageState.mode == PracticeMode.EXAM && !reveal && viewModel.needsConfirm(question.questionId)) {
-                    PrimaryActionButton(
-                        text = "确认答案",
-                        onClick = { viewModel.commitAnswer(question.questionId) },
-                        enabled = viewModel.canCommit(question.questionId),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
             }
             QuestionType.ESSAY -> {
                 val assessed = com.xjb.linti.domain.EssayAnswer.isAssessed(currentAnswer)
@@ -1458,11 +1524,17 @@ private fun QuizQuestionPage(
                     onOpenNote = onOpenNote,
                 )
                 if (pageState.mode != PracticeMode.EXAM) {
-                    AiExplanationSection(
-                        questionId = question.questionId,
-                        viewModel = viewModel,
-                        onSavedToNote = onNoteSaved,
-                    )
+                    Box(
+                        modifier = Modifier.onFocusChanged { focusState ->
+                            if (isCurrentPage) onFollowUpFocusChanged(focusState.hasFocus)
+                        },
+                    ) {
+                        AiExplanationSection(
+                            questionId = question.questionId,
+                            viewModel = viewModel,
+                            onSavedToNote = onNoteSaved,
+                        )
+                    }
                 }
             }
         }

@@ -21,6 +21,7 @@ const NAV_ITEMS = [
   { route: 'bank', label: '题库与搜题', shortLabel: '题库', iconName: 'search' },
   { route: 'wrong', label: '错题本', shortLabel: '错题', iconName: 'alert' },
   { route: 'collections', label: '收藏与笔记', shortLabel: '收藏', iconName: 'bookmark' },
+  { route: 'stats', label: '学习统计', shortLabel: '统计', iconName: 'barChart' },
   { route: 'exam', label: '模拟考试', shortLabel: '模考', iconName: 'clipboardCheck' },
 ];
 

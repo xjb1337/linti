@@ -223,6 +223,53 @@ class DeepSeekOcrClientTest {
     }
 
     @Test
+    fun `partial truncation keeps succeeded billed pages when enabled`() = runBlocking {
+        enqueueSuccess(
+            successJson(
+                listOf(
+                    Triple(0, "第 1 页完整", "stop"),
+                    Triple(1, "第 2 页截断", "length"),
+                    Triple(2, "第 3 页完整", "stop"),
+                ),
+            ),
+        )
+        val result = client.recognizeFile(
+            file = uploadFile,
+            fileName = "scan.pdf",
+            knownPageCount = 3,
+            allowPartialTruncation = true,
+        )
+        assertEquals(3, result.pages.size)
+        assertEquals("第 1 页完整", result.pages[0].text)
+        assertEquals("第 3 页完整", result.pages[2].text)
+        assertEquals(listOf(1), result.truncatedPageIndices)
+        assertTrue(result.warning.orEmpty().contains("第 2 页"))
+        assertTrue(result.warning.orEmpty().contains("2 页"))
+    }
+
+    @Test
+    fun `single page or all pages truncated still throws when partial truncation enabled`() = runBlocking {
+        enqueueSuccess(successJson(listOf(Triple(0, "单页截断", "length"))))
+        val singleErr = runCatching {
+            client.recognizeFile(uploadFile, "scan.pdf", knownPageCount = 1, allowPartialTruncation = true)
+        }.exceptionOrNull()
+        assertTrue(singleErr is OcrException && singleErr.kind == OcrFailureKind.TRUNCATED)
+
+        enqueueSuccess(
+            successJson(
+                listOf(Triple(0, "全截断1", "length"), Triple(1, "全截断2", "length")),
+            ),
+        )
+        val allErr = runCatching {
+            client.recognizeFile(uploadFile, "scan.pdf", knownPageCount = 2, allowPartialTruncation = true)
+        }.exceptionOrNull()
+        val ocrErr = allErr as OcrException
+        assertEquals(OcrFailureKind.TRUNCATED, ocrErr.kind)
+        assertTrue(ocrErr.message.orEmpty().contains("第 1 页"))
+        assertTrue(ocrErr.message.orEmpty().contains("第 2 页"))
+    }
+
+    @Test
     fun `unknown finish reason is rejected`() {
         enqueueSuccess(successJson(listOf(Triple(0, "x", "max_tokens"))))
         val error = runCatching { recognize() }.exceptionOrNull()

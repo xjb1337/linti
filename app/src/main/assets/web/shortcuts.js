@@ -21,6 +21,8 @@ export const SHORTCUT_GROUPS = [
     items: [
       { keys: ['←', 'K'], desc: '上一题' },
       { keys: ['→', 'J'], desc: '下一题' },
+      { keys: ['Shift + ← / →'], desc: '切换同组上一/下一小题' },
+      { keys: ['M'], desc: '展开 / 折叠公共材料' },
       { keys: ['Space'], desc: '默背翻开答案 / 简答展答案 / 切答题·背题' },
       { keys: ['S'], desc: '收藏 / 取消收藏' },
       { keys: ['N'], desc: '切换伴学栏「笔记」并聚焦' },
@@ -29,7 +31,7 @@ export const SHORTCUT_GROUPS = [
       { keys: ['['], desc: '收起 / 展开左侧导航' },
       { keys: ['G'], desc: '展开 / 折叠伴学栏' },
       { keys: ['?'], desc: '打开快捷键说明' },
-      { keys: ['Esc'], desc: '关闭浮层 / 抽屉 / 图片' },
+      { keys: ['Esc'], desc: '关闭浮层 / 草稿纸 / 抽屉 / 图片' },
     ],
   },
 ];
@@ -51,13 +53,15 @@ export const EXAM_SHORTCUT_GROUPS = [
     items: [
       { keys: ['←', 'K'], desc: '上一题' },
       { keys: ['→', 'J'], desc: '下一题' },
+      { keys: ['Shift + ← / →'], desc: '切换同组上一/下一小题' },
+      { keys: ['M'], desc: '展开 / 折叠公共材料' },
       { keys: ['F'], desc: '标疑 / 取消标疑' },
       { keys: ['S'], desc: '收藏 / 取消收藏' },
       { keys: ['N'], desc: '切换伴学栏「笔记」并聚焦' },
       { keys: ['G'], desc: '展开 / 折叠伴学栏 / 答题卡' },
       { keys: ['['], desc: '收起 / 展开左侧导航' },
       { keys: ['?'], desc: '打开快捷键说明' },
-      { keys: ['Esc'], desc: '关闭浮层 / 抽屉 / 图片' },
+      { keys: ['Esc'], desc: '关闭浮层 / 草稿纸 / 抽屉 / 图片' },
     ],
   },
 ];
@@ -170,6 +174,22 @@ export function bindShortcuts(getContext) {
       return;
     }
 
+    // Shift + ArrowLeft / ArrowRight -> previous / next sibling in same group
+    if (event.shiftKey && key === 'ArrowLeft') {
+      if (typeof ctx.onPrevInGroup === 'function') {
+        event.preventDefault();
+        ctx.onPrevInGroup();
+      }
+      return;
+    }
+    if (event.shiftKey && key === 'ArrowRight') {
+      if (typeof ctx.onNextInGroup === 'function') {
+        event.preventDefault();
+        ctx.onNextInGroup();
+      }
+      return;
+    }
+
     if (event.shiftKey) return;
 
     // During EXAM, 'F' toggles flag (unless an active unanswered choice question actually has option F).
@@ -242,6 +262,13 @@ export function bindShortcuts(getContext) {
       return;
     }
 
+    if (lower === 'm') {
+      if (typeof ctx.onToggleMaterial === 'function') {
+        event.preventDefault();
+        ctx.onToggleMaterial();
+      }
+      return;
+    }
     if (lower === 's') {
       event.preventDefault();
       ctx.onFavorite?.();

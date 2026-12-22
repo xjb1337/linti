@@ -67,6 +67,8 @@ import {
 import { renderQuizMain, cleanupQuiz, getQuizActions, resetExamExpiredGuard } from './quiz.js';
 import { createCompanionController } from './companion.js';
 import { bindShortcuts, SHORTCUT_GROUPS, EXAM_SHORTCUT_GROUPS } from './shortcuts.js';
+import { renderStatsView } from './stats.js';
+import { createScratchpadController } from './scratchpad.js';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const HEARTBEAT_IDLE_LIMIT_MS = 25 * 60_000;
@@ -95,6 +97,7 @@ let quizShellEl = null;
 let quizMainHostEl = null;
 let companionHostEl = null;
 let companionCtrl = null;
+let scratchpadCtrl = null;
 let activeQuizHandlers = null; // Optional imperative hooks registered by quiz.js
 let currentRouteParams = new URLSearchParams();
 
@@ -115,6 +118,63 @@ let syncLastRev = 0;
 let syncRefreshTimer = null;
 let pendingSyncFlags = { summary: false, workbench: false, library: false, examHub: false };
 let offlineQueueFlushing = false;
+
+// Ensure stats state bucket exists
+if (!state.stats) {
+  state.stats = { scope: 'bank', data: null, loading: false, error: null, loadedBankKey: null };
+}
+
+function getScratchpad() {
+  if (!scratchpadCtrl) {
+    scratchpadCtrl = createScratchpadController({
+      h,
+      icon,
+      getTheme: () => state.theme,
+      onOpenChange: (isOpen) => {
+        const btn = document.querySelector('.quiz-scratchpad-toggle');
+        if (btn) {
+          btn.classList.toggle('is-active', isOpen);
+          btn.setAttribute('aria-pressed', String(isOpen));
+          btn.setAttribute('aria-label', isOpen ? '收起草稿纸' : '打开草稿纸');
+        }
+      },
+    });
+  }
+  return scratchpadCtrl;
+}
+
+async function refreshStats(force = false) {
+  if (!api?.getStats) return;
+  const scope = state.stats.scope || (state.activeBankId !== null && state.activeBankId !== undefined ? 'bank' : 'all');
+  const bankId = scope === 'bank' && state.activeBankId !== null && state.activeBankId !== undefined
+    ? state.activeBankId
+    : null;
+  const key = bankId === null ? '__all__' : String(bankId);
+  if (!force && state.stats.loading) return;
+  state.stats.scope = bankId === null ? 'all' : 'bank';
+  state.stats.loading = true;
+  state.stats.error = null;
+  if (state.view === 'app' && state.route === 'stats') {
+    renderRouteContent();
+  }
+  try {
+    const res = await api.getStats(bankId);
+    // Ignore stale response if scope/bank changed mid-flight
+    const curBankId = state.stats.scope === 'bank' ? state.activeBankId : null;
+    const curKey = curBankId === null || curBankId === undefined ? '__all__' : String(curBankId);
+    if (curKey !== key) return;
+    state.stats.data = res;
+    state.stats.loadedBankKey = key;
+    state.stats.error = null;
+  } catch (err) {
+    state.stats.error = err?.message || '加载统计数据失败';
+  } finally {
+    state.stats.loading = false;
+    if (state.view === 'app' && state.route === 'stats') {
+      renderRouteContent();
+    }
+  }
+}
 
 function isMobileViewport() {
   return typeof window !== 'undefined' && window.innerWidth < MOBILE_BREAKPOINT_PX;
@@ -143,6 +203,7 @@ function setTheme(theme) {
   state.themeInitialized = true;
   saveTheme(theme);
   updateThemeControlsState();
+  if (scratchpadCtrl) scratchpadCtrl.refreshTheme();
   if (state.view === 'app' && state.route !== 'quiz') {
     refreshShellChrome();
   }
@@ -252,6 +313,9 @@ function scheduleSyncRefresh(flags) {
     }
     if (batch.summary) {
       refreshSummary();
+      if (state.route === 'stats') {
+        refreshStats(true);
+      }
     }
     if (batch.examHub && state.route === 'exam') {
       state.exam.setup = null;
@@ -1232,6 +1296,14 @@ function teardownQuizSession() {
       // ignore destroy error
     }
   }
+  if (scratchpadCtrl) {
+    try {
+      scratchpadCtrl.destroy();
+    } catch {
+      // ignore destroy error
+    }
+    scratchpadCtrl = null;
+  }
   companionCtrl = null;
   quizShellEl = null;
   quizMainHostEl = null;
@@ -1409,6 +1481,16 @@ function getQuizContext() {
     onFocusNote: () => openCompanionToTab('note', true),
     onOpenSheet: () => openCompanionToTab('sheet', false),
     onToggleCompanion: () => toggleCompanionOpen(),
+    isScratchpadOpen: () => Boolean(scratchpadCtrl?.isOpen()),
+    onToggleScratchpad: () => {
+      const sp = getScratchpad();
+      const cur = getCurrentQuestion();
+      if (cur) sp.setQuestion(cur.id);
+      sp.toggle();
+    },
+    onQuestionShown: (questionId) => {
+      if (scratchpadCtrl) scratchpadCtrl.setQuestion(questionId);
+    },
     onToggleHelp: () => {
       state.shortcutsOpen = !state.shortcutsOpen;
       renderOverlays();
@@ -1865,6 +1947,8 @@ function performRouteTransition(safe, query = null) {
   window.scrollTo({ top: 0, behavior: 'auto' });
   if (safe === 'study') {
     refreshSummary();
+  } else if (safe === 'stats') {
+    refreshStats(true);
   }
 }
 
@@ -1875,6 +1959,9 @@ function openBankPicker() {
     state.selectedMode = null;
     await loadBankMeta(nextBankId, true);
     refreshSummary();
+    if (state.route === 'stats' && state.stats.scope === 'bank') {
+      refreshStats(true);
+    }
   });
 }
 
@@ -1932,6 +2019,11 @@ function getPageCtx() {
     refreshWorkbench: () => loadWorkbenchData(state.activeBankId),
     refreshSummary,
     refreshShellChrome,
+    onRefreshStats: () => refreshStats(true),
+    onStatsScopeChange: (scope) => {
+      state.stats.scope = scope === 'all' ? 'all' : 'bank';
+      refreshStats(true);
+    },
     startPractice,
     startCustomSession,
     enterExamQuiz,
@@ -1956,6 +2048,8 @@ function renderRouteContent() {
     renderWrongBook(main, ctx);
   } else if (state.route === 'collections') {
     renderCollections(main, ctx);
+  } else if (state.route === 'stats') {
+    renderStatsView(main, ctx);
   } else if (state.route === 'exam') {
     renderExamHub(main, ctx);
   } else if (state.route === 'exam-result') {
@@ -2586,6 +2680,10 @@ bindShortcuts(() => {
         renderOverlays();
         return true;
       }
+      if (scratchpadCtrl?.isOpen()) {
+        scratchpadCtrl.setOpen(false);
+        return true;
+      }
       if (isQuizActive && isMobileViewport() && state.quiz.companionOpenMobile) {
         state.quiz.companionOpenMobile = false;
         if (companionCtrl) companionCtrl.setOpen(false);
@@ -2620,6 +2718,9 @@ bindShortcuts(() => {
     onPrimaryEnter: () => (activeQuizHandlers || getQuizActions())?.handlePrimaryEnter?.(),
     onPrev: () => (activeQuizHandlers || getQuizActions())?.prev?.(),
     onNext: () => (activeQuizHandlers || getQuizActions())?.next?.(),
+    onPrevInGroup: () => (activeQuizHandlers || getQuizActions())?.prevInGroup?.(),
+    onNextInGroup: () => (activeQuizHandlers || getQuizActions())?.nextInGroup?.(),
+    onToggleMaterial: () => (activeQuizHandlers || getQuizActions())?.toggleMaterialCollapse?.(),
     onSpace: () => (activeQuizHandlers || getQuizActions())?.handleSpaceShortcut?.(),
     onFavorite: () => (activeQuizHandlers || getQuizActions())?.toggleFavorite?.(),
     onFlag: () => (activeQuizHandlers || getQuizActions())?.toggleFlag?.(),
@@ -2667,6 +2768,7 @@ window.addEventListener('hashchange', () => {
         state.route = route;
         render();
         if (route === 'study') refreshSummary();
+        else if (route === 'stats') refreshStats(true);
       });
       return;
     }
@@ -2675,6 +2777,7 @@ window.addEventListener('hashchange', () => {
   state.route = route;
   render();
   if (route === 'study') refreshSummary();
+  else if (route === 'stats') refreshStats(true);
 });
 
 window.addEventListener('resize', () => {

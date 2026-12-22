@@ -42,7 +42,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
@@ -109,7 +108,6 @@ import dev.chrisbanes.haze.haze
 fun LintiRoot(viewModel: LintiViewModel) {
     val navController = rememberNavController()
     val snackbarHostState = remember { SnackbarHostState() }
-    val message by viewModel.message.collectAsStateWithLifecycle()
     val pendingExamNavigation by viewModel.pendingExamNavigation.collectAsStateWithLifecycle()
     val activeBankId by viewModel.activeBankId.collectAsStateWithLifecycle()
     val eyeCarePaperMode by viewModel.eyeCarePaperMode.collectAsStateWithLifecycle()
@@ -145,13 +143,13 @@ fun LintiRoot(viewModel: LintiViewModel) {
         }
     }
 
-    LaunchedEffect(Unit) {
-        // 先消费再展示：相同文案可重复提示；展示期间的新消息排队展示而不被吞掉
-        snapshotFlow { message }.collect { text ->
-            if (text != null) {
+    LaunchedEffect(viewModel) {
+        // 从 buffered Channel 逐条消费：连续或相同文案消息按序排队展示不被吞掉
+        viewModel.messages.collect { text ->
+            if (viewModel.message.value == text) {
                 viewModel.consumeMessage()
-                snackbarHostState.showSnackbar(text)
             }
+            snackbarHostState.showSnackbar(text)
         }
     }
 

@@ -42,6 +42,8 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -382,5 +384,17 @@ class LintiRootIntegrationTest {
         waitText("确认删除")
         compose.onNodeWithText("确认删除").performSemanticsAction(SemanticsActions.OnClick)
         waitDb { db.questionDao().getByBank(1L).map { it.id } == listOf(101L, 102L) }
+    }
+
+    @Test
+    fun messagesChannelPreservesRapidAndDuplicateMessagesWithoutSwallowing() = runBlocking {
+        viewModel.showMessage("提示甲")
+        viewModel.showMessage("提示乙")
+        viewModel.showMessage("提示甲")
+        val received = withTimeoutOrNull(3_000) {
+            viewModel.messages.take(3).toList()
+        }
+        assertEquals(listOf("提示甲", "提示乙", "提示甲"), received)
+        assertEquals("提示甲", viewModel.message.value)
     }
 }

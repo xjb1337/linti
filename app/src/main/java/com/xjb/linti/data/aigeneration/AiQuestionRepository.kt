@@ -74,7 +74,7 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
             singleFields.map { it.copy(expectedType = onlyType.name) }
         } else {
             val mixedFields = client.generate(source, active, config)
-            if (mixedFields.size != total) throw AiExplanationException(AiExplanationError.RESPONSE)
+            if (mixedFields.isEmpty()) throw AiExplanationException(AiExplanationError.RESPONSE)
             mixedFields
         }
         return saveDrafts(target, fields)
@@ -137,7 +137,33 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
 
     suspend fun update(id: Long, fields: AiDraftFields) = database.withTransaction {
         val draft = requireNotNull(drafts.get(id))
-        drafts.update(draft.copy(payload = AiDraftCodec.encode(fields), problemsJson = JsonCodec.encodeStrings(AiDraftValidator.validate(fields))))
+        val previous = AiDraftCodec.decode(draft.payload)
+        val normalizedKey = fields.draftGroupKey?.trim()?.takeIf { it.isNotEmpty() }
+        drafts.update(
+            draft.copy(
+                payload = AiDraftCodec.encode(fields),
+                problemsJson = JsonCodec.encodeStrings(AiDraftValidator.validate(fields)),
+            ),
+        )
+        // 编辑 B/X 型配对子题共用选项时，同步更新同 bankId + draftGroupKey 的兄弟草稿并重新校验
+        if (fields.isSharedOptions && normalizedKey != null && previous.sharedOptions != fields.sharedOptions) {
+            drafts.getByBank(draft.bankId).forEach { sibling ->
+                if (sibling.id == draft.id) return@forEach
+                val siblingFields = AiDraftCodec.decode(sibling.payload)
+                if (siblingFields.isSharedOptions && siblingFields.draftGroupKey?.trim() == normalizedKey) {
+                    val synced = siblingFields.copy(
+                        sharedOptions = fields.sharedOptions,
+                        invalidOptions = false,
+                    )
+                    drafts.update(
+                        sibling.copy(
+                            payload = AiDraftCodec.encode(synced),
+                            problemsJson = JsonCodec.encodeStrings(AiDraftValidator.validate(synced)),
+                        ),
+                    )
+                }
+            }
+        }
     }
     suspend fun discard(id: Long) = drafts.delete(id)
     suspend fun approve(id: Long) = approveAll(listOf(id))
@@ -160,6 +186,23 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
         val records = ids.map { requireNotNull(drafts.get(it)) }
         val values = records.map { it to AiDraftCodec.decode(it.payload) }
         require(values.all { AiDraftValidator.validate(it.second).isEmpty() && JsonCodec.decodeStrings(it.first.problemsJson).isEmpty() }) { "请先修正草稿问题" }
+        val selectedIdSet = ids.toSet()
+        val selectedGroups = values
+            .filter { (_, field) -> field.isSharedOptions && !field.draftGroupKey.isNullOrBlank() }
+            .map { (record, field) -> record.bankId to field.draftGroupKey!!.trim() }
+            .toSet()
+        if (selectedGroups.isNotEmpty()) {
+            selectedGroups.groupBy({ it.first }, { it.second }).forEach { (bankId, keys) ->
+                val keySet = keys.toSet()
+                val allBankDrafts = drafts.getByBank(bankId)
+                val hasUnselectedSibling = allBankDrafts.any { sibling ->
+                    if (sibling.id in selectedIdSet) return@any false
+                    val decoded = AiDraftCodec.decode(sibling.payload)
+                    decoded.isSharedOptions && decoded.draftGroupKey?.trim() in keySet
+                }
+                require(!hasUnselectedSibling) { "配对题组须整组通过，请先修正或一并选择同组全部小题" }
+            }
+        }
         val touchedBanks = mutableSetOf<Long>()
         var latestTimestamp = 0L
 

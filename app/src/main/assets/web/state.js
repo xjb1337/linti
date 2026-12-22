@@ -32,7 +32,7 @@ export const FONT_SHORT_LABELS = {
   xl: '特',
 };
 
-export const ROUTES = ['study', 'bank', 'wrong', 'collections', 'quiz', 'exam', 'exam-result', 'exam-review'];
+export const ROUTES = ['study', 'bank', 'wrong', 'collections', 'stats', 'quiz', 'exam', 'exam-result', 'exam-review'];
 
 export const QUESTION_DISPLAY_TYPES = ['SINGLE', 'MULTI', 'X_PAIR', 'JUDGE', 'FILL', 'ESSAY'];
 export const TYPE_ORDER = QUESTION_DISPLAY_TYPES;
@@ -802,9 +802,10 @@ export function renderHighlightedText(text, highlights = [], keyword = '') {
       if (!span || typeof span !== 'object') continue;
       const start = Math.max(0, Math.min(len, Number(span.start)));
       const end = Math.max(0, Math.min(len, Number(span.end)));
-      const color = HIGHLIGHT_CLASS_MAP[String(span.color || '').toUpperCase()] || '';
+      const colorName = String(span.color || '').toUpperCase();
+      const color = HIGHLIGHT_CLASS_MAP[colorName] || '';
       if (Number.isFinite(start) && Number.isFinite(end) && end > start && color) {
-        ranges.push({ start, end, type: 'hl', color });
+        ranges.push({ start, end, type: 'hl', color, origStart: Number(span.start), origEnd: Number(span.end), colorName });
       }
     }
   }
@@ -844,10 +845,14 @@ export function renderHighlightedText(text, highlights = [], keyword = '') {
     if (b <= a) continue;
     const chunk = str.slice(a, b);
     let hlClass = '';
+    let hlSpan = null;
     let hasKw = false;
     for (const r of ranges) {
       if (r.start <= a && r.end >= b) {
-        if (r.type === 'hl') hlClass = r.color;
+        if (r.type === 'hl') {
+          hlClass = r.color;
+          hlSpan = r;
+        }
         if (r.type === 'kw') hasKw = true;
       }
     }
@@ -859,6 +864,11 @@ export function renderHighlightedText(text, highlights = [], keyword = '') {
       if (hasKw) classes.push('kw-hit');
       const mark = document.createElement('mark');
       mark.className = classes.join(' ');
+      if (hlSpan) {
+        mark.dataset.hlStart = String(hlSpan.origStart);
+        mark.dataset.hlEnd = String(hlSpan.origEnd);
+        mark.dataset.hlColor = String(hlSpan.colorName || '');
+      }
       mark.textContent = chunk;
       frag.appendChild(mark);
     }
@@ -937,6 +947,8 @@ const ICON_PATHS = {
   clipboardCheck: [['rect', { x: '8', y: '2', width: '8', height: '4', rx: '1', ry: '1' }], ['path', { d: 'M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' }], ['path', { d: 'M9 14l2 2 4-4' }]],
   timer: [['line', { x1: '10', y1: '2', x2: '14', y2: '2' }], ['line', { x1: '12', y1: '14', x2: '15', y2: '11' }], ['circle', { cx: '12', cy: '14', r: '8' }]],
   history: [['path', { d: 'M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8' }], ['path', { d: 'M3 3v5h5' }], ['polyline', { points: '12 7 12 12 15 15' }]],
+  barChart: [['line', { x1: '18', y1: '20', x2: '18', y2: '10' }], ['line', { x1: '12', y1: '20', x2: '12', y2: '4' }], ['line', { x1: '6', y1: '20', x2: '6', y2: '14' }]],
+  penTool: [['path', { d: 'M12 19l7-7 3 3-7 7-3-3z' }], ['path', { d: 'M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z' }], ['path', { d: 'M2 2l7.586 7.586' }], ['circle', { cx: '11', cy: '11', r: '2' }]],
 };
 
 /**

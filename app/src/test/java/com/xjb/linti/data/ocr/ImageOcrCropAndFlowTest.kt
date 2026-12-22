@@ -26,8 +26,10 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.json.JSONArray
@@ -44,6 +46,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -191,11 +195,35 @@ class ImageOcrCropAndFlowTest {
         assertEquals(OcrRecognitionMode.RICH_LAYOUT, vm.imageOcrState.value.recognitionMode)
         assertEquals(ImportMethod.LOCAL_ONLY, vm.imageOcrState.value.importMethod)
 
-        // 第 1 张成功，第 2 张 500 失败 -> 第 1 张已缓存
+        // 第 1 张成功，第 2 张 500 失败 -> 第 1 张已缓存（按实际上传文件名路由确保并发下结果确定）
+        val page1UploadName = OcrUploadNaming.imageUploadFileName(vm.imageOcrState.value.pages[0].fileName)
+        val page2UploadName = OcrUploadNaming.imageUploadFileName(vm.imageOcrState.value.pages[1].fileName)
         val page1Text = "1. 第一张图片题干？\nA. 甲\nB. 乙\n答案：A"
         val page2Text = "2. 第二张图片题干？\nA. 丙\nB. 丁\n答案：B"
-        server.enqueue(MockResponse().setResponseCode(200).setBody(ocrSuccessJson(page1Text, DeepSeekOcrClient.PURPOSE_RICH_LAYOUT)))
-        server.enqueue(MockResponse().setResponseCode(500).setBody("""{"error":{"message":"busy"}}"""))
+        val page2FailedOnce = AtomicBoolean(false)
+        val sawRichLayout = AtomicBoolean(false)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val body = request.body.readUtf8()
+                if (body.contains("rich_layout_recognition")) sawRichLayout.set(true)
+                return when {
+                    body.contains("filename=\"$page1UploadName\"") -> {
+                        MockResponse().setResponseCode(200)
+                            .setBody(ocrSuccessJson(page1Text, DeepSeekOcrClient.PURPOSE_RICH_LAYOUT))
+                    }
+                    body.contains("filename=\"$page2UploadName\"") -> {
+                        if (page2FailedOnce.compareAndSet(false, true)) {
+                            Thread.sleep(150)
+                            MockResponse().setResponseCode(500).setBody("""{"error":{"message":"busy"}}""")
+                        } else {
+                            MockResponse().setResponseCode(200)
+                                .setBody(ocrSuccessJson(page2Text, DeepSeekOcrClient.PURPOSE_RICH_LAYOUT))
+                        }
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
 
         assertFalse(vm.submitImageOcrBatch())
         assertEquals(2, server.requestCount)
@@ -203,13 +231,11 @@ class ImageOcrCropAndFlowTest {
         assertFalse(vm.imageOcrState.value.pages[1].hasCachedOcr)
 
         // 重试时只上传第 2 张，不重复上传第 1 张
-        server.enqueue(MockResponse().setResponseCode(200).setBody(ocrSuccessJson(page2Text, DeepSeekOcrClient.PURPOSE_RICH_LAYOUT)))
         assertTrue(vm.submitImageOcrBatch())
         assertEquals(3, server.requestCount)
 
         // 校验上传的 purpose 确实为 rich_layout_recognition
-        val firstBody = server.takeRequest().body.readUtf8()
-        assertTrue(firstBody.contains("rich_layout_recognition"))
+        assertTrue(sawRichLayout.get())
 
         // 校验入库草稿包含 2 道题且各自映射到第 1 / 2 张原图预览
         val importState = vm.importState.value
@@ -220,6 +246,65 @@ class ImageOcrCropAndFlowTest {
         assertEquals(importState.originalPreviewPaths[0], importState.originalImagePreviewPathFor(0))
         assertEquals(importState.originalPreviewPaths[1], importState.originalImagePreviewPathFor(1))
         assertEquals(OcrImportSource.IMAGE, importState.ocrSource)
+
+        vm.onImageOcrScreenLeft()
+        vm.clearImport()
+    }
+
+    @Test fun multiImageBatchLimitsConcurrencyToThreeAndPreservesOriginalOrder() = runBlocking {
+        val images = (1..5).map { idx -> createSplitColorImage("conc_${idx}_", 120, 120) }
+        val db = Room.inMemoryDatabaseBuilder(app, LintiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val testContainer = AppContainer(app, db).also { container = it }
+        testContainer.settingsStore.setCallAiOnlyWhenLocalFails(false)
+        val endpoint = server.url("/v1/tools/ocr").toString()
+        val vm = LintiViewModel(
+            application = app,
+            container = testContainer,
+            ocrClientFactory = { DeepSeekOcrClient("sk-test", httpClient, endpoint) },
+            ocrKeySourceOverride = OcrKeySource.ReuseAi,
+        ).also { activeVm = it }
+
+        assertTrue(
+            vm.prepareImageOcrBatch(
+                images.map(Uri::fromFile),
+                DocumentKind.IMAGE,
+                ImportMethod.LOCAL_ONLY,
+            ),
+        )
+        val uploadNames = vm.imageOcrState.value.pages.map { OcrUploadNaming.imageUploadFileName(it.fileName) }
+        val inFlight = AtomicInteger(0)
+        val maxInFlight = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val active = inFlight.incrementAndGet()
+                maxInFlight.updateAndGet { prev -> maxOf(prev, active) }
+                return try {
+                    val body = request.body.readUtf8()
+                    val zeroIdx = uploadNames.indexOfFirst { name -> body.contains("filename=\"$name\"") }
+                    if (zeroIdx < 0) return MockResponse().setResponseCode(404)
+                    val idx = zeroIdx + 1
+                    // 故意让前面的图片更慢，验证最终仍严格按原页序合并
+                    Thread.sleep((6 - idx) * 40L)
+                    val text = "$idx. 第${idx}张并发题干？\nA. 甲\nB. 乙\n答案：A"
+                    MockResponse().setResponseCode(200).setBody(ocrSuccessJson(text))
+                } finally {
+                    inFlight.decrementAndGet()
+                }
+            }
+        }
+
+        assertTrue(vm.submitImageOcrBatch())
+        assertEquals(5, server.requestCount)
+        assertTrue("并发数不应超过 3，实际 ${maxInFlight.get()}", maxInFlight.get() in 1..3)
+        val importState = vm.importState.value
+        assertEquals(5, importState.drafts.size)
+        assertEquals(
+            (1..5).map { "第${it}张并发题干？" },
+            importState.drafts.map { it.stem },
+        )
+        assertEquals(listOf(1, 2, 3, 4, 5), (0..4).map { importState.sourcePages[it] })
 
         vm.onImageOcrScreenLeft()
         vm.clearImport()

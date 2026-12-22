@@ -1,12 +1,15 @@
 package com.xjb.linti.data.aigeneration
 
 import com.xjb.linti.data.explanation.AiExplanationConfig
-import com.xjb.linti.data.net.SharedHttp
-import com.xjb.linti.data.net.executeCancellable
-import com.xjb.linti.data.net.readBodyTextBounded
 import com.xjb.linti.data.explanation.AiExplanationError
 import com.xjb.linti.data.explanation.AiExplanationException
+import com.xjb.linti.data.explanation.DEFAULT_RETRY_BASE_DELAY_MS
+import com.xjb.linti.data.explanation.DEFAULT_RETRY_MAX_ATTEMPTS
+import com.xjb.linti.data.explanation.executeWithRetry
 import com.xjb.linti.data.explanation.putDeepSeekThinking
+import com.xjb.linti.data.explanation.redactSecret
+import com.xjb.linti.data.net.SharedHttp
+import com.xjb.linti.data.net.readBodyTextBounded
 import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.domain.Question
@@ -23,8 +26,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import java.io.IOException
-import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 
 sealed interface AiQuestionSource {
@@ -56,9 +57,26 @@ interface AiQuestionClient {
     }
 }
 
-class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder()
-    .callTimeout(120, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build()) : AiQuestionClient {
+class OpenAiQuestionClient(
+    httpClient: OkHttpClient = SharedHttp.base.newBuilder()
+        .callTimeout(120, TimeUnit.SECONDS).readTimeout(120, TimeUnit.SECONDS).build(),
+    private val maxRetries: Int = DEFAULT_RETRY_MAX_ATTEMPTS,
+    private val retryDelayMs: Long = DEFAULT_RETRY_BASE_DELAY_MS,
+) : AiQuestionClient {
     private val client = httpClient.newBuilder().followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).build()
+
+    private fun extractChoiceContent(responseBody: String): String {
+        val choice = JSONObject(responseBody).optJSONArray("choices")?.optJSONObject(0)
+            ?: throw AiExplanationException(AiExplanationError.RESPONSE)
+        if (choice.optString("finish_reason") == "length") {
+            throw AiExplanationException(
+                AiExplanationError.RESPONSE,
+                "AI 输出被截断（达到长度上限），请减少单次生成题数或降低思考强度后重试",
+            )
+        }
+        val message = choice.optJSONObject("message")
+        return (message?.opt("content") as? String) ?: throw AiExplanationException(AiExplanationError.RESPONSE)
+    }
 
     override suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields> = withContext(Dispatchers.IO) {
         require(type in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE) && count in 1..10)
@@ -91,26 +109,26 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             .put(JSONObject().put("role", "user").put("content", input.toString())))
         val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        try {
-            client.executeCancellable(request) { response ->
-                if (response.code == 401 || response.code == 403) throw AiExplanationException(AiExplanationError.UNAUTHORIZED)
-                if (!response.isSuccessful) throw AiExplanationException(AiExplanationError.SERVER)
-                val responseBody = response.readBodyTextBounded()
-                try {
-                    val message = JSONObject(responseBody).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    val rawContent = (message?.opt("content") as? String) ?: throw IllegalArgumentException()
-                    val content = stripJsonFenceIfNeeded(rawContent)
-                    fun redact(value: String) = value.replace(config.apiKey, "[已隐藏]")
-                    AiDraftCodec.parseResponse(content, count).map { fields ->
-                        fields.copy(type = redact(fields.type), stem = redact(fields.stem),
-                            options = fields.options.map { it.copy(label = redact(it.label), text = redact(it.text)) },
-                            answer = redact(fields.answer), explanation = redact(fields.explanation), expectedType = type.name)
-                    }
-                } catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-                catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-            }
-        } catch (e: IOException) {
-            throw AiExplanationException(if (e is InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK)
+        executeWithRetry(
+            client = client,
+            request = request,
+            apiKey = config.apiKey,
+            maxRetries = maxRetries,
+            retryDelayMs = retryDelayMs,
+        ) { response ->
+            val responseBody = response.readBodyTextBounded()
+            try {
+                val rawContent = extractChoiceContent(responseBody)
+                val content = stripJsonFenceIfNeeded(rawContent)
+                fun redact(value: String) = redactSecret(value, config.apiKey)
+                AiDraftCodec.parseResponse(content, count).map { fields ->
+                    fields.copy(type = redact(fields.type), stem = redact(fields.stem),
+                        options = fields.options.map { it.copy(label = redact(it.label), text = redact(it.text)) },
+                        answer = redact(fields.answer), explanation = redact(fields.explanation), expectedType = type.name)
+                }
+            } catch (e: AiExplanationException) { throw e }
+            catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
+            catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
         }
     }
 
@@ -180,34 +198,34 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             .put(JSONObject().put("role", "user").put("content", input.toString())))
         val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        try {
-            client.executeCancellable(request) { response ->
-                if (response.code == 401 || response.code == 403) throw AiExplanationException(AiExplanationError.UNAUTHORIZED)
-                if (!response.isSuccessful) throw AiExplanationException(AiExplanationError.SERVER)
-                val responseBody = response.readBodyTextBounded()
-                try {
-                    val message = JSONObject(responseBody).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    val rawContent = (message?.opt("content") as? String) ?: throw IllegalArgumentException()
-                    val content = stripJsonFenceIfNeeded(rawContent)
-                    StrictJson.check(content)
-                    val tokener = org.json.JSONTokener(content)
-                    val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()
-                    if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
-                    val result = parseMixedOrMaterialDrafts(
-                        root = root,
-                        requestedCounts = active,
-                        xPairGroupCount = xPairGroupCount,
-                        apiKey = config.apiKey,
-                        materialText = null,
-                        strictUpperBound = xPairGroupCount == 0,
-                    )
-                    if (xPairGroupCount == 0 && result.size != total) throw IllegalArgumentException()
-                    result
-                } catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-                catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-            }
-        } catch (e: IOException) {
-            throw AiExplanationException(if (e is InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK)
+        executeWithRetry(
+            client = client,
+            request = request,
+            apiKey = config.apiKey,
+            maxRetries = maxRetries,
+            retryDelayMs = retryDelayMs,
+        ) { response ->
+            val responseBody = response.readBodyTextBounded()
+            try {
+                val rawContent = extractChoiceContent(responseBody)
+                val content = stripJsonFenceIfNeeded(rawContent)
+                StrictJson.check(content)
+                val tokener = org.json.JSONTokener(content)
+                val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()
+                if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
+                val result = parseMixedOrMaterialDrafts(
+                    root = root,
+                    requestedCounts = active,
+                    xPairGroupCount = xPairGroupCount,
+                    apiKey = config.apiKey,
+                    materialText = null,
+                    strictUpperBound = xPairGroupCount == 0,
+                )
+                if (result.isEmpty()) throw IllegalArgumentException()
+                result
+            } catch (e: AiExplanationException) { throw e }
+            catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
+            catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
         }
     }
 
@@ -250,32 +268,32 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             .put(JSONObject().put("role", "user").put("content", input.toString())))
         val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        try {
-            client.executeCancellable(request) { response ->
-                if (response.code == 401 || response.code == 403) throw AiExplanationException(AiExplanationError.UNAUTHORIZED)
-                if (!response.isSuccessful) throw AiExplanationException(AiExplanationError.SERVER)
-                val responseBody = response.readBodyTextBounded()
-                try {
-                    val message = JSONObject(responseBody).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    val rawContent = message?.opt("content") as? String ?: throw IllegalArgumentException()
-                    val content = stripJsonFenceIfNeeded(rawContent)
-                    StrictJson.check(content)
-                    val tokener = org.json.JSONTokener(content)
-                    val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()
-                    if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
-                    parseMixedOrMaterialDrafts(
-                        root = root,
-                        requestedCounts = active,
-                        xPairGroupCount = xPairGroupCount,
-                        apiKey = config.apiKey,
-                        materialText = batch.text,
-                        strictUpperBound = false,
-                    )
-                } catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-                catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-            }
-        } catch (e: IOException) {
-            throw AiExplanationException(if (e is InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK)
+        executeWithRetry(
+            client = client,
+            request = request,
+            apiKey = config.apiKey,
+            maxRetries = maxRetries,
+            retryDelayMs = retryDelayMs,
+        ) { response ->
+            val responseBody = response.readBodyTextBounded()
+            try {
+                val rawContent = extractChoiceContent(responseBody)
+                val content = stripJsonFenceIfNeeded(rawContent)
+                StrictJson.check(content)
+                val tokener = org.json.JSONTokener(content)
+                val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()
+                if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
+                parseMixedOrMaterialDrafts(
+                    root = root,
+                    requestedCounts = active,
+                    xPairGroupCount = xPairGroupCount,
+                    apiKey = config.apiKey,
+                    materialText = batch.text,
+                    strictUpperBound = false,
+                )
+            } catch (e: AiExplanationException) { throw e }
+            catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
+            catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
         }
     }
 
@@ -299,10 +317,20 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
         val seenGroupOrder = linkedMapOf<String, Int>()
         val result = mutableListOf<AiDraftFields>()
         val isMaterial = materialText != null
-        fun redact(value: String) = value.replace(apiKey, "[已隐藏]")
+        fun redact(value: String) = redactSecret(value, apiKey)
 
         propagatedItems.forEachIndexed { index, obj ->
-            val decoded = AiDraftCodec.decode(obj.toString())
+            val decoded = try {
+                AiDraftCodec.decode(obj.toString())
+            } catch (_: Exception) {
+                // 单条异常不丢弃已计费的其余合法题目
+                result += AiDraftFields(
+                    material = isMaterial,
+                    materialText = materialText.orEmpty(),
+                    generationProblem = "题目解析异常",
+                )
+                return@forEachIndexed
+            }
             val type = QuestionType.entries.firstOrNull { it.name == decoded.type }
             val answers = decoded.acceptedAnswers.map { alternatives -> alternatives.map(::redact) }
             val redactedExcerpt = if (decoded.sourceExcerpt.contains(apiKey)) "" else decoded.sourceExcerpt
@@ -310,7 +338,9 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             if (xPairGroupCount > 0 && decoded.isSharedOptions) {
                 val redactedKey = decoded.draftGroupKey?.let(::redact)?.trim()?.takeIf { it.isNotEmpty() }
                 val problem: String
-                if (redactedKey == null) {
+                if (decoded.generationProblem.isNotBlank()) {
+                    problem = redact(decoded.generationProblem)
+                } else if (redactedKey == null) {
                     problem = "缺少配对组标识"
                 } else {
                     val groupNumber = seenGroupOrder.getOrPut(redactedKey) { seenGroupOrder.size + 1 }
@@ -338,6 +368,11 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             } else {
                 val available = if (type == null) 0 else remaining[type] ?: 0
                 if (type != null && available > 0) remaining[type] = available - 1
+                val problem = when {
+                    decoded.generationProblem.isNotBlank() -> redact(decoded.generationProblem)
+                    available <= 0 -> "题型或数量不符合要求"
+                    else -> ""
+                }
                 result += decoded.copy(
                     type = redact(decoded.type),
                     stem = redact(decoded.stem),
@@ -357,7 +392,7 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
                     groupType = decoded.groupType?.let(::redact),
                     sharedStem = decoded.sharedStem?.let(::redact),
                     sharedOptions = decoded.sharedOptions.map { it.copy(label = redact(it.label), text = redact(it.text)) },
-                    generationProblem = if (available <= 0) "题型或数量不符合要求" else "",
+                    generationProblem = problem,
                 )
             }
         }
@@ -417,7 +452,12 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
             val sharedOptions = groupObj.opt("sharedOptions")
             val groupExcerpt = groupObj.opt("sourceExcerpt")
             for (j in 0 until nested.length()) {
-                val child = nested.optJSONObject(j)?.let { JSONObject(it.toString()) } ?: JSONObject()
+                val rawChild = nested.optJSONObject(j)
+                val child = if (rawChild != null) {
+                    JSONObject(rawChild.toString())
+                } else {
+                    JSONObject().put("_generationProblem", "题目格式异常")
+                }
                 if (!child.has("draftGroupKey") || child.isNull("draftGroupKey")) child.put("draftGroupKey", groupKey)
                 if (!child.has("groupType") || child.isNull("groupType")) child.put("groupType", groupType)
                 if ((!child.has("sharedStem") || child.isNull("sharedStem")) && sharedStem != null && sharedStem != JSONObject.NULL) {
@@ -443,8 +483,10 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
 
         if (rawQuestions is JSONArray) {
             for (i in 0 until rawQuestions.length()) {
-                val obj = rawQuestions.optJSONObject(i) ?: JSONObject()
-                if (obj.opt("questions") is JSONArray || obj.opt("items") is JSONArray) {
+                val obj = rawQuestions.optJSONObject(i)
+                if (obj == null) {
+                    flattened += JSONObject().put("_generationProblem", "题目格式异常")
+                } else if (obj.opt("questions") is JSONArray || obj.opt("items") is JSONArray) {
                     appendGroupObject(obj)
                 } else {
                     flattened += obj
@@ -453,8 +495,12 @@ class OpenAiQuestionClient(httpClient: OkHttpClient = SharedHttp.base.newBuilder
         }
         if (rawGroups is JSONArray) {
             for (i in 0 until rawGroups.length()) {
-                val obj = rawGroups.optJSONObject(i) ?: JSONObject()
-                appendGroupObject(obj)
+                val obj = rawGroups.optJSONObject(i)
+                if (obj == null) {
+                    flattened += JSONObject().put("_generationProblem", "题目格式异常")
+                } else {
+                    appendGroupObject(obj)
+                }
             }
         }
         return flattened

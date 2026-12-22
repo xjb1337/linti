@@ -31,6 +31,7 @@ import com.xjb.linti.data.explanation.AiExplanationRepository
 import com.xjb.linti.data.explanation.AiFollowUpTurn
 import com.xjb.linti.data.explanation.FakeExplanationSettings
 import com.xjb.linti.domain.AppearanceMode
+import com.xjb.linti.domain.ExamConfig
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuizClock
 import com.xjb.linti.ui.AiFollowUpCoordinator
@@ -225,6 +226,7 @@ class QuizUxUpgradeTest {
                 }
             }
         }
+        compose.onNodeWithTag("quiz-bottom-confirm").assertDoesNotExist()
         compose.onNodeWithTag("quiz-answer-sheet-button").performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTag("quiz-answer-sheet-modal").fetchSemanticsNodes().isNotEmpty()
@@ -232,5 +234,35 @@ class QuizUxUpgradeTest {
         compose.onNodeWithTag("answer-sheet-filter-EXAM_UNANSWERED").assertIsDisplayed()
         compose.onNodeWithTag("answer-sheet-submit-exam").assertIsDisplayed()
         Unit
+    }
+
+    @Test
+    fun examImmediateGradingPinsBottomConfirmButton() = runBlocking {
+        val result = fixture.viewModel.startExam(
+            1,
+            ExamConfig(
+                multiCount = 1,
+                durationMinutes = 30,
+                passScore = 0.0,
+                showAnswerAfterAnswer = true,
+            ),
+        )
+        assertTrue(result.started)
+        compose.setContent {
+            if (rendering) {
+                LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
+                    Surface(Modifier.fillMaxSize()) {
+                        QuizScreen(viewModel = fixture.viewModel, onBack = {})
+                    }
+                }
+            }
+        }
+        compose.onNodeWithTag("quiz-bottom-confirm").assertIsDisplayed()
+        assertEquals(1, compose.onAllNodesWithText("确认答案").fetchSemanticsNodes().size)
+        compose.onAllNodesWithText("虚构选项甲").onFirst().performClick()
+        compose.onAllNodesWithText("虚构选项丙").onFirst().performClick()
+        compose.onNodeWithTag("quiz-bottom-confirm").performClick()
+        compose.waitUntil(5_000) { fixture.viewModel.quizState.value.committedIds.isNotEmpty() }
+        compose.onNodeWithTag("quiz-bottom-confirm").assertDoesNotExist()
     }
 }

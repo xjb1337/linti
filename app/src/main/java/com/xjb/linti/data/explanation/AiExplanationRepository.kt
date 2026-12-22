@@ -37,11 +37,16 @@ class AiExplanationRepository(
         else AiExplanationRecord(explanation, question.updatedAt > explanation.questionUpdatedAt)
     }
 
-    suspend fun generate(questionId: Long) {
+    suspend fun generate(questionId: Long, onDelta: ((String) -> Unit)? = null) {
         val config = explanationConfig(settings)
         val question = questions.getById(questionId)?.toDomain()
             ?: throw AiExplanationException(AiExplanationError.QUESTION_MISSING)
-        val content = client.explain(question, config).replace(config.apiKey, "[已隐藏]").trim()
+        val raw = if (onDelta != null) {
+            client.explainStream(question, config, onDelta)
+        } else {
+            client.explain(question, config)
+        }
+        val content = raw.replace(config.apiKey, "[已隐藏]").trim()
         if (content.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
         database.withTransaction {
             if (questions.getById(questionId) == null) throw AiExplanationException(AiExplanationError.QUESTION_MISSING)
@@ -56,18 +61,31 @@ class AiExplanationRepository(
         baseExplanation: String?,
         history: List<AiFollowUpTurn>,
         userQuestion: String,
+        onDelta: ((String) -> Unit)? = null,
     ): Result<String> {
         val trimmed = userQuestion.trim()
         if (trimmed.isEmpty()) return Result.failure(AiExplanationException(AiExplanationError.RESPONSE))
         return try {
             val config = explanationConfig(settings)
-            val content = client.askFollowUp(
-                question = question,
-                baseExplanation = baseExplanation,
-                history = history,
-                userQuestion = trimmed,
-                config = config,
-            ).replace(config.apiKey, "[已隐藏]").trim()
+            val raw = if (onDelta != null) {
+                client.askFollowUpStream(
+                    question = question,
+                    baseExplanation = baseExplanation,
+                    history = history,
+                    userQuestion = trimmed,
+                    config = config,
+                    onDelta = onDelta,
+                )
+            } else {
+                client.askFollowUp(
+                    question = question,
+                    baseExplanation = baseExplanation,
+                    history = history,
+                    userQuestion = trimmed,
+                    config = config,
+                )
+            }
+            val content = raw.replace(config.apiKey, "[已隐藏]").trim()
             if (content.isBlank()) {
                 Result.failure(AiExplanationException(AiExplanationError.RESPONSE))
             } else {
@@ -91,6 +109,7 @@ class AiExplanationRepository(
         baseExplanation: String?,
         history: List<AiFollowUpTurn>,
         userQuestion: String,
+        onDelta: ((String) -> Unit)? = null,
     ): Result<String> {
         val question = questions.getById(questionId)?.toDomain()
             ?: return Result.failure(AiExplanationException(AiExplanationError.QUESTION_MISSING))
@@ -99,6 +118,7 @@ class AiExplanationRepository(
             baseExplanation = baseExplanation,
             history = history,
             userQuestion = userQuestion,
+            onDelta = onDelta,
         )
     }
 }

@@ -66,6 +66,8 @@ data class OcrSuccess(
     val purpose: String,
     val pages: List<OcrPageData>,
     val pageCount: Int,
+    val truncatedPageIndices: List<Int> = emptyList(),
+    val warning: String? = null,
 )
 
 /**
@@ -104,6 +106,7 @@ class DeepSeekOcrClient(
         fileName: String,
         knownPageCount: Int?,
         purpose: String = PURPOSE_TEXT_RECOGNITION,
+        allowPartialTruncation: Boolean = false,
     ): OcrSuccess {
         if (!file.exists() || file.length() <= 0L) {
             throw OcrException(OcrFailureKind.BAD_REQUEST, "上传文件为空或不可读，请重新选择")
@@ -117,7 +120,7 @@ class DeepSeekOcrClient(
         val request = buildRequest(file, fileName, purpose)
         val response = execute(request)
         return try {
-            response.use { parseResponse(it, purpose, knownPageCount) }
+            response.use { parseResponse(it, purpose, knownPageCount, allowPartialTruncation) }
         } catch (error: IOException) {
             // 响应头之后的读取中断（超时/断流）：同样按可操作文案给出，并提示重试可能重复计费
             throw mapNetworkError(error)
@@ -181,6 +184,7 @@ class DeepSeekOcrClient(
         response: Response,
         purpose: String,
         knownPageCount: Int?,
+        allowPartialTruncation: Boolean = false,
     ): OcrSuccess {
         if (response.isRedirect) {
             throw OcrException(OcrFailureKind.REDIRECT, "OCR 端点返回重定向，已终止（不跟随跨域跳转）")
@@ -245,9 +249,20 @@ class DeepSeekOcrClient(
         val truncatedPages = pages.filter { it.finishReason == FINISH_LENGTH }
         if (truncatedPages.isNotEmpty()) {
             val labels = truncatedPages.joinToString("、") { "第 ${it.index + 1} 页" }
-            throw OcrException(
-                OcrFailureKind.TRUNCATED,
-                "$labels 识别被截断（达到输出上限），内容不完整，本次不入库；请重试或拆分文件",
+            if (!allowPartialTruncation || pages.size == 1 || truncatedPages.size == pages.size) {
+                throw OcrException(
+                    OcrFailureKind.TRUNCATED,
+                    "$labels 识别被截断（达到输出上限），内容不完整，本次不入库；请重试或拆分文件",
+                )
+            }
+            val succeededCount = pages.size - truncatedPages.size
+            val warning = "$labels 识别被截断（达到输出上限），已保留其余 $succeededCount 页已计费结果，请核对并补录截断页"
+            return OcrSuccess(
+                purpose = responsePurpose,
+                pages = pages,
+                pageCount = pageCount,
+                truncatedPageIndices = truncatedPages.map { it.index },
+                warning = warning,
             )
         }
         return OcrSuccess(

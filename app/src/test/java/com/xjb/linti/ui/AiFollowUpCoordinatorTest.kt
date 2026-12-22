@@ -108,4 +108,107 @@ class AiFollowUpCoordinatorTest {
         coordinator.clear(3L)
         assertTrue(coordinator.stateFor(3L).messages.isEmpty())
     }
+
+    @Test
+    fun trimFollowUpHistoryRespectsTurnLimitCharBudgetAndStartsWithUser() {
+        val history = listOf(
+            AiFollowUpTurn(AiFollowUpRole.USER, "问题1"),
+            AiFollowUpTurn(AiFollowUpRole.ASSISTANT, "回答1"),
+            AiFollowUpTurn(AiFollowUpRole.USER, "问题2"),
+            AiFollowUpTurn(AiFollowUpRole.ASSISTANT, "回答2"),
+            AiFollowUpTurn(AiFollowUpRole.USER, "问题3"),
+            AiFollowUpTurn(AiFollowUpRole.ASSISTANT, "回答3"),
+        )
+        // 限制最多 3 条：原始倒取 [A2, U3, A3] -> 剔除前导 A2 -> [U3, A3]
+        assertEquals(
+            listOf(
+                AiFollowUpTurn(AiFollowUpRole.USER, "问题3"),
+                AiFollowUpTurn(AiFollowUpRole.ASSISTANT, "回答3"),
+            ),
+            trimFollowUpHistory(history, maxTurns = 3, maxChars = 100),
+        )
+        // 字符预算仅容纳最近 1 轮（6 字符）
+        assertEquals(
+            listOf(
+                AiFollowUpTurn(AiFollowUpRole.USER, "问题3"),
+                AiFollowUpTurn(AiFollowUpRole.ASSISTANT, "回答3"),
+            ),
+            trimFollowUpHistory(history, maxTurns = 10, maxChars = 6),
+        )
+    }
+
+    @Test
+    fun coordinatorTrimsRequestHistoryWhileKeepingFullUiMessages() = runTest {
+        val capturedHistories = mutableListOf<List<AiFollowUpTurn>>()
+        val coordinator = AiFollowUpCoordinator.createWithHistoryBudget(
+            scope = this,
+            maxHistoryTurns = 2,
+            maxHistoryChars = 100,
+        ) { _, _, history, _ ->
+            capturedHistories += history
+            Result.success("答${capturedHistories.size}")
+        }
+
+        coordinator.sendFollowUp(10L, "问1", null)
+        advanceUntilIdle()
+        coordinator.sendFollowUp(10L, "问2", null)
+        advanceUntilIdle()
+        coordinator.sendFollowUp(10L, "问3", null)
+        advanceUntilIdle()
+
+        // UI 保留完整 6 条消息，但第 3 轮发给服务端的 history 只保留最近 2 条
+        assertEquals(6, coordinator.stateFor(10L).messages.size)
+        assertEquals(
+            listOf(
+                AiFollowUpTurn(AiFollowUpRole.USER, "问2"),
+                AiFollowUpTurn(AiFollowUpRole.ASSISTANT, "答2"),
+            ),
+            capturedHistories[2],
+        )
+    }
+
+    @Test
+    fun streamingCoordinatorUpdatesDeltasAndSupportsCancel() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val emitted = mutableListOf<String>()
+        val coordinator = AiFollowUpCoordinator.createStreaming(scope = this) { _, _, _, _, onDelta ->
+            onDelta?.invoke("第一段")
+            gate.await()
+            onDelta?.invoke("第二段")
+            Result.success("第一段第二段")
+        }
+
+        coordinator.sendFollowUp(20L, "请流式讲解", null, onDelta = { emitted += it })
+        testScheduler.runCurrent()
+
+        val midState = coordinator.stateFor(20L)
+        assertTrue(midState.loading)
+        assertEquals(2, midState.messages.size)
+        assertTrue(midState.messages[1].isStreaming)
+        assertEquals("第一段", midState.messages[1].content)
+        assertEquals(listOf("第一段"), emitted)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        val doneState = coordinator.stateFor(20L)
+        assertFalse(doneState.loading)
+        assertFalse(doneState.messages[1].isStreaming)
+        assertEquals("第一段第二段", doneState.messages[1].content)
+
+        // 取消时结束加载态并保留已收到的部分文本
+        val cancelGate = CompletableDeferred<Unit>()
+        val cancelCoordinator = AiFollowUpCoordinator.createStreaming(scope = this) { _, _, _, _, onDelta ->
+            onDelta?.invoke("已收到部分")
+            cancelGate.await()
+            Result.success("完整回复")
+        }
+        cancelCoordinator.sendFollowUp(21L, "可取消追问", null)
+        testScheduler.runCurrent()
+        cancelCoordinator.cancel(21L)
+        val cancelledState = cancelCoordinator.stateFor(21L)
+        assertFalse(cancelledState.loading)
+        assertEquals(2, cancelledState.messages.size)
+        assertFalse(cancelledState.messages[1].isStreaming)
+        assertEquals("已收到部分", cancelledState.messages[1].content)
+    }
 }

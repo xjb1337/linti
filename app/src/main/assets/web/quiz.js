@@ -37,6 +37,7 @@ import {
   saveQuizSnapshot,
   scheduleQuizSnapshotSave,
 } from './state.js';
+import { renderMarkdown } from './markdown.js';
 
 const DEFAULT_JUDGE_OPTIONS = [
   { label: 'true', badge: 'T', text: '正确' },
@@ -105,7 +106,21 @@ let examExpiredTriggeredDraftId = null;
 // Highlight floating toolbar state
 let hlToolbarEl = null;
 let hlDismissListenersBound = false;
+let hlSelectionChangeTimer = null;
+let hlSelectionChangeBound = false;
+let activeStemHlTarget = null; // { ctx, question, stemEl }
 let activeCtx = null;
+
+function isTouchViewport() {
+  try {
+    if (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) {
+      return true;
+    }
+  } catch {
+    // ignore
+  }
+  return typeof window !== 'undefined' && window.innerWidth < 960;
+}
 
 function isExamMode(state) {
   return state?.quiz?.mode === 'EXAM';
@@ -307,6 +322,47 @@ function bindGlobalHlDismiss() {
   window.addEventListener('resize', handleGlobalScroll, { passive: true });
 }
 
+function handleDocumentSelectionChange() {
+  if (!activeStemHlTarget) return;
+  if (hlSelectionChangeTimer !== null) {
+    window.clearTimeout(hlSelectionChangeTimer);
+    hlSelectionChangeTimer = null;
+  }
+  hlSelectionChangeTimer = window.setTimeout(() => {
+    hlSelectionChangeTimer = null;
+    const target = activeStemHlTarget;
+    if (!target || !target.stemEl || !target.stemEl.isConnected) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      // Only dismiss if toolbar is in create mode (not editing an existing <mark>)
+      if (hlToolbarEl && hlToolbarEl.dataset.hlMode === 'create') {
+        hideHighlightToolbar();
+      }
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    const offsets = getStemSelectionOffsets(target.stemEl, range);
+    if (!offsets) return;
+    showHighlightToolbar(target.ctx, target.question, target.stemEl, range, offsets);
+  }, 180);
+}
+
+function bindSelectionChangeListener() {
+  if (hlSelectionChangeBound) return;
+  hlSelectionChangeBound = true;
+  document.addEventListener('selectionchange', handleDocumentSelectionChange);
+}
+
+function unbindSelectionChangeListener() {
+  if (hlSelectionChangeTimer !== null) {
+    window.clearTimeout(hlSelectionChangeTimer);
+    hlSelectionChangeTimer = null;
+  }
+  if (!hlSelectionChangeBound) return;
+  hlSelectionChangeBound = false;
+  document.removeEventListener('selectionchange', handleDocumentSelectionChange);
+}
+
 function unbindGlobalHlDismiss() {
   if (!hlDismissListenersBound) return;
   hlDismissListenersBound = false;
@@ -332,7 +388,9 @@ export function cleanupQuiz() {
   stopExamTimer();
   pendingSeqSync = null;
   blindRevealedByQuestion.clear();
+  activeStemHlTarget = null;
   hideHighlightToolbar();
+  unbindSelectionChangeListener();
   unbindGlobalHlDismiss();
   activeCtx = null;
 }
@@ -1138,6 +1196,53 @@ async function applyStemHighlight(ctx, question, start, end, color) {
   }
 }
 
+async function toggleNeedsReview(ctx) {
+  const { state, api, toast } = ctx;
+  if (isExamMode(state)) return;
+  const question = currentQuestion(state);
+  if (!question || !api?.setQuestionReview) return;
+  const prev = Boolean(question.needsReview);
+  const next = !prev;
+  question.needsReview = next;
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  try {
+    const res = await api.setQuestionReview(
+      question.id,
+      next,
+      next ? '刷题时标记待复核' : null,
+    );
+    question.needsReview = Boolean(res?.needsReview);
+    toast?.(question.needsReview ? '已标记为待复核' : '已取消待复核标记', 'info');
+  } catch (err) {
+    question.needsReview = prev;
+    toast?.(err?.message || '更新复核状态失败', 'error');
+  } finally {
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  }
+}
+
+async function deleteStemHighlight(ctx, question, span) {
+  const { api, toast } = ctx;
+  if (!question || !span || !api?.replaceQuestionHighlights) return;
+  hideHighlightToolbar();
+  const prev = Array.isArray(question.highlights) ? [...question.highlights] : [];
+  const next = prev.filter(
+    (item) => !(Number(item.start) === Number(span.start) && Number(item.end) === Number(span.end)),
+  );
+  question.highlights = next;
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  try {
+    const res = await api.replaceQuestionHighlights(question.id, next);
+    question.highlights = Array.isArray(res?.highlights) ? res.highlights : next;
+    toast?.('已删除该条高亮', 'info');
+  } catch (err) {
+    question.highlights = prev;
+    toast?.(err?.message || '删除高亮失败', 'error');
+  } finally {
+    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  }
+}
+
 async function clearStemHighlights(ctx, question) {
   const { api, toast } = ctx;
   if (!question || !api?.clearQuestionHighlights) return;
@@ -1162,21 +1267,24 @@ async function clearStemHighlights(ctx, question) {
   }
 }
 
-function showHighlightToolbar(ctx, question, stemEl, range, offsets) {
+function showHighlightToolbar(ctx, question, stemEl, range, offsets, editSpan = null) {
   hideHighlightToolbar();
   bindGlobalHlDismiss();
 
-  const rect = range.getBoundingClientRect();
-  if (!rect || (rect.width === 0 && rect.height === 0)) return;
+  const touchDock = isTouchViewport();
+  const rect = range ? range.getBoundingClientRect() : null;
+  if (!touchDock && (!rect || (rect.width === 0 && rect.height === 0))) return;
 
   const hasExisting = Array.isArray(question.highlights) && question.highlights.length > 0;
+  const activeColor = editSpan ? String(editSpan.color || '').toUpperCase() : '';
 
   const toolbar = h(
     'div',
     {
-      className: 'highlight-toolbar',
+      className: `highlight-toolbar${touchDock ? ' is-touch-dock' : ''}${editSpan ? ' is-edit-mode' : ''}`,
       role: 'toolbar',
-      'aria-label': '题干高亮工具',
+      'aria-label': editSpan ? '编辑高亮' : '题干高亮工具',
+      dataset: { hlMode: editSpan ? 'edit' : 'create' },
       onMousedown: (e) => {
         // Prevent clearing selection before button click fires
         e.preventDefault();
@@ -1186,16 +1294,31 @@ function showHighlightToolbar(ctx, question, stemEl, range, offsets) {
         e.stopPropagation();
       },
     },
-    ...HIGHLIGHT_COLORS.map((c) =>
-      h('button', {
+    editSpan ? h('span', { className: 'hl-toolbar-hint' }, '编辑高亮') : null,
+    ...HIGHLIGHT_COLORS.map((c) => {
+      const isCurrent = Boolean(editSpan && activeColor === c.value);
+      return h('button', {
         type: 'button',
-        className: `hl-dot-btn ${c.className}`,
-        title: `标为${c.label}色高亮`,
-        'aria-label': `标为${c.label}色高亮`,
+        className: `hl-dot-btn ${c.className}${isCurrent ? ' is-current' : ''}`,
+        title: editSpan ? (isCurrent ? `当前为${c.label}色` : `切换为${c.label}色`) : `标为${c.label}色高亮`,
+        'aria-label': editSpan ? `切换为${c.label}色高亮` : `标为${c.label}色高亮`,
+        'aria-pressed': editSpan ? String(isCurrent) : null,
         onClick: () => applyStemHighlight(ctx, question, offsets.start, offsets.end, c.value),
-      }),
-    ),
+      });
+    }),
     h('span', { className: 'hl-toolbar-sep', 'aria-hidden': 'true' }),
+    editSpan
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'hl-clear-btn hl-delete-one-btn',
+            title: '删除此条高亮',
+            onClick: () => deleteStemHighlight(ctx, question, editSpan),
+          },
+          '删除',
+        )
+      : null,
     h(
       'button',
       {
@@ -1205,12 +1328,29 @@ function showHighlightToolbar(ctx, question, stemEl, range, offsets) {
         title: hasExisting ? '清除本题所有高亮' : '暂无高亮可清除',
         onClick: () => clearStemHighlights(ctx, question),
       },
-      '清除高亮',
+      editSpan ? '全清' : '清除高亮',
     ),
+    touchDock
+      ? h(
+          'button',
+          {
+            type: 'button',
+            className: 'hl-close-btn',
+            'aria-label': '关闭高亮工具栏',
+            onClick: () => hideHighlightToolbar(),
+          },
+          icon('close', { size: 14 }),
+        )
+      : null,
   );
 
   document.body.appendChild(toolbar);
   hlToolbarEl = toolbar;
+
+  if (touchDock) {
+    // Bottom-docked toolbar avoids iPadOS/iOS native copy/lookup callout menu.
+    return;
+  }
 
   const tbRect = toolbar.getBoundingClientRect();
   const margin = 10;
@@ -1227,7 +1367,18 @@ function showHighlightToolbar(ctx, question, stemEl, range, offsets) {
   toolbar.style.top = `${Math.round(top)}px`;
 }
 
+function findMatchingHighlightSpan(question, start, end) {
+  const list = Array.isArray(question?.highlights) ? question.highlights : [];
+  if (list.length === 0) return null;
+  const exact = list.find((s) => Number(s.start) === start && Number(s.end) === end);
+  if (exact) return exact;
+  return list.find((s) => Number(s.start) < end && Number(s.end) > start) || null;
+}
+
 function attachStemSelectionHandlers(ctx, question, stemEl) {
+  activeStemHlTarget = { ctx, question, stemEl };
+  bindSelectionChangeListener();
+
   const handleSelectEnd = () => {
     window.setTimeout(() => {
       const sel = window.getSelection();
@@ -1237,12 +1388,36 @@ function attachStemSelectionHandlers(ctx, question, stemEl) {
       const range = sel.getRangeAt(0);
       const offsets = getStemSelectionOffsets(stemEl, range);
       if (!offsets) return;
-      showHighlightToolbar(ctx, question, stemEl, range, offsets);
+      showHighlightToolbar(ctx, question, stemEl, range, offsets, null);
     }, 10);
+  };
+
+  const handleMarkClick = (event) => {
+    const mark = event.target?.closest?.('mark[data-hl-start][data-hl-end]');
+    if (!mark || !stemEl.contains(mark)) return;
+    // Ignore when the user just finished dragging a text selection
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && String(sel.toString()).trim().length > 0) return;
+
+    const start = Number(mark.dataset.hlStart);
+    const end = Number(mark.dataset.hlEnd);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+    const matched = findMatchingHighlightSpan(question, start, end);
+    if (!matched) return;
+
+    event.stopPropagation();
+    const range = document.createRange();
+    try {
+      range.selectNodeContents(mark);
+    } catch {
+      return;
+    }
+    showHighlightToolbar(ctx, question, stemEl, range, { start: matched.start, end: matched.end }, matched);
   };
 
   stemEl.addEventListener('mouseup', handleSelectEnd);
   stemEl.addEventListener('touchend', handleSelectEnd);
+  stemEl.addEventListener('click', handleMarkClick);
 }
 
 function resetCurrentAttemptForRetry(ctx) {
@@ -1435,6 +1610,18 @@ function renderTopBar(ctx) {
             q.examSubmitting ? '交卷中…' : '交卷',
           )
         : null,
+      h(
+        'button',
+        {
+          type: 'button',
+          className: `icon-btn icon-btn--sm quiz-scratchpad-toggle${ctx.isScratchpadOpen?.() ? ' is-active' : ''}`,
+          'aria-label': ctx.isScratchpadOpen?.() ? '收起草稿纸' : '打开草稿纸',
+          title: '悬浮草稿纸 (支持 Apple Pencil)',
+          'aria-pressed': String(Boolean(ctx.isScratchpadOpen?.())),
+          onClick: () => ctx.onToggleScratchpad?.(),
+        },
+        icon('penTool', { size: 17 }),
+      ),
       h(
         'button',
         {
@@ -2145,11 +2332,41 @@ function renderExplanation(ctx, question) {
           'div',
           { className: 'explanation-body' },
           h('div', { className: 'explanation-label' }, '解析'),
-          h('div', { className: 'explanation-text pre-wrap' }, question.explanation),
+          h('div', { className: 'explanation-text' }, renderMarkdown(question.explanation)),
         )
       : null,
     metaChips.length > 0 ? h('div', { className: 'explanation-tags' }, ...metaChips) : null,
   );
+}
+
+function toggleMaterialCollapse(ctx) {
+  const question = currentQuestion(ctx?.state);
+  if (!question || !question.group) return;
+  const displayType = getQuestionDisplayType(question);
+  const sharedStem = typeof question.group.sharedStem === 'string' ? question.group.sharedStem.trim() : '';
+  if (!sharedStem) return;
+  const gid = getGroupId(question) ?? (displayType === 'X_PAIR' ? `xpair-${question.id}` : `g-${question.id}`);
+  const collapsedSet = ctx.state.quiz.groupCollapsedById;
+  if (collapsedSet.has(gid)) {
+    collapsedSet.delete(gid);
+  } else {
+    collapsedSet.add(gid);
+  }
+  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+}
+
+function jumpGroupSibling(ctx, delta) {
+  const state = ctx?.state;
+  const question = currentQuestion(state);
+  if (!question || !question.group) return;
+  const siblings = resolveXPairSiblings(state, question);
+  if (siblings.length <= 1) return;
+  const currentIdx = state.quiz.currentIndex;
+  const pos = siblings.findIndex((s) => s.questionId === question.id || s.index === currentIdx);
+  if (pos < 0) return;
+  const nextPos = pos + delta;
+  if (nextPos < 0 || nextPos >= siblings.length) return;
+  goToIndex(ctx, siblings[nextPos].index);
 }
 
 function buildActions(ctx) {
@@ -2163,6 +2380,12 @@ function buildActions(ctx) {
     onPrev: () => goToIndex(ctx, ctx.state.quiz.currentIndex - 1),
     next: () => goToIndex(ctx, ctx.state.quiz.currentIndex + 1),
     onNext: () => goToIndex(ctx, ctx.state.quiz.currentIndex + 1),
+    prevInGroup: () => jumpGroupSibling(ctx, -1),
+    onPrevInGroup: () => jumpGroupSibling(ctx, -1),
+    nextInGroup: () => jumpGroupSibling(ctx, 1),
+    onNextInGroup: () => jumpGroupSibling(ctx, 1),
+    toggleMaterialCollapse: () => toggleMaterialCollapse(ctx),
+    onToggleMaterial: () => toggleMaterialCollapse(ctx),
     handleOptionClick: (idx) => handleOptionClick(ctx, idx),
     onSelectOption: (idx) => handleOptionClick(ctx, idx),
     handleJudgeShortcut: (val) => handleJudgeShortcut(ctx, val),
@@ -2182,6 +2405,7 @@ function buildActions(ctx) {
     onFavorite: () => toggleFavorite(ctx),
     toggleFlag: () => toggleFlag(ctx),
     onFlag: () => toggleFlag(ctx),
+    toggleNeedsReview: () => toggleNeedsReview(ctx),
     toggleMastered: () => toggleMastered(ctx),
     onMaster: () => toggleMastered(ctx),
     clearHighlightToolbar: () => hideHighlightToolbar(),
@@ -2242,6 +2466,7 @@ export function renderQuizMain(root, ctx) {
 
   const total = state.quiz.questions.length;
   const idx = state.quiz.currentIndex;
+  ctx.onQuestionShown?.(question.id);
   const st = question.state || {};
   const displayType = getQuestionDisplayType(question);
   const isXPair = displayType === 'X_PAIR';
@@ -2250,6 +2475,7 @@ export function renderQuizMain(root, ctx) {
   const hasAi = Boolean(question.hasAiExplanation);
   const aiAllowed = canUseAiForQuestion(state, question);
   const flagged = exam && isQuestionFlagged(state, question.id);
+  const needsReview = Boolean(question.needsReview);
   const pointsVal = Number(question.points);
 
   // Meta bar with recent 5 attempts trajectory & lightweight companion triggers
@@ -2273,6 +2499,7 @@ export function renderQuizMain(root, ctx) {
         : null,
       !exam ? renderRecentHistory(question.recentHistory) : null,
       flagged ? h('span', { className: 'status-pill is-flagged' }, '已标疑') : null,
+      needsReview ? h('span', { className: 'status-pill is-review' }, '待复核') : null,
       st.lastAttempt?.pendingSync ? h('span', { className: 'status-pill is-warn' }, '待同步') : null,
       !exam && st.isMastered ? h('span', { className: 'status-pill is-master' }, '已斩') : null,
       !exam && st.isWrongPending ? h('span', { className: 'status-pill is-wrong' }, '错题本') : null,
@@ -2293,6 +2520,21 @@ export function renderQuizMain(root, ctx) {
             },
             icon('flag', { size: 16, filled: Boolean(flagged) }),
             h('span', { className: 'tool-label' }, flagged ? '已标疑' : '标疑'),
+          )
+        : null,
+      !exam
+        ? h(
+            'button',
+            {
+              type: 'button',
+              className: `tool-btn${needsReview ? ' is-review' : ''}`,
+              dataset: { quizAction: 'review' },
+              title: needsReview ? '取消待复核标记' : '标记题目为待复核',
+              'aria-pressed': String(needsReview),
+              onClick: () => toggleNeedsReview(ctx),
+            },
+            icon('alert', { size: 16 }),
+            h('span', { className: 'tool-label' }, needsReview ? '已标复核' : '待复核'),
           )
         : null,
       h(
