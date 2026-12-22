@@ -346,7 +346,7 @@ fun StatsScreen(
                     }
                 }
             }
-            item(key = "stats-heatmap-card") {
+            item(key = "stats-heatmap-card", contentType = "chart-card") {
                 LintiCard(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -363,7 +363,7 @@ fun StatsScreen(
                     }
                 }
             }
-            item {
+            item(contentType = "summary-card") {
                 LintiCard(shapeRadius = 20.dp) {
                     Column {
                         StatsRow("今日答题", "${summary?.todayAnswered ?: 0} 次")
@@ -376,11 +376,11 @@ fun StatsScreen(
                     }
                 }
             }
-            item {
+            item(contentType = "section-header") {
                 SectionHeader(title = "题库顺序练习进度")
             }
             if (visibleBanks.isEmpty()) {
-                item {
+                item(contentType = "empty") {
                     LintiCard {
                         Text(
                             text = "还没有题库，导入后这里会显示各题库的练习进度。",
@@ -390,7 +390,7 @@ fun StatsScreen(
                     }
                 }
             } else {
-                items(visibleBanks, key = { it.id }) { bank ->
+                items(visibleBanks, key = { it.id }, contentType = { "bank-progress" }) { bank ->
                     LintiCard {
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {

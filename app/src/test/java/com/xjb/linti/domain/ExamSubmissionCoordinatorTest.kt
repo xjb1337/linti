@@ -161,4 +161,47 @@ class ExamSubmissionCoordinatorTest {
         assertFalse(event.consume(token = 7, currentSessionToken = 7))
         assertEquals(null, event.pending.value)
     }
+
+    @Test
+    fun `concurrent tokens do not overwrite each other and grade matches Grader`() = runTest {
+        val coordinator = ExamSubmissionCoordinator(this)
+        val releaseOld = CompletableDeferred<Unit>()
+        var oldWrites = 0
+        var newWrites = 0
+        val old = coordinator.submit(10) { markCommitted ->
+            oldWrites++
+            releaseOld.await()
+            markCommitted()
+        }
+        runCurrent()
+        val newer = coordinator.submit(11) { markCommitted ->
+            newWrites++
+            markCommitted()
+        }
+        runCurrent()
+        // Re-submitting token 10 while token 11 is active/committed must still reuse `old`
+        assertSame(old, coordinator.submit(10) { oldWrites++ })
+        releaseOld.complete(Unit)
+        old.join()
+        newer.join()
+        assertEquals(1, oldWrites)
+        assertEquals(1, newWrites)
+        assertSame(old, coordinator.submit(10) { oldWrites++ })
+        assertSame(newer, coordinator.submit(11) { newWrites++ })
+
+        val q = QuizQuestion(
+            questionId = 1L,
+            bankId = 1L,
+            sourceNumber = "1",
+            type = QuestionType.SINGLE,
+            stem = "t",
+            options = listOf(QuestionOption("A", "a"), QuestionOption("B", "b")),
+            correctAnswer = "A",
+            explanation = "",
+            points = 2.0,
+        )
+        val cfg = ExamConfig(singleCount = 1, singlePoints = 2.0, passScore = 1.0)
+        val graded = coordinator.grade(listOf(q), mapOf(1L to "A"), cfg)
+        assertEquals(Grader.grade(listOf(q), mapOf(1L to "A"), cfg), graded)
+    }
 }

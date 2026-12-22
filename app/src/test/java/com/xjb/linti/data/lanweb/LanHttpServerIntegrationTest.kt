@@ -48,6 +48,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -134,6 +135,7 @@ class LanHttpServerIntegrationTest {
                 when (relative) {
                     "index.html" -> "<!doctype html><html><body>Linti Web</body></html>".toByteArray(Charsets.UTF_8)
                     "app.js" -> "export const ok = true;".toByteArray(Charsets.UTF_8)
+                    "large.js" -> ("export const data = \"" + "linti-gzip-test-".repeat(80) + "\";").toByteArray(Charsets.UTF_8)
                     else -> null
                 }
             },
@@ -707,14 +709,25 @@ class LanHttpServerIntegrationTest {
             assertEquals(0, JSONObject(res.body!!.string()).getJSONArray("questions").length())
         }
 
-        // Valid image download
-        client.newCall(
+        // Valid image download with immutable ETag caching
+        val imageEtag = client.newCall(
             Request.Builder().url("$baseUrl/api/images/$sampleImageName").header("Cookie", cookie).build(),
         ).execute().use { res ->
             assertEquals(200, res.code)
             assertEquals("image/jpeg", res.header("Content-Type"))
-            assertEquals("private, max-age=86400", res.header("Cache-Control"))
+            assertEquals("private, max-age=31536000, immutable", res.header("Cache-Control"))
+            assertEquals("\"$sampleImageName\"", res.header("ETag"))
             assertArrayEquals(sampleImageBytes, res.body!!.bytes())
+            res.header("ETag")!!
+        }
+        client.newCall(
+            Request.Builder()
+                .url("$baseUrl/api/images/$sampleImageName")
+                .header("Cookie", cookie)
+                .header("If-None-Match", imageEtag)
+                .build(),
+        ).execute().use { res ->
+            assertEquals(304, res.code)
         }
 
         // Missing valid 64-hex image -> 404
@@ -1621,6 +1634,130 @@ class LanHttpServerIntegrationTest {
             assertEquals(200, res.code)
             assertFalse(JSONObject(res.body!!.string()).getBoolean("isFavorite"))
         }
+    }
+
+    @Test
+    fun phase1aKeepAliveEtagGzipWrongPaginationAndSse() {
+        val cookie = authenticateViaQr()
+
+        // 1. Static asset ETag + gzip + 304 Not Modified
+        val assetEtag = client.newCall(
+            Request.Builder().url("$baseUrl/large.js").header("Accept-Encoding", "gzip").build(),
+        ).execute().use { res ->
+            assertEquals(200, res.code)
+            assertEquals("gzip", res.header("Content-Encoding"))
+            assertEquals("no-cache", res.header("Cache-Control"))
+            val etag = res.header("ETag")
+            assertNotNull(etag)
+            assertTrue(res.body!!.bytes().isNotEmpty())
+            etag!!
+        }
+        client.newCall(
+            Request.Builder().url("$baseUrl/large.js").header("If-None-Match", assetEtag).build(),
+        ).execute().use { res ->
+            assertEquals(304, res.code)
+        }
+
+        // 2. HTTP/1.1 Keep-Alive serves two sequential requests over one TCP socket
+        Socket("127.0.0.1", server.port).use { socket ->
+            socket.soTimeout = 5000
+            val out = socket.getOutputStream()
+            val reader = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1)
+
+            fun readHttpHeadAndBody(): Pair<String, Map<String, String>> {
+                val status = reader.readLine().orEmpty()
+                val headers = mutableMapOf<String, String>()
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    val idx = line.indexOf(':')
+                    if (idx > 0) headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                }
+                val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+                if (contentLength > 0) {
+                    val buf = CharArray(contentLength)
+                    var read = 0
+                    while (read < contentLength) {
+                        val n = reader.read(buf, read, contentLength - read)
+                        if (n <= 0) break
+                        read += n
+                    }
+                }
+                return status to headers
+            }
+
+            out.write("GET /app.js HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+            out.flush()
+            val (status1, headers1) = readHttpHeadAndBody()
+            assertTrue(status1.contains(" 200 "))
+            assertEquals("keep-alive", headers1["connection"]?.lowercase())
+
+            out.write("GET /index.html HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nConnection: close\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+            out.flush()
+            val (status2, headers2) = readHttpHeadAndBody()
+            assertTrue(status2.contains(" 200 "))
+            assertEquals("close", headers2["connection"]?.lowercase())
+        }
+
+        // 3. /api/wrong supports server-side type filter and offset/limit pagination
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "p1a-w-single")
+                .put("bankId", bankId)
+                .put("questionId", singleQId)
+                .put("mode", "SEQUENCE")
+                .put("answer", "A"),
+            cookie,
+        ).use { assertEquals(200, it.code) }
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "p1a-w-judge")
+                .put("bankId", bankId)
+                .put("questionId", judgeQId)
+                .put("mode", "SEQUENCE")
+                .put("answer", "false"),
+            cookie,
+        ).use { assertEquals(200, it.code) }
+
+        getJson("/api/wrong?bankId=$bankId&type=SINGLE", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(1, json.getInt("total"))
+            assertEquals("SINGLE", json.getJSONArray("items").getJSONObject(0).getString("displayType"))
+        }
+        getJson("/api/wrong?bankId=$bankId&offset=0&limit=1", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(2, json.getInt("total"))
+            assertEquals(0, json.getInt("offset"))
+            assertEquals(1, json.getInt("limit"))
+            assertEquals(1, json.getJSONArray("items").length())
+        }
+
+        // 4. GET /api/events sends initial SSE sync frame and does NOT bump server.lastActivityAt
+        val beforeSse = server.lastActivityAt
+        nowMs.addAndGet(30_000L)
+        Socket("127.0.0.1", server.port).use { socket ->
+            socket.soTimeout = 5000
+            val req = "GET /api/events?sinceRev=0 HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nCookie: $cookie\r\n\r\n"
+            socket.getOutputStream().write(req.toByteArray(Charsets.ISO_8859_1))
+            socket.getOutputStream().flush()
+            val reader = socket.getInputStream().bufferedReader(Charsets.UTF_8)
+            val status = reader.readLine().orEmpty()
+            assertTrue(status.contains(" 200 "))
+            val lines = mutableListOf<String>()
+            while (lines.size < 20) {
+                val line = reader.readLine() ?: break
+                lines.add(line)
+                if (line.startsWith("data:")) break
+            }
+            assertTrue(lines.any { it.contains("event/stream") || it.lowercase().contains("text/event-stream") })
+            assertTrue(lines.any { it.startsWith("event: sync") })
+            assertTrue(lines.any { it.startsWith("data:") && it.contains("\"topic\":\"init\"") })
+        }
+        assertEquals(beforeSse, server.lastActivityAt)
     }
 
     private fun sendJson(

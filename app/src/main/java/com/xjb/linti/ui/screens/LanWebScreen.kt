@@ -520,6 +520,33 @@ internal fun LanWebScreenContent(
                                             }
                                         }
                                     }
+                                    if (state.addresses.isNotEmpty() &&
+                                        state.addresses.all { it.interfaceName.lowercase().startsWith("tun") }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(palette.warningSoft)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                .testTag("lanweb-vpn-hint"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.WifiOff,
+                                                contentDescription = null,
+                                                tint = palette.warning,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = "仅检测到 VPN/组网地址，若无法访问请切换同一 Wi-Fi、开启热点或关闭路由器 AP 隔离。",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.warning,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

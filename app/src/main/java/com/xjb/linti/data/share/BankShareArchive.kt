@@ -452,9 +452,9 @@ object BankShareArchive {
             zip.closeEntry()
             refs.forEach { (name, image) ->
                 val file = File(store.directory, name)
-                BackupArchive.verifyImage(file, image)
+                BackupArchive.verifyImageForExport(file, image)
                 zip.putNextEntry(ZipEntry("images/$name"))
-                file.inputStream().use { it.copyTo(zip) }
+                file.inputStream().buffered().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
         }

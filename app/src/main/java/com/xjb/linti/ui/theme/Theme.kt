@@ -118,6 +118,8 @@ fun resolveLintiPalette(
 val LocalAppearanceConfig = staticCompositionLocalOf { AppearanceConfig() }
 val LocalLintiFilledIcons = staticCompositionLocalOf { false }
 
+private val customFontFamilyCache = java.util.concurrent.ConcurrentHashMap<String, FontFamily>()
+
 private const val FALLBACK_DYNAMIC_SEED_ARGB = 0xFF1D4ED8.toInt()
 
 private fun legacyStaticThemeFor(config: AppearanceConfig): ColorTheme? {
@@ -413,21 +415,38 @@ fun LintiTheme(
     val palette = remember(config, systemDark, dynamicPrimary) {
         resolveAppearancePalette(config, systemDark, dynamicPrimary)
     }
-    val customFontFamily = remember(config.fontFamily, config.customFontFileName) {
-        if (config.fontFamily == AppFontFamily.CUSTOM) {
-            CustomFontStore(context).loadCustomFontFamily(config.customFontFileName)
-        } else {
-            null
+    val customFontKey = if (config.fontFamily == AppFontFamily.CUSTOM) config.customFontFileName else null
+    val cachedCustomFont = remember(customFontKey) { customFontKey?.let { customFontFamilyCache[it] } }
+    val loadedCustomFont = androidx.compose.runtime.produceState<FontFamily?>(
+        initialValue = cachedCustomFont,
+        key1 = customFontKey,
+    ) {
+        if (customFontKey == null) {
+            value = null
+            return@produceState
         }
-    }
-    val typography = remember(config.fontFamily, customFontFamily) {
-        buildLintiTypography(config.fontFamily, customFontFamily)
+        customFontFamilyCache[customFontKey]?.let {
+            value = it
+            return@produceState
+        }
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            CustomFontStore(context).loadCustomFontFamily(customFontKey)
+        }
+        if (loaded != null) {
+            customFontFamilyCache[customFontKey] = loaded
+        }
+        value = loaded
+    }.value
+    val typography = remember(config.fontFamily, loadedCustomFont) {
+        buildLintiTypography(config.fontFamily, loadedCustomFont)
     }
     val baseDensity = LocalDensity.current
-    val density = if (config.textScaleMode == TextScaleMode.CUSTOM) {
-        Density(baseDensity.density, config.customTextScale.coerceIn(0.85f, 1.35f))
-    } else {
-        baseDensity
+    val density = remember(baseDensity, config.textScaleMode, config.customTextScale) {
+        if (config.textScaleMode == TextScaleMode.CUSTOM) {
+            Density(baseDensity.density, config.customTextScale.coerceIn(0.85f, 1.35f))
+        } else {
+            baseDensity
+        }
     }
     val scheme = colorSchemeFor(palette, dark)
     DisposableEffect(config.appearanceMode, config.colorTheme, activePaper, dark) {

@@ -117,10 +117,10 @@ fun Modifier.lintiGlass(
                 .hazeChild(
                     hazeState,
                     HazeStyle(
-                        backgroundColor = palette.surface.copy(alpha = if (isDark) 0.60f else 0.72f),
+                        backgroundColor = palette.surface.copy(alpha = if (isDark) 0.62f else 0.74f),
                         tints = listOf(HazeTint(palette.surface.copy(alpha = if (isDark) 0.06f else 0.08f))),
-                        blurRadius = 14.dp,
-                        noiseFactor = 0.04f,
+                        blurRadius = 12.dp,
+                        noiseFactor = 0.03f,
                         fallbackTint = HazeTint(palette.surface.copy(alpha = if (isDark) 0.86f else 0.90f)),
                     ),
                 )
@@ -136,10 +136,10 @@ fun Modifier.lintiGlass(
                 clipped.hazeChild(
                     hazeState,
                     HazeStyle(
-                        backgroundColor = palette.surface.copy(alpha = if (isDark) 0.50f else 0.55f),
+                        backgroundColor = palette.surface.copy(alpha = if (isDark) 0.52f else 0.58f),
                         tints = listOf(HazeTint(palette.surface.copy(alpha = if (isDark) 0.05f else 0.08f))),
-                        blurRadius = 22.dp,
-                        noiseFactor = 0.06f,
+                        blurRadius = 18.dp,
+                        noiseFactor = 0.04f,
                         fallbackTint = HazeTint(palette.surface.copy(alpha = if (isDark) 0.70f else 0.78f)),
                     ),
                 )
@@ -187,9 +187,9 @@ fun Modifier.lintiTopBarGlass(
                     state = hazeState,
                     style = HazeStyle(
                         backgroundColor = barBase,
-                        tints = listOf(HazeTint(barBase.copy(alpha = if (isDark) 0.74f else 0.78f))),
-                        blurRadius = 26.dp,
-                        noiseFactor = 0.03f,
+                        tints = listOf(HazeTint(barBase.copy(alpha = if (isDark) 0.78f else 0.82f))),
+                        blurRadius = 18.dp,
+                        noiseFactor = 0f,
                         fallbackTint = HazeTint(barBase.copy(alpha = if (isDark) 0.92f else 0.94f)),
                     ),
                 ) {
@@ -215,9 +215,9 @@ fun Modifier.lintiTopBarGlass(
                     state = hazeState,
                     style = HazeStyle(
                         backgroundColor = barBase,
-                        tints = listOf(HazeTint(barBase.copy(alpha = if (isDark) 0.64f else 0.68f))),
-                        blurRadius = 32.dp,
-                        noiseFactor = 0.04f,
+                        tints = listOf(HazeTint(barBase.copy(alpha = if (isDark) 0.68f else 0.72f))),
+                        blurRadius = 22.dp,
+                        noiseFactor = 0.02f,
                         fallbackTint = HazeTint(barBase.copy(alpha = if (isDark) 0.88f else 0.90f)),
                     ),
                 ) {

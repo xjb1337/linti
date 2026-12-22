@@ -350,7 +350,7 @@ internal fun WrongBookContent(
                 }
             }
             if (filtered.isEmpty()) {
-                item {
+                item(contentType = "empty") {
                     LintiCard(containerColor = LocalLintiPalette.current.primaryPale) {
                         EmptyState(
                             title = if (showMastered) "暂无已掌握题目" else "暂无待复习题目",
@@ -359,7 +359,7 @@ internal fun WrongBookContent(
                     }
                 }
             } else {
-                items(filtered, key = { it.wrongItem.questionId }) { item ->
+                items(filtered, key = { it.wrongItem.questionId }, contentType = { "wrong-row" }) { item ->
                     WrongRow(
                         item = item,
                         threshold = threshold,

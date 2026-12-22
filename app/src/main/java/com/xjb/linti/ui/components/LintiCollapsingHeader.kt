@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -79,18 +80,18 @@ fun LintiCollapsingPage(
             state.firstVisibleItemIndex > 0 || state.firstVisibleItemScrollOffset > collapseThresholdPx
         }
     }
-    val statusVeilAlpha by remember(state, statusVeilRangePx) {
-        derivedStateOf {
-            if (state.firstVisibleItemIndex > 0) 1f
-            else (state.firstVisibleItemScrollOffset / statusVeilRangePx).coerceIn(0f, 1f)
-        }
-    }
     val preCollapseVeilFactor by animateFloatAsState(
         targetValue = if (collapsed) 0f else 1f,
         animationSpec = tween(LintiMotion.TransitionMillis),
         label = "status-veil-crossfade",
     )
-    val effectiveStatusVeilAlpha = statusVeilAlpha * preCollapseVeilFactor
+    val veilBrush = remember(palette.backgroundTop) {
+        Brush.verticalGradient(
+            0f to palette.backgroundTop.copy(alpha = 0.94f),
+            0.65f to palette.backgroundTop.copy(alpha = 0.62f),
+            1f to Color.Transparent,
+        )
+    }
     val pageHazeState = remember { HazeState() }
     val pageHazeEnabled = glassLevel != LiquidGlassLevel.NONE &&
         !isRobolectricEnvironment() &&
@@ -114,19 +115,18 @@ fun LintiCollapsingPage(
                 content()
             }
         }
-        if (topInset > 0.dp && effectiveStatusVeilAlpha > 0.01f) {
+        if (topInset > 0.dp) {
             Box(
                 Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .height(topInset + 14.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            0f to palette.backgroundTop.copy(alpha = 0.94f * effectiveStatusVeilAlpha),
-                            0.65f to palette.backgroundTop.copy(alpha = 0.62f * effectiveStatusVeilAlpha),
-                            1f to Color.Transparent,
-                        ),
-                    ),
+                    .graphicsLayer {
+                        val scrollAlpha = if (state.firstVisibleItemIndex > 0) 1f
+                        else (state.firstVisibleItemScrollOffset / statusVeilRangePx).coerceIn(0f, 1f)
+                        alpha = scrollAlpha * preCollapseVeilFactor
+                    }
+                    .background(veilBrush),
             )
         }
         CompositionLocalProvider(LocalHazeState provides pageHazeState) {

@@ -256,6 +256,8 @@ data class QuizUiState(
     val examDraftId: String? = null,
     val paperId: Long? = null,
     val isStandaloneQuestion: Boolean = false,
+    val questionById: Map<Long, QuizQuestion> = emptyMap(),
+    val outcomesByQuestionId: Map<Long, com.xjb.linti.domain.QuestionOutcome> = emptyMap(),
 ) {
     val tracksSequencePosition: Boolean get() = mode == PracticeMode.SEQUENCE && !isStandaloneQuestion
 

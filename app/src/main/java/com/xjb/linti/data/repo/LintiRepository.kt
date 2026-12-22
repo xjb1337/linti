@@ -116,9 +116,18 @@ import java.util.UUID
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 
 data class SessionSnapshot(
@@ -211,51 +220,74 @@ class LintiRepository(
     private val examDraftDao = database.examDraftDao()
     private val examPaperDao = database.examPaperDao()
 
+    private val _syncRevision = MutableStateFlow(0L)
+    val syncRevision: StateFlow<Long> = _syncRevision.asStateFlow()
+
+    private val _lanSyncEvents = MutableSharedFlow<String>(
+        replay = 0,
+        extraBufferCapacity = 64,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val lanSyncEvents: SharedFlow<String> = _lanSyncEvents.asSharedFlow()
+
+    private fun emitSync(topic: String) {
+        _syncRevision.update { it + 1L }
+        _lanSyncEvents.tryEmit(topic)
+    }
+
     val examDrafts: Flow<List<ExamDraftSummary>> = examDraftDao.observeAll()
         .map { rows -> rows.map { ExamDraftSummary(it.draftId, it.bankId) } }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
 
     val bankSummaries: Flow<List<BankSummary>> = bankDao.observeBankStats()
         .map { rows: List<BankStatsRow> -> rows.map { it.toDomain() } }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
 
     val recentImportJobs: Flow<List<ImportJob>> = importJobDao.observeRecent()
         .map { rows -> rows.map { it.toDomain() } }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
 
     val pendingImportReviews: Flow<List<ImportJob>> = importJobDao.observePendingReviews()
         .map { rows -> rows.map { it.toDomain() } }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
 
-    val wrongQuestions: Flow<List<WrongQuestionItem>> = combine(wrongDao.observeRows(), imageDao.observeAll()) { rows, images ->
+    val wrongQuestions: Flow<List<WrongQuestionItem>> = combine(wrongDao.observeRows(), imageDao.observeForWrongItems()) { rows, images ->
         val byQuestion = images.groupBy { it.questionId }
         rows.map { row -> row.toDomain().copy(images = byQuestion[row.questionId].orEmpty().map { QuestionImage(it.fileName, it.width, it.height) }) }
-    }.flowOn(Dispatchers.IO)
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     val favoriteQuestions: Flow<List<FavoriteQuestionItem>> = favoriteDao.observeRows()
         .map { rows -> rows.map { it.toDomain() } }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
 
     val noteQuestions: Flow<List<NoteQuestionItem>> = noteDao.observeRows()
         .map { rows -> rows.map { it.toDomain() } }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
 
     val flashcardReviews: Flow<List<FlashcardReview>> = flashcardDao.observeAll()
         .map { rows -> rows.map { it.toReview() } }
+        .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
 
     val attemptCount: Flow<Int> = attemptDao.observeCount()
+        .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
 
     val observableQuestionsByBank: (Long) -> Flow<List<Question>> = { bankId ->
         combine(
             questionDao.observeByBank(bankId),
-            imageDao.observeAll(),
+            imageDao.observeByBank(bankId),
             questionGroupDao.observeByBank(bankId),
         ) { rows, images, groups ->
             val groupsById = groups.associateBy { it.id }
             attachImages(rows, images, groupsById)
-        }.flowOn(Dispatchers.IO)
+        }.distinctUntilChanged().flowOn(Dispatchers.IO)
     }
 
     suspend fun getBanks(): List<QuestionBank> =
@@ -267,7 +299,7 @@ class LintiRepository(
     suspend fun createBank(name: String, note: String? = null, now: Long = System.currentTimeMillis()): Long {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty()) { "题库名称不能为空" }
-        return bankDao.insert(
+        val id = bankDao.insert(
             com.xjb.linti.data.db.QuestionBankEntity(
                 name = trimmed,
                 createdAt = now,
@@ -275,6 +307,8 @@ class LintiRepository(
                 note = note?.trim()?.ifEmpty { null },
             ),
         )
+        emitSync("banks")
+        return id
     }
 
     /** 修改题库名称与备注：名称必填并去除首尾空白，保留原创建时间。 */
@@ -283,17 +317,20 @@ class LintiRepository(
         name: String,
         note: String?,
         now: Long = System.currentTimeMillis(),
-    ) = database.withTransaction {
-        val trimmed = name.trim()
-        require(trimmed.isNotEmpty()) { "题库名称不能为空" }
-        val existing = requireNotNull(bankDao.getById(bankId)) { "题库不存在" }
-        bankDao.update(
-            existing.copy(
-                name = trimmed,
-                note = note?.trim()?.ifEmpty { null },
-                updatedAt = now,
-            ),
-        )
+    ) {
+        database.withTransaction {
+            val trimmed = name.trim()
+            require(trimmed.isNotEmpty()) { "题库名称不能为空" }
+            val existing = requireNotNull(bankDao.getById(bankId)) { "题库不存在" }
+            bankDao.update(
+                existing.copy(
+                    name = trimmed,
+                    note = note?.trim()?.ifEmpty { null },
+                    updatedAt = now,
+                ),
+            )
+        }
+        emitSync("banks")
     }
 
     private fun ChapterEntity.toChapter() = Chapter(id, bankId, name, sortOrder, createdAt, updatedAt)
@@ -437,6 +474,7 @@ class LintiRepository(
             questionDao.deleteById(questionId)
             papers.forEach { renumberPastPaper(it) }
         }
+        emitSync("questions")
         cleanImages()
     }
 
@@ -458,6 +496,7 @@ class LintiRepository(
             val now = System.currentTimeMillis()
             affectedBanks.forEach { bankDao.touch(it, now) }
         }
+        emitSync("questions")
         cleanImages()
     }
 
@@ -483,6 +522,7 @@ class LintiRepository(
             }
             bankDao.touch(bankId, now)
         }
+        emitSync("questions")
     }
 
     /** 单题/批量跨题库移动：单事务内复用 saveQuestionLocked 的完整迁移逻辑（清旧章节、移出旧真题卷并重编号、同步作答记录），结束后统一清理孤立图片。 */
@@ -510,7 +550,10 @@ class LintiRepository(
             }
             toMove.isNotEmpty()
         }
-        if (moved) cleanImages()
+        if (moved) {
+            emitSync("questions")
+            cleanImages()
+        }
     }
 
     private fun BankQuestionSummaryRow.toSummary() = BankQuestionSummary(
@@ -541,11 +584,14 @@ class LintiRepository(
         }
     }
 
-    suspend fun moveQuestions(bankId: Long, questionIds: Set<Long>, chapterId: Long?, now: Long = System.currentTimeMillis()) = database.withTransaction {
-        validateChapter(bankId, chapterId)
-        val rows = questionIds.toList().chunked(500).flatMap { questionDao.getByIds(it) }
-        require(rows.size == questionIds.size && rows.all { it.bankId == bankId }) { "题目不属于该题库" }
-        questionIds.toList().chunked(500).forEach { questionDao.moveToChapter(it, bankId, chapterId, now) }
+    suspend fun moveQuestions(bankId: Long, questionIds: Set<Long>, chapterId: Long?, now: Long = System.currentTimeMillis()) {
+        database.withTransaction {
+            validateChapter(bankId, chapterId)
+            val rows = questionIds.toList().chunked(500).flatMap { questionDao.getByIds(it) }
+            require(rows.size == questionIds.size && rows.all { it.bankId == bankId }) { "题目不属于该题库" }
+            questionIds.toList().chunked(500).forEach { questionDao.moveToChapter(it, bankId, chapterId, now) }
+        }
+        emitSync("questions")
     }
 
     private suspend fun attachImages(rows: List<QuestionEntity>): List<Question> {
@@ -624,6 +670,7 @@ class LintiRepository(
 
     suspend fun saveQuestion(question: Question): Long {
         val id = database.withTransaction { saveQuestionLocked(question) }
+        emitSync("questions")
         cleanImages()
         return id
     }
@@ -685,8 +732,9 @@ class LintiRepository(
                     ExamPaperCodec.decode(paper, chunks[paper.sessionId].orEmpty())
                         .flatMapTo(collected) { q -> q.images.map { it.fileName } }
                 }
+                val draftChunks = examDraftDao.getAllChunks().groupBy { it.draftId }
                 examDraftDao.getAll().forEach { draft ->
-                    ExamDraftCodec.decode(draft, examDraftDao.getChunks(draft.draftId)).questions
+                    ExamDraftCodec.decode(draft, draftChunks[draft.draftId].orEmpty()).questions
                         .flatMapTo(collected) { q -> q.images.map { it.fileName } }
                 }
                 importReviewDraftDao.getAll().forEach { draft ->
@@ -723,6 +771,7 @@ class LintiRepository(
             val review = FlashcardSchedule.review(questionId, question.bankId, previous, rating, clock, zone)
             flashcardDao.upsert(review.toEntity())
         }
+        emitSync("flashcards")
     }
 
     suspend fun reviewFlashcardWithUndo(
@@ -731,25 +780,33 @@ class LintiRepository(
         clock: QuizClock,
         zone: ZoneId,
         bankId: Long?,
-    ): FlashcardReviewResult = database.withTransaction {
-        val question = requireNotNull(questionDao.getById(questionId)) { "题目不存在" }
-        val previous = flashcardDao.get(questionId)?.toReview()
-        val review = FlashcardSchedule.review(questionId, question.bankId, previous, rating, clock, zone)
-        flashcardDao.upsert(review.toEntity())
-        FlashcardReviewResult(previous = previous, snapshot = flashcardSnapshot(bankId))
+    ): FlashcardReviewResult {
+        val result = database.withTransaction {
+            val question = requireNotNull(questionDao.getById(questionId)) { "题目不存在" }
+            val previous = flashcardDao.get(questionId)?.toReview()
+            val review = FlashcardSchedule.review(questionId, question.bankId, previous, rating, clock, zone)
+            flashcardDao.upsert(review.toEntity())
+            FlashcardReviewResult(previous = previous, snapshot = flashcardSnapshot(bankId))
+        }
+        emitSync("flashcards")
+        return result
     }
 
     suspend fun restoreFlashcardReviewAndSnapshot(
         questionId: Long,
         previous: FlashcardReview?,
         bankId: Long?,
-    ): FlashcardSnapshot = database.withTransaction {
-        if (previous != null) {
-            flashcardDao.upsert(previous.toEntity())
-        } else {
-            flashcardDao.delete(questionId)
+    ): FlashcardSnapshot {
+        val snapshot = database.withTransaction {
+            if (previous != null) {
+                flashcardDao.upsert(previous.toEntity())
+            } else {
+                flashcardDao.delete(questionId)
+            }
+            flashcardSnapshot(bankId)
         }
-        flashcardSnapshot(bankId)
+        emitSync("flashcards")
+        return snapshot
     }
 
     private fun FlashcardReviewEntity.toReview() = FlashcardReview(questionId, bankId, step, dueAt, firstReviewedAt, lastReviewedAt, reviewCount, lapseCount)
@@ -760,6 +817,7 @@ class LintiRepository(
             questionDao.deleteByBank(bankId)
             bankDao.touch(bankId, System.currentTimeMillis())
         }
+        emitSync("questions")
         cleanImages()
     }
 
@@ -768,6 +826,7 @@ class LintiRepository(
         database.withTransaction {
             bankDao.deleteById(bankId)
         }
+        emitSync("banks")
         cleanImages()
     }
 
@@ -827,26 +886,33 @@ class LintiRepository(
         importReviewDraftDao.deleteByJobId(jobId)
     }
 
-    suspend fun recordWrong(questionId: Long, bankId: Long, now: Long): WrongItemState =
-        database.withTransaction {
+    suspend fun recordWrong(questionId: Long, bankId: Long, now: Long): WrongItemState {
+        val updated = database.withTransaction {
             val existing = wrongDao.getByQuestion(questionId)?.toDomain()
-            val updated = WrongItemStateMachine.onWrong(existing, questionId, bankId, now)
-            wrongDao.upsert(updated.toEntity())
-            updated
+            val next = WrongItemStateMachine.onWrong(existing, questionId, bankId, now)
+            wrongDao.upsert(next.toEntity())
+            next
         }
+        emitSync("wrong")
+        return updated
+    }
 
-    suspend fun markWrongCorrectedWithPrevious(questionId: Long, now: Long): WrongItemState? =
-        database.withTransaction {
+    suspend fun markWrongCorrectedWithPrevious(questionId: Long, now: Long): WrongItemState? {
+        val previous = database.withTransaction {
             val existing = wrongDao.getByQuestion(questionId)?.toDomain() ?: return@withTransaction null
             val updated = WrongItemStateMachine.markMastered(existing, now)
             wrongDao.upsert(updated.toEntity())
             existing
         }
+        if (previous != null) emitSync("wrong")
+        return previous
+    }
 
     suspend fun restoreWrongItem(state: WrongItemState) {
         database.withTransaction {
             wrongDao.upsert(state.toEntity())
         }
+        emitSync("wrong")
     }
 
     suspend fun getWrongRows(): List<WrongQuestionItem> {
@@ -873,27 +939,52 @@ class LintiRepository(
 
     suspend fun getMasteredQuestionIds(): Set<Long> = masteredQuestionDao.getAllIds().toSet()
 
+    suspend fun getMasteredCountsByBank(): Map<Long, Int> =
+        masteredQuestionDao.getMasteredCountsByBank().associate { it.bankId to it.count }
+
     fun observeMasteredQuestionIds(): Flow<Set<Long>> =
-        masteredQuestionDao.observeAllIds().map { it.toSet() }.flowOn(Dispatchers.IO)
+        masteredQuestionDao.observeAllIds().map { it.toSet() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     suspend fun markQuestionMastered(questionId: Long, masteredAt: Long) {
         require(questionId > 0 && masteredAt >= 0)
         masteredQuestionDao.upsert(MasteredQuestionEntity(questionId = questionId, masteredAt = masteredAt))
+        emitSync("mastery")
     }
 
-    suspend fun unmarkQuestionMastered(questionId: Long) = masteredQuestionDao.delete(questionId)
+    suspend fun unmarkQuestionMastered(questionId: Long) {
+        masteredQuestionDao.delete(questionId)
+        emitSync("mastery")
+    }
 
     suspend fun restoreMasteredQuestions(questionIds: Collection<Long>) {
-        if (questionIds.isNotEmpty()) masteredQuestionDao.deleteByIds(questionIds)
+        if (questionIds.isNotEmpty()) {
+            masteredQuestionDao.deleteByIds(questionIds)
+            emitSync("mastery")
+        }
     }
 
     fun observeQuestionHighlights(questionId: Long): Flow<List<HighlightSpan>> =
         questionHighlightDao.observeByQuestion(questionId)
             .map { row -> HighlightSpans.decode(row?.spansJson) }
+            .distinctUntilChanged()
             .flowOn(Dispatchers.IO)
 
     suspend fun getQuestionHighlights(questionId: Long): List<HighlightSpan> =
         HighlightSpans.decode(questionHighlightDao.getByQuestion(questionId)?.spansJson)
+
+    suspend fun getQuestionHighlightsByIds(questionIds: Collection<Long>): Map<Long, List<HighlightSpan>> {
+        if (questionIds.isEmpty()) return emptyMap()
+        return questionIds.distinct().chunked(SQL_IN_CHUNK_SIZE)
+            .flatMap { chunk -> questionHighlightDao.getByQuestionIds(chunk) }
+            .associate { row -> row.questionId to HighlightSpans.decode(row.spansJson) }
+    }
+
+    suspend fun getAiExplainedQuestionIds(questionIds: Collection<Long>): Set<Long> {
+        if (questionIds.isEmpty()) return emptySet()
+        return questionIds.distinct().chunked(SQL_IN_CHUNK_SIZE)
+            .flatMap { chunk -> aiExplanationDao.getExplainedIds(chunk) }
+            .toSet()
+    }
 
     suspend fun saveQuestionHighlights(questionId: Long, spans: List<HighlightSpan>, updatedAt: Long) {
         require(questionId > 0 && updatedAt >= 0)
@@ -908,6 +999,7 @@ class LintiRepository(
                 ),
             )
         }
+        emitSync("highlights")
     }
 
     suspend fun addQuestionHighlight(
@@ -917,19 +1009,39 @@ class LintiRepository(
         end: Int,
         color: HighlightColor = HighlightColor.YELLOW,
         now: Long = System.currentTimeMillis(),
-    ): List<HighlightSpan> = database.withTransaction {
-        val current = HighlightSpans.decode(questionHighlightDao.getByQuestion(questionId)?.spansJson)
-        val merged = HighlightSpans.merge(current, HighlightSpan(start, end, color), stemLength)
-        saveQuestionHighlights(questionId, merged, now)
-        merged
+    ): List<HighlightSpan> {
+        val merged = database.withTransaction {
+            val current = HighlightSpans.decode(questionHighlightDao.getByQuestion(questionId)?.spansJson)
+            val updated = HighlightSpans.merge(current, HighlightSpan(start, end, color), stemLength)
+            saveQuestionHighlightsInternal(questionId, updated, now)
+            updated
+        }
+        emitSync("highlights")
+        return merged
+    }
+
+    private suspend fun saveQuestionHighlightsInternal(questionId: Long, spans: List<HighlightSpan>, updatedAt: Long) {
+        require(questionId > 0 && updatedAt >= 0)
+        if (spans.isEmpty()) {
+            questionHighlightDao.delete(questionId)
+        } else {
+            questionHighlightDao.upsert(
+                QuestionHighlightEntity(
+                    questionId = questionId,
+                    spansJson = HighlightSpans.encode(spans),
+                    updatedAt = updatedAt,
+                ),
+            )
+        }
     }
 
     suspend fun clearQuestionHighlights(questionId: Long) {
         questionHighlightDao.delete(questionId)
+        emitSync("highlights")
     }
 
-    suspend fun toggleFavorite(questionId: Long, now: Long): Boolean =
-        database.withTransaction {
+    suspend fun toggleFavorite(questionId: Long, now: Long): Boolean {
+        val added = database.withTransaction {
             val exists = favoriteDao.count(questionId) > 0
             if (exists) {
                 favoriteDao.delete(questionId)
@@ -939,6 +1051,9 @@ class LintiRepository(
                 true
             }
         }
+        emitSync("favorites")
+        return added
+    }
 
     suspend fun getNote(questionId: Long): String? = noteDao.get(questionId)?.content
 
@@ -958,6 +1073,7 @@ class LintiRepository(
                 ),
             )
         }
+        emitSync("notes")
     }
 
     suspend fun saveSequencePosition(bankId: Long, currentIndex: Int, now: Long) {
@@ -975,6 +1091,7 @@ class LintiRepository(
                 ),
             )
         }
+        emitSync("progress")
     }
 
     suspend fun startNewRound(bankId: Long, now: Long) {
@@ -988,6 +1105,7 @@ class LintiRepository(
                 roundStartedAt = now,
             ),
         )
+        emitSync("progress")
     }
 
     suspend fun getSequenceProgress(bankId: Long): PracticeProgressEntity? =
@@ -1049,10 +1167,11 @@ class LintiRepository(
     suspend fun setMistakeReason(questionId: Long, reason: MistakeReason?) {
         require(questionId > 0)
         wrongDao.updateMistakeReason(questionId, reason?.name)
+        emitSync("wrong")
     }
 
-    suspend fun getAttemptStatRecords(): List<AttemptStatRecord> =
-        attemptDao.getAll().map {
+    suspend fun getAttemptStatRecords(bankId: Long? = null): List<AttemptStatRecord> =
+        (if (bankId == null) attemptDao.getAll() else attemptDao.getByBank(bankId)).map {
             AttemptStatRecord(
                 questionId = it.questionId,
                 bankId = it.bankId,
@@ -1063,8 +1182,8 @@ class LintiRepository(
             )
         }
 
-    suspend fun getLegacySessionRecords(): List<LegacySessionRecord> =
-        sessionDao.getAll().map {
+    suspend fun getLegacySessionRecords(bankId: Long? = null): List<LegacySessionRecord> =
+        (if (bankId == null) sessionDao.getAll() else sessionDao.getByBank(bankId)).map {
             LegacySessionRecord(
                 id = it.id,
                 bankId = it.bankId,
@@ -1078,7 +1197,7 @@ class LintiRepository(
 
     suspend fun commitPracticeAnswer(commit: PracticeCommit) {
         require(commit.mode != PracticeMode.EXAM) { "模考须交卷后计入" }
-        database.withTransaction {
+        val committed = database.withTransaction {
             require(commit.submissionId.isNotBlank())
             val inserted = attemptDao.insertIfNew(
                 QuestionAttemptEntity(
@@ -1092,7 +1211,7 @@ class LintiRepository(
                     answerViewed = commit.answerViewed,
                 ),
             )
-            if (inserted == -1L) return@withTransaction
+            if (inserted == -1L) return@withTransaction false
             applyOutcome(
                 questionId = commit.questionId,
                 bankId = commit.questionBankId,
@@ -1121,6 +1240,13 @@ class LintiRepository(
                         roundStartedAt = roundStartedAt,
                     ),
                 )
+            }
+            true
+        }
+        if (committed) {
+            emitSync("progress")
+            if (commit.mode != PracticeMode.RECITE && commit.mode != PracticeMode.FLASHCARD) {
+                emitSync("wrong")
             }
         }
     }
@@ -1179,6 +1305,7 @@ class LintiRepository(
             examDraftDao.insert(entity)
             examDraftDao.insertChunks(chunks)
         }
+        emitSync("exams")
     }
 
     suspend fun hasExamDraft(bankId: Long): Boolean = examDraftDao.getByBank(bankId) != null
@@ -1193,7 +1320,7 @@ class LintiRepository(
 
     suspend fun saveExamDraft(snapshot: ExamDraftSnapshot): Boolean {
         val progress = withContext(Dispatchers.Default) { ExamDraftCodec.encodeProgress(snapshot) }
-        return database.withTransaction {
+        val updated = database.withTransaction {
             if (examDraftDao.updateIfNewer(snapshot.draftId, snapshot.revision) == 1) {
                 examDraftDao.deleteProgress(snapshot.draftId)
                 examDraftDao.insertChunks(progress)
@@ -1203,10 +1330,13 @@ class LintiRepository(
                 current?.draftId == snapshot.draftId && current.revision >= snapshot.revision
             }
         }
+        if (updated) emitSync("exams")
+        return updated
     }
 
     suspend fun discardExamDraft(draftId: String): Boolean {
         val deleted = examDraftDao.deleteById(draftId) == 1
+        if (deleted) emitSync("exams")
         cleanImages()
         return deleted
     }
@@ -1216,43 +1346,49 @@ class LintiRepository(
         records: List<ExamRecord>,
         draftId: String,
         reviewZone: ZoneId = ZoneId.systemDefault(),
-    ): Long = database.withTransaction {
-        check(examDraftDao.deleteById(draftId) == 1) { "考试进度已不存在" }
-        val sessionId = sessionDao.insert(buildSessionEntity(snapshot))
-        // 原卷快照与成绩同事务写入：任一步失败整笔回滚，
-        // 不会出现有成绩无原卷的半条记录，草稿仍可续考或重试。
-        if (snapshot.mode == PracticeMode.EXAM) {
-            val paper = ExamPaperCodec.encode(sessionId, snapshot.questions, snapshot.grading)
-            examPaperDao.insert(paper.first)
-            examPaperDao.insertChunks(paper.second)
-        }
-        val existingQuestions = if (records.isEmpty()) emptyMap() else {
-            records.map { it.questionId }.distinct().chunked(500)
-                .flatMap { questionDao.getByIds(it) }.associateBy { it.id }
-        }
-        records.filter { existingQuestions[it.questionId]?.bankId == it.bankId }.distinctBy { it.questionId }.forEach { record ->
-            attemptDao.insert(
-                QuestionAttemptEntity(
+    ): Long {
+        val sessionId = database.withTransaction {
+            check(examDraftDao.deleteById(draftId) == 1) { "考试进度已不存在" }
+            val createdId = sessionDao.insert(buildSessionEntity(snapshot))
+            // 原卷快照与成绩同事务写入：任一步失败整笔回滚，
+            // 不会出现有成绩无原卷的半条记录，草稿仍可续考或重试。
+            if (snapshot.mode == PracticeMode.EXAM) {
+                val paper = ExamPaperCodec.encode(createdId, snapshot.questions, snapshot.grading)
+                examPaperDao.insert(paper.first)
+                examPaperDao.insertChunks(paper.second)
+            }
+            val existingQuestions = if (records.isEmpty()) emptyMap() else {
+                records.map { it.questionId }.distinct().chunked(500)
+                    .flatMap { questionDao.getByIds(it) }.associateBy { it.id }
+            }
+            val questionTypeById = snapshot.questions.associate { it.questionId to it.type }
+            records.filter { existingQuestions[it.questionId]?.bankId == it.bankId }.distinctBy { it.questionId }.forEach { record ->
+                attemptDao.insert(
+                    QuestionAttemptEntity(
+                        questionId = record.questionId,
+                        bankId = record.bankId,
+                        mode = snapshot.mode.name,
+                        answer = record.answer,
+                        isCorrect = record.isCorrect,
+                        answeredAt = snapshot.endedAt,
+                        sessionId = createdId,
+                    ),
+                )
+                applyOutcome(
                     questionId = record.questionId,
                     bankId = record.bankId,
-                    mode = snapshot.mode.name,
-                    answer = record.answer,
-                    isCorrect = record.isCorrect,
-                    answeredAt = snapshot.endedAt,
-                    sessionId = sessionId,
-                ),
-            )
-            applyOutcome(
-                questionId = record.questionId,
-                bankId = record.bankId,
-                outcome = if (record.isCorrect) QuestionOutcome.CORRECT else QuestionOutcome.WRONG,
-                mode = snapshot.mode,
-                now = snapshot.endedAt,
-                reviewZone = reviewZone,
-                scheduleEssay = snapshot.questions.firstOrNull { it.questionId == record.questionId }?.type == com.xjb.linti.domain.QuestionType.ESSAY,
-            )
+                    outcome = if (record.isCorrect) QuestionOutcome.CORRECT else QuestionOutcome.WRONG,
+                    mode = snapshot.mode,
+                    now = snapshot.endedAt,
+                    reviewZone = reviewZone,
+                    scheduleEssay = questionTypeById[record.questionId] == com.xjb.linti.domain.QuestionType.ESSAY,
+                )
+            }
+            createdId
         }
-        sessionId
+        emitSync("exams")
+        emitSync("wrong")
+        return sessionId
     }
 
     suspend fun getExamHistory(): List<ExamHistoryEntry> =
@@ -1269,18 +1405,23 @@ class LintiRepository(
 
     /** 删除一条已交卷的模考历史记录（原卷快照随会话级联删除）。 */
     suspend fun deleteExamHistory(sessionId: Long) {
-        database.withTransaction {
-            val session = sessionDao.getById(sessionId) ?: return@withTransaction
+        val deleted = database.withTransaction {
+            val session = sessionDao.getById(sessionId) ?: return@withTransaction false
             if (session.mode == PracticeMode.EXAM.name && session.status == SessionBackfill.COMPLETED) {
                 sessionDao.deleteById(sessionId)
+                true
+            } else {
+                false
             }
         }
+        if (deleted) emitSync("exams")
         cleanImages()
     }
 
     /** 清空全部已交卷的模考历史记录。 */
     suspend fun clearExamHistory() {
         database.withTransaction { sessionDao.deleteCompletedExamSessions() }
+        emitSync("exams")
         cleanImages()
     }
 
@@ -1307,8 +1448,8 @@ class LintiRepository(
 
     suspend fun getAnsweredQuestionIds(bankId: Long): Set<Long> =
         StudyStatsCalculator.answeredQuestionIds(
-            attempts = getAttemptStatRecords(),
-            sessions = getLegacySessionRecords(),
+            attempts = getAttemptStatRecords(bankId),
+            sessions = getLegacySessionRecords(bankId),
             bankId = bankId,
         )
 
@@ -1333,18 +1474,18 @@ class LintiRepository(
         clockTicker: Flow<Long> = kotlinx.coroutines.flow.flowOf(0L),
     ): Flow<TodayReviewSummary> = combine(
         wrongDao.observeRows(),
-        questionDao.observeAll(),
+        questionDao.observeFlashcardHeaders(),
         flashcardDao.observeAll(),
         masteredQuestionDao.observeAllIds(),
         clockTicker,
-    ) { wrongRows, questionEntities, reviewEntities, masteredIdList, _ ->
+    ) { wrongRows, questionHeaders, reviewEntities, masteredIdList, _ ->
         val skipMastered = excludeMastered()
         val masteredIds = if (skipMastered) masteredIdList.toSet() else emptySet()
         val pendingWrongIds = wrongRows.asSequence()
             .filter { it.pendingReview && it.questionId !in masteredIds }
             .map { it.questionId }
             .toSet()
-        val questions = questionEntities.map { it.toDomain() }
+        val questions = questionHeaders.map { Question(id = it.id, bankId = it.bankId) }
         val reviews = reviewEntities.map { it.toReview() }
         val queue = FlashcardSchedule.queue(
             questions = questions,
@@ -1357,17 +1498,16 @@ class LintiRepository(
             dueFlashcardIds = queue.questions.map { it.id }.toSet(),
             pendingWrongIds = pendingWrongIds,
         )
-    }.flowOn(Dispatchers.IO)
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     suspend fun studyStatsData(
         bankId: Long?,
         today: LocalDate,
         zone: ZoneId,
     ): StudyStatsData = withContext(Dispatchers.IO) {
-        val attempts = getAttemptStatRecords()
-        val sessions = getLegacySessionRecords()
-        val questions = if (bankId == null) getAllQuestions() else getQuestions(bankId)
-        val wrongRows = getWrongRows()
+        val attempts = getAttemptStatRecords(bankId)
+        val sessions = getLegacySessionRecords(bankId)
+        val questions = if (bankId == null) questionDao.getAll().map { it.toDomain() } else questionDao.getByBank(bankId).map { it.toDomain() }
         val weakChapters = if (bankId == null) emptyList() else {
             val chapters = chapterDao.getByBank(bankId).map { it.toChapter() }
             StudyStatsCalculator.computeWeakChapters(
@@ -1379,143 +1519,152 @@ class LintiRepository(
             )
         }
         val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
-        val aggregate = StudyStatsCalculator.aggregateForScope(
+        val summaryAndTrends = StudyStatsCalculator.computeSummaryAndTrends(
             attempts = attempts,
             sessions = sessions,
             todayStart = todayStart,
             zone = zone,
-            bankId = bankId,
             today = today,
+            bankId = bankId,
+            maxTrendDays = 84,
         )
-        val pendingWrong = wrongRows.count {
-            it.wrongItem.pendingReview && (bankId == null || it.wrongItem.bankId == bankId)
-        }
+        val pendingWrong = wrongDao.countPending(bankId)
         StudyStatsData(
-            aggregate = aggregate,
+            aggregate = summaryAndTrends.aggregate,
             pendingWrong = pendingWrong,
             totalQuestions = questions.size,
-            trend14Days = StudyStatsCalculator.dailyTrend(attempts, sessions, 14, today, zone, bankId),
-            trend30Days = StudyStatsCalculator.dailyTrend(attempts, sessions, 30, today, zone, bankId),
-            heatmap84Days = StudyStatsCalculator.dailyTrend(attempts, sessions, 84, today, zone, bankId),
+            trend14Days = summaryAndTrends.trend14Days,
+            trend30Days = summaryAndTrends.trend30Days,
+            heatmap84Days = summaryAndTrends.heatmap84Days,
             typeStats = StudyStatsCalculator.typeBreakdown(attempts, questions, bankId),
             weakTags = StudyStatsCalculator.weakTags(attempts, questions, bankId),
             weakChapters = weakChapters,
         )
     }
 
-    suspend fun exportBackupJson(now: Long = System.currentTimeMillis()): String =
-        database.withTransaction {
-            val examDrafts = examDraftDao.getAll()
-            BackupCodec.encode(
-                BackupPayload(
-                    exportedAt = now,
-                    banks = bankDao.getAll(),
-                    chapters = chapterDao.getAll(),
-                    pastPapers = pastPaperDao.getAll(),
-                    pastPaperItems = pastPaperDao.getAllItems(),
-                    questions = questionDao.getAll(),
-                    questionGroups = questionGroupDao.getAll(),
-                    questionHighlights = questionHighlightDao.getAll(),
-                    questionImages = imageDao.getAll(),
-                    aiExplanations = aiExplanationDao.getAll(),
-                    importJobs = importJobDao.getAll(),
-                    importReviewDrafts = importReviewDraftDao.getAll().map { draft ->
-                        val snapshot = requireNotNull(ImportReviewCodec.decode(draft.payloadJson)) { "待校对草稿无法读取" }
-                        BackupImportReview(draft.jobId, draft.updatedAt, snapshot)
-                    },
-                    favorites = favoriteDao.getAll(),
-                    notes = noteDao.getAll(),
-                    wrongItems = wrongDao.getAll(),
-                    masteredQuestions = masteredQuestionDao.getAll(),
-                    flashcardReviews = flashcardDao.getAll(),
-                    progress = progressDao.getAll(),
-                    sessions = sessionDao.getAll(),
-                    questionAttempts = attemptDao.getAll(),
-                    examPapers = examPaperDao.getAll(),
-                    examPaperChunks = examPaperDao.getAllChunks(),
-                    examDrafts = examDrafts,
-                    examDraftChunks = examDrafts.flatMap { examDraftDao.getChunks(it.draftId) },
-                ),
-            )
-        }
+    private suspend fun buildBackupPayload(now: Long): BackupPayload = database.withTransaction {
+        val examDrafts = examDraftDao.getAll()
+        BackupPayload(
+            exportedAt = now,
+            banks = bankDao.getAll(),
+            chapters = chapterDao.getAll(),
+            pastPapers = pastPaperDao.getAll(),
+            pastPaperItems = pastPaperDao.getAllItems(),
+            questions = questionDao.getAll(),
+            questionGroups = questionGroupDao.getAll(),
+            questionHighlights = questionHighlightDao.getAll(),
+            questionImages = imageDao.getAll(),
+            aiExplanations = aiExplanationDao.getAll(),
+            importJobs = importJobDao.getAll(),
+            importReviewDrafts = importReviewDraftDao.getAll().map { draft ->
+                val snapshot = requireNotNull(ImportReviewCodec.decode(draft.payloadJson)) { "待校对草稿无法读取" }
+                BackupImportReview(draft.jobId, draft.updatedAt, snapshot)
+            },
+            favorites = favoriteDao.getAll(),
+            notes = noteDao.getAll(),
+            wrongItems = wrongDao.getAll(),
+            masteredQuestions = masteredQuestionDao.getAll(),
+            flashcardReviews = flashcardDao.getAll(),
+            progress = progressDao.getAll(),
+            sessions = sessionDao.getAll(),
+            questionAttempts = attemptDao.getAll(),
+            examPapers = examPaperDao.getAll(),
+            examPaperChunks = examPaperDao.getAllChunks(),
+            examDrafts = examDrafts,
+            examDraftChunks = examDraftDao.getAllChunks(),
+        )
+    }
 
-    suspend fun exportBackup(output: OutputStream) = database.withTransaction {
+    suspend fun exportBackupJson(now: Long = System.currentTimeMillis()): String {
+        val payload = buildBackupPayload(now)
+        return withContext(Dispatchers.Default) { BackupCodec.encode(payload) }
+    }
+
+    suspend fun exportBackup(output: OutputStream, now: Long = System.currentTimeMillis()) {
         val store = requireNotNull(imageStore) { "图片存储不可用" }
-        BackupArchive.write(output, exportBackupJson(), store)
+        val payload = buildBackupPayload(now)
+        val json = withContext(Dispatchers.Default) { BackupCodec.encode(payload) }
+        withContext(Dispatchers.IO) {
+            BackupArchive.write(output, payload, json, store)
+        }
     }
 
     suspend fun exportBankShare(
         bankId: Long,
         output: OutputStream,
         now: Long = System.currentTimeMillis(),
-    ): BankShareExportResult = database.withTransaction {
+    ): BankShareExportResult {
         val store = requireNotNull(imageStore) { "图片存储不可用" }
-        val bank = requireNotNull(bankDao.getById(bankId)) { "题库不存在" }
-        val chapters = chapterDao.getByBank(bankId)
-        val chapterRefById = chapters.mapIndexed { idx, ch -> ch.id to (idx + 1) }.toMap()
-        val groupEntities = questionGroupDao.getByBank(bankId)
-        val groupRefById = groupEntities.mapIndexed { idx, g -> g.id to (idx + 1) }.toMap()
-        val questionEntities = questionDao.getByBank(bankId)
-        val questionEntityById = questionEntities.associateBy { it.id }
-        val questions = attachImages(questionEntities)
-        val questionRefById = questions.mapIndexed { idx, q -> q.id to (idx + 1) }.toMap()
-        val pastPapers = pastPaperDao.getByBank(bankId).map { paper ->
-            val items = pastPaperDao.getItems(paper.id).mapNotNull { item ->
-                val refId = questionRefById[item.questionId] ?: return@mapNotNull null
-                SharedPastPaperItem(
-                    questionRefId = refId,
-                    position = item.position,
-                    originalNumber = item.originalNumber,
+        val payload = database.withTransaction {
+            val bank = requireNotNull(bankDao.getById(bankId)) { "题库不存在" }
+            val chapters = chapterDao.getByBank(bankId)
+            val chapterRefById = chapters.mapIndexed { idx, ch -> ch.id to (idx + 1) }.toMap()
+            val groupEntities = questionGroupDao.getByBank(bankId)
+            val groupRefById = groupEntities.mapIndexed { idx, g -> g.id to (idx + 1) }.toMap()
+            val questionEntities = questionDao.getByBank(bankId)
+            val questionEntityById = questionEntities.associateBy { it.id }
+            val questions = attachImages(questionEntities)
+            val questionRefById = questions.mapIndexed { idx, q -> q.id to (idx + 1) }.toMap()
+            val pastPapers = pastPaperDao.getByBank(bankId).map { paper ->
+                val items = pastPaperDao.getItems(paper.id).mapNotNull { item ->
+                    val refId = questionRefById[item.questionId] ?: return@mapNotNull null
+                    SharedPastPaperItem(
+                        questionRefId = refId,
+                        position = item.position,
+                        originalNumber = item.originalNumber,
+                    )
+                }
+                SharedPastPaper(
+                    year = paper.year,
+                    name = paper.name,
+                    sourceCategory = runCatching { PastPaperSource.valueOf(paper.sourceCategory) }.getOrDefault(PastPaperSource.UNVERIFIED),
+                    note = paper.sourceNote,
+                    items = items,
                 )
             }
-            SharedPastPaper(
-                year = paper.year,
-                name = paper.name,
-                sourceCategory = runCatching { PastPaperSource.valueOf(paper.sourceCategory) }.getOrDefault(PastPaperSource.UNVERIFIED),
-                note = paper.sourceNote,
-                items = items,
+            BankSharePayload(
+                exportedAt = now,
+                bankName = bank.name,
+                bankNote = bank.note,
+                chapters = chapters.mapIndexed { idx, ch ->
+                    SharedChapter(refId = idx + 1, name = ch.name, sortOrder = ch.sortOrder)
+                },
+                questionGroups = groupEntities.mapIndexed { idx, g ->
+                    SharedQuestionGroup(
+                        refId = idx + 1,
+                        groupType = runCatching { QuestionGroupType.valueOf(g.groupType) }.getOrDefault(QuestionGroupType.SHARED_STEM),
+                        sharedStem = g.sharedStem,
+                        sharedOptions = JsonCodec.decodeOptions(g.sharedOptionsJson),
+                    )
+                },
+                questions = questions.mapIndexed { idx, q ->
+                    val entity = questionEntityById[q.id]
+                    SharedQuestion(
+                        refId = idx + 1,
+                        chapterRefId = q.chapterId?.let { chapterRefById[it] },
+                        groupRefId = entity?.groupId?.let { groupRefById[it] },
+                        groupOrder = entity?.groupOrder ?: 0,
+                        type = q.type,
+                        stem = q.stem,
+                        options = q.options,
+                        answer = q.answer,
+                        explanation = q.explanation,
+                        tags = q.tags,
+                        knowledgePoint = q.knowledgePoint,
+                        sourceNumber = q.sourceNumber,
+                        sourceFileName = q.sourceFileName,
+                        origin = q.origin,
+                        sourceExcerpt = q.sourceExcerpt,
+                        acceptedAnswers = q.acceptedAnswers,
+                        images = q.images,
+                    )
+                },
+                pastPapers = pastPapers,
             )
         }
-        val payload = BankSharePayload(
-            exportedAt = now,
-            bankName = bank.name,
-            bankNote = bank.note,
-            chapters = chapters.mapIndexed { idx, ch ->
-                SharedChapter(refId = idx + 1, name = ch.name, sortOrder = ch.sortOrder)
-            },
-            questionGroups = groupEntities.mapIndexed { idx, g ->
-                SharedQuestionGroup(
-                    refId = idx + 1,
-                    groupType = runCatching { QuestionGroupType.valueOf(g.groupType) }.getOrDefault(QuestionGroupType.SHARED_STEM),
-                    sharedStem = g.sharedStem,
-                    sharedOptions = JsonCodec.decodeOptions(g.sharedOptionsJson),
-                )
-            },
-            questions = questions.mapIndexed { idx, q ->
-                val entity = questionEntityById[q.id]
-                SharedQuestion(
-                    refId = idx + 1,
-                    chapterRefId = q.chapterId?.let { chapterRefById[it] },
-                    groupRefId = entity?.groupId?.let { groupRefById[it] },
-                    groupOrder = entity?.groupOrder ?: 0,
-                    type = q.type,
-                    stem = q.stem,
-                    options = q.options,
-                    answer = q.answer,
-                    explanation = q.explanation,
-                    tags = q.tags,
-                    knowledgePoint = q.knowledgePoint,
-                    sourceNumber = q.sourceNumber,
-                    sourceFileName = q.sourceFileName,
-                    origin = q.origin,
-                    sourceExcerpt = q.sourceExcerpt,
-                    acceptedAnswers = q.acceptedAnswers,
-                    images = q.images,
-                )
-            },
-            pastPapers = pastPapers,
-        )
-        BankShareArchive.write(output, payload, store)
+        return withContext(Dispatchers.IO) {
+            BankShareArchive.write(output, payload, store)
+        }
     }
 
     suspend fun importBankShare(
@@ -1528,7 +1677,7 @@ class LintiRepository(
         val originals = mutableListOf<Pair<File, File>>()
         var cleanupStage = true
         try {
-            return database.withTransaction {
+            val result = database.withTransaction {
                 val payload = staged.payload
                 val existingNames = bankDao.getAll().map { it.name }.toSet()
                 val targetName = resolveSharedBankName(payload.bankName, existingNames)
@@ -1592,10 +1741,16 @@ class LintiRepository(
                     )
                 }
                 val insertedIds = questionDao.insertAll(toInsert)
+                val imageEntities = mutableListOf<QuestionImageEntity>()
                 insertedIds.zip(payload.questions).forEach { (newQid, sharedQ) ->
                     questionIdByRef[sharedQ.refId] = newQid
-                    replaceImages(newQid, sharedQ.images)
+                    require(sharedQ.images.size <= QuestionImageStore.MAX_IMAGES) { "每题最多 4 张图片" }
+                    sharedQ.images.forEachIndexed { index, image ->
+                        require(QuestionImageStore.FILE_NAME.matches(image.fileName) && image.width in 1..2048 && image.height in 1..2048) { "图片引用无效" }
+                        imageEntities += QuestionImageEntity(newQid, index, image.fileName, image.width, image.height)
+                    }
                 }
+                if (imageEntities.isNotEmpty()) imageDao.insertAll(imageEntities)
                 payload.pastPapers.forEach { paper ->
                     val paperId = pastPaperDao.insert(
                         PastPaperEntity(
@@ -1643,6 +1798,8 @@ class LintiRepository(
                     imageCount = staged.images.size,
                 )
             }
+            emitSync("banks")
+            return result
         } catch (error: Throwable) {
             val rollbackOk = synchronized(store) {
                 val removed = installed.map { !it.exists() || it.delete() }.all { it }
@@ -1712,6 +1869,7 @@ class LintiRepository(
                     }
                     throw error
                 } finally { if (cleanupStage) staged.directory.deleteRecursively() }
+                emitSync("banks")
                 cleanImages()
             } else {
                 val buffer = ByteArray(8192)
@@ -1733,6 +1891,7 @@ class LintiRepository(
 
     suspend fun restoreBackupJson(json: String) {
         restoreBackupJsonInternal(json, allowImages = false)
+        emitSync("banks")
         cleanImages()
     }
 
@@ -1869,7 +2028,9 @@ class LintiRepository(
             if (payload.questionImages.isNotEmpty()) imageDao.insertAll(payload.questionImages.map {
                 it.copy(questionId = questionIds.getValue(it.questionId))
             })
-            payload.aiExplanations.forEach { aiExplanationDao.upsert(it.copy(questionId = questionIds.getValue(it.questionId))) }
+            if (payload.aiExplanations.isNotEmpty()) {
+                aiExplanationDao.insertAll(payload.aiExplanations.map { it.copy(questionId = questionIds.getValue(it.questionId)) })
+            }
             val pastPaperIds = payload.pastPapers.associate { paper ->
                 paper.id to pastPaperDao.insert(paper.copy(id = 0))
             }
@@ -1921,7 +2082,9 @@ class LintiRepository(
                     },
                 )
                 val (seeds, counts) = SessionBackfill.backfill(data)
-                seeds.forEach { attemptDao.insert(it.toEntity()) }
+                if (seeds.isNotEmpty()) {
+                    seeds.map { it.toEntity() }.chunked(SQL_IN_CHUNK_SIZE).forEach { attemptDao.insertAll(it) }
+                }
                 val countsByBank = counts.toMap()
                 payload.progress.map { row ->
                     if (row.mode == SessionBackfill.SEQUENCE) {
@@ -1929,7 +2092,9 @@ class LintiRepository(
                     } else row
                 }
             } else {
-                payload.questionAttempts.forEach { attemptDao.insert(it) }
+                if (payload.questionAttempts.isNotEmpty()) {
+                    payload.questionAttempts.chunked(SQL_IN_CHUNK_SIZE).forEach { attemptDao.insertAll(it) }
+                }
                 payload.progress
             }
             if (progressRows.isNotEmpty()) progressDao.insertAll(progressRows)
@@ -1956,18 +2121,24 @@ class LintiRepository(
         }
     }
 
-    suspend fun seedSampleDataIfEmpty(): Long? =
-        database.withTransaction {
+    suspend fun seedSampleDataIfEmpty(): Long? {
+        val bankId = database.withTransaction {
             if (bankDao.count() > 0) return@withTransaction null
             insertSampleContentLocked()
         }
+        if (bankId != null) emitSync("banks")
+        return bankId
+    }
 
-    suspend fun loadSampleDataIfMissing(): Long? =
-        database.withTransaction {
+    suspend fun loadSampleDataIfMissing(): Long? {
+        val bankId = database.withTransaction {
             val exists = bankDao.getAll().any { it.name == SampleContent.BANK_NAME }
             if (exists) return@withTransaction null
             insertSampleContentLocked()
         }
+        if (bankId != null) emitSync("banks")
+        return bankId
+    }
 
     private suspend fun insertSampleContentLocked(): Long {
         val now = System.currentTimeMillis()
@@ -2059,6 +2230,7 @@ class LintiRepository(
         updateImportJob(job)
         if (job.status == ImportStatus.CONFIRMED) {
             importReviewDraftDao.deleteByJobId(job.id)
+            emitSync("questions")
         }
     }
 

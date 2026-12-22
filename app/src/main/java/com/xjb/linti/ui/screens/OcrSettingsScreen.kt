@@ -21,6 +21,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -31,12 +32,14 @@ import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
+import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 @Composable
 fun OcrSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val plaintextFallback by viewModel.plaintextFallbackState.collectAsStateWithLifecycle()
     var ocrApiKey by remember { mutableStateOf("") }
 
     val pageListState = rememberLazyListState()
@@ -48,6 +51,20 @@ fun OcrSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
         ) {
             item {
                 LintiPageHeader(title = "OCR 识别", subtitle = "图片 / 扫描 PDF 在线识别", onBack = onBack)
+            }
+            if (plaintextFallback) {
+                item(key = "plaintext-fallback-warning") {
+                    LintiCard(
+                        modifier = Modifier.testTag("plaintext-fallback-warning"),
+                        shapeRadius = 16.dp,
+                        containerColor = LocalLintiPalette.current.warningSoft,
+                        borderColor = LocalLintiPalette.current.warning.copy(alpha = 0.4f),
+                    ) {
+                        WarningNote(
+                            message = "当前设备密钥库（Keystore）不可用，OCR Key 暂时以应用私有明文存储；请谨慎使用或随时清除密钥。",
+                        )
+                    }
+                }
             }
             item {
                 LintiCard(shapeRadius = 20.dp) {

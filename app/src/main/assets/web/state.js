@@ -1072,6 +1072,7 @@ export function createInitialState() {
       noteOpen: false,
       noteSaving: false,
       submittingId: null,
+      submittingIds: new Set(),
       eliminatedByQuestion: new Map(), // questionId -> Set(label)
       multiDraftByQuestion: new Map(), // questionId -> Set(label)
       fillDraftByQuestion: new Map(), // questionId -> string[]
@@ -1124,3 +1125,134 @@ export function createInitialState() {
 }
 
 export const state = createInitialState();
+
+/* ── Offline Submission Queue & SSE Topic Dispatch ────────────── */
+
+const STORAGE_OFFLINE_QUEUE_KEY = 'linti.web.offlineSubmissions';
+
+/**
+ * Pure helper: add or replace an entry in the offline practice submission queue by submissionId.
+ * @param {Array<Record<string, any>>} queue
+ * @param {Record<string, any>} entry
+ * @param {number} [maxSize]
+ * @returns {Array<Record<string, any>>}
+ */
+export function enqueueOfflineSubmission(queue, entry, maxSize = 200) {
+  const list = Array.isArray(queue) ? queue.slice() : [];
+  if (!entry || typeof entry !== 'object' || !entry.submissionId) return list;
+  const sid = String(entry.submissionId);
+  const idx = list.findIndex((item) => item && String(item.submissionId) === sid);
+  const normalized = {
+    submissionId: sid,
+    practiceSessionId: entry.practiceSessionId ? String(entry.practiceSessionId) : null,
+    bankId: entry.bankId ?? null,
+    questionId: entry.questionId,
+    mode: entry.mode || 'SEQUENCE',
+    answer: String(entry.answer ?? ''),
+    currentIndex: Number(entry.currentIndex || 0),
+    roundStartedAt: Number(entry.roundStartedAt || 0),
+    answerViewed: Boolean(entry.answerViewed),
+    queuedAt: Number(entry.queuedAt || Date.now()),
+  };
+  if (idx >= 0) {
+    list[idx] = normalized;
+  } else {
+    list.push(normalized);
+  }
+  const cap = Math.max(1, Number(maxSize) || 200);
+  if (list.length > cap) {
+    return list.slice(list.length - cap);
+  }
+  return list;
+}
+
+/**
+ * Pure helper: remove a synced entry from the offline submission queue by submissionId.
+ * @param {Array<Record<string, any>>} queue
+ * @param {string} submissionId
+ * @returns {Array<Record<string, any>>}
+ */
+export function removeOfflineSubmission(queue, submissionId) {
+  if (!Array.isArray(queue) || queue.length === 0) return [];
+  const sid = String(submissionId || '');
+  if (!sid) return queue.slice();
+  return queue.filter((item) => !item || String(item.submissionId) !== sid);
+}
+
+/**
+ * Load persisted offline submissions from localStorage.
+ * @returns {Array<Record<string, any>>}
+ */
+export function loadOfflineSubmissions() {
+  const raw = safeGetStorage(STORAGE_OFFLINE_QUEUE_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item) => item && typeof item === 'object' && typeof item.submissionId === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Persist offline submissions to localStorage.
+ * @param {Array<Record<string, any>>} queue
+ */
+export function saveOfflineSubmissions(queue) {
+  const safe = Array.isArray(queue) ? queue : [];
+  if (safe.length === 0) {
+    try {
+      window.localStorage.removeItem(STORAGE_OFFLINE_QUEUE_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+    return;
+  }
+  safeSetStorage(STORAGE_OFFLINE_QUEUE_KEY, JSON.stringify(safe));
+}
+
+/**
+ * Pure helper: map an SSE sync topic to minimal UI refresh flags for the current view.
+ * Avoids blasting full page reloads or disrupting active exam/quiz state.
+ * @param {string} route
+ * @param {string | null} quizMode
+ * @param {string} topic
+ * @returns {{ summary: boolean, workbench: boolean, library: boolean, examHub: boolean }}
+ */
+export function shouldRefreshForSyncTopic(route, quizMode, topic) {
+  const t = String(topic || '').trim().toLowerCase();
+  const r = String(route || '').trim().toLowerCase();
+  const out = { summary: false, workbench: false, library: false, examHub: false };
+  if (!t || t === 'ping') return out;
+
+  if (t === 'init') {
+    out.summary = true;
+    out.workbench = r === 'study';
+    out.examHub = r === 'exam';
+    return out;
+  }
+
+  if (t === 'banks' || t === 'mastery' || t === 'progress' || t === 'wrong' || t === 'questions') {
+    out.summary = true;
+  }
+  if (r === 'study' && (t === 'banks' || t === 'mastery' || t === 'progress' || t === 'wrong' || t === 'questions' || t === 'exams')) {
+    out.workbench = true;
+  }
+  if (r === 'exam' && (t === 'exams' || t === 'banks' || t === 'mastery' || t === 'questions')) {
+    out.examHub = true;
+  }
+  if (r === 'bank' && (t === 'banks' || t === 'questions' || t === 'notes' || t === 'favorites' || t === 'wrong' || t === 'highlights' || t === 'mastery')) {
+    out.library = true;
+  }
+  if (r === 'wrong' && (t === 'wrong' || t === 'notes' || t === 'favorites' || t === 'mastery' || t === 'questions')) {
+    out.library = true;
+  }
+  if (r === 'collections' && (t === 'favorites' || t === 'notes' || t === 'mastery' || t === 'questions')) {
+    out.library = true;
+  }
+  // Never force-refresh active exam/quiz main DOM (optimistic concurrency guards exam drafts).
+  void quizMode;
+  return out;
+}

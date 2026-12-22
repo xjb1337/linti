@@ -5,6 +5,9 @@ import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.compose.ui.text.font.FontFamily
+import android.util.LruCache
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
@@ -84,6 +87,8 @@ class CustomFontStore(context: Context) {
             temp = null
 
             dir.listFiles().orEmpty().filter { it.isFile && it.name != target.name }.forEach { it.delete() }
+            clearMemoryCache()
+            fontFamilyCache.put(cacheKey(target), FontFamily(typeface))
             val rawName = runCatching { displayName(uri) }.getOrNull().orEmpty().ifBlank { target.name }
             val friendlyName = rawName.substringBeforeLast('.').ifBlank { "自定义字体" }
             Result.success(ImportedFont(friendlyName, target.name))
@@ -97,13 +102,23 @@ class CustomFontStore(context: Context) {
     fun loadCustomFontFamily(fileName: String?): FontFamily? {
         if (fileName.isNullOrBlank()) return null
         val file = resolveFontFile(fileName) ?: return null
+        val key = cacheKey(file)
+        fontFamilyCache.get(key)?.let { return it }
         val kind = fontKind(file) ?: return null
         if (!looksStructurallyValidFont(file, kind)) return null
         return try {
             val typeface = Typeface.createFromFile(file) ?: return null
-            FontFamily(typeface)
+            FontFamily(typeface).also { fontFamilyCache.put(key, it) }
         } catch (_: RuntimeException) {
             null
+        }
+    }
+
+    /** 异步加载并缓存自定义字体（在 Dispatchers.IO 上完成文件校验与 Typeface 创建）。 */
+    suspend fun loadCustomFontFamilyAsync(fileName: String?): FontFamily? {
+        if (fileName.isNullOrBlank()) return null
+        return withContext(Dispatchers.IO) {
+            loadCustomFontFamily(fileName)
         }
     }
 
@@ -111,12 +126,15 @@ class CustomFontStore(context: Context) {
         loadCustomFontFamily(fileName) ?: FontFamily.SansSerif
 
     fun clearCustomFonts() {
+        clearMemoryCache()
         try {
             directory.deleteRecursively()
         } catch (_: SecurityException) {
             // Best effort cleanup.
         }
     }
+
+    private fun cacheKey(file: File): String = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
 
     private fun resolveFontFile(fileName: String): File? {
         if (fileName.isBlank() || fileName == "." || fileName == "..") return null
@@ -204,5 +222,10 @@ class CustomFontStore(context: Context) {
     companion object {
         const val FONT_DIR_NAME = "fonts"
         const val MAX_FONT_BYTES = 20L * 1024 * 1024
+        private val fontFamilyCache = LruCache<String, FontFamily>(4)
+
+        fun clearMemoryCache() {
+            fontFamilyCache.evictAll()
+        }
     }
 }

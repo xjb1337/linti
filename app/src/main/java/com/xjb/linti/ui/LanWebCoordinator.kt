@@ -1,20 +1,27 @@
 package com.xjb.linti.ui
 
 import android.app.Application
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkRequest
 import com.xjb.linti.data.lanweb.LanWebController
 import com.xjb.linti.data.lanweb.LanWebForegroundService
 import kotlinx.coroutines.flow.StateFlow
 
-/** 局域网 Web 刷题的 UI 协调器：连接前台服务启停与 [LanWebController] 状态流。 */
+/** 局域网 Web 刷题的 UI 协调器：连接前台服务启停、网络变化监听与 [LanWebController] 状态流。 */
 internal class LanWebCoordinator(
     private val application: Application,
     private val controller: LanWebController,
 ) {
     val state: StateFlow<LanWebUiState> = controller.state
 
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
     fun startServer() {
         controller.clearError()
         controller.clearIdleNotice()
+        registerNetworkCallback()
         val serviceStarted = runCatching {
             LanWebForegroundService.start(application)
         }.isSuccess
@@ -25,8 +32,38 @@ internal class LanWebCoordinator(
     }
 
     fun stopServer() {
+        unregisterNetworkCallback()
+        // controller.stop() triggers onStateChanged -> LanWebForegroundService stops foreground & self cleanly.
         controller.stop(idleStopped = false)
-        LanWebForegroundService.stop(application)
+    }
+
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        val cm = runCatching { application.getSystemService(ConnectivityManager::class.java) }.getOrNull() ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                controller.refreshAddresses()
+            }
+
+            override fun onLost(network: Network) {
+                controller.refreshAddresses()
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                controller.refreshAddresses()
+            }
+        }
+        val request = NetworkRequest.Builder().build()
+        if (runCatching { cm.registerNetworkCallback(request, callback) }.isSuccess) {
+            networkCallback = callback
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        val cm = runCatching { application.getSystemService(ConnectivityManager::class.java) }.getOrNull() ?: return
+        runCatching { cm.unregisterNetworkCallback(callback) }
     }
 
     fun refreshCredentials() {

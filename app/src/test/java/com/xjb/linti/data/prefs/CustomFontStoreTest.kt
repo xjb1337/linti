@@ -94,7 +94,19 @@ class CustomFontStoreTest {
 
         val imported2 = store.importFont(fileUri(validFontFile())).getOrThrow()
         assertTrue(File(fontDir, imported2.fileName).isFile)
-        QuizPreferences(context).resetAppearanceDefaults()
+        QuizPreferences(context) { it.run() }.resetAppearanceDefaults()
         assertFalse(File(fontDir, imported2.fileName).exists())
+    }
+
+    @Test
+    fun asyncLoaderCachesFontFamilyAndInvalidatesOnClear() = kotlinx.coroutines.runBlocking {
+        val imported = store.importFont(fileUri(validFontFile())).getOrThrow()
+        val first = store.loadCustomFontFamilyAsync(imported.fileName)
+        val second = store.loadCustomFontFamilyAsync(imported.fileName)
+        assertNotNull(first)
+        assertTrue(first === second)
+
+        store.clearCustomFonts()
+        assertNull(store.loadCustomFontFamilyAsync(imported.fileName))
     }
 }

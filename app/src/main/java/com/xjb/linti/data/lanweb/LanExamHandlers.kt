@@ -30,7 +30,6 @@ import com.xjb.linti.domain.displayType
 import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -55,7 +54,7 @@ internal class LanExamHandlers(
     private val reviewZone: ZoneId = ZoneId.systemDefault(),
 ) {
     private val examBuilder = ExamBuilder()
-    private val draftLocks = ConcurrentHashMap<Long, Mutex>()
+    private val draftLockStripes = Array(LOCK_STRIPE_COUNT) { Mutex() }
 
     suspend fun handleGetExamSetup(request: HttpRequest, now: Long): HttpResponse {
         val bankId = parseRequiredBankIdParam(request.queryParams["bankId"])
@@ -636,8 +635,7 @@ internal class LanExamHandlers(
     }
 
     suspend fun handleDeleteExamHistory(sessionId: Long): HttpResponse {
-        val exists = repository.getExamHistory().any { it.sessionId == sessionId }
-        if (!exists) {
+        if (repository.getExamHistoryDetail(sessionId) == null) {
             return HttpResponse.error(404, "Not Found", "HISTORY_NOT_FOUND", "模考记录不存在")
         }
         repository.deleteExamHistory(sessionId)
@@ -665,10 +663,11 @@ internal class LanExamHandlers(
         val sessionEntity = repository.getAllSessions().firstOrNull { it.id == sessionId }
         val flaggedIds = sessionEntity?.let { JsonCodec.decodeLongSet(it.flagsJson) }.orEmpty()
         val siblingsMap = buildGroupSiblingsForPaper(review.questions)
+        val aiExplainedIds = repository.getAiExplainedQuestionIds(review.questions.map { it.questionId })
 
         val questionsArray = JSONArray()
         review.questions.forEach { question ->
-            val hasAi = hasAiExplanationFor(question.questionId)
+            val hasAi = question.questionId in aiExplainedIds
             questionsArray.put(
                 JSONObject()
                     .put("index", question.index)
@@ -712,22 +711,25 @@ internal class LanExamHandlers(
 
     private suspend fun encodeDraftPayload(snapshot: ExamDraftSnapshot, now: Long): JSONObject {
         val questionIds = snapshot.questions.map { it.questionId }
+        val questionIdSet = questionIds.toSet()
         val masteredIds = repository.getMasteredQuestionIds()
-        val wrongPendingIds = repository.getPendingWrongRows(questionIds = questionIds.toSet())
+        val wrongPendingIds = repository.getPendingWrongRows(questionIds = questionIdSet)
             .map { it.wrongItem.questionId }
             .toSet()
         val notesByQuestion = repository.noteQuestions.first()
             .asSequence()
-            .filter { it.questionId in questionIds.toSet() }
+            .filter { it.questionId in questionIdSet }
             .associate { it.questionId to it.content }
         val recentHistoryMap = repository.recentHistoryFor(questionIds, RECENT_HISTORY_LIMIT)
         val mistakeReasonMap = repository.mistakeReasonsFor(questionIds)
+        val highlightsByQuestion = repository.getQuestionHighlightsByIds(questionIds)
+        val aiExplainedIds = repository.getAiExplainedQuestionIds(questionIds)
         val siblingsMap = buildGroupSiblingsForQuiz(snapshot.questions)
 
         val questionsArray = JSONArray()
         snapshot.questions.forEach { question ->
-            val highlights = runCatching { repository.getQuestionHighlights(question.questionId) }.getOrDefault(emptyList())
-            val hasAi = hasAiExplanationFor(question.questionId)
+            val highlights = highlightsByQuestion[question.questionId].orEmpty()
+            val hasAi = question.questionId in aiExplainedIds
             val stateJson = JSONObject()
                 .put("isFavorite", question.questionId in snapshot.bookmarkedIds)
                 .put("isMastered", question.questionId in masteredIds)
@@ -1068,14 +1070,9 @@ internal class LanExamHandlers(
         return array
     }
 
-    private suspend fun hasAiExplanationFor(questionId: Long): Boolean {
-        val repo = aiExplanationRepository ?: return false
-        return repo.observe(questionId).first() != null
-    }
-
     private suspend fun <T> withDraftLock(bankId: Long, block: suspend () -> T): T {
-        val mutex = draftLocks.computeIfAbsent(bankId) { Mutex() }
-        return mutex.withLock { block() }
+        val idx = (bankId.hashCode() and Int.MAX_VALUE) % LOCK_STRIPE_COUNT
+        return draftLockStripes[idx].withLock { block() }
     }
 
     private fun parseRequiredBankIdParam(raw: String?): Long? =
@@ -1175,6 +1172,7 @@ internal class LanExamHandlers(
     )
 
     private companion object {
+        const val LOCK_STRIPE_COUNT = 64
         const val MAX_EXAM_COUNT = 500
         const val MAX_EXAM_POINTS = 100.0
         const val MAX_DURATION_MINUTES = 600

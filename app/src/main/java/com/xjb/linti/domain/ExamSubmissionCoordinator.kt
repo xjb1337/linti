@@ -2,11 +2,13 @@ package com.xjb.linti.domain
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class ExamSubmissionCoordinator(private val scope: CoroutineScope) {
     private class Attempt(val token: Long) {
@@ -15,11 +17,11 @@ internal class ExamSubmissionCoordinator(private val scope: CoroutineScope) {
     }
 
     private val lock = Any()
-    private var current: Attempt? = null
+    private val attempts = LinkedHashMap<Long, Attempt>()
 
     fun submit(token: Long, operation: suspend (markCommitted: () -> Unit) -> Unit): Job =
         synchronized(lock) {
-            current?.takeIf { it.token == token }?.let { return@synchronized it.job }
+            attempts[token]?.let { return@synchronized it.job }
             val attempt = Attempt(token)
             attempt.job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
@@ -28,16 +30,40 @@ internal class ExamSubmissionCoordinator(private val scope: CoroutineScope) {
                     clearIfUncommitted(attempt)
                 }
             }
-            current = attempt
+            attempts[token] = attempt
+            trimCommittedLocked()
             attempt.job.invokeOnCompletion { clearIfUncommitted(attempt) }
             attempt.job.start()
             attempt.job
         }
 
+    suspend fun grade(
+        questions: List<QuizQuestion>,
+        answers: Map<Long, String>,
+        config: ExamConfig,
+    ): GradingResult = withContext(Dispatchers.Default) {
+        Grader.grade(questions, answers, config)
+    }
+
     private fun clearIfUncommitted(attempt: Attempt) {
         synchronized(lock) {
-            if (!attempt.committed && current === attempt) current = null
+            if (!attempt.committed && attempts[attempt.token] === attempt) {
+                attempts.remove(attempt.token)
+            }
         }
+    }
+
+    private fun trimCommittedLocked() {
+        if (attempts.size <= MAX_TRACKED_ATTEMPTS) return
+        val iterator = attempts.entries.iterator()
+        while (attempts.size > MAX_TRACKED_ATTEMPTS && iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.value.committed) iterator.remove()
+        }
+    }
+
+    private companion object {
+        const val MAX_TRACKED_ATTEMPTS = 64
     }
 }
 

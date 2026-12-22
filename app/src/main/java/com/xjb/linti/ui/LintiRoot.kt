@@ -178,15 +178,16 @@ fun LintiRoot(viewModel: LintiViewModel) {
         animationSpec = tween(200, easing = LintiMotion.EaseOut),
         label = "sheet-backdrop-blur",
     )
-    val rootHazeEnabled = appearanceConfig.liquidGlassLevel != LiquidGlassLevel.NONE &&
+    val floatingBottomBar = showBottomBar && appearanceConfig.bottomBarStyle == BottomBarStyle.FLOATING
+    val floatingBottomBarPadding = if (floatingBottomBar) 88.dp else 0.dp
+    val rootHazeEnabled = floatingBottomBar &&
+        appearanceConfig.liquidGlassLevel != LiquidGlassLevel.NONE &&
         !isRobolectricEnvironment() &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val scaffoldModifier = Modifier
         .fillMaxSize()
         .then(if (rootHazeEnabled) Modifier.haze(hazeState) else Modifier)
     val contentBlurModifier = if (blurSupported && animatedBlurDp > 0.dp) Modifier.blur(animatedBlurDp) else Modifier
-    val floatingBottomBar = showBottomBar && appearanceConfig.bottomBarStyle == BottomBarStyle.FLOATING
-    val floatingBottomBarPadding = if (floatingBottomBar) 88.dp else 0.dp
 
     CompositionLocalProvider(
         LocalHazeState provides hazeState,

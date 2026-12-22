@@ -16,9 +16,13 @@ import com.xjb.linti.domain.ThemeColorSource
 import com.xjb.linti.domain.ThemeSeedPresets
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
-class QuizPreferences(context: Context) {
+class QuizPreferences(
+    context: Context,
+    private val backgroundExecutor: (Runnable) -> Unit = { defaultBackgroundExecutor.execute(it) },
+) {
     private val appContext = context.applicationContext
     private val prefs: SharedPreferences =
         appContext.getSharedPreferences(FILE_NAME, Context.MODE_PRIVATE)
@@ -256,7 +260,7 @@ class QuizPreferences(context: Context) {
         _colorTheme.value = defaults.colorTheme
         _fontScale.value = FontScale.STANDARD
         _appearanceConfig.value = readAppearanceConfig()
-        CustomFontStore(appContext).clearCustomFonts()
+        backgroundExecutor(Runnable { CustomFontStore(appContext).clearCustomFonts() })
     }
 
     fun setActiveBankId(bankId: Long?) {
@@ -415,5 +419,8 @@ class QuizPreferences(context: Context) {
         private const val KEY_CUSTOM_TEXT_SCALE = "custom_text_scale"
         private val DEFAULT_CUSTOM_SEED_ARGB = 0xFF1D4ED8.toInt()
         private val OPAQUE_ALPHA = 0xFF000000.toInt()
+        private val defaultBackgroundExecutor = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "linti-prefs-bg").apply { isDaemon = true }
+        }
     }
 }

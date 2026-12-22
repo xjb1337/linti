@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.listSaver
 import android.util.Log
@@ -101,8 +102,10 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.findActivity
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.data.ocr.OcrSourcePageRenderer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -185,8 +188,24 @@ fun ImportReviewScreen(
         }
     }
 
-    val duplicateResult = remember(state.drafts, existingStems) {
-        QuestionDeduplicator.findDuplicates(state.drafts, existingStems)
+    var duplicateResult by remember { mutableStateOf(DuplicateDetectionResult()) }
+    var lastDedupContext by remember { mutableStateOf<Triple<Long?, Long?, Int>?>(null) }
+    LaunchedEffect(state.drafts, existingStems, state.jobId, targetBankId) {
+        val contextKey = Triple(state.jobId, targetBankId, existingStems.size)
+        if (state.drafts.isEmpty()) {
+            duplicateResult = DuplicateDetectionResult()
+            lastDedupContext = contextKey
+            return@LaunchedEffect
+        }
+        val isInitialOrBankSwitch = lastDedupContext != contextKey
+        if (!isInitialOrBankSwitch) {
+            delay(DEDUP_DEBOUNCE_MS)
+        }
+        val computed = withContext(Dispatchers.Default) {
+            QuestionDeduplicator.findDuplicates(state.drafts, existingStems)
+        }
+        duplicateResult = computed
+        lastDedupContext = contextKey
     }
     val localIdTracker = remember(state.jobId, state.fileName) { DraftLocalIdTracker() }
     val draftLocalIds = remember(localIdTracker, state.drafts.size) {
@@ -210,10 +229,14 @@ fun ImportReviewScreen(
         viewModel.showMessage("已将 ${valid.size} 题修改为${targetType.label}")
     }
 
-    // 返回首页时保留待校对草稿和 OCR 对照文件，便于稍后继续。
+    // 返回首页时保留待校对草稿和 OCR 对照文件，便于稍后继续；释放内存中的 PDF 原页缓存。
+    val currentPdfPath by rememberUpdatedState(state.pdfPreviewPath)
     DisposableEffect(Unit) {
         onDispose {
-            if (context.findActivity()?.isChangingConfigurations != true) viewModel.onReviewScreenLeft()
+            if (context.findActivity()?.isChangingConfigurations != true) {
+                currentPdfPath?.let { OcrSourcePageRenderer.clearCache(it) }
+                viewModel.onReviewScreenLeft()
+            }
         }
     }
 
@@ -1255,10 +1278,14 @@ private fun OcrSourceViewer(
                     OcrImportSource.PDF -> state.pdfPreviewPath?.let { path ->
                         page?.let { pageNum ->
                             val decodeContext = LocalImageDecodeContext.current
-                            var loading by remember(path, pageNum) { mutableStateOf(true) }
-                            val bitmap by produceState<android.graphics.Bitmap?>(null, path, pageNum) {
-                                value = withContext(decodeContext) {
-                                    com.xjb.linti.data.ocr.OcrSourcePageRenderer.renderPage(path, pageNum - 1)
+                            val pageIdx = pageNum - 1
+                            val cached = remember(path, pageIdx) { OcrSourcePageRenderer.peek(path, pageIdx) }
+                            var loading by remember(path, pageIdx) { mutableStateOf(cached == null) }
+                            val bitmap by produceState<android.graphics.Bitmap?>(cached, path, pageIdx) {
+                                if (value == null) {
+                                    value = withContext(decodeContext) {
+                                        OcrSourcePageRenderer.renderPage(path, pageIdx)
+                                    }
                                 }
                                 loading = false
                             }
@@ -1316,3 +1343,5 @@ internal fun formatReviewAnswer(type: QuestionType, answer: String): String {
     }
     return trimmed
 }
+
+private const val DEDUP_DEBOUNCE_MS = 250L

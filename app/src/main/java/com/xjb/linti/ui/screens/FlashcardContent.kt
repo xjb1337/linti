@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -134,14 +135,12 @@ fun FlashcardContent(
         onRate?.invoke(rating)
     }
 
-    val dragProgress = (abs(dragOffsetX.value) / swipeThresholdPx).coerceIn(0f, 1f)
-    val flyOutAlpha = (1f - ((abs(dragOffsetX.value) - swipeThresholdPx) / (screenWidthPx * 0.6f)).coerceIn(0f, 1f))
     val remainingBehind = (questions.size - 1).coerceAtMost(2)
-    val dragBorderColor = when {
-        !canRate || abs(dragOffsetX.value) <= hintThresholdPx -> Color.Unspecified
-        dragOffsetX.value < 0f -> lerp(palette.line, palette.error, dragProgress * 0.75f)
-        else -> lerp(palette.line, palette.success, dragProgress * 0.75f)
-    }
+    val depth2BaseOffsetPx = with(density) { 18.dp.toPx() }
+    val depth2DeltaOffsetPx = with(density) { 8.dp.toPx() }
+    val depth1BaseOffsetPx = with(density) { 10.dp.toPx() }
+    val cardCornerPx = with(density) { 24.dp.toPx() }
+    val cardBorderStrokePx = with(density) { 1.5.dp.toPx() }
 
     Column(
         modifier = modifier
@@ -217,17 +216,17 @@ fun FlashcardContent(
                     )
                 },
         ) {
-            // 物理叠牌景深层：随拖拽进度自然上浮放大
+            // 物理叠牌景深层：全在 Draw/Layer 阶段读取 dragOffsetX，拖拽零重组
             if (remainingBehind >= 2) {
-                val depth2Scale = 0.92f + 0.04f * dragProgress
-                val depth2Offset = with(density) { (18.dp - 8.dp * dragProgress).toPx() }
                 Surface(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
+                            val dragProgress = (abs(dragOffsetX.value) / swipeThresholdPx).coerceIn(0f, 1f)
+                            val depth2Scale = 0.92f + 0.04f * dragProgress
                             scaleX = depth2Scale
                             scaleY = depth2Scale
-                            translationY = depth2Offset
+                            translationY = depth2BaseOffsetPx - depth2DeltaOffsetPx * dragProgress
                             alpha = 0.45f + 0.25f * dragProgress
                         },
                     shape = RoundedCornerShape(24.dp),
@@ -236,15 +235,15 @@ fun FlashcardContent(
                 ) {}
             }
             if (remainingBehind >= 1) {
-                val depth1Scale = 0.96f + 0.04f * dragProgress
-                val depth1Offset = with(density) { (10.dp - 10.dp * dragProgress).toPx() }
                 Surface(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
+                            val dragProgress = (abs(dragOffsetX.value) / swipeThresholdPx).coerceIn(0f, 1f)
+                            val depth1Scale = 0.96f + 0.04f * dragProgress
                             scaleX = depth1Scale
                             scaleY = depth1Scale
-                            translationY = depth1Offset
+                            translationY = depth1BaseOffsetPx * (1f - dragProgress)
                             alpha = 0.78f + 0.22f * dragProgress
                         },
                     shape = RoundedCornerShape(24.dp),
@@ -257,16 +256,40 @@ fun FlashcardContent(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        val offset = dragOffsetX.value
                         val combinedScale = revealPulse.value
                         scaleX = combinedScale
                         scaleY = combinedScale
-                        translationX = dragOffsetX.value * 0.85f
-                        rotationZ = (dragOffsetX.value / 42f).coerceIn(-12f, 12f)
-                        alpha = flyOutAlpha
+                        translationX = offset * 0.85f
+                        rotationZ = (offset / 42f).coerceIn(-12f, 12f)
+                        alpha = 1f - ((abs(offset) - swipeThresholdPx) / (screenWidthPx * 0.6f)).coerceIn(0f, 1f)
+                    }
+                    .let { mod ->
+                        if (canRate) {
+                            mod.drawWithContent {
+                                drawContent()
+                                val offset = dragOffsetX.value
+                                val absOffset = abs(offset)
+                                if (absOffset > hintThresholdPx) {
+                                    val progress = (absOffset / swipeThresholdPx).coerceIn(0f, 1f)
+                                    val tint = if (offset < 0f) {
+                                        lerp(palette.line, palette.error, progress * 0.75f)
+                                    } else {
+                                        lerp(palette.line, palette.success, progress * 0.75f)
+                                    }
+                                    drawRoundRect(
+                                        color = tint,
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(cardCornerPx, cardCornerPx),
+                                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = cardBorderStrokePx),
+                                    )
+                                }
+                            }
+                        } else {
+                            mod
+                        }
                     }
                     .testTag("flashcard-card"),
                 containerColor = palette.surface,
-                borderColor = dragBorderColor,
                 shapeRadius = 24.dp,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

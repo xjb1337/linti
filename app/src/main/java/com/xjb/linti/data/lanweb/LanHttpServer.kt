@@ -24,6 +24,7 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -39,6 +40,9 @@ class LanHttpServer(
     private val lastActivityRef = AtomicLong(0L)
     private val activeRequestsRef = AtomicInteger(0)
     private val aiSemaphore = Semaphore(MAX_CONCURRENT_AI_REQUESTS)
+    private val sseSemaphore = Semaphore(MAX_CONCURRENT_SSE_CONNECTIONS)
+    private val connectionsPerIp = ConcurrentHashMap<String, AtomicInteger>()
+    private val activeSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
 
     @Volatile
     private var boundPort: Int = 0
@@ -99,6 +103,15 @@ class LanHttpServer(
         } catch (_: IOException) {
             // Ignored while shutting down.
         }
+        activeSockets.forEach { socket ->
+            try {
+                socket.close()
+            } catch (_: IOException) {
+                // Ignored while shutting down.
+            }
+        }
+        activeSockets.clear()
+        connectionsPerIp.clear()
         scopeToCancel?.cancel()
     }
 
@@ -152,78 +165,148 @@ class LanHttpServer(
             }
 
             scope.launch(connectionDispatcher) {
-                handleConnection(client, aiDispatcher)
+                handleConnection(client, scope, aiDispatcher)
             }
         }
     }
 
     private suspend fun handleConnection(
         socket: Socket,
+        scope: CoroutineScope,
         aiDispatcher: CoroutineDispatcher,
     ) {
-        activeRequestsRef.incrementAndGet()
+        val remoteAddress = socket.inetAddress?.hostAddress.orEmpty().ifBlank { "unknown" }
+        val ipCounter = connectionsPerIp.computeIfAbsent(remoteAddress) { AtomicInteger(0) }
+        if (ipCounter.incrementAndGet() > MAX_CONCURRENT_CONNECTIONS_PER_IP) {
+            ipCounter.decrementAndGet()
+            try {
+                socket.soTimeout = HEADER_READ_TIMEOUT_MS
+                writeResponse(
+                    output = socket.getOutputStream(),
+                    response = HttpResponse.error(429, "Too Many Requests", "TOO_MANY_CONNECTIONS", "并发连接过多"),
+                    isHead = false,
+                    keepAlive = false,
+                )
+            } catch (_: IOException) {
+                // Ignored while rejecting over-limit socket.
+            } finally {
+                try {
+                    socket.close()
+                } catch (_: IOException) {
+                    // Ignored.
+                }
+            }
+            return
+        }
+
+        activeSockets.add(socket)
+        var handedOffToSse = false
 
         try {
-            socket.soTimeout = SOCKET_TIMEOUT_MS
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
-            val remoteAddress = socket.inetAddress?.hostAddress.orEmpty()
 
-            val parseResult = readRequest(input, output, remoteAddress)
-            when (parseResult) {
-                is ParseResult.Error -> writeResponse(output, parseResult.response, isHead = false)
-                is ParseResult.Empty -> Unit
-                is ParseResult.Success -> {
-                    val request = parseResult.request
-                    if (shouldRecordActivity(request)) {
-                        val now = clock()
-                        lastActivityRef.set(now)
-                        try {
-                            onActivity(now)
-                        } catch (_: Throwable) {
-                            // Activity callbacks must never break HTTP handling.
+            var requestCount = 0
+            while (runningFlag.get() && !socket.isClosed && requestCount < MAX_REQUESTS_PER_CONNECTION) {
+                socket.soTimeout = if (requestCount == 0) HEADER_READ_TIMEOUT_MS else KEEP_ALIVE_IDLE_TIMEOUT_MS
+                val parseResult = readRequest(input, output, remoteAddress)
+                when (parseResult) {
+                    is ParseResult.Error -> {
+                        writeResponse(output, parseResult.response, isHead = false, keepAlive = false)
+                        break
+                    }
+                    is ParseResult.Empty -> break
+                    is ParseResult.Success -> {
+                        requestCount += 1
+                        val request = parseResult.request
+                        val isPassive = !shouldRecordActivity(request)
+                        if (!isPassive) {
+                            val now = clock()
+                            lastActivityRef.set(now)
+                            try {
+                                onActivity(now)
+                            } catch (_: Throwable) {
+                                // Activity callbacks must never break HTTP handling.
+                            }
                         }
-                    }
-                    val isAiRequest = isAiSlowPath(request.path)
-                    if (isAiRequest) {
-                        socket.soTimeout = AI_SOCKET_TIMEOUT_MS
-                    }
-                    val response = try {
-                        if (isAiRequest) {
-                            aiSemaphore.withPermit {
-                                withContext(aiDispatcher) {
-                                    withTimeoutOrNull(AI_SOCKET_TIMEOUT_MS.toLong()) {
-                                        handler.handle(request)
-                                    } ?: HttpResponse.error(
-                                        status = 504,
-                                        reason = "Gateway Timeout",
-                                        code = "TIMEOUT",
-                                        message = "AI 请求超时",
-                                    )
+
+                        val isHead = request.method.equals("HEAD", ignoreCase = true)
+                        val keepAlive = requestCount < MAX_REQUESTS_PER_CONNECTION &&
+                            wantsKeepAlive(request, parseResult.httpVersion)
+                        val isAiRequest = isAiSlowPath(request.path)
+
+                        activeRequestsRef.incrementAndGet()
+                        val response = try {
+                            if (isAiRequest) {
+                                socket.soTimeout = AI_SOCKET_TIMEOUT_MS
+                                aiSemaphore.withPermit {
+                                    withContext(aiDispatcher) {
+                                        withTimeoutOrNull(AI_SOCKET_TIMEOUT_MS.toLong()) {
+                                            handler.handle(request)
+                                        } ?: HttpResponse.error(
+                                            status = 504,
+                                            reason = "Gateway Timeout",
+                                            code = "TIMEOUT",
+                                            message = "AI 请求超时",
+                                        )
+                                    }
+                                }
+                            } else {
+                                handler.handle(request)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Throwable) {
+                            HttpResponse.error(
+                                status = 500,
+                                reason = "Internal Server Error",
+                                code = "INTERNAL_ERROR",
+                                message = "服务内部错误",
+                            )
+                        } finally {
+                            activeRequestsRef.decrementAndGet()
+                        }
+
+                        val sseStream = response.sseStream
+                        if (sseStream != null && !isHead) {
+                            if (!sseSemaphore.tryAcquire()) {
+                                writeResponse(
+                                    output = output,
+                                    response = HttpResponse.error(
+                                        status = 503,
+                                        reason = "Service Unavailable",
+                                        code = "SSE_CAPACITY_FULL",
+                                        message = "实时同步连接数已满",
+                                    ),
+                                    isHead = false,
+                                    keepAlive = false,
+                                )
+                                break
+                            }
+                            handedOffToSse = true
+                            // Launch SSE stream off connectionDispatcher so it never starves regular HTTP requests.
+                            scope.launch(Dispatchers.IO) {
+                                try {
+                                    socket.soTimeout = 0
+                                    writeSseHeaders(output, response)
+                                    sseStream(output)
+                                } catch (_: IOException) {
+                                    // Client disconnected.
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Throwable) {
+                                    // Stream terminated unexpectedly.
+                                } finally {
+                                    sseSemaphore.release()
+                                    releaseSocket(socket, remoteAddress, ipCounter)
                                 }
                             }
-                        } else {
-                            handler.handle(request)
+                            return
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (_: Throwable) {
-                        HttpResponse.error(
-                            status = 500,
-                            reason = "Internal Server Error",
-                            code = "INTERNAL_ERROR",
-                            message = "服务内部错误",
-                        )
-                    } finally {
-                        if (isAiRequest && !socket.isClosed) {
-                            try {
-                                socket.soTimeout = SOCKET_TIMEOUT_MS
-                            } catch (_: IOException) {
-                                // Ignored while socket is closing.
-                            }
-                        }
+
+                        writeResponse(output, response, isHead = isHead, keepAlive = keepAlive)
+                        if (!keepAlive) break
                     }
-                    writeResponse(output, response, isHead = request.method.equals("HEAD", ignoreCase = true))
                 }
             }
         } catch (_: SocketTimeoutException) {
@@ -231,17 +314,33 @@ class LanHttpServer(
         } catch (_: IOException) {
             // Client disconnected or network error.
         } finally {
-            activeRequestsRef.decrementAndGet()
-            try {
-                socket.close()
-            } catch (_: IOException) {
-                // Ignored.
+            if (!handedOffToSse) {
+                releaseSocket(socket, remoteAddress, ipCounter)
             }
         }
     }
 
+    private fun releaseSocket(socket: Socket, remoteAddress: String, ipCounter: AtomicInteger) {
+        activeSockets.remove(socket)
+        if (ipCounter.decrementAndGet() <= 0) {
+            connectionsPerIp.remove(remoteAddress, ipCounter)
+        }
+        try {
+            socket.close()
+        } catch (_: IOException) {
+            // Ignored.
+        }
+    }
+
+    private fun wantsKeepAlive(request: HttpRequest, httpVersion: String): Boolean {
+        val connection = request.header("connection")?.lowercase(Locale.ROOT).orEmpty()
+        if ("close" in connection) return false
+        if (httpVersion.equals("HTTP/1.1", ignoreCase = true)) return true
+        return "keep-alive" in connection
+    }
+
     private sealed interface ParseResult {
-        data class Success(val request: HttpRequest) : ParseResult
+        data class Success(val request: HttpRequest, val httpVersion: String) : ParseResult
         data class Error(val response: HttpResponse) : ParseResult
         data object Empty : ParseResult
     }
@@ -356,8 +455,9 @@ class LanHttpServer(
             ByteArray(0)
         }
 
+        val httpVersion = requestLineParts[2].trim()
         return ParseResult.Success(
-            HttpRequest(
+            request = HttpRequest(
                 method = method,
                 path = decodedPath,
                 rawPath = rawPath,
@@ -366,6 +466,7 @@ class LanHttpServer(
                 body = body,
                 remoteAddress = remoteAddress,
             ),
+            httpVersion = httpVersion,
         )
     }
 
@@ -474,7 +575,12 @@ class LanHttpServer(
         else -> -1
     }
 
-    private fun writeResponse(output: OutputStream, response: HttpResponse, isHead: Boolean) {
+    private fun writeResponse(
+        output: OutputStream,
+        response: HttpResponse,
+        isHead: Boolean,
+        keepAlive: Boolean,
+    ) {
         val sb = StringBuilder(256)
         sb.append("HTTP/1.1 ")
             .append(response.status)
@@ -482,7 +588,7 @@ class LanHttpServer(
             .append(sanitizeHeaderValue(response.reason))
             .append("\r\n")
 
-        val reserved = setOf("connection", "content-length", "x-content-type-options", "x-frame-options")
+        val reserved = setOf("connection", "keep-alive", "content-length", "x-content-type-options", "x-frame-options")
         for ((k, v) in response.headers) {
             if (k.lowercase(Locale.ROOT) in reserved) continue
             sb.append(sanitizeHeaderValue(k))
@@ -493,12 +599,36 @@ class LanHttpServer(
         sb.append("Content-Length: ").append(response.body.size).append("\r\n")
         sb.append("X-Content-Type-Options: nosniff\r\n")
         sb.append("X-Frame-Options: DENY\r\n")
-        sb.append("Connection: close\r\n\r\n")
+        if (keepAlive) {
+            sb.append("Connection: keep-alive\r\n")
+            sb.append("Keep-Alive: timeout=").append(KEEP_ALIVE_IDLE_TIMEOUT_MS / 1000)
+                .append(", max=").append(MAX_REQUESTS_PER_CONNECTION).append("\r\n\r\n")
+        } else {
+            sb.append("Connection: close\r\n\r\n")
+        }
 
         output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
         if (!isHead && response.body.isNotEmpty()) {
             output.write(response.body)
         }
+        output.flush()
+    }
+
+    private fun writeSseHeaders(output: OutputStream, response: HttpResponse) {
+        val sb = StringBuilder(256)
+        sb.append("HTTP/1.1 200 OK\r\n")
+        val reserved = setOf("connection", "content-length", "x-content-type-options", "x-frame-options")
+        for ((k, v) in response.headers) {
+            if (k.lowercase(Locale.ROOT) in reserved) continue
+            sb.append(sanitizeHeaderValue(k))
+                .append(": ")
+                .append(sanitizeHeaderValue(v))
+                .append("\r\n")
+        }
+        sb.append("X-Content-Type-Options: nosniff\r\n")
+        sb.append("X-Frame-Options: DENY\r\n")
+        sb.append("Connection: close\r\n\r\n")
+        output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
         output.flush()
     }
 
@@ -512,13 +642,18 @@ class LanHttpServer(
         const val DEFAULT_PORT = 8088
         private const val PORT_RANGE_END = 8098
         private const val BACKLOG = 50
+        const val HEADER_READ_TIMEOUT_MS = 5_000
+        const val KEEP_ALIVE_IDLE_TIMEOUT_MS = 5_000
         const val SOCKET_TIMEOUT_MS = 10_000
         const val AI_SOCKET_TIMEOUT_MS = 90_000
+        private const val MAX_REQUESTS_PER_CONNECTION = 32
         private const val MAX_CONCURRENT_CONNECTIONS = 16
+        private const val MAX_CONCURRENT_CONNECTIONS_PER_IP = 12
         const val MAX_CONCURRENT_AI_REQUESTS = 4
+        const val MAX_CONCURRENT_SSE_CONNECTIONS = 4
         private val AI_SLOW_PATH_REGEX = Regex("^/api/questions/\\d+/(?:ai-explanation/generate|ai-followup)$")
         private val SINGLETON_HEADERS = setOf("content-length", "host", "origin", "referer")
-        private val PASSIVE_PROBE_PATHS = setOf("/api/auth/status", "/favicon.ico")
+        private val PASSIVE_PROBE_PATHS = setOf("/api/auth/status", "/favicon.ico", "/api/events")
         const val MAX_HEADER_BYTES = 16 * 1024
         const val MAX_BODY_BYTES = 1024 * 1024
 

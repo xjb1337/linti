@@ -67,8 +67,8 @@ class Phase0DataIntegrityTest {
         val orphanFile = File(imageDir, validName).apply { writeBytes(byteArrayOf(1, 2, 3)) }
         val jobId = db.importJobDao().insert(
             ImportJobEntity(
-                fileName = "test.txt",
-                mimeType = "text/plain",
+                fileName = "b".repeat(64) + ".jpg",
+                mimeType = "image/jpeg",
                 kind = "txt",
                 method = "LOCAL",
                 status = "REVIEW",

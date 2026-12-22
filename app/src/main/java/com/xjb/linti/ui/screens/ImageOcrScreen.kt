@@ -1,7 +1,6 @@
 package com.xjb.linti.ui.screens
 
 import android.graphics.Bitmap
-import android.graphics.Matrix
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -62,6 +62,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -142,16 +143,7 @@ fun ImageOcrScreen(
     val rotation = currentPage?.rotationDegrees ?: 0
     val crop = currentPage?.crop ?: CropFractions()
 
-    val rotatedPreview = remember(preview, rotation) {
-        val source = preview ?: return@remember null
-        if (source.isRecycled) return@remember null
-        if (rotation == 0) {
-            source
-        } else {
-            val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-            Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-        }
-    }
+    val activePreview = preview?.takeIf { !it.isRecycled }
 
     val replaceImageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -290,7 +282,7 @@ fun ImageOcrScreen(
                 }
             }
 
-            val bitmap = rotatedPreview
+            val bitmap = activePreview
             if (bitmap == null) {
                 LintiCard(modifier = Modifier.padding(horizontal = 20.dp)) {
                     EmptyState(
@@ -318,6 +310,7 @@ fun ImageOcrScreen(
             } else {
                 CropPreview(
                     bitmap = bitmap,
+                    rotationDegrees = rotation,
                     crop = crop,
                     onCropChange = viewModel::updateCurrentImageOcrCrop,
                     modifier = Modifier.padding(horizontal = 20.dp),
@@ -335,7 +328,7 @@ fun ImageOcrScreen(
                     text = "旋转",
                     icon = Icons.AutoMirrored.Outlined.RotateRight,
                     modifier = Modifier.weight(1f),
-                    enabled = rotatedPreview != null && !state.isRunning,
+                    enabled = activePreview != null && !state.isRunning,
                     contentPadding = compactPadding,
                     onClick = viewModel::rotateCurrentImageOcr,
                 )
@@ -343,7 +336,7 @@ fun ImageOcrScreen(
                     text = "整图",
                     icon = Icons.Outlined.CropFree,
                     modifier = Modifier.weight(1f),
-                    enabled = rotatedPreview != null && !state.isRunning,
+                    enabled = activePreview != null && !state.isRunning,
                     contentPadding = compactPadding,
                     onClick = viewModel::resetCurrentImageOcrCrop,
                 )
@@ -544,6 +537,7 @@ private fun nearestCorner(
 @Composable
 private fun CropPreview(
     bitmap: Bitmap,
+    rotationDegrees: Int,
     crop: CropFractions,
     onCropChange: (CropFractions) -> Unit,
     modifier: Modifier = Modifier,
@@ -551,6 +545,10 @@ private fun CropPreview(
     val palette = LocalLintiPalette.current
     val density = LocalDensity.current
     val handleRadiusPx = with(density) { 48.dp.toPx() }
+    val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
+    val swapped = normalizedRotation == 90 || normalizedRotation == 270
+    val displayBitmapWidth = if (swapped) bitmap.height else bitmap.width
+    val displayBitmapHeight = if (swapped) bitmap.width else bitmap.height
 
     val currentCrop by rememberUpdatedState(crop)
     val currentOnChange by rememberUpdatedState(onCropChange)
@@ -565,13 +563,16 @@ private fun CropPreview(
             .background(Color.Black.copy(alpha = 0.08f)),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val aspect = bitmap.width.toFloat() / bitmap.height.toFloat()
-            val displayHeightDp = maxWidth / aspect
+            val aspect = displayBitmapWidth.toFloat() / displayBitmapHeight.toFloat()
+            val displayWidthDp = maxWidth
+            val displayHeightDp = displayWidthDp / aspect
+            val imageWidthDp = if (swapped) displayHeightDp else displayWidthDp
+            val imageHeightDp = if (swapped) displayWidthDp else displayHeightDp
             Box(
                 modifier = Modifier
-                    .width(maxWidth)
+                    .width(displayWidthDp)
                     .height(displayHeightDp)
-                    .pointerInput(bitmap.width, bitmap.height, handleRadiusPx) {
+                    .pointerInput(displayBitmapWidth, displayBitmapHeight, handleRadiusPx) {
                         detectDragGestures(
                             onDragStart = { offset ->
                                 val width = size.width.toFloat()
@@ -652,7 +653,10 @@ private fun CropPreview(
                     bitmap = bitmap.asImageBitmap(),
                     contentDescription = "待识别图片预览",
                     contentScale = ContentScale.FillBounds,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .requiredSize(width = imageWidthDp, height = imageHeightDp)
+                        .graphicsLayer { rotationZ = normalizedRotation.toFloat() },
                 )
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val rect = Rect(

@@ -35,6 +35,11 @@ import {
   flushQuizSnapshotSave,
   loadQuizSnapshot,
   clearQuizSnapshot,
+  enqueueOfflineSubmission,
+  removeOfflineSubmission,
+  loadOfflineSubmissions,
+  saveOfflineSubmissions,
+  shouldRefreshForSyncTopic,
   h,
   icon,
   clearChildren,
@@ -103,6 +108,13 @@ let examSubmitInFlight = false;
 let examAutoSubmitRetryTimer = null;
 let examAutoSubmitAttempts = 0;
 let examLeavePending = false;
+
+// Lightweight SSE sync stream & offline practice submission queue
+let syncStream = null;
+let syncLastRev = 0;
+let syncRefreshTimer = null;
+let pendingSyncFlags = { summary: false, workbench: false, library: false, examHub: false };
+let offlineQueueFlushing = false;
 
 function isMobileViewport() {
   return typeof window !== 'undefined' && window.innerWidth < MOBILE_BREAKPOINT_PX;
@@ -207,9 +219,145 @@ function scheduleExamAutoSubmitRetry() {
   }, delay);
 }
 
+function stopSyncStream() {
+  if (syncRefreshTimer !== null) {
+    window.clearTimeout(syncRefreshTimer);
+    syncRefreshTimer = null;
+  }
+  pendingSyncFlags = { summary: false, workbench: false, library: false, examHub: false };
+  if (syncStream && typeof syncStream.close === 'function') {
+    syncStream.close();
+  }
+  syncStream = null;
+}
+
+function scheduleSyncRefresh(flags) {
+  if (!flags) return;
+  if (flags.summary) pendingSyncFlags.summary = true;
+  if (flags.workbench) pendingSyncFlags.workbench = true;
+  if (flags.library) pendingSyncFlags.library = true;
+  if (flags.examHub) pendingSyncFlags.examHub = true;
+  if (!pendingSyncFlags.summary && !pendingSyncFlags.workbench && !pendingSyncFlags.library && !pendingSyncFlags.examHub) {
+    return;
+  }
+  if (syncRefreshTimer !== null) return;
+  syncRefreshTimer = window.setTimeout(() => {
+    syncRefreshTimer = null;
+    if (state.view !== 'app') return;
+    const batch = pendingSyncFlags;
+    pendingSyncFlags = { summary: false, workbench: false, library: false, examHub: false };
+    if (batch.workbench && state.route === 'study') {
+      loadWorkbenchData(state.activeBankId);
+      return;
+    }
+    if (batch.summary) {
+      refreshSummary();
+    }
+    if (batch.examHub && state.route === 'exam') {
+      state.exam.setup = null;
+      renderRouteContent();
+    }
+    if (batch.library && (state.route === 'bank' || state.route === 'wrong' || state.route === 'collections')) {
+      const activeEl = document.activeElement;
+      const typingInSearch = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
+      if (!typingInSearch) {
+        renderRouteContent();
+      }
+    }
+  }, 300);
+}
+
+function startSyncStream() {
+  if (syncStream || typeof api.subscribeEvents !== 'function') return;
+  syncStream = api.subscribeEvents({
+    sinceRev: syncLastRev,
+    onStatus: (status) => {
+      if (status === 'open') {
+        flushOfflineSubmissions();
+      }
+    },
+    onEvent: (data) => {
+      if (!data || state.view !== 'app') return;
+      if (Number.isFinite(Number(data.rev))) {
+        syncLastRev = Math.max(syncLastRev, Number(data.rev));
+      }
+      const topic = String(data.topic || '');
+      if (topic === 'init' && !data.stale) return;
+      const flags = shouldRefreshForSyncTopic(
+        state.route,
+        state.route === 'quiz' ? state.quiz.mode : null,
+        topic,
+      );
+      scheduleSyncRefresh(flags);
+    },
+  });
+}
+
+function queueOfflineSubmission(entry) {
+  const next = enqueueOfflineSubmission(loadOfflineSubmissions(), entry);
+  saveOfflineSubmissions(next);
+}
+
+async function flushOfflineSubmissions() {
+  if (offlineQueueFlushing || state.view !== 'app') return;
+  let queue = loadOfflineSubmissions();
+  if (queue.length === 0) return;
+
+  offlineQueueFlushing = true;
+  let syncedCount = 0;
+  try {
+    for (const item of queue.slice()) {
+      try {
+        const res = await api.submitAnswer(item);
+        queue = removeOfflineSubmission(queue, item.submissionId);
+        saveOfflineSubmissions(queue);
+        syncedCount += 1;
+        // Reflect synced result if question is still mounted in current quiz session.
+        const target = Array.isArray(state.quiz.questions)
+          ? state.quiz.questions.find((q) => String(q.id) === String(item.questionId))
+          : null;
+        if (target && target.state && target.state.lastAttempt?.submissionId === item.submissionId) {
+          target.state.lastAttempt = {
+            answer: item.answer,
+            isCorrect: Boolean(res?.isCorrect),
+            pendingSync: false,
+            submissionId: item.submissionId,
+          };
+          if (typeof res?.isWrongPending === 'boolean') {
+            target.state.isWrongPending = res.isWrongPending;
+          }
+          if (typeof res?.correctAnswer === 'string' && res.correctAnswer) {
+            target.answer = res.correctAnswer;
+          }
+          if (typeof res?.explanation === 'string' && res.explanation) {
+            target.explanation = res.explanation;
+          }
+        }
+      } catch (err) {
+        if (err && (err.status === 0 || err.code === 'TIMEOUT' || err.code === 'NETWORK_ERROR' || err.status === 401)) {
+          break;
+        }
+        // Drop permanently invalid queued item (e.g. deleted question 404 / 400).
+        queue = removeOfflineSubmission(queue, item.submissionId);
+        saveOfflineSubmissions(queue);
+      }
+    }
+    if (syncedCount > 0) {
+      toast(`已补发 ${syncedCount} 条离线作答`, 'success');
+      refreshSummary();
+      if (state.route === 'quiz' && quizMainHostEl) {
+        renderQuizIntoHost();
+      }
+    }
+  } finally {
+    offlineQueueFlushing = false;
+  }
+}
+
 const api = createApiClient({
   onUnauthorized: () => {
     if (state.view !== 'pair' && state.view !== 'boot') {
+      stopSyncStream();
       bootOffline = false;
       bootErrorMessage = '';
       teardownQuizSession();
@@ -235,13 +383,19 @@ const api = createApiClient({
     if (status === 'connected') {
       if (state.view === 'boot' && bootOffline) {
         bootstrap();
-      } else if (isActiveExam() && !state.quiz.examConflict && !examSubmitInFlight) {
-        const startedAt = Number(state.quiz.examStartedAt || 0);
-        const durationMinutes = Number(state.quiz.examDurationMinutes || state.quiz.examConfig?.durationMinutes || 0);
-        if (startedAt > 0 && durationMinutes > 0 && Date.now() >= startedAt + durationMinutes * 60_000) {
-          clearExamAutoSubmitRetry();
-          resetExamExpiredGuard();
-          executeSubmitExam(true);
+      } else {
+        if (state.view === 'app') {
+          flushOfflineSubmissions();
+          startSyncStream();
+        }
+        if (isActiveExam() && !state.quiz.examConflict && !examSubmitInFlight) {
+          const startedAt = Number(state.quiz.examStartedAt || 0);
+          const durationMinutes = Number(state.quiz.examDurationMinutes || state.quiz.examConfig?.durationMinutes || 0);
+          if (startedAt > 0 && durationMinutes > 0 && Date.now() >= startedAt + durationMinutes * 60_000) {
+            clearExamAutoSubmitRetry();
+            resetExamExpiredGuard();
+            executeSubmitExam(true);
+          }
         }
       }
     }
@@ -359,6 +513,8 @@ async function submitPairPin() {
     state.route = 'study';
     navigateToRouteSilently('study', true);
     render();
+    startSyncStream();
+    flushOfflineSubmissions();
     await loadWorkbenchData();
     if (state.view === 'app' && state.route === 'study') renderRouteContent();
   } catch (err) {
@@ -388,6 +544,7 @@ async function submitPairPin() {
 }
 
 async function logout() {
+  stopSyncStream();
   teardownQuizSession();
   clearQuizSnapshot();
   resetLibraryCache();
@@ -1186,6 +1343,7 @@ function getQuizContext() {
     state,
     api,
     toast,
+    queueOfflineSubmission,
     hideTopbar: false,
     isCompanionOpen: isCompanionOpen(),
     onBack: () => {
@@ -1546,6 +1704,7 @@ function enterQuizSession(opts) {
     noteOpen: false,
     noteSaving: false,
     submittingId: null,
+    submittingIds: new Set(),
     eliminatedByQuestion: opts.eliminatedByQuestion || new Map(),
     multiDraftByQuestion: opts.multiDraftByQuestion || new Map(),
     fillDraftByQuestion: opts.fillDraftByQuestion || new Map(),
@@ -2585,6 +2744,8 @@ async function bootstrap() {
 
     if (status.preferences) applyServerPreferences(status.preferences);
     state.view = 'app';
+    startSyncStream();
+    flushOfflineSubmissions();
 
     if (initialRoute === 'quiz') {
       const restored = await restoreQuizSessionFromSnapshot();

@@ -19,8 +19,14 @@ interface AiExplanationDao {
     @Query("SELECT * FROM ai_explanations")
     suspend fun getAll(): List<AiExplanationEntity>
 
+    @Query("SELECT question_id FROM ai_explanations WHERE question_id IN (:questionIds)")
+    suspend fun getExplainedIds(questionIds: List<Long>): List<Long>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(explanation: AiExplanationEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(explanations: List<AiExplanationEntity>)
 
     @Query("DELETE FROM ai_explanations WHERE question_id = :questionId")
     suspend fun delete(questionId: Long)
@@ -132,6 +138,11 @@ data class BankQuestionSummaryRow(
     val isFavorite: Boolean,
 )
 
+data class QuestionHeaderRow(
+    val id: Long,
+    val bankId: Long,
+)
+
 @Dao
 interface QuestionDao {
     @Query("SELECT * FROM questions WHERE id = :id")
@@ -150,6 +161,9 @@ interface QuestionDao {
 
     @Query("SELECT * FROM questions ORDER BY id ASC")
     fun observeAll(): Flow<List<QuestionEntity>>
+
+    @Query("SELECT id, bank_id AS bankId FROM questions ORDER BY id ASC")
+    fun observeFlashcardHeaders(): Flow<List<QuestionHeaderRow>>
 
     @Query("SELECT * FROM questions WHERE bank_id = :bankId ORDER BY id ASC")
     suspend fun getByBank(bankId: Long): List<QuestionEntity>
@@ -506,9 +520,17 @@ interface WrongItemDao {
     )
     suspend fun getMistakeReasonsFor(questionIds: List<Long>): List<WrongMistakeReasonRow>
 
+    @Query("SELECT COUNT(*) FROM wrong_items WHERE pending_review = 1 AND (:bankId IS NULL OR bank_id = :bankId)")
+    suspend fun countPending(bankId: Long?): Int
+
     @Query("DELETE FROM wrong_items")
     suspend fun deleteAll()
 }
+
+data class BankCountRow(
+    val bankId: Long,
+    val count: Int,
+)
 
 @Dao
 interface MasteredQuestionDao {
@@ -520,6 +542,16 @@ interface MasteredQuestionDao {
 
     @Query("SELECT * FROM mastered_questions ORDER BY question_id")
     suspend fun getAll(): List<MasteredQuestionEntity>
+
+    @Query(
+        """
+        SELECT q.bank_id AS bankId, COUNT(*) AS count
+        FROM mastered_questions m
+        INNER JOIN questions q ON q.id = m.question_id
+        GROUP BY q.bank_id
+        """,
+    )
+    suspend fun getMasteredCountsByBank(): List<BankCountRow>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: MasteredQuestionEntity)
@@ -633,6 +665,9 @@ interface QuizSessionDao {
     @Query("SELECT * FROM quiz_sessions ORDER BY started_at DESC, id DESC")
     suspend fun getAll(): List<QuizSessionEntity>
 
+    @Query("SELECT * FROM quiz_sessions WHERE bank_id = :bankId ORDER BY started_at DESC, id DESC")
+    suspend fun getByBank(bankId: Long): List<QuizSessionEntity>
+
     @Query(
         """
         SELECT * FROM quiz_sessions
@@ -683,6 +718,9 @@ interface ExamDraftDao {
 
     @Query("SELECT * FROM exam_draft_chunks WHERE draft_id = :draftId ORDER BY kind, ordinal, part")
     suspend fun getChunks(draftId: String): List<ExamDraftChunkEntity>
+
+    @Query("SELECT * FROM exam_draft_chunks ORDER BY draft_id, kind, ordinal, part")
+    suspend fun getAllChunks(): List<ExamDraftChunkEntity>
 
     @Query("DELETE FROM exam_draft_chunks WHERE draft_id = :draftId AND kind = 'progress'")
     suspend fun deleteProgress(draftId: String)
@@ -740,6 +778,9 @@ interface QuestionAttemptDao {
 
     @Query("SELECT * FROM question_attempts ORDER BY answered_at DESC, id DESC")
     suspend fun getAll(): List<QuestionAttemptEntity>
+
+    @Query("SELECT * FROM question_attempts WHERE bank_id = :bankId ORDER BY answered_at DESC, id DESC")
+    suspend fun getByBank(bankId: Long): List<QuestionAttemptEntity>
 
     @Query("SELECT COUNT(*) FROM question_attempts")
     fun observeCount(): Flow<Int>
@@ -816,6 +857,10 @@ interface QuestionImageDao {
     suspend fun getByQuestionIds(questionIds: List<Long>): List<QuestionImageEntity>
     @Query("SELECT * FROM question_images WHERE question_id = :questionId ORDER BY position")
     fun observeByQuestion(questionId: Long): Flow<List<QuestionImageEntity>>
+    @Query("SELECT qi.* FROM question_images qi INNER JOIN questions q ON q.id = qi.question_id WHERE q.bank_id = :bankId ORDER BY qi.question_id, qi.position")
+    fun observeByBank(bankId: Long): Flow<List<QuestionImageEntity>>
+    @Query("SELECT qi.* FROM question_images qi INNER JOIN wrong_items w ON w.question_id = qi.question_id ORDER BY qi.question_id, qi.position")
+    fun observeForWrongItems(): Flow<List<QuestionImageEntity>>
     @Query("SELECT * FROM question_images ORDER BY question_id, position")
     fun observeAll(): Flow<List<QuestionImageEntity>>
     @Insert suspend fun insertAll(images: List<QuestionImageEntity>)

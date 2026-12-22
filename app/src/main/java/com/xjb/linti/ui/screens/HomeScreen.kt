@@ -179,7 +179,6 @@ fun HomeScreen(
     val todayReview by todayReviewFlow.collectAsStateWithLifecycle(
         initialValue = com.xjb.linti.domain.TodayReviewSummary(),
     )
-    val flashcardReviews by viewModel.flashcardReviews.collectAsStateWithLifecycle()
     val dailyStudyGoal by viewModel.dailyStudyGoal.collectAsStateWithLifecycle()
     val attemptCount by viewModel.attemptCount.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -195,18 +194,9 @@ fun HomeScreen(
     var pendingKind by rememberSaveable { mutableStateOf(DocumentKind.TXT) }
     var restartBankId by rememberSaveable { mutableStateOf<Long?>(null) }
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
-    var flashcardDueCount by remember { mutableStateOf(0) }
+    val flashcardDueCount = if (banks.isEmpty()) 0 else todayReview.dueFlashcardIds.size
     var studySummary by remember { mutableStateOf<StudySummary?>(null) }
     val importTilesPerRow = if (LocalConfiguration.current.screenWidthDp < 340 || LocalDensity.current.fontScale >= 1.25f) 2 else 3
-
-    LaunchedEffect(activeBank?.id, activeBank?.questionCount, dailyNewCards, flashcardReviews) {
-        if (banks.isEmpty()) {
-            flashcardDueCount = 0
-        } else {
-            val snapshot = viewModel.loadFlashcards(activeBank?.id)
-            flashcardDueCount = viewModel.flashcardQueue(snapshot, dailyNewCards, emptyList()).questions.size
-        }
-    }
 
     LaunchedEffect(banks.size, attemptCount, dailyStudyGoal) {
         studySummary = if (banks.isNotEmpty()) viewModel.studySummary() else null

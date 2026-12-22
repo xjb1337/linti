@@ -757,6 +757,11 @@ internal class QuizExamCoordinator(
         examDraftRevision = draftRevision
         notifiedCommitted.clear()
         _eliminatedOptions.value = emptyMap()
+        val questionById = questions.associateBy { it.questionId }
+        val initialOutcomes = committedIds.mapNotNull { id ->
+            val q = questionById[id] ?: return@mapNotNull null
+            id to Grader.gradeQuestion(q, answers[id], config.multiSelectRule).outcome
+        }.toMap()
         _quizState.value = QuizUiState(
             active = true,
             sessionToken = ++sessionTokenCounter,
@@ -766,8 +771,8 @@ internal class QuizExamCoordinator(
             questions = questions,
             config = config,
             answers = answers,
-            bookmarkedIds = bookmarkedIds.intersect(questions.map { it.questionId }.toSet()),
-            flaggedIds = flaggedIds.intersect(questions.map { it.questionId }.toSet()),
+            bookmarkedIds = bookmarkedIds.intersect(questionById.keys),
+            flaggedIds = flaggedIds.intersect(questionById.keys),
             committedIds = committedIds,
             answerViewedIds = answerViewedIds,
             attemptStats = attemptStats,
@@ -781,6 +786,8 @@ internal class QuizExamCoordinator(
             sequenceSourceIndexByQuestionId = sequenceSourceIndexByQuestionId,
             recentHistory = recentHistory,
             mistakeReasons = mistakeReasons,
+            questionById = questionById,
+            outcomesByQuestionId = initialOutcomes,
         )
         scheduleExamCountdown(_quizState.value.sessionToken)
         rememberPracticeSession()
@@ -920,7 +927,7 @@ internal class QuizExamCoordinator(
         val state = _quizState.value
         if (state.reciting && state.canSwitchRecite) return
         if (examIsBusy(state) || submitIfExamExpired(state)) return
-        val question = state.questions.firstOrNull { it.questionId == questionId } ?: return
+        val question = state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId } ?: return
         val before = AnswerState(state.answers, state.committedIds, state.answerViewedIds)
         if (QuizSession.isRevealed(before, questionId, state.mode, state.config)) {
             notifyCommittedOnce(questionId)
@@ -934,10 +941,24 @@ internal class QuizExamCoordinator(
             mode = state.mode,
             config = state.config,
         )
-        _quizState.update { it.copy(answers = after.answers, committedIds = after.committedIds) }
+        val committedNow = questionId in after.committedIds
+        val updatedOutcome = if (committedNow) {
+            Grader.gradeQuestion(question, after.answers[questionId], state.config.multiSelectRule).outcome
+        } else null
+        _quizState.update {
+            it.copy(
+                answers = after.answers,
+                committedIds = after.committedIds,
+                outcomesByQuestionId = if (updatedOutcome != null) {
+                    it.outcomesByQuestionId + (questionId to updatedOutcome)
+                } else {
+                    it.outcomesByQuestionId
+                },
+            )
+        }
         _eliminatedOptions.update { clearEliminatedOption(it, questionId, rawAnswer) }
         saveExamProgress()
-        if (questionId in after.committedIds && questionId !in before.committedIds) {
+        if (committedNow && questionId !in before.committedIds) {
             onCommitted(state, question, after.answers[questionId].orEmpty())
         }
     }
@@ -946,7 +967,7 @@ internal class QuizExamCoordinator(
         val state = _quizState.value
         if (state.reciting && state.canSwitchRecite) return
         if (examIsBusy(state) || submitIfExamExpired(state)) return
-        val question = state.questions.firstOrNull { it.questionId == questionId } ?: return
+        val question = state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId } ?: return
         val before = AnswerState(state.answers, state.committedIds, state.answerViewedIds)
         if (QuizSession.isRevealed(before, questionId, state.mode, state.config) ||
             (question.type == QuestionType.ESSAY && (questionId in state.essayRevealedIds ||
@@ -965,11 +986,18 @@ internal class QuizExamCoordinator(
         val state = _quizState.value
         if (state.reciting && state.canSwitchRecite) return
         if (examIsBusy(state) || submitIfExamExpired(state)) return
-        val question = state.questions.firstOrNull { it.questionId == questionId } ?: return
+        val question = state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId } ?: return
         if (question.type == QuestionType.ESSAY) return
         val before = AnswerState(state.answers, state.committedIds, state.answerViewedIds)
         val after = QuizSession.commit(before, questionId, state.mode, state.config) ?: return
-        _quizState.update { it.copy(answers = after.answers, committedIds = after.committedIds) }
+        val outcome = Grader.gradeQuestion(question, after.answers[questionId], state.config.multiSelectRule).outcome
+        _quizState.update {
+            it.copy(
+                answers = after.answers,
+                committedIds = after.committedIds,
+                outcomesByQuestionId = it.outcomesByQuestionId + (questionId to outcome),
+            )
+        }
         saveExamProgress()
         onCommitted(state, question, after.answers[questionId].orEmpty())
     }
@@ -977,7 +1005,8 @@ internal class QuizExamCoordinator(
     fun revealEssay(questionId: Long) {
         val state = _quizState.value
         if (state.reciting || examIsBusy(state) || submitIfExamExpired(state)) return
-        if (state.questions.none { it.questionId == questionId && it.type == QuestionType.ESSAY }) return
+        val question = state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId }
+        if (question?.type != QuestionType.ESSAY) return
         _quizState.update { it.copy(essayRevealedIds = it.essayRevealedIds + questionId) }
     }
 
@@ -986,9 +1015,17 @@ internal class QuizExamCoordinator(
         if (state.reciting || questionId !in state.essayRevealedIds || questionId in state.committedIds ||
             examIsBusy(state) || submitIfExamExpired(state)
         ) return
-        val question = state.questions.firstOrNull { it.questionId == questionId && it.type == QuestionType.ESSAY } ?: return
+        val question = (state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId })
+            ?.takeIf { it.type == QuestionType.ESSAY } ?: return
         val answer = EssayAnswer.encode(EssayAnswer.text(state.answers[questionId].orEmpty()), correct)
-        _quizState.update { it.copy(answers = it.answers + (questionId to answer), committedIds = it.committedIds + questionId) }
+        val outcome = if (correct) QuestionOutcome.CORRECT else QuestionOutcome.WRONG
+        _quizState.update {
+            it.copy(
+                answers = it.answers + (questionId to answer),
+                committedIds = it.committedIds + questionId,
+                outcomesByQuestionId = it.outcomesByQuestionId + (questionId to outcome),
+            )
+        }
         saveExamProgress()
         onCommitted(state, question, answer)
     }
@@ -1003,6 +1040,7 @@ internal class QuizExamCoordinator(
                 committedIds = after.committedIds,
                 answerViewedIds = after.answerViewedIds,
                 essayRevealedIds = it.essayRevealedIds - questionId,
+                outcomesByQuestionId = it.outcomesByQuestionId - questionId,
             )
         }
         notifiedCommitted.remove(questionId)
@@ -1038,16 +1076,26 @@ internal class QuizExamCoordinator(
                     state.answers
                 }
             }
+            val updatedCommitted = if (answerChanged) state.committedIds - question.id else state.committedIds
+            val updatedOutcomes = when {
+                answerChanged -> state.outcomesByQuestionId - question.id
+                question.id in updatedCommitted -> state.outcomesByQuestionId + (
+                    question.id to Grader.gradeQuestion(replacement, updatedAnswers[question.id], state.config.multiSelectRule).outcome
+                    )
+                else -> state.outcomesByQuestionId
+            }
             state.copy(
                 questions = questions,
                 answers = updatedAnswers,
-                committedIds = if (answerChanged) state.committedIds - question.id else state.committedIds,
+                committedIds = updatedCommitted,
                 essayRevealedIds = if (answerChanged) state.essayRevealedIds - question.id else state.essayRevealedIds,
                 answerViewedIds = when {
                     answerChanged && state.reciting && state.currentQuestion?.questionId == question.id -> state.answerViewedIds + question.id
                     answerChanged -> state.answerViewedIds - question.id
                     else -> state.answerViewedIds
                 },
+                questionById = state.questionById + (question.id to replacement),
+                outcomesByQuestionId = updatedOutcomes,
             )
         }
         _eliminatedOptions.update { current ->
@@ -1083,8 +1131,8 @@ internal class QuizExamCoordinator(
             currentIndex = state.currentIndex,
             updatedAt = clock.nowMillis(),
         )
-        practiceSessionStore.save(descriptor)
         _lastPracticeSession.value = descriptor
+        practiceSessionStore.save(descriptor)
     }
 
     fun dismissLastPractice() {
@@ -1608,7 +1656,10 @@ internal class QuizExamCoordinator(
 
     fun outcomeFor(questionId: Long): QuestionOutcome {
         val state = _quizState.value
-        val question = state.questions.firstOrNull { it.questionId == questionId }
+        if (questionId in state.committedIds) {
+            state.outcomesByQuestionId[questionId]?.let { return it }
+        }
+        val question = state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId }
             ?: return QuestionOutcome.UNANSWERED
         return Grader.gradeQuestion(
             question = question,

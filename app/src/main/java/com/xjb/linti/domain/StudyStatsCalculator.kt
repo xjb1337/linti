@@ -196,6 +196,98 @@ object StudyStatsCalculator {
         }
     }
 
+    data class SummaryAndTrends(
+        val aggregate: StudyAggregate,
+        val trend14Days: List<DailyStudyPoint>,
+        val trend30Days: List<DailyStudyPoint>,
+        val heatmap84Days: List<DailyStudyPoint>,
+    )
+
+    /** 单次遍历计算汇总统计与 14/30/84 天趋势，避免重复构建回填集合与重复时区转换。 */
+    fun computeSummaryAndTrends(
+        attempts: List<AttemptStatRecord>,
+        sessions: List<LegacySessionRecord>,
+        todayStart: Long,
+        zone: ZoneId,
+        today: LocalDate,
+        bankId: Long? = null,
+        maxTrendDays: Int = 84,
+    ): SummaryAndTrends {
+        val backfilledIds = attempts.mapNotNull { it.sessionId }.toSet()
+        val scopedAttempts = if (bankId == null) attempts else attempts.filter { it.bankId == bankId }
+        val completedSessions = sessions.filter {
+            it.status == COMPLETED && (bankId == null || it.bankId == bankId)
+        }
+        val legacySessions = completedSessions.filter { it.id !in backfilledIds }
+        val startDate = if (maxTrendDays <= 0) today.plusDays(1) else today.minusDays((maxTrendDays - 1).toLong())
+        var totalAnswered = 0
+        var todayAnswered = 0
+        var totalCorrect = 0
+        var viewedCount = 0
+        val days = mutableSetOf<LocalDate>()
+        val answeredByDay = mutableMapOf<LocalDate, Int>()
+        val correctByDay = mutableMapOf<LocalDate, Int>()
+        val viewedByDay = mutableMapOf<LocalDate, Int>()
+        scopedAttempts.forEach { attempt ->
+            totalAnswered++
+            val date = Instant.ofEpochMilli(attempt.answeredAt).atZone(zone).toLocalDate()
+            days += date
+            val inTrend = maxTrendDays > 0 && !date.isBefore(startDate) && !date.isAfter(today)
+            if (inTrend) answeredByDay[date] = (answeredByDay[date] ?: 0) + 1
+            if (attempt.answerViewed) {
+                viewedCount++
+                if (inTrend) viewedByDay[date] = (viewedByDay[date] ?: 0) + 1
+            } else if (attempt.isCorrect) {
+                totalCorrect++
+                if (inTrend) correctByDay[date] = (correctByDay[date] ?: 0) + 1
+            }
+            if (attempt.answeredAt >= todayStart) todayAnswered++
+        }
+        legacySessions.forEach { session ->
+            val date = Instant.ofEpochMilli(session.at).atZone(zone).toLocalDate()
+            totalAnswered += session.answeredCount
+            totalCorrect += session.correctCount
+            if (session.at >= todayStart) todayAnswered += session.answeredCount
+            days += date
+            if (maxTrendDays > 0 && !date.isBefore(startDate) && !date.isAfter(today)) {
+                answeredByDay[date] = (answeredByDay[date] ?: 0) + session.answeredCount
+                correctByDay[date] = (correctByDay[date] ?: 0) + session.correctCount
+            }
+        }
+        var streak = 0
+        var expected = if (today in days) today else today.minusDays(1)
+        for (day in days.sortedDescending()) {
+            if (day == expected) {
+                streak++
+                expected = expected.minusDays(1)
+            } else if (day < expected) {
+                break
+            }
+        }
+        val heatmap = if (maxTrendDays <= 0) emptyList() else (0 until maxTrendDays).map { offset ->
+            val date = startDate.plusDays(offset.toLong())
+            DailyStudyPoint(
+                date = date,
+                answeredCount = answeredByDay[date] ?: 0,
+                correctCount = correctByDay[date] ?: 0,
+                viewedCount = viewedByDay[date] ?: 0,
+            )
+        }
+        return SummaryAndTrends(
+            aggregate = StudyAggregate(
+                totalAnswered = totalAnswered,
+                todayAnswered = todayAnswered,
+                totalCorrect = totalCorrect,
+                streakDays = streak,
+                sessionCount = completedSessions.size,
+                viewedCount = viewedCount,
+            ),
+            trend14Days = heatmap.takeLast(14),
+            trend30Days = heatmap.takeLast(30),
+            heatmap84Days = heatmap,
+        )
+    }
+
     fun typeBreakdown(
         attempts: List<AttemptStatRecord>,
         questions: List<Question>,

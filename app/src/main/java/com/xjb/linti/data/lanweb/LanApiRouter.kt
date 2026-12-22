@@ -32,14 +32,21 @@ import com.xjb.linti.domain.WrongQuestionItem
 import com.xjb.linti.domain.displayType
 import com.xjb.linti.domain.parseKnowledgeTags
 import com.xjb.linti.ui.AiFollowUpPreset
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPOutputStream
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -65,6 +72,13 @@ class LanApiRouter(
         @Volatile var lastAccessAt: Long,
     )
 
+    private class CachedStaticAsset(
+        val bytes: ByteArray,
+        val gzipBytes: ByteArray?,
+        val etag: String,
+        val contentType: String,
+    )
+
     // Per-practice-session option shuffle mappings (newLabel -> originalLabel), isolated across tabs.
     private val labelMapLock = Any()
     private val practiceSessionLabelMaps = LinkedHashMap<String, PracticeLabelEntry>()
@@ -72,8 +86,11 @@ class LanApiRouter(
     // Fallback per-auth-session map for legacy callers that do not send practiceSessionId.
     private val legacySessionLabelMaps = ConcurrentHashMap<String, ConcurrentHashMap<Long, Map<String, String>>>()
 
-    // Per-question mutex serializing mistake-reason / favorite edits with answer commits / wrong resolves.
-    private val questionLocks = ConcurrentHashMap<Long, Mutex>()
+    // Fixed striped mutexes serializing mistake-reason / favorite edits with answer commits / wrong resolves.
+    private val questionLockStripes = Array(LOCK_STRIPE_COUNT) { Mutex() }
+
+    // Cached static web assets with pre-computed ETag and optional gzip payload.
+    private val staticAssetCache = ConcurrentHashMap<String, CachedStaticAsset>()
 
     private val examHandlers = LanExamHandlers(
         repository = repository,
@@ -97,7 +114,7 @@ class LanApiRouter(
             return handleApi(method, path, request)
         }
 
-        return if (method == "GET") handleStaticAsset(path, request.rawPath) else methodNotAllowed()
+        return if (method == "GET") handleStaticAsset(path, request.rawPath, request) else methodNotAllowed()
     }
 
     private fun handleQrAuth(request: HttpRequest): HttpResponse {
@@ -296,8 +313,11 @@ class LanApiRouter(
                 else -> methodNotAllowed()
             }
 
+            path == "/api/events" ->
+                if (method == "GET") handleEvents(request) else methodNotAllowed()
+
             path.startsWith("/api/images/") ->
-                if (method == "GET") handleGetImage(path.removePrefix("/api/images/"), request.rawPath)
+                if (method == "GET") handleGetImage(path.removePrefix("/api/images/"), request.rawPath, request)
                 else methodNotAllowed()
 
             else -> dispatchParametricApi(method, path, request, now)
@@ -557,6 +577,30 @@ class LanApiRouter(
             null
         }
 
+        val rawType = request.queryParams["type"]?.trim()?.takeIf { it.isNotEmpty() }
+        val typeFilter = if (rawType != null) {
+            val upper = rawType.uppercase(Locale.ROOT)
+            QuestionDisplayType.entries.firstOrNull { it.name == upper }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "未知题型: $rawType")
+        } else {
+            null
+        }
+
+        val rawOffset = request.queryParams["offset"]?.trim()?.takeIf { it.isNotEmpty() }
+        val offset = if (rawOffset != null) {
+            rawOffset.toIntOrNull()?.takeIf { it >= 0 }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "offset 参数无效")
+        } else {
+            null
+        }
+        val rawLimit = request.queryParams["limit"]?.trim()?.takeIf { it.isNotEmpty() }
+        val limit = if (rawLimit != null) {
+            rawLimit.toIntOrNull()?.takeIf { it in 1..MAX_WRONG_LIMIT }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "limit 参数无效")
+        } else {
+            null
+        }
+
         val tokens = tokenizeQuery(request.queryParams["q"])
         val wrongRows = repository.getPendingWrongRows(bankId = bankId)
         val questionsById = repository.getQuestionsByIds(wrongRows.map { it.wrongItem.questionId })
@@ -572,7 +616,8 @@ class LanApiRouter(
                     else -> true
                 }
                 val question = questionsById[row.wrongItem.questionId] ?: return@filter false
-                matchesReason && matchesKeywords(question, noteByQuestion[question.id], tokens)
+                val matchesType = typeFilter == null || question.displayType == typeFilter
+                matchesReason && matchesType && matchesKeywords(question, noteByQuestion[question.id], tokens)
             }
             .sortedWith(
                 if (sort == "frequency") {
@@ -587,17 +632,29 @@ class LanApiRouter(
             )
 
         val matchedIds = filteredRows.map { it.wrongItem.questionId }
+        val effectiveOffset = offset ?: 0
+        val pageRows = if (offset != null || limit != null) {
+            val from = effectiveOffset.coerceAtMost(filteredRows.size)
+            val to = if (limit != null) (from + limit).coerceAtMost(filteredRows.size) else filteredRows.size
+            filteredRows.subList(from, to)
+        } else {
+            filteredRows
+        }
+        val pageIds = pageRows.map { it.wrongItem.questionId }
+
         val bankNameById = repository.getBanks().associate { it.id to it.name }
         val chapterNameById = repository.getAllChapters().associate { it.id to it.name }
         val favoriteIds = if (bankId == null) repository.getAllFavoriteIds() else repository.getFavoriteIdsForBank(bankId)
         val masteredIds = repository.getMasteredQuestionIds()
-        val recentHistoryMap = repository.recentHistoryFor(matchedIds, RECENT_HISTORY_LIMIT)
+        val recentHistoryMap = repository.recentHistoryFor(pageIds, RECENT_HISTORY_LIMIT)
+        val highlightsByQuestion = repository.getQuestionHighlightsByIds(pageIds)
+        val aiExplainedIds = repository.getAiExplainedQuestionIds(pageIds)
 
         val itemsArray = JSONArray()
-        filteredRows.forEach { row ->
+        pageRows.forEach { row ->
             val question = questionsById.getValue(row.wrongItem.questionId)
-            val highlights = repository.getQuestionHighlights(question.id)
-            val hasAi = hasAiExplanationFor(question.id)
+            val highlights = highlightsByQuestion[question.id].orEmpty()
+            val hasAi = question.id in aiExplainedIds
             itemsArray.put(
                 JSONObject()
                     .put("id", question.id)
@@ -632,6 +689,8 @@ class LanApiRouter(
         val payload = JSONObject()
             .put("items", itemsArray)
             .put("total", filteredRows.size)
+            .put("offset", effectiveOffset)
+            .put("limit", limit ?: JSONObject.NULL)
             .put("matchedIds", encodeLongArray(matchedIds))
         return noStoreOkJson(payload.toString())
     }
@@ -743,16 +802,7 @@ class LanApiRouter(
 
     private suspend fun handleGetBanks(): HttpResponse {
         val summaries = repository.bankSummaries.first()
-        val masteredIds = repository.getMasteredQuestionIds()
-        val masteredByBank = if (masteredIds.isEmpty()) {
-            emptyMap()
-        } else {
-            repository.getAllQuestions()
-                .asSequence()
-                .filter { it.id in masteredIds }
-                .groupingBy { it.bankId }
-                .eachCount()
-        }
+        val masteredByBank = repository.getMasteredCountsByBank()
         val banksArray = JSONArray()
         summaries.forEach { summary ->
             banksArray.put(
@@ -1172,6 +1222,8 @@ class LanApiRouter(
         val selectedIds = selectedQuestions.map { it.id }
         val recentHistoryMap = repository.recentHistoryFor(selectedIds, RECENT_HISTORY_LIMIT)
         val mistakeReasonMap = repository.mistakeReasonsFor(selectedIds)
+        val highlightsByQuestion = repository.getQuestionHighlightsByIds(selectedIds)
+        val aiExplainedIds = repository.getAiExplainedQuestionIds(selectedIds)
 
         val now = clock()
         val practiceSessionId = requestedPracticeSessionId
@@ -1226,8 +1278,8 @@ class LanApiRouter(
                 JSONObject.NULL
             }
 
-            val highlights = repository.getQuestionHighlights(question.id)
-            val hasAiExplanation = hasAiExplanationFor(question.id)
+            val highlights = highlightsByQuestion[question.id].orEmpty()
+            val hasAiExplanation = question.id in aiExplainedIds
 
             questionsArray.put(
                 encodeQuestionJson(
@@ -1286,11 +1338,31 @@ class LanApiRouter(
         if (currentIndex < 0) {
             return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "currentIndex 不能为负数")
         }
-        repository.saveSequencePosition(bankId, currentIndex, now)
+        val clientUpdatedAt = if (body.has("updatedAt") && !body.isNull("updatedAt")) {
+            parseStrictLong(body, "updatedAt")
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "updatedAt 参数无效")
+        } else {
+            null
+        }
+        val existing = repository.getSequenceProgress(bankId)
+        if (clientUpdatedAt != null && existing != null && clientUpdatedAt < existing.lastOpenedAt) {
+            return noStoreOkJson(
+                JSONObject()
+                    .put("ok", true)
+                    .put("skippedStale", true)
+                    .put("currentIndex", existing.currentIndex)
+                    .put("lastOpenedAt", existing.lastOpenedAt)
+                    .toString(),
+            )
+        }
+        val effectiveNow = if (clientUpdatedAt != null && clientUpdatedAt > now) clientUpdatedAt else now
+        repository.saveSequencePosition(bankId, currentIndex, effectiveNow)
         return noStoreOkJson(
             JSONObject()
                 .put("ok", true)
+                .put("skippedStale", false)
                 .put("currentIndex", currentIndex)
+                .put("lastOpenedAt", effectiveNow)
                 .toString(),
         )
     }
@@ -1668,9 +1740,64 @@ class LanApiRouter(
         )
     }
 
-    private fun handleGetImage(fileName: String, rawPath: String): HttpResponse {
+    private fun handleEvents(request: HttpRequest): HttpResponse {
+        val rawSince = request.queryParams["sinceRev"]?.trim()?.takeIf { it.isNotEmpty() }
+            ?: request.header("last-event-id")?.trim()?.takeIf { it.isNotEmpty() }
+        val sinceRev = rawSince?.toLongOrNull()
+        val initialRev = repository.syncRevision.value
+        val isStale = sinceRev != null && sinceRev < initialRev
+
+        return HttpResponse.sse { output ->
+            val writeMutex = Mutex()
+            suspend fun sendFrame(frame: String) {
+                val bytes = frame.toByteArray(Charsets.UTF_8)
+                writeMutex.withLock {
+                    output.write(bytes)
+                    output.flush()
+                }
+            }
+
+            val initJson = JSONObject()
+                .put("rev", initialRev)
+                .put("topic", "init")
+                .put("stale", isStale)
+                .toString()
+            sendFrame("retry: 3000\nevent: sync\nid: $initialRev\ndata: $initJson\n\n")
+
+            coroutineScope {
+                val pingJob = launch {
+                    while (isActive) {
+                        delay(SSE_PING_INTERVAL_MS)
+                        sendFrame(": ping\n\n")
+                    }
+                }
+                try {
+                    repository.lanSyncEvents.collect { topic ->
+                        val rev = repository.syncRevision.value
+                        val payload = JSONObject()
+                            .put("rev", rev)
+                            .put("topic", topic)
+                            .toString()
+                        sendFrame("event: sync\nid: $rev\ndata: $payload\n\n")
+                    }
+                } finally {
+                    pingJob.cancel()
+                }
+            }
+        }
+    }
+
+    private fun handleGetImage(fileName: String, rawPath: String, request: HttpRequest): HttpResponse {
         if (containsUnsafePathTokens(rawPath) || !QuestionImageStore.FILE_NAME.matches(fileName)) {
             return HttpResponse.error(400, "Bad Request", "INVALID_IMAGE_NAME", "图片文件名非法")
+        }
+        val etag = "\"$fileName\""
+        val cacheHeaders = mapOf(
+            "Cache-Control" to "private, max-age=31536000, immutable",
+            "ETag" to etag,
+        )
+        if (etagMatches(request.header("if-none-match"), etag)) {
+            return HttpResponse.notModified(cacheHeaders)
         }
         val imageFile = imageStore.file(QuestionImage(fileName, 0, 0))
         val rootCanonical = imageStore.directory.canonicalFile
@@ -1684,11 +1811,11 @@ class LanApiRouter(
             reason = "OK",
             bytes = fileCanonical.readBytes(),
             contentType = contentType,
-            extraHeaders = mapOf("Cache-Control" to "private, max-age=86400"),
+            extraHeaders = cacheHeaders,
         )
     }
 
-    private fun handleStaticAsset(path: String, rawPath: String): HttpResponse {
+    private fun handleStaticAsset(path: String, rawPath: String, request: HttpRequest): HttpResponse {
         if (containsUnsafePathTokens(rawPath) || containsUnsafePathTokens(path)) {
             return HttpResponse.text(400, "Bad Request", "非法路径")
         }
@@ -1703,15 +1830,79 @@ class LanApiRouter(
         val extension = relative.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.ROOT)
         val contentType = STATIC_CONTENT_TYPES[extension]
             ?: return HttpResponse.text(404, "Not Found", "资源不存在")
-        val bytes = assetProvider(relative)
-            ?: return HttpResponse.text(404, "Not Found", "资源不存在")
+
+        val asset = staticAssetCache[relative] ?: run {
+            val rawBytes = assetProvider(relative)
+                ?: return HttpResponse.text(404, "Not Found", "资源不存在")
+            val etag = computeShortEtag(rawBytes)
+            val gzipBytes = if (extension in COMPRESSIBLE_EXTENSIONS && rawBytes.size >= GZIP_MIN_BYTES) {
+                compressGzip(rawBytes)?.takeIf { it.size < rawBytes.size }
+            } else {
+                null
+            }
+            CachedStaticAsset(
+                bytes = rawBytes,
+                gzipBytes = gzipBytes,
+                etag = etag,
+                contentType = contentType,
+            ).also { staticAssetCache[relative] = it }
+        }
+
+        val commonHeaders = linkedMapOf(
+            "Cache-Control" to "no-cache",
+            "ETag" to asset.etag,
+            "Vary" to "Accept-Encoding",
+        )
+        if (etagMatches(request.header("if-none-match"), asset.etag)) {
+            return HttpResponse.notModified(commonHeaders)
+        }
+
+        val acceptsGzip = request.header("accept-encoding")?.lowercase(Locale.ROOT)?.contains("gzip") == true
+        val payloadBytes = if (acceptsGzip && asset.gzipBytes != null) {
+            commonHeaders["Content-Encoding"] = "gzip"
+            asset.gzipBytes
+        } else {
+            asset.bytes
+        }
+
         return HttpResponse.bytes(
             status = 200,
             reason = "OK",
-            bytes = bytes,
-            contentType = contentType,
-            extraHeaders = mapOf("Cache-Control" to "no-cache"),
+            bytes = payloadBytes,
+            contentType = asset.contentType,
+            extraHeaders = commonHeaders,
         )
+    }
+
+    private fun computeShortEtag(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        val sb = StringBuilder(18)
+        sb.append('"')
+        for (i in 0 until 8) {
+            val v = digest[i].toInt() and 0xFF
+            sb.append("0123456789abcdef"[v ushr 4])
+            sb.append("0123456789abcdef"[v and 0x0F])
+        }
+        sb.append('"')
+        return sb.toString()
+    }
+
+    private fun etagMatches(ifNoneMatch: String?, currentEtag: String): Boolean {
+        val header = ifNoneMatch?.trim().orEmpty()
+        if (header.isEmpty()) return false
+        if (header == "*") return true
+        val normalizedCurrent = currentEtag.removePrefix("W/").trim()
+        return header.split(',').any { candidate ->
+            candidate.trim().removePrefix("W/").trim() == normalizedCurrent
+        }
+    }
+
+    private fun compressGzip(raw: ByteArray): ByteArray? = try {
+        val out = ByteArrayOutputStream(raw.size / 2)
+        GZIPOutputStream(out).use { it.write(raw) }
+        out.toByteArray()
+    } catch (_: Exception) {
+        null
     }
 
     private suspend fun buildRichQuestionArray(
@@ -1727,11 +1918,13 @@ class LanApiRouter(
         val chapterNameById = repository.getAllChapters().associate { it.id to it.name }
         val ids = questions.map { it.id }
         val recentHistoryMap = repository.recentHistoryFor(ids, RECENT_HISTORY_LIMIT)
+        val highlightsByQuestion = repository.getQuestionHighlightsByIds(ids)
+        val aiExplainedIds = repository.getAiExplainedQuestionIds(ids)
 
         questions.forEach { question ->
             val wrongState = wrongByQuestion[question.id]?.wrongItem
-            val highlights = repository.getQuestionHighlights(question.id)
-            val hasAi = hasAiExplanationFor(question.id)
+            val highlights = highlightsByQuestion[question.id].orEmpty()
+            val hasAi = question.id in aiExplainedIds
             array.put(
                 JSONObject()
                     .put("id", question.id)
@@ -1782,14 +1975,9 @@ class LanApiRouter(
         return answered
     }
 
-    private suspend fun hasAiExplanationFor(questionId: Long): Boolean {
-        val repo = aiExplanationRepository ?: return false
-        return repo.observe(questionId).first() != null
-    }
-
     private suspend fun <T> withQuestionLock(questionId: Long, block: suspend () -> T): T {
-        val mutex = questionLocks.computeIfAbsent(questionId) { Mutex() }
-        return mutex.withLock { block() }
+        val idx = (questionId.hashCode() and Int.MAX_VALUE) % LOCK_STRIPE_COUNT
+        return questionLockStripes[idx].withLock { block() }
     }
 
     private fun acquirePracticeLabelStore(
@@ -2235,13 +2423,18 @@ class LanApiRouter(
 
     private companion object {
         const val UNCATEGORIZED_CHAPTER_ID = -1L
+        const val LOCK_STRIPE_COUNT = 64
         const val DEFAULT_PAGE_SIZE = 20
         const val MAX_PAGE_SIZE = 100
+        const val MAX_WRONG_LIMIT = 500
         const val MAX_PRACTICE_IDS = 500
         const val MAX_FOLLOWUP_HISTORY = 40
         const val RECENT_HISTORY_LIMIT = 5
         const val MAX_PRACTICE_SESSIONS = 64
         const val PRACTICE_SESSION_TTL_MS = 24L * 60L * 60L * 1000L
+        const val GZIP_MIN_BYTES = 512
+        const val SSE_PING_INTERVAL_MS = 20_000L
+        val COMPRESSIBLE_EXTENSIONS = setOf("html", "css", "js", "json", "svg")
 
         val WHITESPACE_REGEX = Regex("\\s+")
         val PRACTICE_SESSION_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,128}$")

@@ -273,4 +273,28 @@ class StudyStatsCalculatorTest {
         )
         assertEquals(0, broken.streakDays)
     }
+
+    @Test
+    fun `computeSummaryAndTrends matches aggregateForScope and dailyTrend slices`() {
+        val today = LocalDate.of(2026, 6, 10)
+        val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val yesterday = today.minusDays(1).atStartOfDay(zone).plusHours(8).toInstant().toEpochMilli()
+        val tenDaysAgo = today.minusDays(10).atStartOfDay(zone).plusHours(8).toInstant().toEpochMilli()
+        val attempts = listOf(
+            attempt(1L, bankId = 10L, answeredAt = todayStart + 1_000L, isCorrect = true),
+            attempt(2L, bankId = 10L, answeredAt = yesterday, isCorrect = true, answerViewed = true),
+            attempt(3L, bankId = 10L, answeredAt = tenDaysAgo, isCorrect = false, sessionId = 100L),
+            attempt(4L, bankId = 20L, answeredAt = todayStart + 2_000L, isCorrect = false),
+        )
+        val sessions = listOf(
+            legacySession(100L, bankId = 10L, answeredCount = 5, correctCount = 5, at = tenDaysAgo),
+            legacySession(101L, bankId = 10L, answeredCount = 3, correctCount = 2, at = yesterday),
+        )
+
+        val combined = StudyStatsCalculator.computeSummaryAndTrends(attempts, sessions, todayStart, zone, today, bankId = 10L)
+        assertEquals(StudyStatsCalculator.aggregateForScope(attempts, sessions, todayStart, zone, bankId = 10L, today = today), combined.aggregate)
+        assertEquals(StudyStatsCalculator.dailyTrend(attempts, sessions, 14, today, zone, bankId = 10L), combined.trend14Days)
+        assertEquals(StudyStatsCalculator.dailyTrend(attempts, sessions, 30, today, zone, bankId = 10L), combined.trend30Days)
+        assertEquals(StudyStatsCalculator.dailyTrend(attempts, sessions, 84, today, zone, bankId = 10L), combined.heatmap84Days)
+    }
 }

@@ -121,7 +121,7 @@ object BackupCodec {
             "examDraftChunks",
             JSONArray().apply { payload.examDraftChunks.forEach { put(examDraftChunkJson(it)) } },
         )
-        .toString(2)
+        .toString()
 
     fun decode(json: String): BackupPayload {
         val root = JSONObject(json)

@@ -1,6 +1,8 @@
 package com.xjb.linti.domain
 
 import java.util.Locale
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.min
 
 enum class DuplicateReason(val label: String) {
@@ -29,7 +31,10 @@ data class DuplicateDetectionResult(
 /**
  * 导入题目智能去重引擎：
  * 1. 题干指纹规范化：去首尾空白、去题号前缀、全角转半角、统一标点与空白、忽略大小写；
- * 2. 同时检测「与目标题库已有题目重复」（完全一致 + Dice 相似度 >= 阈值）与「本批次内部重复」。
+ *    对含 `sharedStem` / `sharedOptions` 的题组题（A3/A4/B/X 型）将题组上下文纳入指纹，
+ *    避免不同材料/备选答案下相同短问句（如「最可能的诊断是？」）被误判为重复。
+ * 2. 使用基于 bigram 倒排索引 + 长度分桶 + 精确前缀过滤 + 原始数组紧凑计数的检索，
+ *    替代 O(D*(E+D)) 装箱 Map 全表两两比对，显著降低大题库校对耗时。
  */
 object QuestionDeduplicator {
     const val DEFAULT_SIMILARITY_THRESHOLD = 0.88
@@ -50,6 +55,28 @@ object QuestionDeduplicator {
             .lowercase(Locale.ROOT)
     }
 
+    /** 计算草稿用于查重的归一化指纹（普通题仅题干；题组题包含共享题干/共享选项摘要）。 */
+    fun fingerprintFor(draft: DraftQuestion): String {
+        val stemNorm = normalizeStem(draft.stem)
+        if (stemNorm.isEmpty()) return ""
+        val sharedStemNorm = draft.sharedStem?.let(::normalizeStem).orEmpty()
+        val sharedOptionsNorm = if (draft.sharedOptions.isNotEmpty()) {
+            draft.sharedOptions
+                .sortedBy { it.label.trim().uppercase(Locale.ROOT) }
+                .joinToString("|") { opt ->
+                    "${opt.label.trim().uppercase(Locale.ROOT)}:${normalizeStem(opt.text)}"
+                }
+        } else {
+            ""
+        }
+        return when {
+            sharedStemNorm.isEmpty() && sharedOptionsNorm.isEmpty() -> stemNorm
+            sharedOptionsNorm.isEmpty() -> "$sharedStemNorm\n$stemNorm"
+            sharedStemNorm.isEmpty() -> "$sharedOptionsNorm\n$stemNorm"
+            else -> "$sharedStemNorm\n$sharedOptionsNorm\n$stemNorm"
+        }
+    }
+
     fun diceSimilarity(first: String, second: String): Double {
         val a = compactForBigrams(first)
         val b = compactForBigrams(second)
@@ -57,17 +84,9 @@ object QuestionDeduplicator {
         if (a == b) return 1.0
         if (a.length < 2 || b.length < 2) return 0.0
 
-        val bigramsA = buildBigramCounts(a)
-        val bigramsB = buildBigramCounts(b)
-        val totalSize = (a.length - 1) + (b.length - 1)
-        var intersection = 0
-        for ((bigram, countA) in bigramsA) {
-            val countB = bigramsB[bigram]
-            if (countB != null) {
-                intersection += min(countA, countB)
-            }
-        }
-        return (2.0 * intersection) / totalSize.toDouble()
+        val bigramsA = buildSortedBigrams(a)
+        val bigramsB = buildSortedBigrams(b)
+        return diceFromSortedBigrams(bigramsA, bigramsB)
     }
 
     fun findDuplicates(
@@ -78,33 +97,36 @@ object QuestionDeduplicator {
         if (drafts.isEmpty()) return DuplicateDetectionResult()
         val threshold = similarityThreshold.coerceIn(0.0, 1.0)
 
-        val existingEntries = ArrayList<IndexedStem>(existingStems.size)
-        val existingExact = HashMap<String, String>(existingStems.size)
+        val existingIndex = InvertedBigramIndex(expectedCapacity = existingStems.size)
+        val existingExact = HashMap<String, String>(maxOf(16, existingStems.size))
         for (raw in existingStems) {
             val normalized = normalizeStem(raw)
             if (normalized.isEmpty()) continue
             if (normalized !in existingExact) {
                 existingExact[normalized] = raw
                 val compact = compactForBigrams(normalized)
-                existingEntries += IndexedStem(
-                    index = -1,
-                    raw = raw,
-                    normalized = normalized,
-                    compact = compact,
-                    bigrams = if (compact.length >= MIN_FUZZY_LENGTH) buildBigramCounts(compact) else null,
-                )
+                if (compact.length >= MIN_FUZZY_LENGTH) {
+                    existingIndex.add(
+                        IndexedStem(
+                            index = -1,
+                            raw = raw,
+                            totalBigrams = compact.length - 1,
+                            bigrams = buildSortedBigrams(compact),
+                        ),
+                    )
+                }
             }
         }
 
-        val batchSeenEntries = ArrayList<IndexedStem>(drafts.size)
-        val batchSeenExact = HashMap<String, Int>(drafts.size)
+        val batchIndex = InvertedBigramIndex(expectedCapacity = drafts.size)
+        val batchSeenExact = HashMap<String, Int>(maxOf(16, drafts.size))
         val matches = LinkedHashMap<Int, DuplicateMatch>()
 
         drafts.forEachIndexed { index, draft ->
-            val normalized = normalizeStem(draft.stem)
+            val normalized = fingerprintFor(draft)
             if (normalized.isEmpty()) return@forEachIndexed
             val compact = compactForBigrams(normalized)
-            val bigrams = if (compact.length >= MIN_FUZZY_LENGTH) buildBigramCounts(compact) else null
+            val bigrams = if (compact.length >= MIN_FUZZY_LENGTH) buildSortedBigrams(compact) else null
 
             val existingExactMatch = existingExact[normalized]
             if (existingExactMatch != null) {
@@ -116,7 +138,7 @@ object QuestionDeduplicator {
                 )
             } else {
                 val bestExisting = if (bigrams != null) {
-                    findBestFuzzyMatch(compact, bigrams, existingEntries, threshold)
+                    existingIndex.findBestMatch(bigrams, threshold)
                 } else {
                     null
                 }
@@ -139,7 +161,7 @@ object QuestionDeduplicator {
                         )
                     } else {
                         val bestBatch = if (bigrams != null) {
-                            findBestFuzzyMatch(compact, bigrams, batchSeenEntries, threshold)
+                            batchIndex.findBestMatch(bigrams, threshold)
                         } else {
                             null
                         }
@@ -158,65 +180,182 @@ object QuestionDeduplicator {
 
             if (normalized !in batchSeenExact) {
                 batchSeenExact[normalized] = index
-                batchSeenEntries += IndexedStem(
-                    index = index,
-                    raw = draft.stem,
-                    normalized = normalized,
-                    compact = compact,
-                    bigrams = bigrams,
-                )
+                if (bigrams != null) {
+                    batchIndex.add(
+                        IndexedStem(
+                            index = index,
+                            raw = draft.stem,
+                            totalBigrams = compact.length - 1,
+                            bigrams = bigrams,
+                        ),
+                    )
+                }
             }
         }
 
         return DuplicateDetectionResult(matches = matches)
     }
 
-    private data class IndexedStem(
-        val index: Int,
-        val raw: String,
-        val normalized: String,
-        val compact: String,
-        val bigrams: Map<Int, Int>?,
+    private class SortedBigrams(
+        val keys: IntArray,
+        val counts: IntArray,
+        val totalCount: Int,
     )
 
-    private fun findBestFuzzyMatch(
-        compact: String,
-        bigrams: Map<Int, Int>,
-        candidates: List<IndexedStem>,
-        threshold: Double,
-    ): Pair<IndexedStem, Double>? {
-        val sizeA = compact.length - 1
-        var bestEntry: IndexedStem? = null
-        var bestScore = 0.0
-        for (candidate in candidates) {
-            val candBigrams = candidate.bigrams ?: continue
-            val sizeB = candidate.compact.length - 1
-            val upperBound = (2.0 * min(sizeA, sizeB)) / (sizeA + sizeB).toDouble()
-            if (upperBound < threshold || upperBound <= bestScore) continue
-            val score = diceFromCounts(bigrams, sizeA, candBigrams, sizeB)
-            if (score >= threshold && score > bestScore) {
-                bestScore = score
-                bestEntry = candidate
+    private class IndexedStem(
+        val index: Int,
+        val raw: String,
+        val totalBigrams: Int,
+        val bigrams: SortedBigrams,
+    )
+
+    private class IntList(initialCapacity: Int = 4) {
+        var data = IntArray(initialCapacity)
+        var size = 0
+
+        fun add(value: Int) {
+            if (size == data.size) {
+                data = data.copyOf(maxOf(4, data.size * 2))
             }
+            data[size++] = value
         }
-        return bestEntry?.let { it to bestScore }
     }
 
-    private fun diceFromCounts(
-        bigramsA: Map<Int, Int>,
-        sizeA: Int,
-        bigramsB: Map<Int, Int>,
-        sizeB: Int,
-    ): Double {
-        val (smaller, larger) = if (bigramsA.size <= bigramsB.size) bigramsA to bigramsB else bigramsB to bigramsA
-        var intersection = 0
-        for ((key, count) in smaller) {
-            val other = larger[key]
-            if (other != null) {
-                intersection += min(count, other)
+    private class InvertedBigramIndex(expectedCapacity: Int) {
+        private val entries = ArrayList<IndexedStem>(maxOf(0, expectedCapacity))
+        private val postings = HashMap<Int, IntList>()
+        private var stamps = IntArray(maxOf(16, expectedCapacity))
+        private var currentStamp = 0
+
+        fun add(entry: IndexedStem) {
+            val id = entries.size
+            entries.add(entry)
+            if (entries.size > stamps.size) {
+                stamps = stamps.copyOf(stamps.size * 2)
+            }
+            val keys = entry.bigrams.keys
+            for (i in keys.indices) {
+                val list = postings.getOrPut(keys[i]) { IntList() }
+                list.add(id)
             }
         }
-        return (2.0 * intersection) / (sizeA + sizeB).toDouble()
+
+        fun findBestMatch(query: SortedBigrams, threshold: Double): Pair<IndexedStem, Double>? {
+            if (entries.isEmpty()) return null
+            val sizeA = query.totalCount
+            if (sizeA <= 0) return null
+
+            if (threshold <= 0.0) {
+                return findBestLinear(query, threshold)
+            }
+
+            // 精确长度界：2 * min(A, B) / (A + B) >= T
+            val minLen = maxOf(MIN_FUZZY_LENGTH - 1, ceil(threshold * sizeA / (2.0 - threshold) - 1e-9).toInt())
+            val maxLen = floor((2.0 - threshold) * sizeA / threshold + 1e-9).toInt()
+            if (minLen > maxLen) return null
+
+            // 精确前缀过滤（考虑多重集合频次）：
+            // 按倒排链从短到长选取前缀，直至前缀频次和 > sizeA - minRequired。
+            // 若候选未命中该前缀中任意 bigram，则其与 query 的交集上界必然 < minRequired。
+            val minRequired = ceil(threshold * (sizeA + minLen) / 2.0 - 1e-9).toInt()
+            val maxAllowedMiss = sizeA - minRequired
+            if (maxAllowedMiss < 0) return null
+
+            val keys = query.keys
+            val counts = query.counts
+            val order = IntArray(keys.size) { it }
+            // 按 posting 链长度升序做简单排序（仅几十个元素，插入排序极快且无装箱）
+            for (i in 1 until order.size) {
+                val cur = order[i]
+                val curFreq = postings[keys[cur]]?.size ?: 0
+                var j = i - 1
+                while (j >= 0 && (postings[keys[order[j]]]?.size ?: 0) > curFreq) {
+                    order[j + 1] = order[j]
+                    j--
+                }
+                order[j + 1] = cur
+            }
+
+            val stamp = nextStamp()
+            var bestEntry: IndexedStem? = null
+            var bestScore = 0.0
+            var cumulativePrefixCount = 0
+
+            for (pos in order.indices) {
+                val idx = order[pos]
+                val posting = postings[keys[idx]]
+                if (posting != null) {
+                    val data = posting.data
+                    val pSize = posting.size
+                    for (k in 0 until pSize) {
+                        val candId = data[k]
+                        if (stamps[candId] == stamp) continue
+                        stamps[candId] = stamp
+                        val candidate = entries[candId]
+                        val sizeB = candidate.totalBigrams
+                        if (sizeB < minLen || sizeB > maxLen) continue
+                        val upperBound = (2.0 * min(sizeA, sizeB)) / (sizeA + sizeB).toDouble()
+                        if (upperBound < threshold || upperBound <= bestScore) continue
+                        val score = diceFromSortedBigrams(query, candidate.bigrams)
+                        if (score >= threshold && score > bestScore) {
+                            bestScore = score
+                            bestEntry = candidate
+                        }
+                    }
+                }
+                cumulativePrefixCount += counts[idx]
+                if (cumulativePrefixCount > maxAllowedMiss) break
+            }
+            return bestEntry?.let { it to bestScore }
+        }
+
+        private fun findBestLinear(query: SortedBigrams, threshold: Double): Pair<IndexedStem, Double>? {
+            var bestEntry: IndexedStem? = null
+            var bestScore = -1.0
+            for (candidate in entries) {
+                val score = diceFromSortedBigrams(query, candidate.bigrams)
+                if (score >= threshold && score > bestScore) {
+                    bestScore = score
+                    bestEntry = candidate
+                }
+            }
+            return bestEntry?.let { it to bestScore }
+        }
+
+        private fun nextStamp(): Int {
+            currentStamp++
+            if (currentStamp == Int.MAX_VALUE) {
+                stamps.fill(0)
+                currentStamp = 1
+            }
+            return currentStamp
+        }
+    }
+
+    private fun diceFromSortedBigrams(a: SortedBigrams, b: SortedBigrams): Double {
+        val totalSize = a.totalCount + b.totalCount
+        if (totalSize <= 0) return 0.0
+        val keysA = a.keys
+        val countsA = a.counts
+        val keysB = b.keys
+        val countsB = b.counts
+        var i = 0
+        var j = 0
+        var intersection = 0
+        while (i < keysA.size && j < keysB.size) {
+            val ka = keysA[i]
+            val kb = keysB[j]
+            when {
+                ka == kb -> {
+                    intersection += min(countsA[i], countsB[j])
+                    i++
+                    j++
+                }
+                ka < kb -> i++
+                else -> j++
+            }
+        }
+        return (2.0 * intersection) / totalSize.toDouble()
     }
 
     private fun compactForBigrams(text: String): String {
@@ -227,13 +366,34 @@ object QuestionDeduplicator {
         return sb.toString()
     }
 
-    private fun buildBigramCounts(compact: String): Map<Int, Int> {
-        val counts = HashMap<Int, Int>(compact.length)
-        for (i in 0 until compact.length - 1) {
-            val key = (compact[i].code shl 16) or compact[i + 1].code
-            counts[key] = (counts[key] ?: 0) + 1
+    private fun buildSortedBigrams(compact: String): SortedBigrams {
+        val total = compact.length - 1
+        val raw = IntArray(total)
+        for (i in 0 until total) {
+            raw[i] = (compact[i].code shl 16) or compact[i + 1].code
         }
-        return counts
+        raw.sort()
+        val keys = IntArray(total)
+        val counts = IntArray(total)
+        var unique = 0
+        var i = 0
+        while (i < total) {
+            val k = raw[i]
+            var c = 1
+            i++
+            while (i < total && raw[i] == k) {
+                c++
+                i++
+            }
+            keys[unique] = k
+            counts[unique] = c
+            unique++
+        }
+        return if (unique == total) {
+            SortedBigrams(keys, counts, total)
+        } else {
+            SortedBigrams(keys.copyOf(unique), counts.copyOf(unique), total)
+        }
     }
 
     private fun stripLeadingQuestionNumber(text: String): String {

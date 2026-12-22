@@ -43,7 +43,10 @@ object BackupArchive {
     data class Staged(val directory: File, val json: String, val payload: BackupPayload, val images: Map<String, QuestionImage>)
 
     fun write(output: OutputStream, json: String, store: QuestionImageStore) {
-        val payload = BackupCodec.decode(json)
+        write(output, BackupCodec.decode(json), json, store)
+    }
+
+    fun write(output: OutputStream, payload: BackupPayload, json: String, store: QuestionImageStore) {
         val refs = backupImageReferences(payload)
         val jsonBytes = json.toByteArray(Charsets.UTF_8)
         require(jsonBytes.size <= MAX_JSON_BYTES && refs.size + 1 <= MAX_ENTRIES) { "备份内容过大" }
@@ -55,9 +58,9 @@ object BackupArchive {
             zip.closeEntry()
             refs.forEach { (name, image) ->
                 val file = File(store.directory, name)
-                verifyImage(file, image)
+                verifyImageForExport(file, image)
                 zip.putNextEntry(ZipEntry("images/$name"))
-                file.inputStream().use { it.copyTo(zip) }
+                file.inputStream().buffered().use { it.copyTo(zip) }
                 zip.closeEntry()
             }
         }
@@ -111,6 +114,22 @@ object BackupArchive {
             directory.deleteRecursively()
             throw error
         }
+    }
+
+    /** 导出前轻量校验：仅流式计算 SHA-256 并检查大小上限，不整图读入内存或重复解码 Bitmap。 */
+    fun verifyImageForExport(file: File, image: QuestionImage) {
+        require(file.isFile && file.length() in 1..MAX_IMAGE_BYTES.toLong()) { "备份图片缺失或过大" }
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val buffer = ByteArray(8192)
+        file.inputStream().buffered().use { input ->
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        require(actual == image.fileName.substringBefore('.')) { "备份图片校验失败" }
     }
 
     fun verifyImage(file: File, image: QuestionImage) {

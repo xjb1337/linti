@@ -429,26 +429,36 @@ fun QuizScreen(
     }
 
     val (correctCount, wrongCount) = remember(
-        quiz.questions,
         quiz.committedIds,
-        quiz.answers,
+        quiz.outcomesByQuestionId,
         quiz.answerViewedIds,
+        quiz.questionById,
+        quiz.questions,
+        quiz.answers,
         quiz.config.multiSelectRule,
     ) {
         var c = 0
         var w = 0
-        val byId = quiz.questions.associateBy { it.questionId }
+        val byId = quiz.questionById.ifEmpty { quiz.questions.associateBy { it.questionId } }
         quiz.committedIds.forEach { id ->
-            val q = byId[id] ?: return@forEach
-            val outcome = com.xjb.linti.domain.Grader.gradeQuestion(
-                question = q,
-                answer = quiz.answers[id],
-                multiSelectRule = quiz.config.multiSelectRule,
-            ).outcome
+            val outcome = quiz.outcomesByQuestionId[id] ?: run {
+                val q = byId[id] ?: return@forEach
+                com.xjb.linti.domain.Grader.gradeQuestion(
+                    question = q,
+                    answer = quiz.answers[id],
+                    multiSelectRule = quiz.config.multiSelectRule,
+                ).outcome
+            }
             if (outcome == QuestionOutcome.CORRECT && id !in quiz.answerViewedIds) c++
             else if (outcome == QuestionOutcome.WRONG) w++
         }
         c to w
+    }
+    val groupMembersByGroupId = remember(quiz.questions) {
+        quiz.questions.mapIndexedNotNull { idx, q ->
+            val gid = q.groupId ?: return@mapIndexedNotNull null
+            gid to (idx to q)
+        }.groupBy({ it.first }, { it.second })
     }
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
@@ -521,39 +531,71 @@ fun QuizScreen(
                         beyondViewportPageCount = 1,
                     ) { page ->
                         val question = questions.getOrNull(page) ?: return@HorizontalPager
-                    QuizQuestionPage(
-                        question = question,
-                        pageNumber = page + 1,
-                        totalQuestions = questions.size,
-                        isCurrentPage = page == pagerState.currentPage,
-                        consecutiveCorrect = if (quiz.mode != PracticeMode.EXAM) consecutiveCorrect else 0,
-                        quiz = quiz,
-                        viewModel = viewModel,
-                        fontScale = fontScale.factor,
-                        noteRefresh = noteRefresh,
-                        eliminatedKeys = eliminatedByQuestion[question.questionId].orEmpty(),
-                        onSelectOption = { optionKey ->
-                            viewModel.selectAnswer(question.questionId, optionKey)
-                        },
-                        onToggleEliminate = { optionKey ->
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.toggleEliminated(question.questionId, optionKey)
-                        },
-                        onOpenNote = { noteDialogFor = question.questionId },
-                        onNoteSaved = {
-                            autoNextCancelToken++
-                            noteRefresh++
-                        },
-                        onHighlightClearSheetChange = { open -> highlightClearSheetOpen = open },
-                        onInputFocusChanged = { focused -> hasInputFocus = focused },
-                        allCommitted = quiz.committedIds.size == questions.size,
-                        isLast = page == questions.lastIndex,
-                        correctCount = correctCount,
-                        wrongCount = wrongCount,
-                        totalCount = quiz.committedIds.size,
-                        onWrongBook = { onWrongBook(quiz.bankId) },
-                        onBackToBank = { handleBack() },
-                    )
+                        val qid = question.questionId
+                        val reveal = quiz.revealed(qid)
+                        val recitingActive = quiz.reciting && quiz.canSwitchRecite
+                        val committed = qid in quiz.committedIds
+                        val currentAnswer = quiz.answers[qid].orEmpty()
+                        val essayShown = question.type == QuestionType.ESSAY &&
+                            (qid in quiz.essayRevealedIds ||
+                                com.xjb.linti.domain.EssayAnswer.isAssessed(currentAnswer) ||
+                                recitingActive)
+                        val feedbackVisible = if (question.type == QuestionType.ESSAY) essayShown else reveal
+                        val outcome = if (feedbackVisible && committed) {
+                            quiz.outcomesByQuestionId[qid] ?: viewModel.outcomeFor(qid)
+                        } else {
+                            QuestionOutcome.UNANSWERED
+                        }
+                        val groupMembersWithIndex = question.groupId?.let { groupMembersByGroupId[it] }.orEmpty()
+                        val pageState = QuizPageSlice(
+                            mode = quiz.mode,
+                            recitingActive = recitingActive,
+                            reveal = reveal,
+                            canEliminate = !reveal && !recitingActive,
+                            currentAnswer = currentAnswer,
+                            committed = committed,
+                            essayShown = essayShown,
+                            feedbackVisible = feedbackVisible,
+                            outcome = outcome,
+                            mastered = qid in quiz.masteredIds,
+                            recentHistory = quiz.recentHistory[qid].orEmpty(),
+                            mistakeReason = quiz.mistakeReasons[qid],
+                            groupMembersWithIndex = groupMembersWithIndex,
+                        )
+                        QuizQuestionPage(
+                            question = question,
+                            pageNumber = page + 1,
+                            totalQuestions = questions.size,
+                            isCurrentPage = page == pagerState.currentPage,
+                            consecutiveCorrect = if (quiz.mode != PracticeMode.EXAM) consecutiveCorrect else 0,
+                            pageState = pageState,
+                            xPairQuiz = if (question.isXPairMatch) quiz else null,
+                            viewModel = viewModel,
+                            fontScale = fontScale.factor,
+                            noteRefresh = noteRefresh,
+                            eliminatedKeys = eliminatedByQuestion[qid].orEmpty(),
+                            onSelectOption = { optionKey ->
+                                viewModel.selectAnswer(qid, optionKey)
+                            },
+                            onToggleEliminate = { optionKey ->
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                viewModel.toggleEliminated(qid, optionKey)
+                            },
+                            onOpenNote = { noteDialogFor = qid },
+                            onNoteSaved = {
+                                autoNextCancelToken++
+                                noteRefresh++
+                            },
+                            onHighlightClearSheetChange = { open -> highlightClearSheetOpen = open },
+                            onInputFocusChanged = { focused -> hasInputFocus = focused },
+                            allCommitted = quiz.committedIds.size == questions.size,
+                            isLast = page == questions.lastIndex,
+                            correctCount = correctCount,
+                            wrongCount = wrongCount,
+                            totalCount = quiz.committedIds.size,
+                            onWrongBook = { onWrongBook(quiz.bankId) },
+                            onBackToBank = { handleBack() },
+                        )
                     }
                 }
             }
@@ -1111,6 +1153,22 @@ private fun QuizHeader(
     }
 }
 
+private data class QuizPageSlice(
+    val mode: PracticeMode,
+    val recitingActive: Boolean,
+    val reveal: Boolean,
+    val canEliminate: Boolean,
+    val currentAnswer: String,
+    val committed: Boolean,
+    val essayShown: Boolean,
+    val feedbackVisible: Boolean,
+    val outcome: QuestionOutcome,
+    val mastered: Boolean,
+    val recentHistory: List<Boolean>,
+    val mistakeReason: MistakeReason?,
+    val groupMembersWithIndex: List<Pair<Int, QuizQuestion>>,
+)
+
 @Composable
 private fun QuizQuestionPage(
     question: QuizQuestion,
@@ -1118,7 +1176,8 @@ private fun QuizQuestionPage(
     totalQuestions: Int,
     isCurrentPage: Boolean,
     consecutiveCorrect: Int,
-    quiz: QuizUiState,
+    pageState: QuizPageSlice,
+    xPairQuiz: QuizUiState?,
     viewModel: LintiViewModel,
     fontScale: Float,
     noteRefresh: Int,
@@ -1139,25 +1198,13 @@ private fun QuizQuestionPage(
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
-    val reveal = quiz.revealed(question.questionId)
-    val canEliminate = !reveal && !(quiz.reciting && quiz.canSwitchRecite)
-    val currentAnswer = quiz.answers[question.questionId].orEmpty()
-    val essayShown = question.type == QuestionType.ESSAY &&
-        (question.questionId in quiz.essayRevealedIds ||
-            com.xjb.linti.domain.EssayAnswer.isAssessed(currentAnswer) ||
-            (quiz.reciting && quiz.canSwitchRecite))
-    val feedbackVisible = if (question.type == QuestionType.ESSAY) essayShown else reveal
-    val outcome = if (feedbackVisible && question.questionId in quiz.committedIds) {
-        viewModel.outcomeFor(question.questionId)
-    } else {
-        QuestionOutcome.UNANSWERED
-    }
-    val groupMembersWithIndex = remember(quiz.questions, question.groupId) {
-        val gid = question.groupId ?: return@remember emptyList<Pair<Int, QuizQuestion>>()
-        quiz.questions.mapIndexedNotNull { idx, q ->
-            if (q.groupId == gid) idx to q else null
-        }
-    }
+    val reveal = pageState.reveal
+    val canEliminate = pageState.canEliminate
+    val currentAnswer = pageState.currentAnswer
+    val essayShown = pageState.essayShown
+    val feedbackVisible = pageState.feedbackVisible
+    val outcome = pageState.outcome
+    val groupMembersWithIndex = pageState.groupMembersWithIndex
     val groupPosition = remember(groupMembersWithIndex, question.questionId) {
         val idx = groupMembersWithIndex.indexOfFirst { it.second.questionId == question.questionId }
         if (idx >= 0) "${idx + 1}/${groupMembersWithIndex.size}" else null
@@ -1171,11 +1218,11 @@ private fun QuizQuestionPage(
             .padding(horizontal = 20.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (isXPair) {
+        if (isXPair && xPairQuiz != null) {
             XPairGroupHeader(
                 currentQuestion = question,
                 groupMembers = groupMembersWithIndex,
-                quiz = quiz,
+                quiz = xPairQuiz,
                 outcomeProvider = viewModel::outcomeFor,
                 fontScale = fontScale,
                 onJumpToIndex = { targetIndex -> viewModel.goToQuestion(targetIndex) },
@@ -1201,7 +1248,7 @@ private fun QuizQuestionPage(
             if (question.origin == com.xjb.linti.domain.QuestionOrigin.AI_GENERATED) {
                 StatusPill("AI 出题", color = palette.aiAccent, background = palette.aiSoft)
             }
-            if (quiz.mode == PracticeMode.EXAM) {
+            if (pageState.mode == PracticeMode.EXAM) {
                 StatusPill(
                     text = "${formatScore(question.points)} 分",
                     color = palette.warning,
@@ -1247,9 +1294,9 @@ private fun QuizQuestionPage(
                 color = palette.textSecondary,
                 maxLines = 1,
             )
-            RecentHistoryDots(quiz.recentHistory[question.questionId].orEmpty())
-            if (quiz.mode != PracticeMode.EXAM) {
-                val mastered = question.questionId in quiz.masteredIds
+            RecentHistoryDots(pageState.recentHistory)
+            if (pageState.mode != PracticeMode.EXAM) {
+                val mastered = pageState.mastered
                 TextButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1297,10 +1344,10 @@ private fun QuizQuestionPage(
                         eliminated = optionKey in eliminatedKeys,
                         canEliminate = canEliminate,
                         onToggleEliminate = { onToggleEliminate(option.label) },
-                        shakeOnWrong = quiz.mode != PracticeMode.EXAM,
+                        shakeOnWrong = pageState.mode != PracticeMode.EXAM,
                     )
                 }
-                if (quiz.mode == PracticeMode.EXAM && !reveal && viewModel.needsConfirm(question.questionId)) {
+                if (pageState.mode == PracticeMode.EXAM && !reveal && viewModel.needsConfirm(question.questionId)) {
                     PrimaryActionButton(
                         text = "确认答案",
                         onClick = { viewModel.commitAnswer(question.questionId) },
@@ -1323,7 +1370,7 @@ private fun QuizQuestionPage(
                     eliminated = "true" in eliminatedKeys,
                     canEliminate = canEliminate,
                     onToggleEliminate = { onToggleEliminate("true") },
-                    shakeOnWrong = quiz.mode != PracticeMode.EXAM,
+                    shakeOnWrong = pageState.mode != PracticeMode.EXAM,
                 )
                 QuizChoiceRow(
                     badge = "B",
@@ -1336,7 +1383,7 @@ private fun QuizQuestionPage(
                     eliminated = "false" in eliminatedKeys,
                     canEliminate = canEliminate,
                     onToggleEliminate = { onToggleEliminate("false") },
-                    shakeOnWrong = quiz.mode != PracticeMode.EXAM,
+                    shakeOnWrong = pageState.mode != PracticeMode.EXAM,
                 )
             }
 
@@ -1362,7 +1409,7 @@ private fun QuizQuestionPage(
                         .fillMaxWidth()
                         .onFocusChanged { onInputFocusChanged(it.isFocused) },
                 )
-                if (quiz.mode == PracticeMode.EXAM && !reveal && viewModel.needsConfirm(question.questionId)) {
+                if (pageState.mode == PracticeMode.EXAM && !reveal && viewModel.needsConfirm(question.questionId)) {
                     PrimaryActionButton(
                         text = "确认答案",
                         onClick = { viewModel.commitAnswer(question.questionId) },
@@ -1379,7 +1426,7 @@ private fun QuizQuestionPage(
                     shown = essayShown,
                     assessed = assessed,
                     correct = assessed && com.xjb.linti.domain.EssayAnswer.isCorrect(currentAnswer),
-                    reciting = quiz.reciting && quiz.canSwitchRecite,
+                    reciting = pageState.recitingActive,
                     fontScale = fontScale,
                     onAnswer = { viewModel.setFillAnswer(question.questionId, it) },
                     onReveal = { viewModel.revealEssay(question.questionId) },
@@ -1402,15 +1449,15 @@ private fun QuizQuestionPage(
                     fontScale = fontScale,
                     noteRefresh = noteRefresh,
                     showAnswerSummary = question.type != QuestionType.ESSAY,
-                    reciting = quiz.reciting && quiz.canSwitchRecite,
-                    mistakeReason = quiz.mistakeReasons[question.questionId],
+                    reciting = pageState.recitingActive,
+                    mistakeReason = pageState.mistakeReason,
                     onSelectMistakeReason = { reason ->
                         viewModel.setMistakeReason(question.questionId, reason)
                     },
-                    showRelatedQuizButton = quiz.mode != PracticeMode.EXAM && isCurrentPage,
+                    showRelatedQuizButton = pageState.mode != PracticeMode.EXAM && isCurrentPage,
                     onOpenNote = onOpenNote,
                 )
-                if (quiz.mode != PracticeMode.EXAM) {
+                if (pageState.mode != PracticeMode.EXAM) {
                     AiExplanationSection(
                         questionId = question.questionId,
                         viewModel = viewModel,
@@ -1419,7 +1466,7 @@ private fun QuizQuestionPage(
                 }
             }
         }
-        if (quiz.mode != PracticeMode.EXAM && allCommitted && isLast) {
+        if (pageState.mode != PracticeMode.EXAM && allCommitted && isLast) {
             RoundCompleteCard(
                 correct = correctCount,
                 wrong = wrongCount,

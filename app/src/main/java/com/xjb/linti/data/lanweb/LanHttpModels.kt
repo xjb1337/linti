@@ -1,6 +1,7 @@
 package com.xjb.linti.data.lanweb
 
 import org.json.JSONObject
+import java.io.OutputStream
 import java.util.Locale
 
 data class HttpRequest(
@@ -58,6 +59,7 @@ data class HttpResponse(
     val reason: String,
     val headers: Map<String, String> = emptyMap(),
     val body: ByteArray = ByteArray(0),
+    val sseStream: (suspend (OutputStream) -> Unit)? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -65,7 +67,8 @@ data class HttpResponse(
         return status == other.status &&
             reason == other.reason &&
             headers == other.headers &&
-            body.contentEquals(other.body)
+            body.contentEquals(other.body) &&
+            sseStream === other.sseStream
     }
 
     override fun hashCode(): Int {
@@ -121,6 +124,32 @@ data class HttpResponse(
                 reason = reason,
                 headers = merged,
                 body = bytes,
+            )
+        }
+
+        fun notModified(extraHeaders: Map<String, String> = emptyMap()): HttpResponse =
+            HttpResponse(
+                status = 304,
+                reason = "Not Modified",
+                headers = extraHeaders,
+                body = ByteArray(0),
+            )
+
+        fun sse(
+            extraHeaders: Map<String, String> = emptyMap(),
+            stream: suspend (OutputStream) -> Unit,
+        ): HttpResponse {
+            val merged = LinkedHashMap<String, String>(extraHeaders.size + 3)
+            merged["Content-Type"] = "text/event-stream; charset=utf-8"
+            merged["Cache-Control"] = "no-cache, no-store"
+            merged["X-Accel-Buffering"] = "no"
+            merged.putAll(extraHeaders)
+            return HttpResponse(
+                status = 200,
+                reason = "OK",
+                headers = merged,
+                body = ByteArray(0),
+                sseStream = stream,
             )
         }
 

@@ -407,6 +407,7 @@ fun BanksScreen(
                 items(
                     items = if (showAllPending) pendingReviews else pendingReviews.take(2),
                     key = { "banks-pending-job-${it.id}" },
+                    contentType = { "pending-job" },
                 ) { job ->
                     RecentImportCard(
                         job = job,
@@ -419,7 +420,7 @@ fun BanksScreen(
                     )
                 }
             }
-            item {
+            item(contentType = "banks-count-header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -444,7 +445,7 @@ fun BanksScreen(
                 }
             }
             if (filtered.isEmpty()) {
-                item {
+                item(contentType = "empty") {
                     LintiCard(
                         containerColor = palette.surface,
                         borderColor = palette.line.copy(alpha = 0.75f),
@@ -494,7 +495,7 @@ fun BanksScreen(
                     }
                 }
             } else {
-                items(filtered, key = { it.id }) { bank ->
+                items(filtered, key = { it.id }, contentType = { "bank-card" }) { bank ->
                     val isActive = bank.id == resolvedActiveId
                     BankCard(
                         bank = bank,

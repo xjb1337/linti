@@ -311,10 +311,14 @@ export function createApiClient(callbacks = {}) {
       return request(`/api/banks/${encodeURIComponent(String(bankId))}/meta`, { method: 'GET' });
     },
 
-    saveSequencePosition(bankId, currentIndex) {
+    saveSequencePosition(bankId, currentIndex, updatedAt = null) {
+      const body = { currentIndex };
+      if (updatedAt !== null && updatedAt !== undefined && Number.isFinite(Number(updatedAt))) {
+        body.updatedAt = Math.floor(Number(updatedAt));
+      }
       return request(`/api/banks/${encodeURIComponent(String(bankId))}/sequence-position`, {
         method: 'PUT',
-        body: { currentIndex },
+        body,
       });
     },
 
@@ -637,6 +641,87 @@ export function createApiClient(callbacks = {}) {
       return request(`/api/exam/history/${encodeURIComponent(String(sessionId))}/paper`, {
         method: 'GET',
       });
+    },
+
+    /* ── Lightweight SSE Sync Stream ───────────────────────── */
+    subscribeEvents({ sinceRev = 0, onEvent, onStatus } = {}) {
+      if (typeof EventSource === 'undefined') {
+        return { close() {} };
+      }
+      let closed = false;
+      let es = null;
+      let retryTimer = null;
+      let retryIdx = 0;
+      let lastRev = Number(sinceRev || 0);
+
+      function clearRetry() {
+        if (retryTimer !== null) {
+          window.clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+      }
+
+      function schedule() {
+        if (closed || retryTimer !== null) return;
+        const delay = RECONNECT_DELAYS_MS[Math.min(retryIdx, RECONNECT_DELAYS_MS.length - 1)];
+        retryIdx += 1;
+        retryTimer = window.setTimeout(() => {
+          retryTimer = null;
+          if (!closed) connect();
+        }, delay);
+      }
+
+      function connect() {
+        if (closed) return;
+        const qs = new URLSearchParams();
+        if (Number.isFinite(lastRev) && lastRev > 0) qs.set('sinceRev', String(lastRev));
+        const url = qs.toString() ? `/api/events?${qs.toString()}` : '/api/events';
+        try {
+          es = new EventSource(url, { withCredentials: true });
+        } catch {
+          onStatus?.('error');
+          schedule();
+          return;
+        }
+        es.onopen = () => {
+          retryIdx = 0;
+          onStatus?.('open');
+        };
+        es.addEventListener('sync', (ev) => {
+          let data = null;
+          try {
+            data = ev && ev.data ? JSON.parse(ev.data) : null;
+          } catch {
+            data = null;
+          }
+          if (data && Number.isFinite(Number(data.rev))) {
+            lastRev = Math.max(lastRev, Number(data.rev));
+          }
+          onEvent?.(data || { rev: lastRev, topic: 'unknown' });
+        });
+        es.onerror = () => {
+          if (es) {
+            try { es.close(); } catch { /* ignore */ }
+            es = null;
+          }
+          onStatus?.('error');
+          if (!closed) schedule();
+        };
+      }
+
+      connect();
+
+      return {
+        getLastRev: () => lastRev,
+        close() {
+          closed = true;
+          clearRetry();
+          if (es) {
+            try { es.close(); } catch { /* ignore */ }
+            es = null;
+          }
+        },
+      };
     },
   };
 }

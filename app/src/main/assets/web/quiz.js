@@ -452,16 +452,16 @@ function flushSequenceSync(api) {
     seqSyncTimer = null;
   }
   if (!pendingSeqSync || !api?.saveSequencePosition) return;
-  const { bankId, index } = pendingSeqSync;
+  const { bankId, index, updatedAt } = pendingSeqSync;
   pendingSeqSync = null;
-  api.saveSequencePosition(bankId, index).catch(() => {
+  api.saveSequencePosition(bankId, index, updatedAt).catch(() => {
     // Non-blocking background sync.
   });
 }
 
 function scheduleSequenceSync(ctx, bankId, index) {
   if (ctx?.state?.quiz?.mode !== 'SEQUENCE' || !bankId) return;
-  pendingSeqSync = { bankId, index };
+  pendingSeqSync = { bankId, index, updatedAt: Date.now() };
   if (seqSyncTimer !== null) {
     window.clearTimeout(seqSyncTimer);
   }
@@ -593,9 +593,111 @@ function toggleBlindRecite(ctx) {
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
 }
 
+function getSubmittingSet(state) {
+  if (!(state?.quiz?.submittingIds instanceof Set)) {
+    state.quiz.submittingIds = new Set();
+  }
+  return state.quiz.submittingIds;
+}
+
+function isQuestionSubmitting(state, questionId) {
+  return getSubmittingSet(state).has(questionId) || state?.quiz?.submittingId === questionId;
+}
+
+function setQuestionSubmitting(state, questionId, active) {
+  const set = getSubmittingSet(state);
+  if (active) {
+    set.add(questionId);
+  } else {
+    set.delete(questionId);
+  }
+  // Keep legacy scalar field in sync for any external readers.
+  state.quiz.submittingId = set.size > 0 ? Array.from(set)[set.size - 1] : null;
+}
+
+function patchFavoriteDom(isFavorite) {
+  const btn = document.querySelector('.tool-btn[data-quiz-action="favorite"]');
+  if (!btn) return false;
+  btn.classList.toggle('is-fav', isFavorite);
+  btn.setAttribute('aria-pressed', String(isFavorite));
+  btn.title = isFavorite ? '取消收藏 (S)' : '收藏本题 (S)';
+  const label = btn.querySelector('.tool-label');
+  if (label) label.textContent = isFavorite ? '已收藏' : '收藏';
+  const svg = btn.querySelector('svg');
+  if (svg) svg.setAttribute('fill', isFavorite ? 'currentColor' : 'none');
+  return true;
+}
+
+function patchFlagDom(flagged) {
+  const btn = document.querySelector('.tool-btn[data-quiz-action="flag"]');
+  if (!btn) return false;
+  btn.classList.toggle('is-flagged', flagged);
+  btn.setAttribute('aria-pressed', String(flagged));
+  btn.title = flagged ? '取消标疑 (F)' : '标疑待复查 (F)';
+  const label = btn.querySelector('.tool-label');
+  if (label) label.textContent = flagged ? '已标疑' : '标疑';
+  const svg = btn.querySelector('svg');
+  if (svg) svg.setAttribute('fill', flagged ? 'currentColor' : 'none');
+
+  const metaLeft = document.querySelector('.q-meta-left');
+  if (metaLeft) {
+    const existingPill = metaLeft.querySelector('.status-pill.is-flagged');
+    if (flagged && !existingPill) {
+      metaLeft.appendChild(h('span', { className: 'status-pill is-flagged' }, '已标疑'));
+    } else if (!flagged && existingPill) {
+      existingPill.remove();
+    }
+  }
+  const mobileBtn = document.querySelector('.mobile-bar-btn[data-quiz-action="flag"]');
+  if (mobileBtn) {
+    mobileBtn.classList.toggle('is-flagged', flagged);
+    const mLabel = mobileBtn.querySelector('span');
+    if (mLabel) mLabel.textContent = flagged ? '已标疑' : '标疑';
+    const mSvg = mobileBtn.querySelector('svg');
+    if (mSvg) mSvg.setAttribute('fill', flagged ? 'currentColor' : 'none');
+  }
+  return true;
+}
+
+function patchOptionStateDom(optionIndex, { selected, eliminated, optBadge, multiDraftSize, isMulti, submitting }) {
+  const row = document.querySelector(`.option-row[data-option-index="${optionIndex}"]`);
+  if (!row) return false;
+  if (typeof selected === 'boolean') {
+    row.classList.toggle('is-selected', selected);
+    const mainBtn = row.querySelector('.option-main');
+    if (mainBtn) mainBtn.setAttribute('aria-pressed', String(selected));
+  }
+  if (typeof eliminated === 'boolean') {
+    row.classList.toggle('is-eliminated', eliminated);
+    const elimBtn = row.querySelector('.option-elim-btn');
+    if (elimBtn) {
+      elimBtn.classList.toggle('is-active', eliminated);
+      if (optBadge) {
+        elimBtn.title = eliminated ? `恢复选项 ${optBadge} (Shift+${optBadge})` : `排除选项 ${optBadge} (Shift+${optBadge})`;
+        elimBtn.setAttribute('aria-label', eliminated ? `恢复选项 ${optBadge}` : `排除选项 ${optBadge}`);
+      }
+    }
+  }
+  if (isMulti && typeof multiDraftSize === 'number') {
+    const confirmBtn = document.querySelector('.btn-multi-confirm');
+    if (confirmBtn) {
+      confirmBtn.disabled = Boolean(submitting) || multiDraftSize === 0;
+      const letters = Array.from(document.querySelectorAll('.option-row.is-selected .option-badge'))
+        .map((el) => el.textContent?.trim() || '')
+        .filter(Boolean)
+        .sort()
+        .join('');
+      confirmBtn.textContent = submitting
+        ? '提交中…'
+        : `确认答案${letters ? ` (${letters})` : ''}`;
+    }
+  }
+  return true;
+}
+
 async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
   const { state, api, toast } = ctx;
-  if (!question || state.quiz.submittingId !== null) return;
+  if (!question || isQuestionSubmitting(state, question.id)) return;
   if (!isExamMode(state) && state.quiz.practiceMode === 'recite') return;
 
   hideHighlightToolbar();
@@ -617,27 +719,31 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
   }
 
   const submissionId = generateSubmissionId();
-  state.quiz.submittingId = question.id;
+  const payload = {
+    submissionId,
+    practiceSessionId: state.quiz.practiceSessionId || null,
+    bankId: state.quiz.bankId || question.bankId,
+    questionId: question.id,
+    mode: state.quiz.mode,
+    answer: rawAnswer,
+    currentIndex: state.quiz.currentIndex,
+    roundStartedAt: state.quiz.roundStartedAt,
+    answerViewed: Boolean(opts.answerViewed),
+  };
+
+  setQuestionSubmitting(state, question.id, true);
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
 
   try {
-    const res = await api.submitAnswer({
-      submissionId,
-      practiceSessionId: state.quiz.practiceSessionId || null,
-      bankId: state.quiz.bankId || question.bankId,
-      questionId: question.id,
-      mode: state.quiz.mode,
-      answer: rawAnswer,
-      currentIndex: state.quiz.currentIndex,
-      roundStartedAt: state.quiz.roundStartedAt,
-      answerViewed: Boolean(opts.answerViewed),
-    });
+    const res = await api.submitAnswer(payload);
 
     if (!question.state) question.state = {};
     const isCorrect = Boolean(res.isCorrect);
     question.state.lastAttempt = {
       answer: rawAnswer,
       isCorrect,
+      pendingSync: false,
+      submissionId,
     };
     if (typeof res.isWrongPending === 'boolean') {
       question.state.isWrongPending = res.isWrongPending;
@@ -648,7 +754,6 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
     if (typeof res.explanation === 'string' && res.explanation) {
       question.explanation = res.explanation;
     }
-    // Keep local recentHistory micro-trajectory immediately responsive
     if (!Array.isArray(question.recentHistory)) {
       question.recentHistory = [];
     }
@@ -658,9 +763,23 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
       scheduleAutoAdvance(ctx);
     }
   } catch (err) {
-    toast?.(err?.message || '提交失败，请重试', 'error');
+    const isOfflineErr = err && (err.status === 0 || err.code === 'TIMEOUT' || err.code === 'NETWORK_ERROR');
+    if (isOfflineErr && typeof ctx.queueOfflineSubmission === 'function') {
+      ctx.queueOfflineSubmission(payload);
+      if (!question.state) question.state = {};
+      const localCorrect = gradeQuestionLocally(question, rawAnswer);
+      question.state.lastAttempt = {
+        answer: rawAnswer,
+        isCorrect: localCorrect,
+        pendingSync: true,
+        submissionId,
+      };
+      toast?.('网络中断，作答已暂存将在恢复后自动同步', 'info');
+    } else {
+      toast?.(err?.message || '提交失败，请重试', 'error');
+    }
   } finally {
-    state.quiz.submittingId = null;
+    setQuestionSubmitting(state, question.id, false);
     if (typeof ctx?.onAnswerSubmitted === 'function') {
       ctx.onAnswerSubmitted(question);
     }
@@ -684,9 +803,7 @@ function handleOptionClick(ctx, optionIndex) {
   if (!opt) return;
 
   const eliminated = getEliminatedSet(state, question.id);
-  if (eliminated.has(opt.label)) {
-    eliminated.delete(opt.label);
-  }
+  const wasElim = eliminated.delete(opt.label);
 
   if (question.type === 'SINGLE' || question.type === 'JUDGE') {
     submitAnswer(ctx, question, opt.label, { allowAutoAdvance: !exam });
@@ -694,16 +811,30 @@ function handleOptionClick(ctx, optionIndex) {
   }
 
   const draft = getMultiDraftSet(state, question.id);
-  if (draft.has(opt.label)) draft.delete(opt.label);
-  else draft.add(opt.label);
+  let nowSelected;
+  if (draft.has(opt.label)) {
+    draft.delete(opt.label);
+    nowSelected = false;
+  } else {
+    draft.add(opt.label);
+    nowSelected = true;
+  }
+  const clearedCommitted = Boolean(exam && !showAns && question.state?.lastAttempt);
+  if (clearedCommitted) {
+    question.state.lastAttempt = null;
+  }
   if (exam) {
-    // Allow revising MULTI draft even after prior commit when answers are hidden
-    if (!showAns && question.state?.lastAttempt) {
-      question.state.lastAttempt = null;
-    }
     emitExamDraftChange(ctx, 'draft', { questionId: question.id });
   }
-  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: exam });
+  const patched = !clearedCommitted && patchOptionStateDom(optionIndex, {
+    selected: nowSelected,
+    eliminated: wasElim ? false : undefined,
+    optBadge: opt.badge,
+    multiDraftSize: draft.size,
+    isMulti: true,
+    submitting: isQuestionSubmitting(state, question.id),
+  });
+  notifyStateChange(ctx, { refreshMain: !patched, refreshCompanion: exam });
 }
 
 function handleJudgeShortcut(ctx, value) {
@@ -727,15 +858,27 @@ function toggleEliminateIndex(ctx, optionIndex) {
   if (!opt) return;
 
   const eliminated = getEliminatedSet(state, question.id);
+  let nowEliminated;
+  let clearedMulti = false;
   if (eliminated.has(opt.label)) {
     eliminated.delete(opt.label);
+    nowEliminated = false;
   } else {
     eliminated.add(opt.label);
+    nowEliminated = true;
     if (question.type === 'MULTI') {
-      getMultiDraftSet(state, question.id).delete(opt.label);
+      clearedMulti = getMultiDraftSet(state, question.id).delete(opt.label);
     }
   }
-  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  const patched = patchOptionStateDom(optionIndex, {
+    selected: clearedMulti ? false : undefined,
+    eliminated: nowEliminated,
+    optBadge: opt.badge,
+    multiDraftSize: question.type === 'MULTI' ? getMultiDraftSet(state, question.id).size : undefined,
+    isMulti: question.type === 'MULTI',
+    submitting: isQuestionSubmitting(state, question.id),
+  });
+  notifyStateChange(ctx, { refreshMain: !patched, refreshCompanion: false });
 }
 
 function submitMulti(ctx, question) {
@@ -867,6 +1010,7 @@ function toggleFlag(ctx) {
   const qid = Number(question.id);
   const key = Number.isFinite(qid) ? qid : question.id;
   const wasFlagged = isQuestionFlagged(state, key);
+  const nextFlagged = !wasFlagged;
   if (wasFlagged) {
     state.quiz.flaggedIds.delete(key);
     state.quiz.flaggedIds.delete(String(key));
@@ -875,8 +1019,9 @@ function toggleFlag(ctx) {
     state.quiz.flaggedIds.add(key);
     toast?.('已标疑，交卷前可快速复查', 'info');
   }
-  emitExamDraftChange(ctx, 'flag', { questionId: key, flagged: !wasFlagged });
-  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+  emitExamDraftChange(ctx, 'flag', { questionId: key, flagged: nextFlagged });
+  const patched = patchFlagDom(nextFlagged);
+  notifyStateChange(ctx, { refreshMain: !patched, refreshCompanion: true });
 }
 
 async function toggleFavorite(ctx) {
@@ -890,7 +1035,8 @@ async function toggleFavorite(ctx) {
   if (isExamMode(state)) {
     emitExamDraftChange(ctx, 'bookmark', { questionId: question.id, bookmarked: next });
   }
-  notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+  const patchedOptimistic = patchFavoriteDom(next);
+  notifyStateChange(ctx, { refreshMain: !patchedOptimistic, refreshCompanion: true });
   try {
     const res = typeof api.setFavorite === 'function'
       ? await api.setFavorite(question.id, next)
@@ -906,7 +1052,9 @@ async function toggleFavorite(ctx) {
     if (isExamMode(state)) {
       emitExamDraftChange(ctx, 'bookmark', { questionId: question.id, bookmarked: Boolean(question.state.isFavorite) });
     }
-    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+    const cur = currentQuestion(state);
+    const patchedFinal = cur && cur.id === question.id && patchFavoriteDom(Boolean(question.state.isFavorite));
+    notifyStateChange(ctx, { refreshMain: !patchedFinal, refreshCompanion: true });
   }
 }
 
@@ -1542,11 +1690,11 @@ function renderOptions(ctx, question) {
       }
 
       const canEliminate = !reveal && !isRecite && question.type !== 'JUDGE';
-      const isDisabled = reveal || isRecite || state.quiz.submittingId === question.id;
+      const isDisabled = reveal || isRecite || isQuestionSubmitting(state, question.id);
 
       return h(
         'div',
-        { className: classes.join(' ') },
+        { className: classes.join(' '), dataset: { optionIndex: String(idx) } },
         h(
           'button',
           {
@@ -1594,11 +1742,11 @@ function renderOptions(ctx, question) {
           'button',
           {
             type: 'button',
-            className: 'btn btn-primary btn-lg',
-            disabled: state.quiz.submittingId === question.id || multiDraft.size === 0,
+            className: 'btn btn-primary btn-lg btn-multi-confirm',
+            disabled: isQuestionSubmitting(state, question.id) || multiDraft.size === 0,
             onClick: () => submitMulti(ctx, question),
           },
-          state.quiz.submittingId === question.id
+          isQuestionSubmitting(state, question.id)
             ? '提交中…'
             : `确认答案${multiDraft.size > 0 ? ` (${Array.from(multiDraft).sort().join('')})` : ''}`,
         ),
@@ -1625,7 +1773,7 @@ function renderFill(ctx, question) {
       className: 'fill-input',
       placeholder: count > 1 ? `第 ${idx + 1} 空` : '输入答案',
       value: val,
-      disabled: reveal || state.quiz.submittingId === question.id,
+      disabled: reveal || isQuestionSubmitting(state, question.id),
       autocomplete: 'off',
       autocapitalize: 'off',
       spellcheck: 'false',
@@ -1672,10 +1820,10 @@ function renderFill(ctx, question) {
             {
               type: 'button',
               className: 'btn btn-primary btn-lg',
-              disabled: state.quiz.submittingId === question.id,
+              disabled: isQuestionSubmitting(state, question.id),
               onClick: () => submitFill(ctx, question),
             },
-            state.quiz.submittingId === question.id
+            isQuestionSubmitting(state, question.id)
               ? '提交中…'
               : exam && attempt
                 ? '更新本题答案'
@@ -1701,7 +1849,7 @@ function renderEssay(ctx, question) {
     rows: 4,
     placeholder: exam ? '输入本题作答内容，可点击下方查看参考答案进行自评' : '可先写下要点或作答思路（选填）',
     value: draftText,
-    disabled: state.quiz.submittingId === question.id,
+    disabled: isQuestionSubmitting(state, question.id),
     onInput: (e) => {
       state.quiz.essayDraftByQuestion.set(question.id, e.target.value);
       scheduleQuizSnapshotSave(state.quiz);
@@ -1732,7 +1880,7 @@ function renderEssay(ctx, question) {
         {
           type: 'button',
           className: 'btn btn-success btn-lg',
-          disabled: state.quiz.submittingId === question.id,
+          disabled: isQuestionSubmitting(state, question.id),
           onClick: () => gradeEssay(ctx, question, true),
         },
         icon('checkCircle', { size: 17 }),
@@ -1743,7 +1891,7 @@ function renderEssay(ctx, question) {
         {
           type: 'button',
           className: 'btn btn-danger btn-lg',
-          disabled: state.quiz.submittingId === question.id,
+          disabled: isQuestionSubmitting(state, question.id),
           onClick: () => gradeEssay(ctx, question, false),
         },
         icon('xCircle', { size: 17 }),
@@ -2125,6 +2273,7 @@ export function renderQuizMain(root, ctx) {
         : null,
       !exam ? renderRecentHistory(question.recentHistory) : null,
       flagged ? h('span', { className: 'status-pill is-flagged' }, '已标疑') : null,
+      st.lastAttempt?.pendingSync ? h('span', { className: 'status-pill is-warn' }, '待同步') : null,
       !exam && st.isMastered ? h('span', { className: 'status-pill is-master' }, '已斩') : null,
       !exam && st.isWrongPending ? h('span', { className: 'status-pill is-wrong' }, '错题本') : null,
     ),
@@ -2137,6 +2286,7 @@ export function renderQuizMain(root, ctx) {
             {
               type: 'button',
               className: `tool-btn${flagged ? ' is-flagged' : ''}`,
+              dataset: { quizAction: 'flag' },
               title: flagged ? '取消标疑 (F)' : '标疑待复查 (F)',
               'aria-pressed': String(Boolean(flagged)),
               onClick: () => toggleFlag(ctx),
@@ -2150,6 +2300,7 @@ export function renderQuizMain(root, ctx) {
         {
           type: 'button',
           className: `tool-btn${st.isFavorite ? ' is-fav' : ''}`,
+          dataset: { quizAction: 'favorite' },
           title: st.isFavorite ? '取消收藏 (S)' : '收藏本题 (S)',
           'aria-pressed': String(Boolean(st.isFavorite)),
           onClick: () => toggleFavorite(ctx),
@@ -2342,6 +2493,7 @@ export function renderQuizMain(root, ctx) {
           {
             type: 'button',
             className: `mobile-bar-btn${flagged ? ' is-flagged' : ''}`,
+            dataset: { quizAction: 'flag' },
             onClick: () => toggleFlag(ctx),
           },
           icon('flag', { size: 17, filled: Boolean(flagged) }),

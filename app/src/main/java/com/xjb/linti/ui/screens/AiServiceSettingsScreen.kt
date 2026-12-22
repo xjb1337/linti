@@ -59,6 +59,7 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 @Composable
 fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val plaintextFallback by viewModel.plaintextFallbackState.collectAsStateWithLifecycle()
     val connectionTest by viewModel.aiConnectionTest.collectAsStateWithLifecycle()
     var provider by remember { mutableStateOf(settings.provider) }
     var baseUrl by remember { mutableStateOf(settings.baseUrl) }
@@ -114,6 +115,20 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
         ) {
             item {
                 LintiPageHeader(title = "AI 服务", subtitle = "出题 · 解析 · 导题 · OCR 识图", onBack = handleBack)
+            }
+            if (plaintextFallback) {
+                item(key = "plaintext-fallback-warning") {
+                    LintiCard(
+                        modifier = Modifier.testTag("plaintext-fallback-warning"),
+                        shapeRadius = 16.dp,
+                        containerColor = LocalLintiPalette.current.warningSoft,
+                        borderColor = LocalLintiPalette.current.warning.copy(alpha = 0.4f),
+                    ) {
+                        WarningNote(
+                            message = "当前设备密钥库（Keystore）不可用，API Key 暂时以应用私有明文存储；请谨慎使用或随时清除密钥。",
+                        )
+                    }
+                }
             }
             item {
                 LintiCard(shapeRadius = 20.dp) {

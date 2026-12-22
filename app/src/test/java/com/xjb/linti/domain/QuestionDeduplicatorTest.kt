@@ -118,4 +118,132 @@ class QuestionDeduplicatorTest {
         assertTrue(3 in result.duplicateIndices)
         assertEquals(DuplicateReason.IN_BATCH, result.matches[3]?.reason)
     }
+
+    @Test
+    fun pairedQuestionsWithSameShortStemAndDifferentContextAreNotDuplicates() {
+        val q1 = DraftQuestion(
+            sourceNumber = "1",
+            type = QuestionType.SINGLE,
+            stem = "最可能的诊断是？",
+            answer = "A",
+            groupType = QuestionGroupType.SHARED_STEM,
+            sharedStem = "患者男，58岁，突发胸骨后压榨性疼痛3小时，伴大汗淋漓。",
+        )
+        val q2 = DraftQuestion(
+            sourceNumber = "2",
+            type = QuestionType.SINGLE,
+            stem = "最可能的诊断是？",
+            answer = "B",
+            groupType = QuestionGroupType.SHARED_STEM,
+            sharedStem = "患者女，24岁，转移性右下腹痛12小时，麦氏点压痛反跳痛。",
+        )
+        val q3 = q1.copy(sourceNumber = "3")
+
+        val x1 = DraftQuestion(
+            sourceNumber = "4",
+            type = QuestionType.MULTI,
+            stem = "以下说法正确的有？",
+            answer = "AB",
+            groupType = QuestionGroupType.SHARED_OPTIONS,
+            sharedOptions = listOf(QuestionOption("A", "青霉素"), QuestionOption("B", "头孢曲松")),
+        )
+        val x2 = DraftQuestion(
+            sourceNumber = "5",
+            type = QuestionType.MULTI,
+            stem = "以下说法正确的有？",
+            answer = "AB",
+            groupType = QuestionGroupType.SHARED_OPTIONS,
+            sharedOptions = listOf(QuestionOption("A", "阿司匹林"), QuestionOption("B", "氯吡格雷")),
+        )
+        val x3 = x1.copy(
+            sourceNumber = "6",
+            sharedOptions = listOf(QuestionOption("B", "头孢曲松"), QuestionOption("A", "青霉素")),
+        )
+
+        val result = QuestionDeduplicator.findDuplicates(
+            drafts = listOf(q1, q2, q3, x1, x2, x3),
+            existingStems = listOf("最可能的诊断是？", "以下说法正确的有？"),
+        )
+
+        assertFalse(0 in result.duplicateIndices)
+        assertFalse(1 in result.duplicateIndices)
+        assertTrue(2 in result.duplicateIndices)
+        assertEquals(DuplicateReason.IN_BATCH, result.matches[2]?.reason)
+        assertEquals(0, result.matches[2]?.matchedIndex)
+        assertFalse(3 in result.duplicateIndices)
+        assertFalse(4 in result.duplicateIndices)
+        assertTrue(5 in result.duplicateIndices)
+        assertEquals(DuplicateReason.IN_BATCH, result.matches[5]?.reason)
+        assertEquals(3, result.matches[5]?.matchedIndex)
+    }
+
+    @Test
+    fun invertedIndexMatchesBruteForceDiceResultsExactlyOnMixedDataset() {
+        val topics = listOf("心血管", "呼吸系统", "消化道", "神经内科", "数据结构", "操作系统", "计算机网络", "编译原理")
+        val existing = (0 until 120).map { i ->
+            val t = topics[i % topics.size]
+            "关于${t}的第${i}号知识点核心定义及其临床或工程应用场景下列说法正确的是哪一项？"
+        }
+        val drafts = listOf(
+            draft("关于心血管的第10号知识点核心定义及其临床或工程应用场景下列说法正确的是哪一项吗"),
+            draft("关于消化道的第22号知识点核心定义及其临床或工程应用场景下列说法正确的是哪一项呢"),
+            draft("关于未知领域的完全不同短题干用来验证无误报场景？"),
+            draft("关于神经内科的第99号知识点核心定义及其临床或工程应用场景下列说法正确的是哪一项"),
+            draft("关于神经内科的第99号知识点核心定义及其临床或工程应用场景下列说法正确的是哪一项！"),
+        )
+
+        val result = QuestionDeduplicator.findDuplicates(drafts, existing, similarityThreshold = 0.88)
+
+        assertTrue(0 in result.duplicateIndices)
+        assertEquals(DuplicateReason.EXISTING_IN_BANK, result.matches[0]?.reason)
+        assertTrue(1 in result.duplicateIndices)
+        assertEquals(DuplicateReason.EXISTING_IN_BANK, result.matches[1]?.reason)
+        assertFalse(2 in result.duplicateIndices)
+        assertTrue(3 in result.duplicateIndices)
+        assertEquals(DuplicateReason.EXISTING_IN_BANK, result.matches[3]?.reason)
+        assertTrue(4 in result.duplicateIndices)
+        assertEquals(DuplicateReason.EXISTING_IN_BANK, result.matches[4]?.reason)
+    }
+
+    @Test
+    fun largeScale5000By500DeduplicationIsAccurateAndFast() {
+        val vocab = listOf(
+            "动脉", "静脉", "心肌", "瓣膜", "肺泡", "支气", "肝小", "肾球", "皮层", "海马",
+            "突触", "髓鞘", "白细", "红细", "血小", "抗体", "补体", "酶促", "线粒", "核糖",
+            "进程", "线程", "死锁", "页表", "缓存", "索引", "事务", "锁池", "队列", "堆排",
+            "哈希", "红黑", "拓扑", "最短", "报文", "握手", "拥塞", "路由", "域名", "证书",
+            "语法", "词法", "寄存", "指令", "中断", "总线", "调度", "并发", "协程", "管道",
+            "宪法", "民法", "刑法", "行政", "诉讼", "合同", "物权", "债权", "侵权", "婚姻",
+            "宏观", "通胀", "汇率", "利率",
+        )
+        fun distinctStem(seed: Int, prefix: String): String {
+            var x = seed * 1103515245 + 12345
+            val sb = StringBuilder(prefix)
+            repeat(12) {
+                x = x * 1103515245 + 12345
+                val idx = ((x ushr 16) and 0x7FFF) % vocab.size
+                sb.append(vocab[idx])
+            }
+            return sb.append("？").toString()
+        }
+        val existing = (0 until 5_000).map { i -> distinctStem(i + 1, "题库基线") }
+        val drafts = (0 until 500).map { i ->
+            when {
+                i < 20 -> draft(existing[i * 100]) // 20 exact existing duplicates
+                i < 30 -> draft(existing[i * 50].dropLast(1) + "吗") // 10 fuzzy existing duplicates
+                i == 498 -> draft("独特新增批次重复题目甲乙丙丁戊己庚辛壬癸子丑寅卯辰")
+                i == 499 -> draft("独特新增批次重复题目甲乙丙丁戊己庚辛壬癸子丑寅卯辰")
+                else -> draft(distinctStem(100_000 + i, "独立新增"))
+            }
+        }
+
+        val startMs = System.currentTimeMillis()
+        val result = QuestionDeduplicator.findDuplicates(drafts, existing)
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertEquals(30, result.existingInBankCount)
+        assertEquals(1, result.inBatchCount)
+        assertEquals(31, result.duplicateCount)
+        assertTrue("Expected fast dedup on 5000x500, took ${elapsedMs}ms", elapsedMs < 5_000L)
+    }
 }

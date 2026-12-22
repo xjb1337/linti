@@ -68,7 +68,7 @@ function normalizeExamConfig(raw = {}, available = {}) {
     judgePoints: Number(raw.judgePoints ?? 2),
     fillPoints: Number(raw.fillPoints ?? 2),
     essayPoints: Number(raw.essayPoints ?? 2),
-    durationMinutes: Math.max(5, Math.min(240, Math.round(Number(raw.durationMinutes ?? 60)))),
+    durationMinutes: Math.max(0, Math.min(600, Math.round(Number(raw.durationMinutes ?? 60)))),
     passScore: Number(raw.passScore ?? 60),
     shuffleOptions: Boolean(raw.shuffleOptions),
     wrongFirst: Boolean(raw.wrongFirst),
@@ -81,7 +81,7 @@ function normalizeExamConfig(raw = {}, available = {}) {
     const avail = Math.max(0, Math.floor(Number(safeAvail[t] ?? 0)));
     if (!Number.isFinite(cfg[countKey])) cfg[countKey] = 0;
     cfg[countKey] = Math.min(cfg[countKey], avail);
-    if (!Number.isFinite(cfg[pointsKey]) || cfg[pointsKey] < 0.5 || cfg[pointsKey] > 10) {
+    if (!Number.isFinite(cfg[pointsKey]) || cfg[pointsKey] < 0 || cfg[pointsKey] > 100) {
       cfg[pointsKey] = 2;
     }
   }

@@ -105,6 +105,8 @@ class LintiViewModel(
     private val _settings = MutableStateFlow(container.settingsStore.snapshot())
     val settings: StateFlow<SettingsSnapshot> = _settings.asStateFlow()
 
+    val plaintextFallbackState: StateFlow<Boolean> = container.settingsStore.plaintextFallbackState
+
     private val _aiExplanationRequests = MutableStateFlow<Map<Long, AiExplanationRequestState>>(emptyMap())
     val aiExplanationRequests: StateFlow<Map<Long, AiExplanationRequestState>> = _aiExplanationRequests.asStateFlow()
 
