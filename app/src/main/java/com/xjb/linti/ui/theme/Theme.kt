@@ -23,7 +23,11 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -414,17 +418,14 @@ fun LintiTheme(
         resolveAppearancePalette(config, systemDark, dynamicPrimary)
     }
     val customFontKey = if (config.fontFamily == AppFontFamily.CUSTOM) config.customFontFileName else null
-    val loadedCustomFont = androidx.compose.runtime.produceState<FontFamily?>(
-        initialValue = null,
-        key1 = customFontKey,
-        key2 = context,
-    ) {
-        value = if (customFontKey == null) {
+    var loadedCustomFont by remember(customFontKey) { mutableStateOf<FontFamily?>(null) }
+    LaunchedEffect(customFontKey, context) {
+        loadedCustomFont = if (customFontKey == null) {
             null
         } else {
             CustomFontStore(context).loadCustomFontFamilyAsync(customFontKey)
         }
-    }.value
+    }
     val typography = remember(config.fontFamily, loadedCustomFont) {
         buildLintiTypography(config.fontFamily, loadedCustomFont)
     }

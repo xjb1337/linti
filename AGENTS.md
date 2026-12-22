@@ -1,20 +1,39 @@
 # Linti 项目开发约束
 
-## 1. Room 数据库与迁移
-- 每次修改 `LintiDatabase` 表结构或递增 `version` 时，必须：
-  1. 在 `Migrations.kt` 新增对应 `MIGRATION_X_Y` 并在 `LintiDatabase.create()` 中注册。
-  2. 同步更新所有直接打开最新版本号 `LintiDatabase` 的迁移测试（如 `app/src/test/java/com/xjb/linti/data/db/LintiDatabaseMigrationTest.kt` 中的 `.addMigrations(...)`）。
-  3. 提交由 KSP 导出的最新 `app/schemas/com.xjb.linti.data.db.LintiDatabase/<version>.json`。
+## 1. Room 数据库与迁移（当前 schema `v17`）
+- 每次修改 `LintiDatabase` 表结构、索引或递增 `version` 时，必须：
+  1. 在 `Migrations.kt` 新增对应 `MIGRATION_X_Y` 并在 `LintiDatabase.create()` 中注册；创建索引时必须与 Room `@Entity(indices = [...])` 默认命名（`index_<table>_<col1>_<col2>...`）一字不差。
+  2. 同步更新所有直接打开最新版本号 `LintiDatabase` 的迁移测试（如 `app/src/test/java/com/xjb/linti/data/db/LintiDatabaseMigrationTest.kt` 中的 `.addMigrations(...)`），并补齐对应版本的迁移回归测试。
+  3. 提交由 KSP 自动导出的最新 `app/schemas/com.xjb.linti.data.db.LintiDatabase/<version>.json`（禁止手写）。
 - 数据库迁移测试统一维护在 `app/src/test/`（由 CI `./gradlew testDebugUnitTest` 执行），不要在 `app/src/androidTest/` 重复复制。
+- `app/build.gradle.kts` 中 `roomSchemasTestApk` 应保证在 `kspDebugKotlin` 导出最新 schema 后再打包，避免升版时首轮测试缺 schema。
 
 ## 2. 图片存储与清理（`QuestionImageStore` / `cleanImages`）
 - 任何新增或扩展的实体若引用了 `QuestionImage`（如草稿、原卷快照、待校对导入任务），必须在 `LintiRepository.cleanImages()` 中纳入其 `fileName` 引用，否则暂存图片会在启动或清理时被误删。
+- `cleanImages()` 遇到任一引用源解码失败时必须中止本轮清理并记录告警，禁止吞异常返回空集导致误删暂存图片。
 - `QuestionImageStore.FILE_NAME` 仅接受 64 位小写十六进制哈希文件名（`[0-9a-f]{64}\.(jpg|png)`）；测试中构造 `QuestionImage` 或调用 `JsonCodec.decodeImages()` 时需使用合法格式的文件名。
 
-## 3. UI 与 ViewModel 架构边界
-- `LintiViewModel`（`AppViewModel.kt`）是对外门面，新业务应优先拆入独立协调器（如 `ImportOcrCoordinator`、`QuizExamCoordinator`、`UpdateCoordinator`），并在 `UiStates.kt` 中集中定义状态类型，避免 `AppViewModel.kt` 再次膨胀。
+## 3. UI、ViewModel 与平板自适应边界
+- `LintiViewModel`（`AppViewModel.kt`）是对外门面，新业务应优先拆入独立协调器（如 `ImportOcrCoordinator`、`QuizExamCoordinator`、`LanWebCoordinator`、`AiFollowUpCoordinator`、`UpdateCoordinator`），并在 `UiStates.kt` 中集中定义状态类型，避免 `AppViewModel.kt` 再次膨胀。
 - 重构 `LintiViewModel` 时必须保留其现有构造函数命名参数（如 `aiExplanationRepository`、`aiQuestionRepository`、`practiceSessionStore`），以免破坏测试实例化。
-- 长耗时后台任务（如 AI 导题、OCR 上传、大文件解析）必须在 `viewModelScope` 中启动，严禁使用 Composable 内的 `rememberCoroutineScope()`，防止用户切换页面时协程被取消。
+- 长耗时后台任务（如 AI 导题、OCR 上传、大文件解析、备份导出、数据写入）必须在 `viewModelScope` 中启动，严禁使用 Composable 内的 `rememberCoroutineScope()`（仅限纯 UI 动画如 `Animatable`）；且禁止在 `launchTask` 中捕获 Activity `Context` 调 `startActivity`。
+- 大容量/高频变更状态（如手写草稿纸笔迹、长文本粘贴）禁止放入 `rememberSaveable` Activity Bundle，防止触发 `TransactionTooLargeException`。
+- Compose 高频列表（异构项）应补齐稳定 `key` 与 `contentType`；滚动透明度与拖拽位移应下沉至 `graphicsLayer` / `drawWithContent`；无悬浮底栏页面禁止开启全屏嵌套 `Modifier.haze`。
 
-## 4. 发版规范（`.github/workflows/release.yml`）
-- 推送 `vX.Y.Z` tag 触发自动发版前，必须确保 `app/build.gradle.kts` 中的 `appVersionName` 与 `X.Y.Z` 完全一致，且 `appVersionCode` 已递增为正整数。
+## 4. 局域网 Web（`app/src/main/assets/web/`）与安全规范
+- 保持零构建原生 ES Module JS/CSS；全程严禁使用 `innerHTML` / `outerHTML` / `insertAdjacentHTML` / `document.write` / `eval` / `new Function`，一律使用安全 DOM 构建与 `markdown.js` 渲染器。
+- 所有业务 API 路由（除配对/登录/健康探针外）必须位于 `LanApiRouter` 的 `401` 鉴权与 `403` 同源/Host 白名单守卫之后；写接口须保留 `X-Linti-Client: 1` 头与 `baseRevision` 冲突校验。
+- 被动探针与 SSE 心跳（如 `/api/auth/status`、`/api/events`）禁止刷新 `lastActivityRef`，确保手机 30 分钟空闲自动停止与双锁释放生效。
+- 共享判分与纯逻辑统一收口在 `state.js` 等模块，修改 JS 后必须同步通过：
+  - `for f in app/src/main/assets/web/*.js; do node --check "$f" || exit 1; done`
+  - `node --test tests/web/*.test.mjs`
+
+## 5. AI / OCR 与密钥安全
+- API Key（含 DeepSeek OCR）须校验可打印 ASCII 字符并在所有错误摘要中脱敏；`SecureSettingsStore` 回退明文时必须保持 `plaintextFallbackState` 警告提示，清除密钥时同步清理 fallback 文件。
+- 混合 PDF `SCANS_ONLY` 优先拆分仅含扫描页的子 PDF 上传；多页/批量 OCR 失败或单页截断时尽量保留已成功计费页。
+- AI 解析/追问需注入所属题组的 `groupType` / `sharedStem` / `sharedOptions` 上下文，并兼容 SSE 流式与普通 JSON 降级响应。
+
+## 6. 发版与 CI 门禁（`.github/workflows/{android,release}.yml`）
+- 合并/推送前本地必须通过：`node --check`、`node --test tests/web/*.test.mjs`、`./gradlew testDebugUnitTest testReleaseUnitTest lintDebug --no-daemon --stacktrace`（`allWarningsAsErrors = true`）。
+- 推送 `vX.Y.Z` tag 触发自动发版前，必须确保 `app/build.gradle.kts` 中的 `appVersionName` 与 `X.Y.Z` 完全一致，且 `appVersionCode` 已递增为正整数，并维护对应的 `docs/releases/vX.Y.Z.md`。
+- Release 构建通过 `RELEASE_CERT_SHA256`（由 `release.yml` 从 `secrets.EXPECTED_CERT_SHA256` 注入）启用 `BuildConfig.RELEASE_CERT_SHA256` 本地签名证书指纹白名单校验。

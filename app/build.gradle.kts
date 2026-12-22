@@ -9,8 +9,8 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
-val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 27
-val appVersionName = (project.findProperty("versionName") as String?) ?: "1.8.1"
+val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 28
+val appVersionName = (project.findProperty("versionName") as String?) ?: "2.0.0"
 val releaseStoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
 val releaseCertSha256 = (project.findProperty("releaseCertSha256") as String?)
     ?: System.getenv("RELEASE_CERT_SHA256")
@@ -18,6 +18,7 @@ val releaseCertSha256 = (project.findProperty("releaseCertSha256") as String?)
 
 // Robolectric 的资源 APK 不包含 unit-test assets，迁移测试将 schema 单独加载为测试资源包。
 val roomSchemasTestApk by tasks.registering(Zip::class) {
+    mustRunAfter("kspDebugKotlin", "kspReleaseKotlin")
     from("$projectDir/schemas") { into("assets") }
     destinationDirectory.set(layout.buildDirectory.dir("generated/roomTestAssets"))
     archiveFileName.set("room-schemas.apk")
