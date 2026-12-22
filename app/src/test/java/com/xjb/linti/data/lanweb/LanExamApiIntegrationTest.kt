@@ -296,6 +296,34 @@ class LanExamApiIntegrationTest {
         repository.toggleFavorite(multiQId, t)
     }
 
+    @Test
+    fun pendingAnswersCannotCrossPairings() {
+        val path = "/api/auth/status"
+        assertFalse(getJson(path, null).second.has("sessionScope"))
+        val cookie = pairCookie()
+        val scope = getJson(path, cookie).second.getString("sessionScope")
+        assertTrue(scope.isNotBlank() && !cookie.contains(scope))
+        assertEquals(scope, getJson(path, cookie).second.getString("sessionScope"))
+        val submit = "/api/practice/submit"
+        val body = JSONObject().put("sessionScope", scope)
+            .put("questionId", singleQId).put("answer", "A").put("submissionId", "offline-retry")
+        assertEquals(200, sendJson("POST", submit, body, cookie).first)
+        assertEquals(200, sendJson("POST", submit, body, cookie).first)
+        val other = pairCookie()
+        assertFalse(scope == getJson(path, other).second.getString("sessionScope"))
+        val staleSave = Request.Builder()
+            .url("$baseUrl/api/exam/drafts/old-draft-id")
+            .header("Cookie", other)
+            .header("Origin", baseUrl)
+            .header(LanAuthManager.CLIENT_HEADER_NAME, LanAuthManager.CLIENT_HEADER_VALUE)
+            .header("X-Linti-Session-Scope", scope)
+            .put("{}".toRequestBody(JSON_TYPE))
+            .build()
+        client.newCall(staleSave).execute().use { assertEquals(401, it.code) }
+        assertEquals(401, sendJson("POST", submit, body, other).first)
+        assertEquals(401, sendJson("POST", submit, body, cookie).first)
+    }
+
     private fun pairCookie(): String {
         authManager.rotateCredentials(nowMs.get())
         val req = Request.Builder()

@@ -35,10 +35,8 @@ import {
   flushQuizSnapshotSave,
   loadQuizSnapshot,
   clearQuizSnapshot,
-  enqueueOfflineSubmission,
-  removeOfflineSubmission,
-  loadOfflineSubmissions,
-  saveOfflineSubmissions,
+  createAnswerOutbox,
+  shouldRetryExamSave,
   shouldRefreshForSyncTopic,
   h,
   icon,
@@ -126,7 +124,8 @@ let syncStream = null;
 let syncLastRev = 0;
 let syncRefreshTimer = null;
 let pendingSyncFlags = { summary: false, workbench: false, library: false, examHub: false };
-let offlineQueueFlushing = false;
+let sessionScope = null;
+let answerOutbox = createAnswerOutbox(null);
 
 // Ensure stats state bucket exists
 if (!state.stats) {
@@ -346,7 +345,7 @@ function startSyncStream() {
     sinceRev: syncLastRev,
     onStatus: (status) => {
       if (status === 'open') {
-        flushOfflineSubmissions();
+        checkHeartbeat();
       }
     },
     onEvent: (data) => {
@@ -379,68 +378,48 @@ function startSyncStream() {
   });
 }
 
-function queueOfflineSubmission(entry) {
-  const next = enqueueOfflineSubmission(loadOfflineSubmissions(), entry);
-  saveOfflineSubmissions(next);
+function bindAnswerSession(scope) {
+  answerOutbox.close();
+  sessionScope = scope || null;
+  answerOutbox = createAnswerOutbox(sessionScope);
+}
+
+function applySyncedAnswer({ item, res }) {
+  const target = state.quiz.questions?.find(q => String(q.id) === String(item.questionId));
+  if (target?.state?.lastAttempt?.submissionId !== item.submissionId) return;
+  target.state.lastAttempt = { ...target.state.lastAttempt, isCorrect: res.isCorrect, pendingSync: false };
+  if (typeof res.isWrongPending === 'boolean') target.state.isWrongPending = res.isWrongPending;
+  if (typeof res.correctAnswer === 'string' && res.correctAnswer) target.answer = res.correctAnswer;
+  if (typeof res.explanation === 'string' && res.explanation) target.explanation = res.explanation;
 }
 
 async function flushOfflineSubmissions() {
-  if (offlineQueueFlushing || state.view !== 'app') return;
-  let queue = loadOfflineSubmissions();
-  if (queue.length === 0) return;
+  if (state.view !== 'app') return;
+  const outbox = answerOutbox;
+  const rejected = [];
+  const synced = await outbox.flush(item => api.submitAnswer(item), item => rejected.push(item));
+  if (outbox !== answerOutbox || state.view !== 'app' || (!synced.length && !rejected.length)) return;
+  for (const item of rejected) {
+    const target = state.quiz.questions?.find(q => String(q.id) === String(item.questionId));
+    if (target?.state?.lastAttempt?.submissionId === item.submissionId) target.state.lastAttempt = null;
+  }
+  if (rejected.length) toast('题目已删除或答案无效，离线作答未能同步，请检查后重新作答', 'error');
+  synced.forEach(applySyncedAnswer);
+  if (synced.length) toast(`已补发 ${synced.length} 条离线作答`, 'success');
+  if (state.route === 'quiz') persistQuizSnapshot();
+  refreshSummary();
+  if (state.route === 'quiz' && quizMainHostEl) renderQuizIntoHost();
+}
 
-  offlineQueueFlushing = true;
-  let syncedCount = 0;
-  try {
-    for (const item of queue.slice()) {
-      try {
-        const res = await api.submitAnswer(item);
-        queue = removeOfflineSubmission(queue, item.submissionId);
-        saveOfflineSubmissions(queue);
-        syncedCount += 1;
-        // Reflect synced result if question is still mounted in current quiz session.
-        const target = Array.isArray(state.quiz.questions)
-          ? state.quiz.questions.find((q) => String(q.id) === String(item.questionId))
-          : null;
-        if (target && target.state && target.state.lastAttempt?.submissionId === item.submissionId) {
-          target.state.lastAttempt = {
-            answer: item.answer,
-            isCorrect: Boolean(res?.isCorrect),
-            pendingSync: false,
-            submissionId: item.submissionId,
-          };
-          if (typeof res?.isWrongPending === 'boolean') {
-            target.state.isWrongPending = res.isWrongPending;
-          }
-          if (typeof res?.correctAnswer === 'string' && res.correctAnswer) {
-            target.answer = res.correctAnswer;
-          }
-          if (typeof res?.explanation === 'string' && res.explanation) {
-            target.explanation = res.explanation;
-          }
-        }
-      } catch (err) {
-        if (err && (err.status === 0 || err.code === 'TIMEOUT' || err.code === 'NETWORK_ERROR' || err.status === 401)) {
-          break;
-        }
-        // Drop permanently invalid queued item (e.g. deleted question 404 / 400).
-        queue = removeOfflineSubmission(queue, item.submissionId);
-        saveOfflineSubmissions(queue);
-      }
-    }
-    if (syncedCount > 0) {
-      toast(`已补发 ${syncedCount} 条离线作答`, 'success');
-      refreshSummary();
-      if (state.route === 'quiz' && quizMainHostEl) {
-        renderQuizIntoHost();
-      }
-    }
-  } finally {
-    offlineQueueFlushing = false;
+function retryDirtyExam() {
+  if (state.view === 'app' && isActiveExam() && !examSaveTimer &&
+      shouldRetryExamSave(state.quiz, examSaveInFlight, examSubmitInFlight)) {
+    flushExamDraftNow();
   }
 }
 
 const api = createApiClient({
+  getSessionScope: () => state.view === 'app' ? sessionScope : null,
   onUnauthorized: () => {
     if (state.view !== 'pair' && state.view !== 'boot') {
       stopSyncStream();
@@ -469,20 +448,9 @@ const api = createApiClient({
     if (status === 'connected') {
       if (state.view === 'boot' && bootOffline) {
         bootstrap();
-      } else {
-        if (state.view === 'app') {
-          flushOfflineSubmissions();
-          startSyncStream();
-        }
-        if (isActiveExam() && !state.quiz.examConflict && !examSubmitInFlight) {
-          const startedAt = Number(state.quiz.examStartedAt || 0);
-          const durationMinutes = Number(state.quiz.examDurationMinutes || state.quiz.examConfig?.durationMinutes || 0);
-          if (startedAt > 0 && durationMinutes > 0 && Date.now() >= startedAt + durationMinutes * 60_000) {
-            clearExamAutoSubmitRetry();
-            resetExamExpiredGuard();
-            executeSubmitExam(true);
-          }
-        }
+      } else if (state.view === 'app') {
+        startSyncStream();
+        checkHeartbeat();
       }
     }
   },
@@ -516,6 +484,20 @@ async function handleManualRetry() {
 async function checkHeartbeat() {
   try {
     const res = await api.getAuthStatus({ silentConnection: false });
+    if (state.view === 'app' && sessionScope && res?.authenticated && res.sessionScope === sessionScope) {
+      flushOfflineSubmissions();
+      if (isActiveExam() && !state.quiz.examConflict && !examSubmitInFlight) {
+        const startedAt = Number(state.quiz.examStartedAt || 0);
+        const durationMinutes = Number(state.quiz.examDurationMinutes || state.quiz.examConfig?.durationMinutes || 0);
+        if (startedAt > 0 && durationMinutes > 0 && Date.now() >= startedAt + durationMinutes * 60_000) {
+          clearExamAutoSubmitRetry();
+          resetExamExpiredGuard();
+          executeSubmitExam(true);
+        } else {
+          retryDirtyExam();
+        }
+      }
+    }
     if (res && typeof res.appVersion === 'string') state.appVersion = res.appVersion;
     if (res && !res.authenticated && state.view !== 'pair' && state.view !== 'boot') {
       teardownQuizSession();
@@ -593,6 +575,7 @@ async function submitPairPin() {
     state.pairLockUntil = 0;
     state.pairPin = '';
     const status = await api.getAuthStatus();
+    bindAnswerSession(status?.sessionScope);
     if (status?.preferences) applyServerPreferences(status.preferences);
     if (status?.appVersion) state.appVersion = status.appVersion;
     state.view = 'app';
@@ -630,6 +613,7 @@ async function submitPairPin() {
 }
 
 async function logout() {
+  bindAnswerSession(null);
   stopSyncStream();
   teardownQuizSession();
   clearQuizSnapshot();
@@ -918,18 +902,18 @@ async function flushExamDraftNow() {
   if (state.quiz.examConflict) return { ok: false, conflict: true };
   clearExamSaveTimer();
 
-  if (examSaveInFlight) {
-    examSavePending = true;
+  const draftId = state.quiz.examDraftId;
+  while (examSaveInFlight) {
     try {
       await examSaveInFlight;
     } catch {
       // handled in in-flight promise
     }
     if (state.quiz.examConflict) return { ok: false, conflict: true };
+    if (state.quiz.examDraftId !== draftId || examSubmitInFlight) return { ok: false };
     if (!state.quiz.examDirty) return { ok: true };
   }
-
-  const draftId = state.quiz.examDraftId;
+  clearExamSaveTimer();
   const payload = buildExamDraftPayload();
   examSavePending = false;
 
@@ -946,11 +930,12 @@ async function flushExamDraftNow() {
       return { ok: true, res };
     })
     .catch((err) => {
+      if (state.quiz.examDraftId !== draftId) return { ok: false, error: err };
       if (err && err.status === 409 && (err.code === 'REVISION_CONFLICT' || err.data?.code === 'REVISION_CONFLICT')) {
         handleExamConflict(err);
         return { ok: false, conflict: true };
       }
-      // Keep dirty flag so next change or exit retries cleanly.
+      // Keep dirty flag so reconnect, next change or exit retries cleanly.
       state.quiz.examDirty = true;
       return { ok: false, error: err };
     })
@@ -969,6 +954,7 @@ function scheduleExamDraftSave(delayMs = 450) {
   if (state.quiz.mode !== 'EXAM' || !state.quiz.examDraftId) return;
   if (state.quiz.examConflict || state.quiz.examSubmitting) return;
   state.quiz.examDirty = true;
+  if (examSaveInFlight) examSavePending = true;
   clearExamSaveTimer();
   examSaveTimer = window.setTimeout(() => {
     examSaveTimer = null;
@@ -989,6 +975,7 @@ function sendExamDraftKeepalive() {
       headers: {
         'Content-Type': 'application/json',
         'X-Linti-Client': '1',
+        ...(sessionScope ? { 'X-Linti-Session-Scope': sessionScope } : {}),
       },
       credentials: 'same-origin',
       keepalive: true,
@@ -1437,7 +1424,8 @@ function getQuizContext() {
     state,
     api,
     toast,
-    queueOfflineSubmission,
+    sessionScope,
+    answerOutbox,
     hideTopbar: false,
     isCompanionOpen: isCompanionOpen(),
     onBack: () => {
@@ -2957,6 +2945,7 @@ async function bootstrap() {
       return;
     }
 
+    bindAnswerSession(status.sessionScope);
     if (status.preferences) applyServerPreferences(status.preferences);
     state.view = 'app';
     startSyncStream();

@@ -1195,13 +1195,14 @@ export function removeOfflineSubmission(queue, submissionId) {
  * Load persisted offline submissions from localStorage.
  * @returns {Array<Record<string, any>>}
  */
-export function loadOfflineSubmissions() {
-  const raw = safeGetStorage(STORAGE_OFFLINE_QUEUE_KEY);
+export function loadOfflineSubmissions(scope = null) {
+  const raw = scope ? safeGetSession(STORAGE_OFFLINE_QUEUE_KEY) : safeGetStorage(STORAGE_OFFLINE_QUEUE_KEY);
   if (!raw) return [];
   try {
-    const parsed = JSON.parse(raw);
+    const data = JSON.parse(raw);
+    const parsed = scope ? (data?.scope === scope ? data.queue : []) : data;
     return Array.isArray(parsed)
-      ? parsed.filter((item) => item && typeof item === 'object' && typeof item.submissionId === 'string')
+      ? parsed.filter((item) => item && typeof item === 'object' && typeof item.submissionId === 'string' && item.submissionId.length > 0)
       : [];
   } catch {
     return [];
@@ -1212,8 +1213,13 @@ export function loadOfflineSubmissions() {
  * Persist offline submissions to localStorage.
  * @param {Array<Record<string, any>>} queue
  */
-export function saveOfflineSubmissions(queue) {
+export function saveOfflineSubmissions(queue, scope = null) {
   const safe = Array.isArray(queue) ? queue : [];
+  if (scope) {
+    if (safe.length) safeSetSession(STORAGE_OFFLINE_QUEUE_KEY, JSON.stringify({ scope, queue: safe }));
+    else safeRemoveSession(STORAGE_OFFLINE_QUEUE_KEY);
+    return;
+  }
   if (safe.length === 0) {
     try {
       window.localStorage.removeItem(STORAGE_OFFLINE_QUEUE_KEY);
@@ -1223,6 +1229,68 @@ export function saveOfflineSubmissions(queue) {
     return;
   }
   safeSetStorage(STORAGE_OFFLINE_QUEUE_KEY, JSON.stringify(safe));
+}
+
+// Per-tab staging avoids competing read/modify/write cycles between open quizzes.
+// A pairing change invalidates the shuffled option labels from the previous session.
+export function createAnswerOutbox(scope) {
+  let queue = scope ? loadOfflineSubmissions(scope) : [];
+  const sending = new Set();
+  let flushing = false;
+  let active = true;
+  function persist(next) {
+    queue = next;
+    if (scope) saveOfflineSubmissions(queue, scope);
+  }
+  return {
+    add(entry) {
+      if (!active || (entry.sessionScope && entry.sessionScope !== scope)) return false;
+      persist(enqueueOfflineSubmission(queue, entry, Number.MAX_SAFE_INTEGER));
+      return true;
+    },
+    stage(entry) {
+      if (!this.add(entry)) return false;
+      sending.add(entry.submissionId);
+      return true;
+    },
+    finish(id, remove) {
+      sending.delete(id);
+      if (active && remove) persist(removeOfflineSubmission(queue, id));
+    },
+    close() {
+      active = false;
+      persist([]);
+    },
+    async flush(send, onRejected = () => {}) {
+      if (!active || flushing) return [];
+      flushing = true;
+      const synced = [];
+      try {
+        while (active && queue.length) {
+          const item = queue.find(candidate => !sending.has(candidate.submissionId));
+          if (!item) break;
+          try {
+            const res = await send({ ...item, sessionScope: scope });
+            if (!active || typeof res?.isCorrect !== 'boolean') break;
+            synced.push({ item, res });
+          } catch (err) {
+            if (!active || ![400, 404, 422].includes(err?.status)) break;
+            onRejected(item);
+          }
+          // Another answer may have been added while awaiting the network.
+          persist(removeOfflineSubmission(queue, item.submissionId));
+        }
+        return synced;
+      } finally {
+        flushing = false;
+      }
+    },
+  };
+}
+
+export function shouldRetryExamSave(quiz, saving, submitting) {
+  return Boolean(quiz.examDraftId && quiz.examDirty && !quiz.examConflict &&
+    !quiz.examSubmitting && !saving && !submitting);
 }
 
 /**

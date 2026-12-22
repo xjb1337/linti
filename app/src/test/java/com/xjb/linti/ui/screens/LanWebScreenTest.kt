@@ -179,4 +179,31 @@ class LanWebScreenTest {
         compose.onNodeWithTag("lanweb-battery-action").performClick()
         assertTrue(requested)
     }
+
+    @Test fun blackScreenIsOptionalAndClosesOnTapOrServiceStop() {
+        var running by mutableStateOf(false)
+        compose.setContent { LintiTheme { LanWebKeepAliveControls(running) } }
+
+        compose.onNodeWithText("黑屏保活").assertDoesNotExist()
+        compose.runOnIdle { running = true }
+        compose.onNodeWithTag("lanweb-black-screen").assertDoesNotExist()
+        compose.onNodeWithText("黑屏保活").performClick()
+        compose.onNodeWithTag("lanweb-black-screen").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("lanweb-black-screen").assertDoesNotExist()
+
+        compose.onNodeWithText("黑屏保活").performClick()
+        compose.onNodeWithTag("lanweb-black-screen").assertIsDisplayed()
+        compose.runOnIdle { running = false }
+        compose.onNodeWithTag("lanweb-black-screen").assertDoesNotExist()
+        compose.runOnIdle { running = true }
+        compose.onNodeWithTag("lanweb-black-screen").assertDoesNotExist()
+    }
+
+    @Test fun diagnosticsRemainAvailableAfterServiceStops() {
+        compose.setContent { LintiTheme { LanWebKeepAliveControls(running = false) } }
+        compose.onNodeWithText("连接诊断").performClick()
+        compose.onNodeWithText("ColorOS", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithText("ColorOS", substring = true).assertDoesNotExist()
+    }
 }

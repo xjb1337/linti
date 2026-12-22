@@ -709,6 +709,7 @@ private fun LanWebHeroCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.heroSecondary.copy(alpha = 0.85f),
             )
+            LanWebKeepAliveControls(state.running)
         }
     }
 }

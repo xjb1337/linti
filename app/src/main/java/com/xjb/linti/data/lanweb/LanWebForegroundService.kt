@@ -10,10 +10,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
-import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.xjb.linti.LintiApp
@@ -28,9 +28,15 @@ class LanWebForegroundService : Service() {
     private val controller: LanWebController
         get() = (application as LintiApp).container.lanWebController
 
-    private val stateListener: (LanWebUiState) -> Unit = ::handleStateChanged
-    private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val stateListener: (LanWebUiState) -> Unit = {
+        main.post { handleCurrentState() }
+    }
+    private val keepAlive by lazy {
+        LanKeepAlive(applicationContext, { controller.receivedRequests }) {
+            if (controller.state.value.running) controller.refreshAddresses()
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -47,9 +53,9 @@ class LanWebForegroundService : Service() {
         }
 
         controller.onStateChanged = stateListener
-        acquireKeepAliveLocks()
         val notification = buildNotification(controller.state.value)
         startForegroundCompat(notification)
+        keepAlive.start()
 
         val current = controller.state.value
         if (!current.running && !current.starting) {
@@ -71,16 +77,18 @@ class LanWebForegroundService : Service() {
         if (current.running || current.starting) {
             controller.stop(idleStopped = false)
         }
-        releaseKeepAliveLocks()
+        keepAlive.stop()
         super.onDestroy()
     }
 
-    private fun handleStateChanged(state: LanWebUiState) {
+    private fun handleCurrentState() {
+        if (controller.onStateChanged !== stateListener) return
+        val state = controller.state.value
         if (!state.running && !state.starting) {
             if (controller.onStateChanged === stateListener) {
                 controller.onStateChanged = null
             }
-            releaseKeepAliveLocks()
+            keepAlive.stop()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return
@@ -97,51 +105,9 @@ class LanWebForegroundService : Service() {
         if (controller.onStateChanged === stateListener) {
             controller.onStateChanged = null
         }
-        releaseKeepAliveLocks()
+        keepAlive.stop()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf(startId)
-    }
-
-    private fun acquireKeepAliveLocks() {
-        runCatching {
-            val pm = getSystemService(PowerManager::class.java)
-            if (pm != null && wakeLock == null) {
-                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
-                    setReferenceCounted(false)
-                }
-            }
-            if (wakeLock?.isHeld == false) {
-                wakeLock?.acquire(MAX_WAKE_LOCK_TIMEOUT_MS)
-            }
-        }
-        runCatching {
-            val wm = applicationContext.getSystemService(WifiManager::class.java)
-            if (wm != null && wifiLock == null) {
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
-                wifiLock = wm.createWifiLock(mode, WIFI_LOCK_TAG).apply {
-                    setReferenceCounted(false)
-                }
-            }
-            if (wifiLock?.isHeld == false) {
-                wifiLock?.acquire()
-            }
-        }
-    }
-
-    private fun releaseKeepAliveLocks() {
-        runCatching {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        }
-        wakeLock = null
-        runCatching {
-            if (wifiLock?.isHeld == true) wifiLock?.release()
-        }
-        wifiLock = null
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -149,7 +115,7 @@ class LanWebForegroundService : Service() {
             startForeground(
                 NOTIFICATION_ID,
                 notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE,
             )
         } else {
             startForeground(NOTIFICATION_ID, notification)
@@ -230,11 +196,6 @@ class LanWebForegroundService : Service() {
         const val EXTRA_OPEN_LAN_WEB = "open_lan_web"
         const val CHANNEL_ID = "lan_web_service"
         const val NOTIFICATION_ID = 41088
-
-        private const val WAKE_LOCK_TAG = "linti:lan_web_keepalive"
-        private const val WIFI_LOCK_TAG = "linti:lan_web_wifi"
-        // Android 14+ dataSync 前台服务上限为 6 小时，与 WakeLock 安全上限对齐防泄漏。
-        private const val MAX_WAKE_LOCK_TIMEOUT_MS = 6L * 60L * 60L * 1000L
 
         private const val REQUEST_OPEN_APP = 4101
         private const val REQUEST_STOP_SERVICE = 4102

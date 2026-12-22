@@ -49,9 +49,7 @@ import java.util.zip.GZIPOutputStream
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -223,6 +221,7 @@ class LanApiRouter(
                 .put("masteryThreshold", quizPreferences.masteryThreshold.value ?: JSONObject.NULL)
                 .put("skipMasteredInPractice", quizPreferences.skipMasteredInPractice.value)
                 .put("shufflePracticeOptions", quizPreferences.shufflePracticeOptions.value)
+            payload.put("sessionScope", session.sessionScope)
             payload.put("preferences", prefs)
         }
         return HttpResponse.json(
@@ -270,6 +269,11 @@ class LanApiRouter(
             return HttpResponse.error(403, "Forbidden", "FORBIDDEN_ORIGIN", "拒绝跨源请求")
         }
 
+        val expectedScope = request.header("X-Linti-Session-Scope")
+        if (expectedScope != null && expectedScope != session.sessionScope) {
+            return HttpResponse.error(401, "Unauthorized", "SESSION_CHANGED", "配对已变更，请重新连接")
+        }
+
         return when {
             path == "/api/summary" ->
                 if (method == "GET") handleGetSummary(now) else methodNotAllowed()
@@ -302,7 +306,7 @@ class LanApiRouter(
                 if (method == "POST") handleCreatePracticeSession(request, session.token) else methodNotAllowed()
 
             path == "/api/practice/submit" ->
-                if (method == "POST") handleSubmitAnswer(request, session.token, now) else methodNotAllowed()
+                if (method == "POST") handleSubmitAnswer(request, session, now) else methodNotAllowed()
 
             path == "/api/exam/setup" ->
                 if (method == "GET") examHandlers.handleGetExamSetup(request, now) else methodNotAllowed()
@@ -1540,11 +1544,15 @@ class LanApiRouter(
 
     private suspend fun handleSubmitAnswer(
         request: HttpRequest,
-        sessionToken: String,
+        session: LanClientSession,
         now: Long,
     ): HttpResponse {
         val body = parseJsonObject(request)
             ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+        if (body.has("sessionScope") && body.opt("sessionScope") != session.sessionScope) {
+            return HttpResponse.error(401, "Unauthorized", "SESSION_CHANGED", "配对已变更，旧答案未提交")
+        }
+        val sessionToken = session.token
         val questionId = body.optLong("questionId", 0L).takeIf { it > 0L }
             ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 questionId")
         val question = repository.getQuestion(questionId)
@@ -2054,8 +2062,7 @@ class LanApiRouter(
 
             coroutineScope {
                 val pingJob = launch {
-                    while (isActive) {
-                        delay(SSE_PING_INTERVAL_MS)
+                    sendEventHeartbeats(LanWebDiagnostics.screenOff) {
                         sendFrame(": ping\n\n")
                     }
                 }
@@ -2954,7 +2961,6 @@ class LanApiRouter(
         const val MAX_PRACTICE_SESSIONS = 64
         const val PRACTICE_SESSION_TTL_MS = 24L * 60L * 60L * 1000L
         const val GZIP_MIN_BYTES = 512
-        const val SSE_PING_INTERVAL_MS = 20_000L
         val COMPRESSIBLE_EXTENSIONS = setOf("html", "css", "js", "json", "svg")
 
         val WHITESPACE_REGEX = Regex("\\s+")

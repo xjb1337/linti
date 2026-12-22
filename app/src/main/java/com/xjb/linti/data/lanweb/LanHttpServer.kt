@@ -37,6 +37,8 @@ class LanHttpServer(
 ) {
     private val lifecycleLock = Any()
     private val runningFlag = AtomicBoolean(false)
+    private val received = AtomicLong(0L)
+    internal val receivedRequests: Long get() = received.get()
     private val lastActivityRef = AtomicLong(0L)
     private val activeRequestsRef = AtomicInteger(0)
     private val aiSemaphore = Semaphore(MAX_CONCURRENT_AI_REQUESTS)
@@ -217,6 +219,7 @@ class LanHttpServer(
                     }
                     is ParseResult.Empty -> break
                     is ParseResult.Success -> {
+                        received.incrementAndGet()
                         requestCount += 1
                         val request = parseResult.request
                         val isPassive = !shouldRecordActivity(request)

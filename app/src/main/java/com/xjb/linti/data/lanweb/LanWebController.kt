@@ -63,6 +63,8 @@ class LanWebController(
         clock = clock,
     )
 
+    internal val receivedRequests: Long get() = server.receivedRequests
+
     private val _state = MutableStateFlow(LanWebUiState())
     val state: StateFlow<LanWebUiState> = _state.asStateFlow()
 

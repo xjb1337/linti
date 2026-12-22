@@ -16,7 +16,7 @@
  *   - Lightweight Note & AI quick badges that open/focus the persistent companion panel
  */
 
-import { generateSubmissionId, resolveSafeImageUrl } from './api.js';
+import { ApiError, generateSubmissionId, resolveSafeImageUrl } from './api.js';
 import {
   h,
   icon,
@@ -779,6 +779,7 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
   const submissionId = generateSubmissionId();
   const payload = {
     submissionId,
+    sessionScope: ctx.sessionScope,
     practiceSessionId: state.quiz.practiceSessionId || null,
     bankId: state.quiz.bankId || question.bankId,
     questionId: question.id,
@@ -793,7 +794,12 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
 
   try {
+    if (ctx.answerOutbox && !ctx.answerOutbox.stage(payload)) return;
+    if (state.connectionStatus === 'disconnected' && ctx.answerOutbox) {
+      throw new ApiError('手机连接中断', 0, 'NETWORK_ERROR');
+    }
     const res = await api.submitAnswer(payload);
+    ctx.answerOutbox?.finish(submissionId, true);
 
     if (!question.state) question.state = {};
     const isCorrect = Boolean(res.isCorrect);
@@ -821,9 +827,9 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
       scheduleAutoAdvance(ctx);
     }
   } catch (err) {
-    const isOfflineErr = err && (err.status === 0 || err.code === 'TIMEOUT' || err.code === 'NETWORK_ERROR');
-    if (isOfflineErr && typeof ctx.queueOfflineSubmission === 'function') {
-      ctx.queueOfflineSubmission(payload);
+    const isOfflineErr = err && (err.status === 0 || err.status === 429 || err.status >= 500 || err.code === 'TIMEOUT' || err.code === 'NETWORK_ERROR');
+    ctx.answerOutbox?.finish(submissionId, !isOfflineErr);
+    if (isOfflineErr && ctx.answerOutbox) {
       if (!question.state) question.state = {};
       const localCorrect = gradeQuestionLocally(question, rawAnswer);
       question.state.lastAttempt = {

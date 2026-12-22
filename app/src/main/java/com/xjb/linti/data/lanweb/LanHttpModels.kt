@@ -200,6 +200,8 @@ data class LanClientSession(
     val deviceLabel: String,
     val createdAt: Long,
     val lastSeenAt: Long,
+    // Public pairing identifier for offline drafts. Never used as an authentication token.
+    val sessionScope: String = java.util.UUID.randomUUID().toString(),
 )
 
 sealed interface PinVerifyResult {

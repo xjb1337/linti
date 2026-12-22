@@ -64,6 +64,7 @@ export function resolveSafeImageUrl(fileName, rawUrl) {
 
 /**
  * @param {{
+ *   getSessionScope?: () => string | null,
  *   onUnauthorized?: (err: ApiError) => void,
  *   onConnectionChange?: (status: 'connected' | 'reconnecting' | 'disconnected', info?: { failures: number, restored: boolean }) => void,
  * }} callbacks
@@ -170,14 +171,31 @@ export function createApiClient(callbacks = {}) {
       signal: controller.signal,
     };
 
+    const scope = callbacks.getSessionScope?.();
+    if (scope && path.startsWith('/api/exam/') && method !== 'GET') {
+      init.headers['X-Linti-Session-Scope'] = scope;
+    }
+
     if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
 
     let response;
+    let payload = null;
     try {
       response = await fetch(path, init);
+      // Keep the timeout active while reading the body. A phone can sleep after headers.
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        payload = await response.json();
+      } else {
+        const text = await response.text();
+        payload = text ? { raw: text } : null;
+      }
+      if (response.ok && path === '/api/practice/submit' && typeof payload?.isCorrect !== 'boolean') {
+        throw new Error('Missing grading result');
+      }
     } catch (cause) {
       window.clearTimeout(timer);
       if (!silentConnection) {
@@ -194,21 +212,18 @@ export function createApiClient(callbacks = {}) {
       window.clearTimeout(timer);
     }
 
-    if (!silentConnection) {
-      markSuccess();
+    // Never launch recovery writes before validating the authenticated probe.
+    const expected = path === '/api/auth/status' && callbacks.getSessionScope?.();
+    if (expected && payload?.authenticated && payload.sessionScope !== expected) {
+      const changed = new ApiError('配对已变更，请重新连接', 401, 'SESSION_CHANGED', null);
+      onUnauthorized?.(changed);
+      clearReconnectTimer();
+      throw changed;
     }
-
-    const contentType = response.headers.get('content-type') || '';
-    let payload = null;
-    if (contentType.includes('application/json')) {
-      try {
-        payload = await response.json();
-      } catch {
-        payload = null;
-      }
-    } else {
-      const text = await response.text();
-      payload = text ? { raw: text } : null;
+    if (response.status === 401 || (expected && payload?.authenticated === false)) {
+      clearReconnectTimer();
+    } else if (!silentConnection) {
+      markSuccess();
     }
 
     if (!response.ok) {
@@ -442,6 +457,7 @@ export function createApiClient(callbacks = {}) {
     submitAnswer(payload) {
       const body = {
         submissionId: payload.submissionId || generateSubmissionId(),
+        sessionScope: payload.sessionScope || undefined,
         bankId: payload.bankId,
         questionId: payload.questionId,
         mode: payload.mode,
