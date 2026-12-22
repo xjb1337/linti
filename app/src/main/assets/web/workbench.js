@@ -810,6 +810,61 @@ export function renderWorkbench(root, ctx) {
     ),
   );
 
-  wrapper.append(heroCard, examBanner, modeSection);
+  const quickGrid = h(
+    'div',
+    { className: 'wb-quick-grid' },
+    h(
+      'div',
+      {
+        className: 'wb-quick-card',
+        role: 'button',
+        tabindex: '0',
+        onClick: () => {
+          if (typeof ctx.navigate === 'function') ctx.navigate('flashcards');
+        },
+        onKeydown: (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            if (typeof ctx.navigate === 'function') ctx.navigate('flashcards');
+          }
+        },
+      },
+      h('span', { className: 'wb-quick-icon is-flashcard', 'aria-hidden': 'true' }, icon('layers', { size: 18 })),
+      h(
+        'div',
+        { className: 'wb-quick-info' },
+        h('div', { className: 'wb-quick-title' }, '闪卡复习'),
+        h('div', { className: 'wb-quick-sub' }, '间隔记忆 · Space 翻面 / 1–4 评分'),
+      ),
+      icon('next', { size: 16, className: 'wb-quick-arrow' }),
+    ),
+    h(
+      'div',
+      {
+        className: 'wb-quick-card',
+        role: 'button',
+        tabindex: '0',
+        onClick: () => {
+          if (typeof ctx.navigate === 'function') ctx.navigate('papers');
+        },
+        onKeydown: (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            if (typeof ctx.navigate === 'function') ctx.navigate('papers');
+          }
+        },
+      },
+      h('span', { className: 'wb-quick-icon is-paper', 'aria-hidden': 'true' }, icon('fileText', { size: 18 })),
+      h(
+        'div',
+        { className: 'wb-quick-info' },
+        h('div', { className: 'wb-quick-title' }, '真题套卷'),
+        h('div', { className: 'wb-quick-sub' }, '按年份 / 题库整卷开练或模考'),
+      ),
+      icon('next', { size: 16, className: 'wb-quick-arrow' }),
+    ),
+  );
+
+  wrapper.append(heroCard, examBanner, quickGrid, modeSection);
   root.appendChild(wrapper);
 }

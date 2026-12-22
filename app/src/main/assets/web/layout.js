@@ -19,6 +19,8 @@ import {
 const NAV_ITEMS = [
   { route: 'study', label: '学习', shortLabel: '学习', iconName: 'home' },
   { route: 'bank', label: '题库与搜题', shortLabel: '题库', iconName: 'search' },
+  { route: 'flashcards', label: '闪卡复习', shortLabel: '闪卡', iconName: 'layers' },
+  { route: 'papers', label: '真题套卷', shortLabel: '套卷', iconName: 'fileText' },
   { route: 'wrong', label: '错题本', shortLabel: '错题', iconName: 'alert' },
   { route: 'collections', label: '收藏与笔记', shortLabel: '收藏', iconName: 'bookmark' },
   { route: 'stats', label: '学习统计', shortLabel: '统计', iconName: 'barChart' },

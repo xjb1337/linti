@@ -226,3 +226,10 @@ val MIGRATION_15_16 = object : Migration(15, 16) {
         db.execSQL("CREATE TABLE IF NOT EXISTS `question_highlights` (`question_id` INTEGER NOT NULL, `spans_json` TEXT NOT NULL DEFAULT '[]', `updated_at` INTEGER NOT NULL, PRIMARY KEY(`question_id`), FOREIGN KEY(`question_id`) REFERENCES `questions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)")
     }
 }
+
+val MIGRATION_16_17 = object : Migration(16, 17) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_question_attempts_bank_id_mode_answered_at` ON `question_attempts` (`bank_id`, `mode`, `answered_at`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_import_jobs_status_created_at` ON `import_jobs` (`status`, `created_at`)")
+    }
+}

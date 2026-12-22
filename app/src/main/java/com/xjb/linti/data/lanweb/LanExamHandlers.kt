@@ -15,6 +15,7 @@ import com.xjb.linti.domain.ExamPaperQuestion
 import com.xjb.linti.domain.HighlightSpan
 import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.MultiSelectRule
+import com.xjb.linti.domain.OptionShuffler
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.domain.QuestionImage
@@ -158,15 +159,40 @@ internal class LanExamHandlers(
     suspend fun handleStartExam(request: HttpRequest, now: Long): HttpResponse {
         val body = parseJsonObject(request)
             ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
-        val bankId = parseStrictLong(body, "bankId")?.takeIf { it > 0L }
-            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 bankId")
+        val paperId = if (body.has("paperId") && !body.isNull("paperId")) {
+            parseStrictLong(body, "paperId")?.takeIf { it > 0L }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "paperId 参数无效")
+        } else {
+            null
+        }
+        val resolvedPaper = if (paperId != null) {
+            repository.getPastPaper(paperId)
+                ?: return HttpResponse.error(404, "Not Found", "PAPER_NOT_FOUND", "真题套卷不存在")
+        } else {
+            null
+        }
+        val bankId = if (body.has("bankId") && !body.isNull("bankId")) {
+            parseStrictLong(body, "bankId")?.takeIf { it > 0L }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 bankId")
+        } else {
+            resolvedPaper?.bankId
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 bankId")
+        }
+        if (resolvedPaper != null && resolvedPaper.bankId != bankId) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "套卷不属于当前题库")
+        }
         val bank = repository.getBank(bankId)
             ?: return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
 
         val configJson = body.optJSONObject("config")
-            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少 config 配置对象")
-        val config = parseExamConfig(configJson)
-            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "组卷配置参数无效")
+        val config = if (configJson != null) {
+            parseExamConfig(configJson)
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "组卷配置参数无效")
+        } else if (resolvedPaper != null) {
+            ExamConfig()
+        } else {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少 config 配置对象")
+        }
 
         return withDraftLock(bankId) {
             val existing = repository.getExamDraft(bankId)
@@ -183,54 +209,96 @@ internal class LanExamHandlers(
                 )
             }
 
-            val allQuestions = repository.getQuestions(bankId)
-            if (allQuestions.isEmpty()) {
-                return@withDraftLock HttpResponse.error(400, "Bad Request", "EXAM_BUILD_FAILED", "题库中没有可抽取的题目")
-            }
+            val finalConfig: ExamConfig
+            val builtQuestions: List<QuizQuestion>
+            val builtWarnings: List<String>
 
-            val masteredIds = repository.getMasteredQuestionIds()
-            val questions = if (quizPreferences.skipMasteredInPractice.value) {
-                allQuestions.filterNot { it.id in masteredIds }
-            } else {
-                allQuestions
-            }
-            if (questions.isEmpty()) {
-                return@withDraftLock HttpResponse.error(
-                    400,
-                    "Bad Request",
-                    "EXAM_BUILD_FAILED",
-                    "本题库所有题目均已斩完，可在题库详情中恢复",
+            if (resolvedPaper != null) {
+                val paperQuestions = repository.getPastPaperQuestions(resolvedPaper.id)
+                if (paperQuestions.isEmpty()) {
+                    return@withDraftLock HttpResponse.error(400, "Bad Request", "EXAM_BUILD_FAILED", "该套卷暂无可考试题目")
+                }
+                val eligible = paperQuestions.filter(ExamEligibility::isEligible)
+                if (eligible.isEmpty()) {
+                    return@withDraftLock HttpResponse.error(400, "Bad Request", "EXAM_BUILD_FAILED", "该套卷中没有符合模考条件的题目")
+                }
+                val warnings = mutableListOf<String>()
+                if (eligible.size < paperQuestions.size) {
+                    warnings += "已自动跳过 ${paperQuestions.size - eligible.size} 道不符合模考条件的题目"
+                }
+                val quizQuestions = eligible.map { question ->
+                    OptionShuffler.toQuizQuestion(
+                        question = question,
+                        points = config.pointsFor(question.displayType),
+                        shuffleOptions = config.shuffleOptions,
+                    )
+                }
+                val maxScore = quizQuestions.sumOf { it.points }
+                val safePassScore = if (config.passScore > maxScore) (maxScore * 0.6).toInt().toDouble() else config.passScore
+                finalConfig = config.copy(
+                    singleCount = eligible.count { it.displayType == QuestionDisplayType.SINGLE },
+                    multiCount = eligible.count { it.displayType == QuestionDisplayType.MULTI },
+                    xPairCount = eligible.count { it.displayType == QuestionDisplayType.X_PAIR },
+                    judgeCount = eligible.count { it.displayType == QuestionDisplayType.JUDGE },
+                    fillCount = eligible.count { it.displayType == QuestionDisplayType.FILL },
+                    essayCount = eligible.count { it.displayType == QuestionDisplayType.ESSAY },
+                    passScore = safePassScore,
                 )
-            }
+                builtQuestions = quizQuestions
+                builtWarnings = warnings
+            } else {
+                val allQuestions = repository.getQuestions(bankId)
+                if (allQuestions.isEmpty()) {
+                    return@withDraftLock HttpResponse.error(400, "Bad Request", "EXAM_BUILD_FAILED", "题库中没有可抽取的题目")
+                }
 
-            val wrongIds = repository.getWrongRows()
-                .asSequence()
-                .filter { it.wrongItem.bankId == bankId }
-                .map { it.wrongItem.questionId }
-                .toSet()
-            val answeredIds = repository.getAnsweredQuestionIds(bankId)
-            val built = examBuilder.build(
-                config = config,
-                questions = questions,
-                wrongQuestionIds = wrongIds,
-                answeredQuestionIds = answeredIds,
-            )
-            if (built.error != null) {
-                return@withDraftLock HttpResponse.error(400, "Bad Request", "EXAM_BUILD_FAILED", built.error)
-            }
-            if (built.questions.isEmpty()) {
-                return@withDraftLock HttpResponse.error(400, "Bad Request", "EXAM_BUILD_FAILED", "没有可开始的题目")
+                val masteredIds = repository.getMasteredQuestionIds()
+                val questions = if (quizPreferences.skipMasteredInPractice.value) {
+                    allQuestions.filterNot { it.id in masteredIds }
+                } else {
+                    allQuestions
+                }
+                if (questions.isEmpty()) {
+                    return@withDraftLock HttpResponse.error(
+                        400,
+                        "Bad Request",
+                        "EXAM_BUILD_FAILED",
+                        "本题库所有题目均已斩完，可在题库详情中恢复",
+                    )
+                }
+
+                val wrongIds = repository.getWrongRows()
+                    .asSequence()
+                    .filter { it.wrongItem.bankId == bankId }
+                    .map { it.wrongItem.questionId }
+                    .toSet()
+                val answeredIds = repository.getAnsweredQuestionIds(bankId)
+                val built = examBuilder.build(
+                    config = config,
+                    questions = questions,
+                    wrongQuestionIds = wrongIds,
+                    answeredQuestionIds = answeredIds,
+                )
+                if (built.error != null) {
+                    return@withDraftLock HttpResponse.error(400, "Bad Request", "EXAM_BUILD_FAILED", built.error)
+                }
+                if (built.questions.isEmpty()) {
+                    return@withDraftLock HttpResponse.error(400, "Bad Request", "EXAM_BUILD_FAILED", "没有可开始的题目")
+                }
+                finalConfig = config
+                builtQuestions = built.questions
+                builtWarnings = built.warnings
             }
 
             val draftId = UUID.randomUUID().toString()
-            val questionIds = built.questions.map { it.questionId }.toSet()
+            val questionIds = builtQuestions.map { it.questionId }.toSet()
             val bookmarks = repository.getFavoriteIdsForBank(bankId).intersect(questionIds)
             val snapshot = ExamDraftSnapshot(
                 draftId = draftId,
                 bankId = bankId,
-                bankName = bank.name,
-                config = config,
-                questions = built.questions,
+                bankName = if (resolvedPaper != null) "${bank.name} · ${resolvedPaper.name}" else bank.name,
+                config = finalConfig,
+                questions = builtQuestions,
                 answers = emptyMap(),
                 committedIds = emptySet(),
                 flaggedIds = emptySet(),
@@ -242,7 +310,7 @@ internal class LanExamHandlers(
             repository.createExamDraft(snapshot)
 
             val warningsArray = JSONArray()
-            built.warnings.forEach { warningsArray.put(it) }
+            builtWarnings.forEach { warningsArray.put(it) }
             val payload = JSONObject()
                 .put("draft", encodeDraftPayload(snapshot, now))
                 .put("warnings", warningsArray)

@@ -62,6 +62,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -219,11 +220,12 @@ fun BanksScreen(
         val photo = cameraPath?.let(::File)
         cameraPath = null
         if (photo != null) {
+            val appContext = context.applicationContext
             viewModel.launchTask {
                 try {
                     if (success && canStartImport()) {
                         showImportSheet = false
-                        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", photo)
+                        val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", photo)
                         if (viewModel.prepareImageOcr(uri, DocumentKind.CAMERA, method)) onImageOcr()
                     }
                 } finally {
@@ -873,6 +875,11 @@ private fun BankCard(
     }
 }
 
+private data class PendingBankShare(
+    val file: File,
+    val bankName: String,
+)
+
 @Composable
 fun BankHomeScreen(
     viewModel: LintiViewModel,
@@ -897,6 +904,7 @@ fun BankHomeScreen(
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val currentContext by rememberUpdatedState(context)
     val palette = LocalLintiPalette.current
     var showRestartConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
@@ -905,12 +913,37 @@ fun BankHomeScreen(
     var showMoreMenu by remember { mutableStateOf(false) }
     var showShareSheet by remember { mutableStateOf(false) }
     var preparingShare by remember { mutableStateOf(false) }
+    var pendingBankShare by remember { mutableStateOf<PendingBankShare?>(null) }
     var deleting by remember { mutableStateOf(false) }
     val bank = banks.firstOrNull { it.id == bankId }
     val exportShareLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/zip"),
     ) { uri ->
         if (uri != null) viewModel.startExportBankShare(bankId, uri)
+    }
+
+    LaunchedEffect(pendingBankShare) {
+        val request = pendingBankShare ?: return@LaunchedEffect
+        pendingBankShare = null
+        try {
+            val uri = FileProvider.getUriForFile(
+                currentContext,
+                "${currentContext.packageName}.fileprovider",
+                request.file,
+            )
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "application/zip"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_SUBJECT, "临题题库分享：${request.bankName}")
+                clipData = ClipData.newRawUri(request.file.name, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            currentContext.startActivity(Intent.createChooser(intent, "分享题库「${request.bankName}」"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            viewModel.showMessage("分享失败：${error.message ?: "无法打包题库"}")
+        }
     }
 
     if (deleting) {
@@ -1293,22 +1326,15 @@ fun BankHomeScreen(
                                 if (!preparingShare && !shareBusy) {
                                     showShareSheet = false
                                     preparingShare = true
+                                    val targetBankId = bank.id
+                                    val targetBankName = bank.name
                                     viewModel.launchTask {
                                         try {
-                                            val file = viewModel.prepareBankShareFile(bank.id)
-                                            val uri = FileProvider.getUriForFile(
-                                                context,
-                                                "${context.packageName}.fileprovider",
-                                                file,
+                                            val file = viewModel.prepareBankShareFile(targetBankId)
+                                            pendingBankShare = PendingBankShare(
+                                                file = file,
+                                                bankName = targetBankName,
                                             )
-                                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "application/zip"
-                                                putExtra(Intent.EXTRA_STREAM, uri)
-                                                putExtra(Intent.EXTRA_SUBJECT, "临题题库分享：${bank.name}")
-                                                clipData = ClipData.newRawUri(file.name, uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(Intent.createChooser(intent, "分享题库「${bank.name}」"))
                                         } catch (cancelled: CancellationException) {
                                             throw cancelled
                                         } catch (error: Exception) {

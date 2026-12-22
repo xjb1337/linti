@@ -412,6 +412,158 @@ class LocalQuestionParserTest {
         assertEquals(QuestionDisplayType.X_PAIR, q11.displayType)
     }
 
+    @Test
+    fun `parses multiple shared options on the same line`() {
+        val raw = """
+            （1~2题共用备选答案）
+            A. 阿司匹林  B. 氯吡格雷  C. 肝素
+            D. 华法林  E．利伐沙班
+            1. 环氧酶抑制剂是哪一种？
+            答案：A
+            2. P2Y12受体拮抗剂是哪一种？
+            答案：B
+        """.trimIndent()
+
+        val result = parser.parse(raw)
+        assertEquals(2, result.questions.size)
+        result.questions.forEach { q ->
+            assertEquals(QuestionGroupType.SHARED_OPTIONS, q.groupType)
+            assertEquals(listOf("A", "B", "C", "D", "E"), q.sharedOptions.map { it.label })
+            assertEquals(
+                listOf("阿司匹林", "氯吡格雷", "肝素", "华法林", "利伐沙班"),
+                q.sharedOptions.map { it.text },
+            )
+            assertFalse(q.needsReview)
+        }
+        assertEquals(result.questions[0].draftGroupKey, result.questions[1].draftGroupKey)
+    }
+
+    @Test
+    fun `scopes numbering and end answers per section when exam resets from 1`() {
+        val raw = """
+            一、单选题
+            1. 单选第一题题干是否完整？
+            A. 甲
+            B. 乙
+            2. 单选第二题题干是否完整？
+            A. 甲
+            B. 乙
+            二、多选题
+            1. 多选第一题题干是否完整？
+            A. 甲
+            B. 乙
+            C. 丙
+            2. 多选第二题题干是否完整？
+            A. 甲
+            B. 乙
+            C. 丙
+            参考答案
+            一、单选题
+            1.A 2.B
+            二、多选题
+            1.AB 2.AC
+        """.trimIndent()
+
+        val result = parser.parse(raw)
+        assertEquals(4, result.questions.size)
+        assertEquals(listOf("A", "B", "AB", "AC"), result.questions.map { it.answer })
+        assertTrue(result.warnings.none { it.contains("重复") })
+        assertTrue(result.warnings.none { it.contains("未找到对应题目") })
+        assertTrue(result.questions.none { it.reviewReasons.any { r -> r.contains("顺序异常") } })
+        assertTrue(result.questions.none { it.reviewReasons.any { r -> r.contains("重复出现") } })
+        assertTrue(result.questions.all { !it.needsReview })
+    }
+
+    @Test
+    fun `scopes per-section inline end answers without marking ambiguousNumbers`() {
+        val raw = """
+            一、单选题
+            1. 第一部分第一题题干？
+            A. 甲
+            B. 乙
+            2. 第一部分第二题题干？
+            A. 甲
+            B. 乙
+            参考答案
+            1.A
+            2.B
+            二、多选题
+            1. 第二部分第一题题干？
+            A. 甲
+            B. 乙
+            2. 第二部分第二题题干？
+            A. 甲
+            B. 乙
+            参考答案
+            1.AB
+            2.BC
+        """.trimIndent()
+
+        val result = parser.parse(raw)
+        assertEquals(4, result.questions.size)
+        assertEquals(listOf("A", "B", "AB", "BC"), result.questions.map { it.answer })
+        assertTrue(result.warnings.none { it.contains("重复") })
+        assertTrue(result.questions.none { it.reviewReasons.any { r -> r.contains("顺序异常") } })
+    }
+
+    @Test
+    fun `extractEndAnswerBlock uses strict full-line matching and keeps letter-prefixed stems`() {
+        val text = """
+            1. 第一道虚构题干是否完整？
+            A. 甲
+            B. 乙
+            答案
+            2. A 型血患者的虚构题干是否完整？
+            A. 甲型
+            B. 乙型
+            3. B 型血患者的虚构题干是否完整？
+            A. 甲型
+            B. 乙型
+        """.trimIndent()
+
+        val extracted = parser.extractEndAnswerBlock(text)
+        assertTrue(extracted.answersByNumber.isEmpty())
+        assertTrue(extracted.bodyText.contains("2. A 型血患者的虚构题干是否完整？"))
+        assertTrue(extracted.bodyText.contains("3. B 型血患者的虚构题干是否完整？"))
+
+        val withValidBlock = """
+            1. 第一道虚构题干是否完整？
+            A. 甲
+            B. 乙
+            2. A 型血患者的虚构题干是否完整？
+            A. 甲型
+            B. 乙型
+            参考答案
+            1.A 2.B
+            3. B 型血患者的后续题干？
+        """.trimIndent()
+
+        val extractedValid = parser.extractEndAnswerBlock(withValidBlock)
+        assertEquals(mapOf(1 to "A", 2 to "B"), extractedValid.answersByNumber)
+        assertFalse(extractedValid.bodyText.contains("1.A 2.B"))
+        assertTrue(extractedValid.bodyText.contains("3. B 型血患者的后续题干？"))
+    }
+
+    @Test
+    fun `parses large multi-question paper accurately with linear line offset lookup`() {
+        val count = 200
+        val sb = StringBuilder()
+        for (i in 1..count) {
+            sb.appendLine("$i. 第${i}道批量性能测试题干是否完整？")
+            sb.appendLine("A. 选项甲")
+            sb.appendLine("B. 选项乙")
+            sb.appendLine("答案：${if (i % 2 == 0) "B" else "A"}")
+        }
+
+        val result = parser.parse(sb.toString())
+        assertEquals(count, result.questions.size)
+        assertEquals("1", result.questions.first().sourceNumber)
+        assertEquals(count.toString(), result.questions.last().sourceNumber)
+        assertEquals("A", result.questions.first().answer)
+        assertEquals("B", result.questions.last().answer)
+        assertTrue(result.questions.all { !it.needsReview })
+    }
+
     private fun resource(path: String): String =
         checkNotNull(javaClass.classLoader?.getResourceAsStream(path)) {
             "Missing test resource $path"

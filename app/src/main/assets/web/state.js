@@ -32,7 +32,7 @@ export const FONT_SHORT_LABELS = {
   xl: '特',
 };
 
-export const ROUTES = ['study', 'bank', 'wrong', 'collections', 'stats', 'quiz', 'exam', 'exam-result', 'exam-review'];
+export const ROUTES = ['study', 'bank', 'flashcards', 'papers', 'wrong', 'collections', 'stats', 'quiz', 'exam', 'exam-result', 'exam-review'];
 
 export const QUESTION_DISPLAY_TYPES = ['SINGLE', 'MULTI', 'X_PAIR', 'JUDGE', 'FILL', 'ESSAY'];
 export const TYPE_ORDER = QUESTION_DISPLAY_TYPES;

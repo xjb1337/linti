@@ -205,6 +205,7 @@ data class PastPaperItemEntity(
     indices = [
         Index("target_bank_id"),
         Index("created_at"),
+        Index(value = ["status", "created_at"]),
     ],
 )
 data class ImportJobEntity(
@@ -490,6 +491,7 @@ data class ExamPaperChunkEntity(
         Index("bank_id"),
         Index("answered_at"),
         Index(value = ["question_id", "answered_at"]),
+        Index(value = ["bank_id", "mode", "answered_at"]),
         Index(value = ["submission_id"], unique = true),
     ],
 )

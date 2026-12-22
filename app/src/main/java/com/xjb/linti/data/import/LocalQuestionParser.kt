@@ -42,13 +42,22 @@ class LocalQuestionParser : QuestionParser {
         val numberKey: Int?,
         val contentAfterNumber: String,
         val originalLine: String,
+        val sectionKey: Int = 0,
+    )
+
+    private data class ScopedAnswer(
+        val section: Int,
+        val number: Int,
+        val answer: String,
     )
 
     private data class EndAnswers(
         val byNumber: Map<Int, String>,
-        val ordered: List<Pair<Int, String>>,
+        val bySectionNumber: Map<Pair<Int, Int>, String>,
+        val ordered: List<ScopedAnswer>,
         val ambiguousNumbers: Set<Int>,
         val removedLineIndices: Set<Int>,
+        val hasMultipleSections: Boolean,
     )
 
     private enum class SegmentKind {
@@ -92,7 +101,8 @@ class LocalQuestionParser : QuestionParser {
             .replace('\r', '\n')
             .replace("\uFEFF", "")
         val rawLines = normalizedText.split('\n')
-        val endAnswers = extractEndAnswers(rawLines, SplitParseOptions())
+        // 开启严格整行答案对匹配，防止「答案」标题后紧跟含字母题干（如「2. A型血...」）被误剥离
+        val endAnswers = extractEndAnswers(rawLines, SplitParseOptions(), strictFullLine = true)
         if (endAnswers.byNumber.isEmpty()) {
             return ExtractedEndAnswers(normalizedText, emptyMap(), endAnswers.ambiguousNumbers)
         }
@@ -120,11 +130,28 @@ class LocalQuestionParser : QuestionParser {
         }
 
         val rawLines = normalizedText.split('\n')
-        val endAnswers = extractEndAnswers(rawLines, options)
+        val endAnswers = extractEndAnswers(
+            lines = rawLines,
+            options = options,
+            strictFullLine = options.consumeSingleEndAnswerPair,
+        )
         val lines = rawLines.mapIndexedNotNull { index, line ->
             if (index in endAnswers.removedLineIndices) null else IndexedLine(index, line)
         }
-        val starts = lines.mapNotNull { questionStart(it, options) }
+        val sectionHeaderLineIndices = mutableSetOf<Int>()
+        val sectionKeyByLineIndex = HashMap<Int, Int>(lines.size)
+        var currentSection = 0
+        for (line in lines) {
+            val parsedOrdinal = parseSectionOrdinal(line.text)
+            if (parsedOrdinal != null) {
+                sectionHeaderLineIndices += line.originalIndex
+                currentSection = parsedOrdinal
+            }
+            sectionKeyByLineIndex[line.originalIndex] = currentSection
+        }
+        val starts = lines.mapNotNull { line ->
+            questionStart(line, options, sectionKeyByLineIndex[line.originalIndex] ?: 0)
+        }
 
         if (starts.isEmpty()) {
             return ParseResult(
@@ -136,18 +163,25 @@ class LocalQuestionParser : QuestionParser {
         val warnings = mutableListOf<String>()
         val fallbackAnswers = buildFallbackAnswerMap(starts, endAnswers, warnings, options)
         val extractedGroups = extractQuestionGroups(lines, starts)
+        val lineOffsetByOriginalIndex = HashMap<Int, Int>(lines.size)
+        lines.forEachIndexed { offset, line ->
+            lineOffsetByOriginalIndex[line.originalIndex] = offset
+        }
         val parsed = mutableListOf<Pair<QuestionStart, DraftQuestion>>()
 
         starts.forEachIndexed { startIndex, start ->
-            val lineOffset = lines.indexOfFirst { it.originalIndex == start.originalIndex }
+            val lineOffset = lineOffsetByOriginalIndex.getValue(start.originalIndex)
             val endLineOffset = if (startIndex + 1 < starts.size) {
-                lines.indexOfFirst { it.originalIndex == starts[startIndex + 1].originalIndex }
+                lineOffsetByOriginalIndex.getValue(starts[startIndex + 1].originalIndex)
             } else {
                 lines.size
             }
             val blockLines = lines.subList(lineOffset, endLineOffset)
-                .filterNot { it.originalIndex in extractedGroups.headerLineIndices }
-            val fallback = start.numberKey?.let(fallbackAnswers::get)
+                .filterNot {
+                    it.originalIndex in extractedGroups.headerLineIndices ||
+                        it.originalIndex in sectionHeaderLineIndices
+                }
+            val fallback = start.numberKey?.let { fallbackAnswers[start.sectionKey to it] }
             val rawSnippet = blockLines.joinToString("\n") { it.text }
             val matchedGroup = extractedGroups.groupByStartIndex[startIndex]
             parsed += start to parseBlock(
@@ -160,19 +194,32 @@ class LocalQuestionParser : QuestionParser {
             )
         }
 
-        val withNumbering = applyNumberingChecks(parsed.map { it.second }, options)
+        val withNumbering = applyNumberingChecks(
+            questions = parsed.map { it.second },
+            sectionKeys = parsed.map { it.first.sectionKey },
+            options = options,
+        )
         val withGroups = attachGroupMetadata(withNumbering, extractedGroups.groupByStartIndex)
-        val matchedNumbers = starts.mapNotNull { it.numberKey }.toSet()
-        val unmatched = endAnswers.byNumber.keys - matchedNumbers
+        val unmatched = if (endAnswers.hasMultipleSections) {
+            val matchedScoped = starts.mapNotNull { s -> s.numberKey?.let { s.sectionKey to it } }.toSet()
+            endAnswers.bySectionNumber.keys
+                .filterNot { it in matchedScoped }
+                .map { it.second }
+                .distinct()
+                .sorted()
+        } else {
+            val matchedNumbers = starts.mapNotNull { it.numberKey }.toSet()
+            (endAnswers.byNumber.keys - matchedNumbers).sorted()
+        }
         if (unmatched.isNotEmpty()) {
-            warnings += "文末答案中的题号 ${unmatched.sorted().joinToString("、")} 未找到对应题目"
+            warnings += "文末答案中的题号 ${unmatched.joinToString("、")} 未找到对应题目"
         }
         if (endAnswers.ambiguousNumbers.isNotEmpty()) {
             warnings += "文末答案中的题号 ${endAnswers.ambiguousNumbers.sorted().joinToString("、")} 重复，无法唯一匹配"
         }
         val filledFromEnd = parsed.count { (start, question) ->
             question.answer.isNotBlank() &&
-                start.numberKey?.let(fallbackAnswers::containsKey) == true
+                start.numberKey?.let { fallbackAnswers.containsKey(start.sectionKey to it) } == true
         }
         if (filledFromEnd > 0) {
             warnings += "已从文末答案列表回填 $filledFromEnd 道题"
@@ -214,7 +261,6 @@ class LocalQuestionParser : QuestionParser {
         val xPairQualifier = Regex("""[XxＸｘ]\s*型|配对|多选""")
         val xPairQualifierPrefix = Regex("""^\s*[（(\[【]?\s*(?:[XxＸｘ]\s*型|配对|多选)""")
         val materialMarker = Regex("""材料如下[:：]\s*(.*)""")
-        val sharedOptLine = Regex("""^\s*([A-Ha-hＡ-Ｈａ-ｈ])\s*[.、．:：)）]\s*(.+?)\s*$""")
         val startLineIndices = starts.map { it.originalIndex }.toSet()
         val headerLineIndices = mutableSetOf<Int>()
         val specs = mutableListOf<GroupSpec>()
@@ -242,12 +288,28 @@ class LocalQuestionParser : QuestionParser {
                 }
                 if (isGroupHeaderStart(nextLine)) break
                 headerLineIndices += lines[cursor].originalIndex
-                val optMatch = sharedOptLine.matchEntire(nextLine)
-                if (kind == QuestionGroupType.SHARED_OPTIONS && optMatch != null) {
-                    sharedOpts += QuestionOption(
-                        normalizeOptionLabel(optMatch.groupValues[1]),
-                        optMatch.groupValues[2].trim(),
-                    )
+                if (kind == QuestionGroupType.SHARED_OPTIONS) {
+                    val optMatches = OPTION_MARKER.findAll(nextLine).toList()
+                    val parsedOpts = if (optMatches.isNotEmpty() && optMatches.first().range.first == 0) {
+                        optMatches.mapIndexedNotNull { i, match ->
+                            val label = normalizeOptionLabel(match.groupValues[1])
+                            val contentStart = match.range.last + 1
+                            val contentEnd = if (i + 1 < optMatches.size) {
+                                optMatches[i + 1].range.first
+                            } else {
+                                nextLine.length
+                            }
+                            val optText = nextLine.substring(contentStart, contentEnd).trim()
+                            if (optText.isNotEmpty()) QuestionOption(label, optText) else null
+                        }
+                    } else {
+                        emptyList()
+                    }
+                    if (parsedOpts.isNotEmpty()) {
+                        sharedOpts += parsedOpts
+                    } else {
+                        stemLines += nextLine
+                    }
                 } else {
                     stemLines += nextLine
                 }
@@ -702,33 +764,73 @@ class LocalQuestionParser : QuestionParser {
         return QuestionType.SINGLE
     }
 
-    private fun extractEndAnswers(lines: List<String>, options: SplitParseOptions): EndAnswers {
+    private fun extractEndAnswers(
+        lines: List<String>,
+        options: SplitParseOptions,
+        strictFullLine: Boolean,
+    ): EndAnswers {
         val splitMode = options.consumeSingleEndAnswerPair
         val removed = mutableSetOf<Int>()
-        val ordered = mutableListOf<Pair<Int, String>>()
+        val ordered = mutableListOf<ScopedAnswer>()
+        var currentBodySection = 0
         var index = 0
         while (index < lines.size) {
             val markerMatch = END_ANSWER_MARKER.matchEntire(lines[index])
             if (markerMatch == null) {
+                val bodySectionOrdinal = parseSectionOrdinal(lines[index])
+                if (bodySectionOrdinal != null) {
+                    currentBodySection = bodySectionOrdinal
+                }
                 index++
                 continue
             }
             val remainder = markerMatch.groupValues[1]
-            val pairs = completeAnswerPairs(remainder, splitMode)
+            val pairs = completeAnswerPairs(remainder, splitMode, strictFullLine)
             if (pairs.size >= 2 || (splitMode && pairs.size == 1)) {
                 removed += index
-                ordered += pairs
+                ordered += pairs.map { (num, ans) -> ScopedAnswer(currentBodySection, num, ans) }
                 index++
                 continue
             }
 
-            val lookahead = mutableListOf<Pair<Int, String>>()
+            val lookahead = mutableListOf<ScopedAnswer>()
             val lookaheadIndices = mutableListOf<Int>()
+            var activeAnswerSection = currentBodySection
             var cursor = index + 1
             while (cursor < lines.size && lookahead.size < 500) {
-                val nextPairs = completeAnswerPairs(lines[cursor], splitMode)
+                if (lines[cursor].isBlank()) {
+                    var peek = cursor + 1
+                    while (peek < lines.size && lines[peek].isBlank()) peek++
+                    if (peek < lines.size && parseSectionOrdinal(lines[peek]) != null) {
+                        var answerPeek = peek + 1
+                        while (answerPeek < lines.size && lines[answerPeek].isBlank()) answerPeek++
+                        if (answerPeek < lines.size &&
+                            completeAnswerPairs(lines[answerPeek], splitMode, strictFullLine).isNotEmpty()
+                        ) {
+                            for (blankIdx in cursor until peek) lookaheadIndices += blankIdx
+                            cursor = peek
+                            continue
+                        }
+                    }
+                    break
+                }
+                val sectionOrdinal = parseSectionOrdinal(lines[cursor])
+                if (sectionOrdinal != null) {
+                    var peek = cursor + 1
+                    while (peek < lines.size && lines[peek].isBlank()) peek++
+                    if (peek < lines.size &&
+                        completeAnswerPairs(lines[peek], splitMode, strictFullLine).isNotEmpty()
+                    ) {
+                        activeAnswerSection = sectionOrdinal
+                        for (consumedIdx in cursor until peek) lookaheadIndices += consumedIdx
+                        cursor = peek
+                        continue
+                    }
+                    break
+                }
+                val nextPairs = completeAnswerPairs(lines[cursor], splitMode, strictFullLine)
                 if (nextPairs.isEmpty()) break
-                lookahead += nextPairs
+                lookahead += nextPairs.map { (num, ans) -> ScopedAnswer(activeAnswerSection, num, ans) }
                 lookaheadIndices += cursor
                 cursor++
             }
@@ -742,22 +844,44 @@ class LocalQuestionParser : QuestionParser {
             }
         }
 
-        val grouped = ordered.groupBy({ it.first }, { AnswerNormalizer.normalizeFillForStorage(it.second) })
-        val byNumber = mutableMapOf<Int, String>()
+        val sectionCount = ordered.map { it.section }.toSet().size
+        val hasMultipleSections = sectionCount > 1
+
+        val groupedBySection = ordered.groupBy(
+            { it.section to it.number },
+            { AnswerNormalizer.normalizeFillForStorage(it.answer) },
+        )
+        val bySectionNumber = mutableMapOf<Pair<Int, Int>, String>()
         val ambiguous = mutableSetOf<Int>()
-        grouped.forEach { (number, values) ->
+        groupedBySection.forEach { (key, values) ->
+            val distinct = values.distinct()
+            if (distinct.size == 1) {
+                bySectionNumber[key] = distinct.first()
+            } else {
+                ambiguous += key.second
+            }
+        }
+
+        // 供无大题命名空间的调用方（如 OpenAiCompatibleAiClient）使用：仅保留全卷值唯一的题号
+        val groupedByNumber = ordered.groupBy(
+            { it.number },
+            { AnswerNormalizer.normalizeFillForStorage(it.answer) },
+        )
+        val byNumber = mutableMapOf<Int, String>()
+        groupedByNumber.forEach { (number, values) ->
             val distinct = values.distinct()
             if (distinct.size == 1) {
                 byNumber[number] = distinct.first()
-            } else {
-                ambiguous += number
             }
         }
+
         return EndAnswers(
             byNumber = byNumber,
-            ordered = ordered.distinctBy { it.first to it.second },
+            bySectionNumber = bySectionNumber,
+            ordered = ordered.distinctBy { Triple(it.section, it.number, it.answer) },
             ambiguousNumbers = ambiguous,
             removedLineIndices = removed,
+            hasMultipleSections = hasMultipleSections,
         )
     }
 
@@ -768,21 +892,32 @@ class LocalQuestionParser : QuestionParser {
             if (answer.isBlank()) null else number to answer
         }.toList()
 
-    // 分文件模式只认「整行都是答案对」的行：去掉结尾标点后，最后一个答案对必须覆盖整行。
-    // 防止 findAll 从「2. A 型血题干…」这类题干行里截走题目；普通导入保持既有宽松行为。
+    // 分文件模式与 extractEndAnswerBlock 只认「整行都是答案对」的行：
+    // 去掉结尾标点后，匹配必须从行首覆盖到行尾且中间仅允许空白/常见分隔标点。
+    // 防止 findAll 从「2. A 型血题干…」或「说明 1.A」这类行里截走题目；普通导入保持既有宽松行为。
     // 分文件先把行做 NFKC 归一（１.Ｂ → 1.B），文末答案行兼容全角数字/字母/分隔符。
-    private fun completeAnswerPairs(text: String, splitMode: Boolean): List<Pair<Int, String>> {
+    private fun completeAnswerPairs(
+        text: String,
+        splitMode: Boolean,
+        strictFullLine: Boolean,
+    ): List<Pair<Int, String>> {
         val normalized = if (splitMode) Normalizer.normalize(text, Normalizer.Form.NFKC) else text
         val pairs = parseAnswerPairs(normalized)
-        if (!splitMode || pairs.isEmpty()) return pairs
+        if (!strictFullLine || pairs.isEmpty()) return pairs
         val trimmed = normalized.trim().trimEnd('。', '；', ';', '，', ',')
         if (trimmed.isEmpty()) return emptyList()
         val matches = END_ANSWER_PAIR.findAll(trimmed).toList()
-        return if (matches.isNotEmpty() && matches.last().range.last == trimmed.length - 1) {
-            pairs
-        } else {
-            emptyList()
+        if (matches.isEmpty() ||
+            matches.first().range.first != 0 ||
+            matches.last().range.last != trimmed.length - 1
+        ) {
+            return emptyList()
         }
+        for (i in 0 until matches.size - 1) {
+            val gap = trimmed.substring(matches[i].range.last + 1, matches[i + 1].range.first)
+            if (!ANSWER_PAIR_GAP.matches(gap)) return emptyList()
+        }
+        return pairs
     }
 
     private fun buildFallbackAnswerMap(
@@ -790,48 +925,66 @@ class LocalQuestionParser : QuestionParser {
         endAnswers: EndAnswers,
         warnings: MutableList<String>,
         options: SplitParseOptions,
-    ): Map<Int, String> {
+    ): Map<Pair<Int, Int>, String> {
         if (endAnswers.ordered.isEmpty()) return emptyMap()
-        val allNumbers = starts.mapNotNull { it.numberKey }
-        // 重复的原题号无法与文末答案唯一确认，不回填
-        val numbers = if (options.skipDuplicateNumberEndAnswers) {
-            val counts = allNumbers.groupingBy { it }.eachCount()
-            allNumbers.filter { counts.getValue(it) == 1 }
-        } else {
-            allNumbers
+        val allKeys = starts.mapNotNull { start ->
+            start.numberKey?.let { start.sectionKey to it }
         }
-        val byNumberComplete = numbers.isNotEmpty() && numbers.all { it in endAnswers.byNumber }
-        if (byNumberComplete) {
-            return numbers.associateWith { endAnswers.byNumber.getValue(it) }
+        // 同一大题内重复的原题号无法与文末答案唯一确认，不回填
+        val keys = if (options.skipDuplicateNumberEndAnswers) {
+            val counts = allKeys.groupingBy { it }.eachCount()
+            allKeys.filter { counts.getValue(it) == 1 }
+        } else {
+            allKeys
+        }
+        val bySectionComplete = keys.isNotEmpty() && keys.all { it in endAnswers.bySectionNumber }
+        if (bySectionComplete) {
+            return keys.associateWith { endAnswers.bySectionNumber.getValue(it) }
+        }
+        if (!endAnswers.hasMultipleSections) {
+            val byNumberComplete = keys.isNotEmpty() && keys.all { it.second in endAnswers.byNumber }
+            if (byNumberComplete) {
+                return keys.associateWith { endAnswers.byNumber.getValue(it.second) }
+            }
         }
 
         if (options.sequentialAnswerFallback &&
-            numbers.size == endAnswers.ordered.size &&
+            keys.size == endAnswers.ordered.size &&
             endAnswers.ambiguousNumbers.isEmpty() &&
-            numbers.distinct().size == numbers.size
+            keys.distinct().size == keys.size
         ) {
             warnings += "文末答案未能按题号唯一匹配，已按题目顺序回填，请逐题核对"
-            val result = mutableMapOf<Int, String>()
-            numbers.forEachIndexed { index, number ->
-                result[number] = endAnswers.ordered[index].second
+            val result = mutableMapOf<Pair<Int, Int>, String>()
+            keys.forEachIndexed { index, key ->
+                result[key] = endAnswers.ordered[index].answer
             }
             return result
         }
 
-        return numbers.mapNotNull { number ->
-            endAnswers.byNumber[number]?.let { number to it }
+        return keys.mapNotNull { key ->
+            val answer = endAnswers.bySectionNumber[key]
+                ?: if (!endAnswers.hasMultipleSections) endAnswers.byNumber[key.second] else null
+            answer?.let { key to it }
         }.toMap()
     }
 
     private fun applyNumberingChecks(
         questions: List<DraftQuestion>,
+        sectionKeys: List<Int>,
         options: SplitParseOptions,
     ): List<DraftQuestion> {
         if (questions.size < 2) return questions
         val result = questions.toMutableList()
+        var previousSection: Int? = null
         var previousNumber: Int? = null
         var previousIndex: Int? = null
         result.forEachIndexed { index, question ->
+            val currentSection = sectionKeys.getOrElse(index) { 0 }
+            if (previousSection != null && currentSection != previousSection) {
+                previousNumber = null
+                previousIndex = null
+            }
+            previousSection = currentSection
             val current = normalizeQuestionNumber(question.sourceNumber)
             if (current == null) return@forEachIndexed
             val previous = previousNumber
@@ -872,7 +1025,11 @@ class LocalQuestionParser : QuestionParser {
         )
     }
 
-    private fun questionStart(line: IndexedLine, options: SplitParseOptions): QuestionStart? {
+    private fun questionStart(
+        line: IndexedLine,
+        options: SplitParseOptions,
+        sectionKey: Int,
+    ): QuestionStart? {
         val pattern = if (options.fullWidthNumbers) QUESTION_START_FULLWIDTH else QUESTION_START
         val match = pattern.matchEntire(line.text) ?: return null
         val numberValue = match.groupValues.drop(1).firstOrNull { it.isNotBlank() } ?: return null
@@ -882,7 +1039,58 @@ class LocalQuestionParser : QuestionParser {
             numberKey = normalizeQuestionNumber(numberValue),
             contentAfterNumber = match.groupValues[5].trimStart(),
             originalLine = line.text,
+            sectionKey = sectionKey,
         )
+    }
+
+    private fun parseSectionOrdinal(line: String): Int? {
+        val trimmed = line.trim()
+        if (trimmed.isEmpty() || trimmed.length > 60) return null
+        val match = SECTION_HEADER.matchEntire(trimmed) ?: return null
+        val rawOrdinal = match.groupValues.subList(1, 4).firstOrNull { it.isNotBlank() } ?: return null
+        val rest = match.groupValues[4].trim()
+        val hasExplicitPartWord = trimmed.contains("部分") || trimmed.contains("大题")
+        if (!hasExplicitPartWord && !SECTION_HEADER_KEYWORD.containsMatchIn(rest)) {
+            return null
+        }
+        return parseChineseOrArabicInt(rawOrdinal)
+    }
+
+    private fun parseChineseOrArabicInt(raw: String): Int? {
+        val normalized = Normalizer.normalize(raw, Normalizer.Form.NFKC).trim()
+        normalized.toIntOrNull()?.takeIf { it > 0 }?.let { return it }
+        val digits = mapOf(
+            '零' to 0,
+            '〇' to 0,
+            '一' to 1,
+            '二' to 2,
+            '三' to 3,
+            '四' to 4,
+            '五' to 5,
+            '六' to 6,
+            '七' to 7,
+            '八' to 8,
+            '九' to 9,
+        )
+        var total = 0
+        var current = 0
+        for (ch in normalized) {
+            val d = digits[ch]
+            if (d != null) {
+                current = d
+            } else when (ch) {
+                '十' -> {
+                    total += (if (current == 0) 1 else current) * 10
+                    current = 0
+                }
+                '百' -> {
+                    total += (if (current == 0) 1 else current) * 100
+                    current = 0
+                }
+                else -> return null
+            }
+        }
+        return (total + current).takeIf { it > 0 }
     }
 
     private fun normalizeOptionLabel(raw: String): String =
@@ -928,8 +1136,16 @@ class LocalQuestionParser : QuestionParser {
             """^\s*(?:第\s*([0-9０-９]+)\s*题\s*[：:.、．]?|（\s*([0-9０-９]+)\s*）\s*|\(\s*([0-9０-９]+)\s*\)\s*|([0-9０-９]+)\s*[.、)）．]\s*)(.*)$""",
         )
 
+        val SECTION_HEADER = Regex(
+            """^\s*(?:第\s*([一二三四五六七八九十百\d]+)\s*(?:部分|大题)\s*[、.．:：\s]*|[（(]\s*([一二三四五六七八九十百]+)\s*[）)]\s*[、.．:：\s]*|([一二三四五六七八九十百]+)\s*[、.．:：]\s*)(.*)$""",
+        )
+
+        val SECTION_HEADER_KEYWORD = Regex(
+            """(单选|单项选择|多选|多项选择|不定项|判断|是非|填空|简答|问答|论述|配伍|配对|共用|综合|案例|材料|计算|名词解释|阅读理解|完形|写作|翻译|改错|选择题|客观题|主观题|[ABXＡＢＸ]\s*[1234]?\s*型)""",
+        )
+
         val OPTION_MARKER = Regex(
-            """(?:^|\s)([A-Ha-hＡ-Ｈａ-ｈ])\s*[.、)）:：]\s*""",
+            """(?:^|\s)([A-Ha-hＡ-Ｈａ-ｈ])\s*[.、．)）:：]\s*""",
         )
 
         val TYPE_HINT = Regex(
@@ -955,6 +1171,8 @@ class LocalQuestionParser : QuestionParser {
             """(\d+)\s*[.、)）:：]\s*(true|false|正确|错误|对|错|√|×|[A-Ha-h]{1,8}|[TtFf])(?=$|\s|[;；,，、])""",
             RegexOption.IGNORE_CASE,
         )
+
+        val ANSWER_PAIR_GAP = Regex("""[\s;；,，、]*""")
 
         val FILL_BLANK = Regex("""_{2,}|＿{2,}|（\s*）|\(\s*\)""")
 

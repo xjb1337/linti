@@ -22,20 +22,35 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.calculateEndPadding
 import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -47,7 +62,10 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NamedNavArgument
@@ -63,6 +81,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.xjb.linti.ui.nav.LintiBottomBar
 import com.xjb.linti.ui.nav.Routes
+import com.xjb.linti.ui.nav.topLevelDestinations
 import com.xjb.linti.ui.components.UpdateDialog
 import com.xjb.linti.ui.components.LocalAiExplanationSettings
 import com.xjb.linti.ui.components.LocalAiFollowUpCoordinator
@@ -176,15 +195,21 @@ fun LintiRoot(viewModel: LintiViewModel) {
         animationSpec = tween(200, easing = LintiMotion.EaseOut),
         label = "sheet-backdrop-blur",
     )
-    val floatingBottomBar = showBottomBar && appearanceConfig.bottomBarStyle == BottomBarStyle.FLOATING
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+    val useNavigationRail = shouldUseNavigationRail(maxWidth)
+    val showNavigationRail = showBottomBar && useNavigationRail
+    val showBottomNav = showBottomBar && !useNavigationRail
+    val floatingBottomBar = showBottomNav && appearanceConfig.bottomBarStyle == BottomBarStyle.FLOATING
     val floatingBottomBarPadding = if (floatingBottomBar) 88.dp else 0.dp
     val rootHazeEnabled = floatingBottomBar &&
         appearanceConfig.liquidGlassLevel != LiquidGlassLevel.NONE &&
         !isRobolectricEnvironment() &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    val scaffoldModifier = Modifier
-        .fillMaxSize()
-        .then(if (rootHazeEnabled) Modifier.haze(hazeState) else Modifier)
+    val scaffoldWindowInsets = if (showNavigationRail) {
+        WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.End)
+    } else {
+        WindowInsets.safeDrawing
+    }
     val contentBlurModifier = if (blurSupported && animatedBlurDp > 0.dp) Modifier.blur(animatedBlurDp) else Modifier
 
     CompositionLocalProvider(
@@ -193,10 +218,21 @@ fun LintiRoot(viewModel: LintiViewModel) {
         LocalFloatingBottomBarPadding provides floatingBottomBarPadding,
     ) {
     Box(modifier = Modifier.fillMaxSize().then(contentBlurModifier)) {
+    Row(modifier = Modifier.fillMaxSize()) {
+    if (showNavigationRail) {
+        LintiNavigationRail(
+            currentRoute = currentRoute,
+            onNavigate = { navController.navigateTopLevel(it) },
+            filledIcons = appearanceConfig.filledIcons,
+        )
+    }
     Scaffold(
-        modifier = scaffoldModifier,
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxHeight()
+            .then(if (rootHazeEnabled) Modifier.haze(hazeState) else Modifier),
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = scaffoldWindowInsets,
         snackbarHost = {
             SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = floatingBottomBarPadding)) { data ->
                 Snackbar(
@@ -210,7 +246,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             }
         },
         bottomBar = {
-            if (showBottomBar && appearanceConfig.bottomBarStyle == BottomBarStyle.FIXED) {
+            if (showBottomNav && appearanceConfig.bottomBarStyle == BottomBarStyle.FIXED) {
                 LintiBottomBar(
                     currentRoute = currentRoute,
                     onNavigate = { navController.navigateTopLevel(it) },
@@ -233,6 +269,13 @@ fun LintiRoot(viewModel: LintiViewModel) {
             LocalUnconsumedTopInset provides topInset,
             LocalAiExplanationSettings provides { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
             LocalAiFollowUpCoordinator provides viewModel.aiFollowUpCoordinator,
+        ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(nonTopPadding)
+                .consumeWindowInsets(innerPadding),
+            contentAlignment = Alignment.TopCenter,
         ) {
         NavHost(
             navController = navController,
@@ -313,10 +356,15 @@ fun LintiRoot(viewModel: LintiViewModel) {
                         fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
                 }
             },
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(nonTopPadding)
-                .consumeWindowInsets(innerPadding),
+            modifier = if (showNavigationRail) {
+                Modifier
+                    .widthIn(max = TabletContentMaxWidth)
+                    .fillMaxWidth()
+                    .fillMaxHeight()
+                    .testTag("tablet-content-container")
+            } else {
+                Modifier.fillMaxSize()
+            },
         ) {
             page(Routes.Home) {
                 HomeScreen(
@@ -741,6 +789,8 @@ fun LintiRoot(viewModel: LintiViewModel) {
             }
         }
         }
+        }
+    }
     }
     if (floatingBottomBar) {
         LintiBottomBar(
@@ -753,7 +803,78 @@ fun LintiRoot(viewModel: LintiViewModel) {
     }
     }
     }
+    }
     UpdateDialog(viewModel)
+}
+
+internal val TabletNavigationRailBreakpoint = 600.dp
+internal val TabletContentMaxWidth = 960.dp
+
+internal fun shouldUseNavigationRail(width: Dp): Boolean =
+    width >= TabletNavigationRailBreakpoint
+
+@Composable
+internal fun LintiNavigationRail(
+    currentRoute: String?,
+    onNavigate: (String) -> Unit,
+    filledIcons: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    Row(
+        modifier = modifier
+            .fillMaxHeight()
+            .testTag("tablet-navigation-rail"),
+    ) {
+        NavigationRail(
+            modifier = Modifier.fillMaxHeight(),
+            containerColor = palette.surface,
+            contentColor = palette.textPrimary,
+            windowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start),
+        ) {
+            Spacer(Modifier.weight(1f))
+            topLevelDestinations.forEach { destination ->
+                val isSelected = currentRoute == destination.route
+                NavigationRailItem(
+                    selected = isSelected,
+                    onClick = { onNavigate(destination.route) },
+                    icon = {
+                        Icon(
+                            imageVector = if (filledIcons || isSelected) {
+                                destination.selectedIcon
+                            } else {
+                                destination.unselectedIcon
+                            },
+                            contentDescription = null,
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = destination.label,
+                            maxLines = 1,
+                        )
+                    },
+                    alwaysShowLabel = true,
+                    colors = NavigationRailItemDefaults.colors(
+                        selectedIconColor = palette.primary,
+                        selectedTextColor = palette.primary,
+                        indicatorColor = if (isDark) palette.primarySoft else palette.primaryPale,
+                        unselectedIconColor = palette.textSecondary,
+                        unselectedTextColor = palette.textSecondary,
+                    ),
+                    modifier = Modifier.testTag("rail-nav-${destination.route}"),
+                )
+            }
+            Spacer(Modifier.weight(1f))
+        }
+        Box(
+            modifier = Modifier
+                .width(0.75.dp)
+                .fillMaxHeight()
+                .background(palette.line.copy(alpha = 0.8f)),
+        )
+    }
 }
 
 private fun NavHostController.navigateTopLevel(route: String) {

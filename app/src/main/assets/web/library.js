@@ -549,6 +549,16 @@ function paintBankBrowse(root, ctx) {
         {
           type: 'button',
           className: 'btn btn-secondary btn-sm',
+          onClick: () => ctx.navigate?.('papers'),
+        },
+        icon('fileText', { size: 15 }),
+        '真题套卷',
+      ),
+      h(
+        'button',
+        {
+          type: 'button',
+          className: 'btn btn-secondary btn-sm',
           disabled: browseState.matchedIds.length === 0,
           onClick: () => startSessionFromIds(ctx, browseState.matchedIds, {
             practiceMode: 'recite',

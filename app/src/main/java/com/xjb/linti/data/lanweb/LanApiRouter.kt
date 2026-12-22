@@ -11,6 +11,9 @@ import com.xjb.linti.data.prefs.QuizPreferences
 import com.xjb.linti.data.repo.LintiRepository
 import com.xjb.linti.data.repo.PracticeCommit
 import com.xjb.linti.domain.AnswerNormalizer
+import com.xjb.linti.domain.FlashcardRating
+import com.xjb.linti.domain.FlashcardReview
+import com.xjb.linti.domain.FlashcardSchedule
 import com.xjb.linti.domain.Grader
 import com.xjb.linti.domain.GroupSelector
 import com.xjb.linti.domain.HighlightColor
@@ -19,6 +22,7 @@ import com.xjb.linti.domain.HighlightSpans
 import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.MultiSelectRule
 import com.xjb.linti.domain.OptionShuffler
+import com.xjb.linti.domain.PastPaper
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionDisplayType
@@ -26,6 +30,7 @@ import com.xjb.linti.domain.QuestionImage
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.QuizClock
 import com.xjb.linti.domain.QuizQuestion
 import com.xjb.linti.domain.StudyStatsCalculator
 import com.xjb.linti.domain.TopicPractice
@@ -317,6 +322,12 @@ class LanApiRouter(
                 else -> methodNotAllowed()
             }
 
+            path == "/api/flashcards/due" ->
+                if (method == "GET") handleGetDueFlashcards(request) else methodNotAllowed()
+
+            path == "/api/papers" ->
+                if (method == "GET") handleGetPapers(request) else methodNotAllowed()
+
             path == "/api/events" ->
                 if (method == "GET") handleEvents(request) else methodNotAllowed()
 
@@ -454,6 +465,13 @@ class LanApiRouter(
                 "DELETE" -> examHandlers.handleDeleteExamHistory(sessionId)
                 else -> methodNotAllowed()
             }
+        }
+
+        FLASHCARD_REVIEW_REGEX.matchEntire(path)?.let { match ->
+            if (method != "POST") return methodNotAllowed()
+            val questionId = match.groupValues[1].toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的题目 ID")
+            return handleReviewFlashcard(questionId, request)
         }
 
         return HttpResponse.error(404, "Not Found", "NOT_FOUND", "接口不存在")
@@ -1011,9 +1029,17 @@ class LanApiRouter(
             null
         }
 
+        val rawPaperId = request.queryParams["paperId"]?.trim()?.takeIf { it.isNotEmpty() }
+        val paperId = if (rawPaperId != null) {
+            rawPaperId.toLongOrNull()?.takeIf { it > 0L }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "paperId 参数无效")
+        } else {
+            null
+        }
+
         val mode = request.queryParams["mode"]?.trim()?.uppercase(Locale.ROOT)?.ifEmpty {
-            if (explicitQuestionIds != null) "CUSTOM" else "SEQUENCE"
-        } ?: if (explicitQuestionIds != null) "CUSTOM" else "SEQUENCE"
+            if (explicitQuestionIds != null || paperId != null) "CUSTOM" else "SEQUENCE"
+        } ?: if (explicitQuestionIds != null || paperId != null) "CUSTOM" else "SEQUENCE"
 
         val skipMastered = request.queryParams["skipMastered"]?.lowercase(Locale.ROOT)?.let {
             when (it) {
@@ -1021,7 +1047,7 @@ class LanApiRouter(
                 "false", "0" -> false
                 else -> return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "skipMastered 参数无效")
             }
-        } ?: (explicitQuestionIds == null)
+        } ?: (explicitQuestionIds == null && paperId == null)
 
         val shuffleOptions = request.queryParams["shuffleOptions"]?.lowercase(Locale.ROOT)?.let {
             when (it) {
@@ -1077,6 +1103,7 @@ class LanApiRouter(
             sessionToken = sessionToken,
             requestedPracticeSessionId = rawPracticeSessionId,
             requestedShuffleSeed = shuffleSeed,
+            paperId = paperId,
         )
     }
 
@@ -1101,19 +1128,26 @@ class LanApiRouter(
             null
         }
 
+        val paperId = if (body.has("paperId") && !body.isNull("paperId")) {
+            parseStrictLong(body, "paperId")?.takeIf { it > 0L }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "paperId 参数无效")
+        } else {
+            null
+        }
+
         val mode = if (body.has("mode") && !body.isNull("mode")) {
             body.optString("mode", "").trim().uppercase(Locale.ROOT)
         } else {
             ""
         }.ifEmpty {
-            if (explicitQuestionIds != null) "CUSTOM" else "SEQUENCE"
+            if (explicitQuestionIds != null || paperId != null) "CUSTOM" else "SEQUENCE"
         }
 
         val skipMastered = if (body.has("skipMastered") && !body.isNull("skipMastered")) {
             parseStrictBoolean(body, "skipMastered")
                 ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "skipMastered 参数无效")
         } else {
-            explicitQuestionIds == null
+            explicitQuestionIds == null && paperId == null
         }
 
         val shuffleOptions = if (body.has("shuffleOptions") && !body.isNull("shuffleOptions")) {
@@ -1191,6 +1225,7 @@ class LanApiRouter(
             sessionToken = sessionToken,
             requestedPracticeSessionId = rawPracticeSessionId,
             requestedShuffleSeed = shuffleSeed,
+            paperId = paperId,
         )
     }
 
@@ -1207,15 +1242,27 @@ class LanApiRouter(
         sessionToken: String,
         requestedPracticeSessionId: String? = null,
         requestedShuffleSeed: Long? = null,
+        paperId: Long? = null,
     ): HttpResponse {
         if (mode !in SUPPORTED_PRACTICE_MODES) {
             return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的练习模式: $mode")
         }
-        if (explicitQuestionIds == null && bankId == null) {
+        if (explicitQuestionIds == null && paperId == null && bankId == null) {
             return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 bankId")
         }
         if (bankId != null && repository.getBank(bankId) == null) {
             return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+        }
+
+        val resolvedPaper = if (paperId != null) {
+            val paper = repository.getPastPaper(paperId)
+                ?: return HttpResponse.error(404, "Not Found", "PAPER_NOT_FOUND", "真题套卷不存在")
+            if (bankId != null && paper.bankId != bankId) {
+                return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "套卷不属于当前题库")
+            }
+            paper
+        } else {
+            null
         }
 
         val masteredIds = repository.getMasteredQuestionIds()
@@ -1223,13 +1270,13 @@ class LanApiRouter(
         val favoriteIds: Set<Long>
         val wrongPendingIds: Set<Long>
         val notesByQuestion: Map<Long, String>
-        val sequenceProgress = if (explicitQuestionIds == null && bankId != null && mode == "SEQUENCE") {
+        val sequenceProgress = if (explicitQuestionIds == null && resolvedPaper == null && bankId != null && mode == "SEQUENCE") {
             repository.getSequenceProgress(bankId)
         } else {
             null
         }
         val roundStartedAt = sequenceProgress?.roundStartedAt ?: 0L
-        val lastAttemptByQuestion = if (explicitQuestionIds == null && bankId != null && mode == "SEQUENCE") {
+        val lastAttemptByQuestion = if (explicitQuestionIds == null && resolvedPaper == null && bankId != null && mode == "SEQUENCE") {
             repository.getSequenceRoundAttempts(bankId, roundStartedAt)
                 .groupBy { it.questionId }
                 .mapValues { (_, seeds) ->
@@ -1239,7 +1286,19 @@ class LanApiRouter(
             emptyMap()
         }
 
-        if (explicitQuestionIds != null) {
+        if (resolvedPaper != null) {
+            val loaded = repository.getPastPaperQuestions(resolvedPaper.id)
+            selectedQuestions = if (skipMastered) loaded.filterNot { it.id in masteredIds } else loaded
+            val selectedIds = selectedQuestions.map { it.id }.toSet()
+            favoriteIds = repository.getFavoriteIdsForBank(resolvedPaper.bankId)
+            wrongPendingIds = repository.getPendingWrongRows(questionIds = selectedIds)
+                .map { it.wrongItem.questionId }
+                .toSet()
+            notesByQuestion = repository.noteQuestions.first()
+                .asSequence()
+                .filter { it.questionId in selectedIds }
+                .associate { it.questionId to it.content }
+        } else if (explicitQuestionIds != null) {
             val loaded = repository.getQuestionsByIds(explicitQuestionIds.distinct())
             selectedQuestions = if (skipMastered) loaded.filterNot { it.id in masteredIds } else loaded
             val selectedIds = selectedQuestions.map { it.id }.toSet()
@@ -1407,21 +1466,25 @@ class LanApiRouter(
             )
         }
 
-        val startIndex = if (explicitQuestionIds == null && mode == "SEQUENCE" && selectedQuestions.isNotEmpty()) {
+        val startIndex = if (explicitQuestionIds == null && resolvedPaper == null && mode == "SEQUENCE" && selectedQuestions.isNotEmpty()) {
             (sequenceProgress?.currentIndex ?: 0).coerceIn(0, selectedQuestions.lastIndex)
         } else {
             0
         }
 
-        val responseBankId: Any = bankId ?: selectedQuestions.firstOrNull()?.bankId ?: JSONObject.NULL
+        val responseBankId: Any = bankId ?: resolvedPaper?.bankId ?: selectedQuestions.firstOrNull()?.bankId ?: JSONObject.NULL
         val payload = JSONObject()
             .put("bankId", responseBankId)
             .put("mode", mode)
             .put("practiceSessionId", practiceSessionId)
             .put("shuffleSeed", shuffleSeed?.toString() ?: JSONObject.NULL)
             .put("startIndex", startIndex)
-            .put("roundStartedAt", if (explicitQuestionIds == null && mode == "SEQUENCE") roundStartedAt else 0L)
+            .put("roundStartedAt", if (explicitQuestionIds == null && resolvedPaper == null && mode == "SEQUENCE") roundStartedAt else 0L)
             .put("questions", questionsArray)
+        if (resolvedPaper != null) {
+            payload.put("paperId", resolvedPaper.id)
+            payload.put("paperTitle", resolvedPaper.name)
+        }
         return noStoreOkJson(payload.toString())
     }
 
@@ -2643,6 +2706,238 @@ class LanApiRouter(
         extraHeaders = mapOf("Cache-Control" to "no-store"),
     )
 
+    private suspend fun handleGetDueFlashcards(request: HttpRequest): HttpResponse {
+        val rawBankId = request.queryParams["bankId"]
+        val bankId = parseOptionalBankId(rawBankId)
+            ?: if (!rawBankId.isNullOrBlank()) {
+                return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "bankId 参数无效")
+            } else {
+                null
+            }
+        if (bankId != null && repository.getBank(bankId) == null) {
+            return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+        }
+
+        val rawTailIds = request.queryParams["tailIds"]?.trim()?.takeIf { it.isNotEmpty() }
+        val tailIds = if (rawTailIds != null) {
+            parseQueryQuestionIds(rawTailIds, MAX_PRACTICE_IDS)
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "tailIds 参数无效")
+        } else {
+            emptyList()
+        }
+
+        val snapshot = repository.flashcardSnapshot(bankId)
+        val dailyNewLimit = quizPreferences.dailyNewCards.value
+        val zone = ZoneId.systemDefault()
+        val quizClock = QuizClock { clock() }
+        val queue = FlashcardSchedule.queue(
+            questions = snapshot.questions,
+            reviews = snapshot.reviews,
+            dailyNewLimit = dailyNewLimit,
+            clock = quizClock,
+            zone = zone,
+            sessionTail = tailIds,
+        )
+        val reviewByQuestionId: Map<Long, FlashcardReview> = snapshot.reviews.associateBy { it.questionId }
+        val bankNameById = repository.getBanks().associate { it.id to it.name }
+
+        val itemsArray = JSONArray()
+        queue.questions.forEach { question ->
+            val review = reviewByQuestionId[question.id]
+            val step = review?.step ?: 0
+            itemsArray.put(
+                JSONObject()
+                    .put("id", question.id)
+                    .put("bankId", question.bankId)
+                    .put("bankName", bankNameById[question.bankId] ?: "")
+                    .put("sourceNumber", question.sourceNumber)
+                    .put("type", question.type.name)
+                    .put("displayType", question.displayType.name)
+                    .put("stem", question.stem)
+                    .put("options", encodeOptions(question.options))
+                    .put("answer", question.answer)
+                    .put("acceptedAnswers", encodeAcceptedAnswers(question.acceptedAnswers))
+                    .put("explanation", question.explanation)
+                    .put("knowledgePoint", question.knowledgePoint ?: JSONObject.NULL)
+                    .put("tags", question.tags ?: JSONObject.NULL)
+                    .put("chapterId", question.chapterId ?: JSONObject.NULL)
+                    .put("images", encodeImages(question.images))
+                    .put("group", encodeGroup(question))
+                    .put("step", step)
+                    .put("dueAt", review?.dueAt ?: JSONObject.NULL)
+                    .put("lastReviewedAt", review?.lastReviewedAt ?: JSONObject.NULL)
+                    .put("reviewCount", review?.reviewCount ?: 0)
+                    .put("lapseCount", review?.lapseCount ?: 0)
+                    .put("isNew", review == null)
+                    .put("intervals", encodeFlashcardIntervals(step)),
+            )
+        }
+
+        val payload = JSONObject()
+            .put("bankId", bankId ?: JSONObject.NULL)
+            .put("dueCount", queue.questions.size)
+            .put("totalQuestions", snapshot.questions.size)
+            .put("reviewedCount", snapshot.questions.count { it.id in reviewByQuestionId })
+            .put("introducedToday", queue.introducedToday)
+            .put("dailyNewLimit", dailyNewLimit ?: JSONObject.NULL)
+            .put("nextDueAt", queue.nextDueAt ?: JSONObject.NULL)
+            .put("items", itemsArray)
+        return noStoreOkJson(payload.toString())
+    }
+
+    private suspend fun handleReviewFlashcard(
+        questionId: Long,
+        request: HttpRequest,
+    ): HttpResponse {
+        val body = parseJsonObject(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+        val rawRating = (body.opt("rating") as? String)?.trim()?.uppercase(Locale.ROOT).orEmpty()
+        val mappedRating = parseFlashcardRating(rawRating)
+            ?: return HttpResponse.error(
+                400,
+                "Bad Request",
+                "INVALID_PARAM",
+                "rating 必须为 AGAIN/HARD/GOOD/EASY 或 FORGOT/FUZZY/REMEMBERED",
+            )
+        val bankId = if (body.has("bankId") && !body.isNull("bankId")) {
+            parseStrictLong(body, "bankId")?.takeIf { it > 0L }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "bankId 参数无效")
+        } else {
+            null
+        }
+        if (bankId != null && repository.getBank(bankId) == null) {
+            return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+        }
+        if (repository.getQuestion(questionId) == null) {
+            return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+        }
+        val tailIds = if (body.has("tailIds") && !body.isNull("tailIds")) {
+            parseRequiredQuestionIdArray(body, "tailIds", MAX_PRACTICE_IDS)
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "tailIds 参数无效")
+        } else {
+            emptyList()
+        }
+
+        val zone = ZoneId.systemDefault()
+        val quizClock = QuizClock { clock() }
+        val result = try {
+            repository.reviewFlashcardWithUndo(
+                questionId = questionId,
+                rating = mappedRating,
+                clock = quizClock,
+                zone = zone,
+                bankId = bankId,
+            )
+        } catch (_: IllegalArgumentException) {
+            return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+        }
+
+        val dailyNewLimit = quizPreferences.dailyNewCards.value
+        val effectiveTail = if (mappedRating == FlashcardRating.FORGOT) {
+            tailIds.filter { it != questionId } + questionId
+        } else {
+            tailIds.filter { it != questionId }
+        }
+        val queue = FlashcardSchedule.queue(
+            questions = result.snapshot.questions,
+            reviews = result.snapshot.reviews,
+            dailyNewLimit = dailyNewLimit,
+            clock = quizClock,
+            zone = zone,
+            sessionTail = effectiveTail,
+        )
+        val updatedReview = result.snapshot.reviews.firstOrNull { it.questionId == questionId }
+        val reviewJson = if (updatedReview != null) {
+            JSONObject()
+                .put("step", updatedReview.step)
+                .put("dueAt", updatedReview.dueAt)
+                .put("lastReviewedAt", updatedReview.lastReviewedAt)
+                .put("reviewCount", updatedReview.reviewCount)
+                .put("lapseCount", updatedReview.lapseCount)
+        } else {
+            JSONObject.NULL
+        }
+        val queueJson = JSONObject()
+            .put("bankId", bankId ?: JSONObject.NULL)
+            .put("dueCount", queue.questions.size)
+            .put("totalQuestions", result.snapshot.questions.size)
+            .put("introducedToday", queue.introducedToday)
+            .put("dailyNewLimit", dailyNewLimit ?: JSONObject.NULL)
+            .put("nextDueAt", queue.nextDueAt ?: JSONObject.NULL)
+        val payload = JSONObject()
+            .put("ok", true)
+            .put("questionId", questionId)
+            .put("rating", rawRating)
+            .put("mappedRating", mappedRating.name)
+            .put("review", reviewJson)
+            .put("queue", queueJson)
+        return noStoreOkJson(payload.toString())
+    }
+
+    private suspend fun handleGetPapers(request: HttpRequest): HttpResponse {
+        val rawBankId = request.queryParams["bankId"]
+        val bankId = parseOptionalBankId(rawBankId)
+            ?: if (!rawBankId.isNullOrBlank()) {
+                return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "bankId 参数无效")
+            } else {
+                null
+            }
+        val allBanks = repository.getBanks()
+        val targetBanks = if (bankId != null) {
+            val matched = allBanks.firstOrNull { it.id == bankId }
+                ?: return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+            listOf(matched)
+        } else {
+            allBanks
+        }
+        val bankNameById = targetBanks.associate { it.id to it.name }
+        val papers = targetBanks
+            .flatMap { bank -> repository.getPastPapers(bank.id) }
+            .sortedWith(compareByDescending<PastPaper> { it.year }.thenBy { it.name }.thenBy { it.id })
+
+        val papersArray = JSONArray()
+        papers.forEach { paper ->
+            papersArray.put(
+                JSONObject()
+                    .put("id", paper.id)
+                    .put("bankId", paper.bankId)
+                    .put("bankName", bankNameById[paper.bankId] ?: "")
+                    .put("year", paper.year)
+                    .put("title", paper.name)
+                    .put("name", paper.name)
+                    .put("source", paper.source.name)
+                    .put("sourceLabel", paper.source.label)
+                    .put("sourceNote", paper.sourceNote ?: JSONObject.NULL)
+                    .put("questionCount", paper.questionCount)
+                    .put("createdAt", paper.createdAt)
+                    .put("updatedAt", paper.updatedAt),
+            )
+        }
+
+        val payload = JSONObject()
+            .put("bankId", bankId ?: JSONObject.NULL)
+            .put("total", papers.size)
+            .put("papers", papersArray)
+        return noStoreOkJson(payload.toString())
+    }
+
+    private fun parseFlashcardRating(raw: String): FlashcardRating? = when (raw.trim().uppercase(Locale.ROOT)) {
+        "AGAIN", "FORGOT" -> FlashcardRating.FORGOT
+        "HARD", "FUZZY" -> FlashcardRating.FUZZY
+        "GOOD", "EASY", "REMEMBERED" -> FlashcardRating.REMEMBERED
+        else -> null
+    }
+
+    private fun encodeFlashcardIntervals(step: Int): JSONObject {
+        val fuzzyLabel = "${FlashcardSchedule.fuzzyDays(step)} 天后"
+        val rememberedLabel = "${FlashcardSchedule.rememberedDays(step)} 天后"
+        return JSONObject()
+            .put("AGAIN", "10 分钟后")
+            .put("HARD", fuzzyLabel)
+            .put("GOOD", rememberedLabel)
+            .put("EASY", rememberedLabel)
+    }
+
     private fun methodNotAllowed(): HttpResponse =
         HttpResponse.error(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "不支持的请求方法")
 
@@ -2684,6 +2979,7 @@ class LanApiRouter(
         val EXAM_DRAFT_SUBMIT_REGEX = Regex("^/api/exam/drafts/([A-Za-z0-9_-]{1,128})/submit$")
         val EXAM_HISTORY_DETAIL_REGEX = Regex("^/api/exam/history/(\\d+)$")
         val EXAM_HISTORY_PAPER_REGEX = Regex("^/api/exam/history/(\\d+)/paper$")
+        val FLASHCARD_REVIEW_REGEX = Regex("^/api/flashcards/(\\d+)/review$")
 
         val STATIC_CONTENT_TYPES = mapOf(
             "html" to "text/html; charset=utf-8",

@@ -125,7 +125,7 @@ class LintiDatabaseMigrationTest {
 
     @Test
     fun migrate4To5AndFullChainToLatestPreservesData() = runBlocking {
-        val name = "linti-migration-4-5-to-16.db"
+        val name = "linti-migration-4-5-to-17.db"
         val tables = listOf("question_banks", "questions", "wrong_items", "quiz_sessions", "question_attempts", "exam_papers", "exam_paper_chunks")
         val before = mutableMapOf<String, List<Map<String, String?>>>()
         helper.createDatabase(name, 4).use { db ->
@@ -151,6 +151,7 @@ class LintiDatabaseMigrationTest {
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                 MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
                 MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
+                MIGRATION_16_17,
             ).allowMainThreadQueries().build()
         try {
             assertEquals("虚构题", room.questionDao().getById(1)!!.stem)
@@ -398,6 +399,70 @@ class LintiDatabaseMigrationTest {
             db.query("SELECT COUNT(*) FROM question_highlights").use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals(0, c.getInt(0))
+            }
+            db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
+        }
+    }
+
+    @Test
+    fun migrate16To17PreservesDataAndCreatesIndexes() {
+        val name = "linti-migration-16-17.db"
+        helper.createDatabase(name, 16).use { db ->
+            db.execSQL("INSERT INTO question_banks (id, name, created_at, updated_at) VALUES (1, '虚构题库', 1, 2)")
+            db.execSQL("INSERT INTO questions (id, bank_id, source_number, type, stem, options_json, answer, explanation, confidence, needs_review, review_reasons_json, source_file_name, created_at, updated_at) VALUES (1, 1, '1', 'SINGLE', '虚构题', '[]', 'A', '', 1, 0, '[]', '虚构来源', 1, 2)")
+            db.execSQL(
+                "INSERT INTO question_attempts (id, question_id, bank_id, mode, answer, is_correct, answered_at, session_id, submission_id, answer_viewed) " +
+                    "VALUES (11, 1, 1, 'SEQUENCE', 'A', 1, 1000, NULL, 'sub-1', 0)",
+            )
+            db.execSQL(
+                "INSERT INTO import_jobs (id, file_name, mime_type, kind, method, status, recognized_count, confirmed_count, pending_count, failed_count, created_at, target_bank_id, warnings_json) " +
+                    "VALUES (21, 'sample.txt', 'text/plain', 'txt', 'LOCAL', 'REVIEW', 3, 1, 2, 0, 2000, 1, '[]')",
+            )
+        }
+        helper.runMigrationsAndValidate(name, 17, true, MIGRATION_16_17).use { db ->
+            db.execSQL("PRAGMA foreign_keys = ON")
+            db.query("SELECT id, question_id, bank_id, mode, answer, is_correct, answered_at, submission_id FROM question_attempts WHERE id = 11").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(11L, c.getLong(0))
+                assertEquals(1L, c.getLong(1))
+                assertEquals(1L, c.getLong(2))
+                assertEquals("SEQUENCE", c.getString(3))
+                assertEquals("A", c.getString(4))
+                assertEquals(1, c.getInt(5))
+                assertEquals(1000L, c.getLong(6))
+                assertEquals("sub-1", c.getString(7))
+            }
+            db.query("SELECT id, file_name, status, recognized_count, pending_count, created_at, target_bank_id FROM import_jobs WHERE id = 21").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(21L, c.getLong(0))
+                assertEquals("sample.txt", c.getString(1))
+                assertEquals("REVIEW", c.getString(2))
+                assertEquals(3, c.getInt(3))
+                assertEquals(2, c.getInt(4))
+                assertEquals(2000L, c.getLong(5))
+                assertEquals(1L, c.getLong(6))
+            }
+            db.query("PRAGMA index_list('question_attempts')").use { c ->
+                val names = buildList { while (c.moveToNext()) add(c.getString(1)) }
+                assertTrue(
+                    "missing composite index: $names",
+                    "index_question_attempts_bank_id_mode_answered_at" in names,
+                )
+            }
+            db.query("PRAGMA index_info('index_question_attempts_bank_id_mode_answered_at')").use { c ->
+                val cols = buildList { while (c.moveToNext()) add(c.getString(2)) }
+                assertEquals(listOf("bank_id", "mode", "answered_at"), cols)
+            }
+            db.query("PRAGMA index_list('import_jobs')").use { c ->
+                val names = buildList { while (c.moveToNext()) add(c.getString(1)) }
+                assertTrue(
+                    "missing composite index: $names",
+                    "index_import_jobs_status_created_at" in names,
+                )
+            }
+            db.query("PRAGMA index_info('index_import_jobs_status_created_at')").use { c ->
+                val cols = buildList { while (c.moveToNext()) add(c.getString(2)) }
+                assertEquals(listOf("status", "created_at"), cols)
             }
             db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
         }

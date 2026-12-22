@@ -397,6 +397,9 @@ export function createApiClient(callbacks = {}) {
       if (params.practiceSessionId) {
         qs.set('practiceSessionId', String(params.practiceSessionId));
       }
+      if (params.paperId !== undefined && params.paperId !== null && params.paperId !== '') {
+        qs.set('paperId', String(params.paperId));
+      }
       if (params.shuffleSeed !== undefined && params.shuffleSeed !== null && params.shuffleSeed !== '') {
         qs.set('shuffleSeed', String(params.shuffleSeed));
       }
@@ -405,9 +408,19 @@ export function createApiClient(callbacks = {}) {
 
     createPracticeSession(payload = {}) {
       const body = {
-        questionIds: Array.isArray(payload.questionIds) ? payload.questionIds : [],
         shuffleOptions: Boolean(payload.shuffleOptions),
       };
+      if (Array.isArray(payload.questionIds) && payload.questionIds.length > 0) {
+        body.questionIds = payload.questionIds;
+      } else if (payload.paperId === undefined || payload.paperId === null || payload.paperId === '') {
+        body.questionIds = [];
+      }
+      if (payload.paperId !== undefined && payload.paperId !== null && payload.paperId !== '') {
+        body.paperId = Number(payload.paperId);
+      }
+      if (typeof payload.skipMastered === 'boolean') {
+        body.skipMastered = payload.skipMastered;
+      }
       if (payload.bankId !== undefined && payload.bankId !== null && payload.bankId !== '') {
         body.bankId = payload.bankId;
       }
@@ -590,13 +603,21 @@ export function createApiClient(callbacks = {}) {
       return request(query ? `/api/exam/draft?${query}` : '/api/exam/draft', { method: 'GET' });
     },
 
-    startExam(bankId, config) {
+    startExam(bankId, config, paperId = null) {
+      /** @type {Record<string, any>} */
+      const body = {};
+      if (bankId !== undefined && bankId !== null && bankId !== '') {
+        body.bankId = bankId;
+      }
+      if (config !== undefined && config !== null) {
+        body.config = config;
+      }
+      if (paperId !== undefined && paperId !== null && paperId !== '') {
+        body.paperId = Number(paperId);
+      }
       return request('/api/exam/start', {
         method: 'POST',
-        body: {
-          bankId,
-          config,
-        },
+        body,
         timeoutMs: 30000,
       });
     },
@@ -675,6 +696,45 @@ export function createApiClient(callbacks = {}) {
       return request(`/api/exam/history/${encodeURIComponent(String(sessionId))}/paper`, {
         method: 'GET',
       });
+    },
+
+    /* ── Flashcards & Past Papers (Phase 2) ────────────────── */
+    getDueFlashcards(bankId = null, tailIds = []) {
+      const qs = new URLSearchParams();
+      if (bankId !== undefined && bankId !== null && bankId !== '') {
+        qs.set('bankId', String(bankId));
+      }
+      if (Array.isArray(tailIds) && tailIds.length > 0) {
+        qs.set('tailIds', tailIds.join(','));
+      }
+      const query = qs.toString();
+      return request(query ? `/api/flashcards/due?${query}` : '/api/flashcards/due', {
+        method: 'GET',
+      });
+    },
+
+    reviewFlashcard(questionId, rating, options = {}) {
+      /** @type {Record<string, any>} */
+      const body = { rating: String(rating || '').toUpperCase() };
+      if (options.bankId !== undefined && options.bankId !== null && options.bankId !== '') {
+        body.bankId = Number(options.bankId);
+      }
+      if (Array.isArray(options.tailIds) && options.tailIds.length > 0) {
+        body.tailIds = options.tailIds;
+      }
+      return request(`/api/flashcards/${encodeURIComponent(String(questionId))}/review`, {
+        method: 'POST',
+        body,
+      });
+    },
+
+    getPapers(bankId = null) {
+      const qs = new URLSearchParams();
+      if (bankId !== undefined && bankId !== null && bankId !== '') {
+        qs.set('bankId', String(bankId));
+      }
+      const query = qs.toString();
+      return request(query ? `/api/papers?${query}` : '/api/papers', { method: 'GET' });
     },
 
     /* ── Lightweight SSE Sync Stream ───────────────────────── */

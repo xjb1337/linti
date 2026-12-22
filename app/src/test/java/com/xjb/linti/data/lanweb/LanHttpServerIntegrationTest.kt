@@ -23,6 +23,7 @@ import com.xjb.linti.data.prefs.SettingsSnapshot
 import com.xjb.linti.data.prefs.SettingsStore
 import com.xjb.linti.data.repo.LintiRepository
 import com.xjb.linti.domain.EssayAnswer
+import com.xjb.linti.domain.PastPaperSource
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionImage
@@ -1870,6 +1871,190 @@ class LanHttpServerIntegrationTest {
             ),
             cookie,
         ).use { assertEquals(400, it.code) }
+    }
+
+    @Test
+    fun phase2FlashcardsAndPastPapers() {
+        // 1. Unauthenticated access must return 401 for all new Phase 2 endpoints
+        client.newCall(Request.Builder().url("$baseUrl/api/flashcards/due").build()).execute().use { res ->
+            assertEquals(401, res.code)
+        }
+        postJson(
+            "/api/flashcards/$singleQId/review",
+            JSONObject().put("rating", "GOOD"),
+        ).use { res ->
+            assertEquals(401, res.code)
+        }
+        client.newCall(Request.Builder().url("$baseUrl/api/papers").build()).execute().use { res ->
+            assertEquals(401, res.code)
+        }
+
+        val cookie = authenticateViaQr()
+
+        // 2. GET /api/flashcards/due returns due/new cards and validates bankId
+        val initialDueCount: Int
+        getJson("/api/flashcards/due?bankId=$bankId", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(bankId, json.getLong("bankId"))
+            initialDueCount = json.getInt("dueCount")
+            assertTrue(initialDueCount >= 1)
+            assertTrue(json.getInt("totalQuestions") >= initialDueCount)
+            val first = json.getJSONArray("items").getJSONObject(0)
+            assertTrue(first.has("intervals"))
+            assertTrue(first.getJSONObject("intervals").has("AGAIN"))
+            assertTrue(first.getJSONObject("intervals").has("HARD"))
+            assertTrue(first.getJSONObject("intervals").has("GOOD"))
+            assertTrue(first.getJSONObject("intervals").has("EASY"))
+        }
+        getJson("/api/flashcards/due?bankId=abc", cookie).use { assertEquals(400, it.code) }
+        getJson("/api/flashcards/due?bankId=999999", cookie).use { assertEquals(404, it.code) }
+
+        // 3. POST /api/flashcards/{id}/review supports AGAIN/HARD/GOOD/EASY & validates input
+        postJson(
+            "/api/flashcards/$singleQId/review",
+            JSONObject().put("rating", "INVALID"),
+            cookie,
+        ).use { assertEquals(400, it.code) }
+        postJson(
+            "/api/flashcards/999999/review",
+            JSONObject().put("rating", "GOOD"),
+            cookie,
+        ).use { assertEquals(404, it.code) }
+
+        // AGAIN keeps the card due later today (maps to FORGOT)
+        postJson(
+            "/api/flashcards/$singleQId/review",
+            JSONObject().put("rating", "AGAIN").put("bankId", bankId),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertEquals("FORGOT", json.getString("mappedRating"))
+            assertEquals(0, json.getJSONObject("review").getInt("step"))
+            assertEquals(1, json.getJSONObject("review").getInt("lapseCount"))
+            assertTrue(json.getJSONObject("queue").getInt("dueCount") >= 1)
+        }
+
+        // HARD maps to FUZZY
+        postJson(
+            "/api/flashcards/$multiQId/review",
+            JSONObject().put("rating", "HARD").put("bankId", bankId),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertEquals("FUZZY", json.getString("mappedRating"))
+        }
+
+        // GOOD maps to REMEMBERED and removes card from today's queue
+        postJson(
+            "/api/flashcards/$singleQId/review",
+            JSONObject().put("rating", "GOOD").put("bankId", bankId),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertEquals("REMEMBERED", json.getString("mappedRating"))
+            assertEquals(1, json.getJSONObject("review").getInt("step"))
+            assertEquals(initialDueCount - 2, json.getJSONObject("queue").getInt("dueCount"))
+        }
+
+        // EASY also accepted and maps to REMEMBERED
+        postJson(
+            "/api/flashcards/$judgeQId/review",
+            JSONObject().put("rating", "EASY").put("bankId", bankId),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertTrue(json.getBoolean("ok"))
+            assertEquals("REMEMBERED", json.getString("mappedRating"))
+        }
+
+        // Legacy domain enum REMEMBERED accepted as well
+        postJson(
+            "/api/flashcards/$fillQId/review",
+            JSONObject().put("rating", "REMEMBERED").put("bankId", bankId),
+            cookie,
+        ).use { assertEquals(200, it.code) }
+
+        // 4. GET /api/papers returns sorted past papers and supports ?bankId=
+        val paper2024Id: Long
+        val paper2025Id: Long
+        runBlocking {
+            paper2024Id = repository.createPastPaper(
+                bankId = bankId,
+                year = 2024,
+                name = "2024年真题卷",
+                source = PastPaperSource.RECALLED,
+                sourceNote = "考生回忆版",
+                now = nowMs.get(),
+            )
+            paper2025Id = repository.createPastPaper(
+                bankId = bankId,
+                year = 2025,
+                name = "2025年真题卷",
+                source = PastPaperSource.OFFICIAL,
+                now = nowMs.get(),
+            )
+            repository.addQuestionsToPastPaper(paper2025Id, listOf(singleQId, multiQId))
+        }
+
+        getJson("/api/papers", cookie).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(2, json.getInt("total"))
+            val papers = json.getJSONArray("papers")
+            assertEquals(2025, papers.getJSONObject(0).getInt("year"))
+            assertEquals(paper2025Id, papers.getJSONObject(0).getLong("id"))
+            assertEquals("2025年真题卷", papers.getJSONObject(0).getString("title"))
+            assertEquals(bankId, papers.getJSONObject(0).getLong("bankId"))
+            assertTrue(papers.getJSONObject(0).getString("bankName").isNotEmpty())
+            assertEquals(2, papers.getJSONObject(0).getInt("questionCount"))
+            assertEquals(2024, papers.getJSONObject(1).getInt("year"))
+            assertEquals(paper2024Id, papers.getJSONObject(1).getLong("id"))
+            assertEquals(0, papers.getJSONObject(1).getInt("questionCount"))
+        }
+        getJson("/api/papers?bankId=$bankId", cookie).use { res ->
+            assertEquals(200, res.code)
+            assertEquals(2, JSONObject(res.body!!.string()).getInt("total"))
+        }
+        getJson("/api/papers?bankId=abc", cookie).use { assertEquals(400, it.code) }
+        getJson("/api/papers?bankId=999999", cookie).use { assertEquals(404, it.code) }
+
+        // 5. Practice session & exam start support paperId
+        postJson(
+            "/api/practice/session",
+            JSONObject().put("paperId", paper2025Id).put("bankId", bankId),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val json = JSONObject(res.body!!.string())
+            assertEquals(paper2025Id, json.getLong("paperId"))
+            val questions = json.getJSONArray("questions")
+            assertEquals(2, questions.length())
+            assertEquals(singleQId, questions.getJSONObject(0).getLong("id"))
+            assertEquals(multiQId, questions.getJSONObject(1).getLong("id"))
+        }
+        postJson(
+            "/api/practice/session",
+            JSONObject().put("paperId", 999999),
+            cookie,
+        ).use { assertEquals(404, it.code) }
+
+        postJson(
+            "/api/exam/start",
+            JSONObject().put("paperId", paper2025Id).put("bankId", bankId),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            val draft = JSONObject(res.body!!.string()).getJSONObject("draft")
+            assertEquals(2, draft.getJSONArray("questions").length())
+        }
     }
 
     private fun sendJson(

@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,6 +46,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +70,7 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -158,6 +161,12 @@ import com.xjb.linti.domain.FontScale
 import com.xjb.linti.ui.QuizUiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+
+internal val QuizWideScreenBreakpoint = 840.dp
+internal val QuizSinglePaneMaxWidth = 760.dp
+
+internal fun shouldUseQuizWideLayout(width: androidx.compose.ui.unit.Dp): Boolean =
+    width >= QuizWideScreenBreakpoint
 
 internal fun xPairColors(palette: LintiPalette): Pair<Color, Color> =
     if (palette.background.luminance() < 0.25f) {
@@ -590,8 +599,63 @@ fun QuizScreen(
             var splitFraction by rememberSaveable(quiz.sessionToken, sharedGroupKey) {
                 mutableFloatStateOf(0.36f)
             }
+            var wideSplitFraction by rememberSaveable(quiz.sessionToken, sharedGroupKey) {
+                mutableFloatStateOf(0.42f)
+            }
             val showSharedStem = currentVisible != null && !currentVisible.isXPairMatch && !currentVisible.sharedStem.isNullOrBlank()
             val clampedSplit = splitFraction.coerceIn(0.20f, 0.65f)
+            val clampedWideSplit = wideSplitFraction.coerceIn(0.28f, 0.60f)
+            val sharedStemPane: @Composable (Modifier, QuizQuestion) -> Unit = { paneModifier, question ->
+                val groupMembers = remember(questions, question.groupId) {
+                    val gid = question.groupId ?: return@remember emptyList<QuizQuestion>()
+                    questions.filter { it.groupId == gid }
+                }
+                val groupPosition = remember(groupMembers, question.questionId) {
+                    val idx = groupMembers.indexOfFirst { it.questionId == question.questionId }
+                    if (idx >= 0) "${idx + 1}/${groupMembers.size}" else null
+                }
+                key(quiz.sessionToken, sharedGroupKey) {
+                    Column(
+                        modifier = paneModifier
+                            .background(palette.surfaceContainer.copy(alpha = 0.65f))
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 12.dp)
+                            .testTag("quiz-shared-stem-pane"),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val badge = if (question.groupType == QuestionGroupType.SHARED_OPTIONS) "共用备选答案" else "共用题干"
+                            StatusPill(
+                                text = if (groupPosition != null) "$badge $groupPosition" else badge,
+                                color = palette.primary,
+                                background = palette.primaryPale,
+                            )
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = question.sharedStem.orEmpty(),
+                                style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale.factor),
+                                color = palette.textPrimary,
+                            )
+                        }
+                        if (question.groupType == QuestionGroupType.SHARED_OPTIONS &&
+                            question.sharedOptions.isNotEmpty() &&
+                            question.type != QuestionType.SINGLE &&
+                            question.type != QuestionType.MULTI
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                question.sharedOptions.forEach { opt ->
+                                    Text(
+                                        text = "${opt.label}. ${opt.text}",
+                                        style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale.factor),
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             val pagerBlock: @Composable (Modifier) -> Unit = { pagerMod ->
                 key(quiz.sessionToken) {
                     HorizontalPager(
@@ -681,87 +745,106 @@ fun QuizScreen(
                 }
             }
             BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val isWideScreen = shouldUseQuizWideLayout(maxWidth)
                 val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (showSharedStem) {
-                        val groupMembers = remember(questions, currentVisible.groupId) {
-                            val gid = currentVisible.groupId ?: return@remember emptyList<QuizQuestion>()
-                            questions.filter { it.groupId == gid }
-                        }
-                        val groupPosition = remember(groupMembers, currentVisible.questionId) {
-                            val idx = groupMembers.indexOfFirst { it.questionId == currentVisible.questionId }
-                            if (idx >= 0) "${idx + 1}/${groupMembers.size}" else null
-                        }
-                        key(quiz.sessionToken, sharedGroupKey) {
-                            Column(
+                val totalWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                if (isWideScreen) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .testTag(if (showSharedStem) "quiz-two-pane-layout" else "quiz-centered-layout"),
+                    ) {
+                        if (showSharedStem) {
+                            sharedStemPane(
+                                Modifier
+                                    .fillMaxHeight()
+                                    .weight(clampedWideSplit),
+                                currentVisible,
+                            )
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(clampedSplit)
-                                    .background(palette.surfaceContainer.copy(alpha = 0.65f))
-                                    .verticalScroll(rememberScrollState())
-                                    .padding(horizontal = 20.dp, vertical = 12.dp)
-                                    .testTag("quiz-shared-stem-pane"),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    val badge = if (currentVisible.groupType == QuestionGroupType.SHARED_OPTIONS) "共用备选答案" else "共用题干"
-                                    StatusPill(
-                                        text = if (groupPosition != null) "$badge $groupPosition" else badge,
-                                        color = palette.primary,
-                                        background = palette.primaryPale,
-                                    )
-                                }
-                                SelectionContainer {
-                                    Text(
-                                        text = currentVisible.sharedStem.orEmpty(),
-                                        style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale.factor),
-                                        color = palette.textPrimary,
-                                    )
-                                }
-                                if (currentVisible.groupType == QuestionGroupType.SHARED_OPTIONS &&
-                                    currentVisible.sharedOptions.isNotEmpty() &&
-                                    currentVisible.type != QuestionType.SINGLE &&
-                                    currentVisible.type != QuestionType.MULTI
-                                ) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        currentVisible.sharedOptions.forEach { opt ->
-                                            Text(
-                                                text = "${opt.label}. ${opt.text}",
-                                                style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale.factor),
-                                                color = palette.textSecondary,
-                                            )
+                                    .fillMaxHeight()
+                                    .width(24.dp)
+                                    .pointerInput(totalWidthPx) {
+                                        detectHorizontalDragGestures { _, dragAmount ->
+                                            wideSplitFraction = (wideSplitFraction + dragAmount / totalWidthPx).coerceIn(0.28f, 0.60f)
                                         }
                                     }
-                                }
+                                    .semantics { contentDescription = "调整题干区宽度" }
+                                    .testTag("quiz-shared-stem-divider"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxHeight()
+                                        .width(1.dp)
+                                        .background(palette.line.copy(alpha = 0.6f)),
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .width(4.dp)
+                                        .height(42.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.line),
+                                )
                             }
                         }
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(48.dp)
-                                .pointerInput(totalHeightPx) {
-                                    detectVerticalDragGestures { _, dragAmount ->
-                                        splitFraction = (splitFraction + dragAmount / totalHeightPx).coerceIn(0.20f, 0.65f)
-                                    }
-                                }
-                                .semantics { contentDescription = "调整题干区大小" }
-                                .testTag("quiz-shared-stem-divider"),
-                            contentAlignment = Alignment.Center,
+                                .fillMaxHeight()
+                                .weight(if (showSharedStem) 1f - clampedWideSplit else 1f)
+                                .then(if (showSharedStem) Modifier.testTag("quiz-answer-pane") else Modifier),
+                            contentAlignment = Alignment.TopCenter,
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .width(42.dp)
-                                    .height(4.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.line),
+                            pagerBlock(
+                                if (showSharedStem) {
+                                    Modifier.fillMaxSize()
+                                } else {
+                                    Modifier
+                                        .widthIn(max = QuizSinglePaneMaxWidth)
+                                        .fillMaxWidth()
+                                        .fillMaxHeight()
+                                },
                             )
                         }
                     }
-                    pagerBlock(
-                        Modifier
-                            .fillMaxWidth()
-                            .weight(if (showSharedStem) 1f - clampedSplit else 1f),
-                    )
+                } else {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (showSharedStem) {
+                            sharedStemPane(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .weight(clampedSplit),
+                                currentVisible,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .pointerInput(totalHeightPx) {
+                                        detectVerticalDragGestures { _, dragAmount ->
+                                            splitFraction = (splitFraction + dragAmount / totalHeightPx).coerceIn(0.20f, 0.65f)
+                                        }
+                                    }
+                                    .semantics { contentDescription = "调整题干区大小" }
+                                    .testTag("quiz-shared-stem-divider"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(42.dp)
+                                        .height(4.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.line),
+                                )
+                            }
+                        }
+                        pagerBlock(
+                            Modifier
+                                .fillMaxWidth()
+                                .weight(if (showSharedStem) 1f - clampedSplit else 1f),
+                        )
+                    }
                 }
             }
             val currentQid = quiz.currentQuestion?.questionId

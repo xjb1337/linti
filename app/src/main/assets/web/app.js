@@ -69,6 +69,15 @@ import { createCompanionController } from './companion.js';
 import { bindShortcuts, SHORTCUT_GROUPS, EXAM_SHORTCUT_GROUPS } from './shortcuts.js';
 import { renderStatsView } from './stats.js';
 import { createScratchpadController } from './scratchpad.js';
+import {
+  renderFlashcardsView,
+  handleFlashcardsKeydown,
+  resetFlashcardViewCache,
+} from './flashcards.js';
+import {
+  renderPapersView,
+  resetPapersViewCache,
+} from './papers.js';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const HEARTBEAT_IDLE_LIMIT_MS = 25 * 60_000;
@@ -347,6 +356,19 @@ function startSyncStream() {
       }
       const topic = String(data.topic || '');
       if (topic === 'init' && !data.stale) return;
+      const lowerTopic = topic.toLowerCase();
+      if (lowerTopic === 'flashcards' || lowerTopic === 'questions' || lowerTopic === 'banks') {
+        resetFlashcardViewCache();
+        if (state.route === 'flashcards') {
+          renderRouteContent();
+        }
+      }
+      if (lowerTopic === 'questions' || lowerTopic === 'banks') {
+        resetPapersViewCache();
+        if (state.route === 'papers') {
+          renderRouteContent();
+        }
+      }
       const flags = shouldRefreshForSyncTopic(
         state.route,
         state.route === 'quiz' ? state.quiz.mode : null,
@@ -1762,6 +1784,72 @@ async function startCustomSession({
   }
 }
 
+async function startPaperPractice(paper, practiceMode = 'answer') {
+  if (!paper || !paper.id) {
+    toast('无效的真题套卷', 'error');
+    return;
+  }
+  try {
+    toast('正在加载真题套卷…', 'info');
+    const res = await api.createPracticeSession({
+      paperId: paper.id,
+      bankId: paper.bankId,
+      mode: 'CUSTOM',
+      skipMastered: false,
+      shuffleOptions: false,
+    });
+    const questions = Array.isArray(res?.questions) ? res.questions : [];
+    if (questions.length === 0) {
+      toast('该套卷暂无可练题目', 'info');
+      return;
+    }
+    const label = paper.title || paper.name || '真题套卷';
+    enterQuizSession({
+      bankId: res?.bankId ?? paper.bankId ?? null,
+      bankName: paper.bankName ? `${paper.bankName} · ${label}` : label,
+      mode: res?.mode || 'CUSTOM',
+      practiceSessionId: res?.practiceSessionId || null,
+      shuffleOptions: false,
+      shuffleSeed: res?.shuffleSeed ?? null,
+      roundStartedAt: Number(res?.roundStartedAt) || Date.now(),
+      questions,
+      currentIndex: 0,
+      practiceMode: practiceMode === 'recite' ? 'recite' : 'answer',
+      blindRecite: false,
+      activePanelTab: 'sheet',
+    });
+  } catch (err) {
+    if (err.status !== 401) {
+      toast(err.message || '加载真题套卷失败', 'error');
+    }
+  }
+}
+
+async function startPaperExam(paper) {
+  if (!paper || !paper.id) {
+    toast('无效的真题套卷', 'error');
+    return;
+  }
+  try {
+    toast('正在创建套卷模考…', 'info');
+    const res = await api.startExam(paper.bankId, null, paper.id);
+    if (res?.draft) {
+      enterExamQuiz(res.draft, Array.isArray(res.warnings) ? res.warnings : []);
+      return;
+    }
+    toast('未能启动模考，请重试', 'error');
+  } catch (err) {
+    if (err.status === 409 && err.activeDraft) {
+      toast('该题库有一场未完成考试，请先前往模拟考试继续或放弃', 'error');
+      navigateTo('exam');
+      return;
+    }
+    if (err.status !== 401) {
+      toast(err.message || '创建套卷模考失败', 'error');
+    }
+  }
+}
+
 function enterQuizSession(opts) {
   teardownQuizSession();
   const isExam = opts.mode === 'EXAM';
@@ -1894,7 +1982,7 @@ function navigateToRouteSilently(route, replace = false, query = null) {
 }
 
 function navigateTo(route, query = null) {
-  const allowedRoutes = ['study', 'bank', 'wrong', 'collections', 'quiz', 'exam', 'exam-result', 'exam-review'];
+  const allowedRoutes = ['study', 'bank', 'flashcards', 'papers', 'wrong', 'collections', 'stats', 'quiz', 'exam', 'exam-result', 'exam-review'];
   const safe = allowedRoutes.includes(route) ? route : 'study';
   if (safe === 'quiz' && (!Array.isArray(state.quiz.questions) || state.quiz.questions.length === 0)) {
     restoreQuizSessionFromSnapshot().then((ok) => {
@@ -1957,10 +2045,14 @@ function openBankPicker() {
     if (String(nextBankId) === String(state.activeBankId)) return;
     state.activeBankId = nextBankId;
     state.selectedMode = null;
+    resetFlashcardViewCache();
+    resetPapersViewCache();
     await loadBankMeta(nextBankId, true);
     refreshSummary();
     if (state.route === 'stats' && state.stats.scope === 'bank') {
       refreshStats(true);
+    } else if (state.route === 'flashcards' || state.route === 'papers') {
+      renderRouteContent();
     }
   });
 }
@@ -2026,6 +2118,8 @@ function getPageCtx() {
     },
     startPractice,
     startCustomSession,
+    startPaperPractice,
+    startPaperExam,
     enterExamQuiz,
     navigate: navigateTo,
     routeParams: params,
@@ -2044,6 +2138,10 @@ function renderRouteContent() {
     renderWorkbench(main, ctx);
   } else if (state.route === 'bank') {
     renderBankBrowse(main, ctx);
+  } else if (state.route === 'flashcards') {
+    renderFlashcardsView(main, ctx);
+  } else if (state.route === 'papers') {
+    renderPapersView(main, ctx);
   } else if (state.route === 'wrong') {
     renderWrongBook(main, ctx);
   } else if (state.route === 'collections') {
@@ -2731,6 +2829,20 @@ bindShortcuts(() => {
     onToggleSidebar: () => handleToggleSidebar(),
     onToggleSheet: () => toggleCompanionOpen(),
   };
+});
+
+window.addEventListener('keydown', (event) => {
+  if (state.view !== 'app' || state.route !== 'flashcards') return;
+  if (state.shortcutsOpen || state.lightboxImage || examLeaveModalOpen || examSubmitModalOpen) return;
+  const target = event.target;
+  if (
+    (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar')
+    && target instanceof Element
+    && target.closest('button, a')
+  ) {
+    return;
+  }
+  handleFlashcardsKeydown(event, getPageCtx());
 });
 
 window.addEventListener('hashchange', () => {
