@@ -12,6 +12,9 @@ ksp {
 val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 27
 val appVersionName = (project.findProperty("versionName") as String?) ?: "1.8.1"
 val releaseStoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
+val releaseCertSha256 = (project.findProperty("releaseCertSha256") as String?)
+    ?: System.getenv("RELEASE_CERT_SHA256")
+    ?: ""
 
 // Robolectric 的资源 APK 不包含 unit-test assets，迁移测试将 schema 单独加载为测试资源包。
 val roomSchemasTestApk by tasks.registering(Zip::class) {
@@ -44,6 +47,9 @@ android {
         targetSdk = 35
         versionCode = appVersionCode
         versionName = appVersionName
+
+        val escapedCertWhitelist = releaseCertSha256.replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "RELEASE_CERT_SHA256", "\"$escapedCertWhitelist\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true

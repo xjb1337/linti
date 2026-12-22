@@ -28,8 +28,24 @@ class QuestionImageStore(val directory: File) {
         const val MAX_EDGE = 2048
         const val MAX_INPUT_BYTES = 30 * 1024 * 1024
         val FILE_NAME = Regex("[0-9a-f]{64}\\.(jpg|png)")
+        const val MAX_IMAGE_BYTES_DECODE_PIXELS = 12_000_000L
         fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
             .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+        /**
+         * 计算解码降采样倍数：防止 4095x4095 等临界尺寸以 sample=1 分配 ~64MB 位图，
+         * 同时对 <= 3072px 的常规图片保持足够清晰度后再精确缩放至 MAX_EDGE。
+         */
+        fun computeInSampleSize(width: Int, height: Int, maxEdge: Int = MAX_EDGE): Int {
+            var sample = 1
+            val edgeLimit = (maxEdge * 3) / 2
+            while (max(width, height) / sample > edgeLimit ||
+                (width.toLong() / sample) * (height.toLong() / sample) > MAX_IMAGE_BYTES_DECODE_PIXELS
+            ) {
+                sample *= 2
+            }
+            return sample
+        }
     }
 
     @Synchronized fun import(input: InputStream): QuestionImage {
@@ -49,8 +65,7 @@ class QuestionImageStore(val directory: File) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         require(bounds.outWidth > 0 && bounds.outHeight > 0) { "无法读取图片" }
-        var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_EDGE) sample *= 2
+        val sample = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_EDGE)
         val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply {
             inSampleSize = sample
         })) { "无法读取图片" }

@@ -123,9 +123,52 @@ class LanAuthManagerTest {
         assertNull(manager.authenticate(s2.token, now))
         assertTrue(manager.activeSessions(now).isEmpty())
 
+        manager.rotateCredentials(now)
         val s3 = manager.redeemQrToken(manager.currentQrToken, null, now)!!
         manager.clearAll()
         assertNull(manager.authenticate(s3.token, now))
+    }
+
+    @Test
+    fun qrTokenExpiresAfterTtl() {
+        var now = 10_000L
+        val manager = LanAuthManager(nowProvider = { now })
+        val token = manager.currentQrToken
+
+        assertFalse(manager.isQrTokenExpired(now))
+        assertNotNull(manager.redeemQrToken(token, "iPad", now + LanAuthManager.QR_TOKEN_TTL_MS))
+
+        now += LanAuthManager.QR_TOKEN_TTL_MS + 1L
+        assertTrue(manager.isQrTokenExpired(now))
+        assertNull(manager.redeemQrToken(token, "iPad", now))
+    }
+
+    @Test
+    fun verifyPinLocksPerClientIpWithoutBlockingOtherClientsAndEnforcesGlobalCap() {
+        var now = 1_000L
+        val manager = LanAuthManager(nowProvider = { now })
+        val validPin = manager.currentPin
+        val wrongPin = if (validPin == "000000") "999999" else "000000"
+
+        repeat(LanAuthManager.MAX_FAILED_ATTEMPTS - 1) {
+            assertTrue(manager.verifyPin(wrongPin, null, now, clientKey = "192.168.1.10") is PinVerifyResult.Invalid)
+        }
+        assertTrue(manager.verifyPin(wrongPin, null, now, clientKey = "192.168.1.10") is PinVerifyResult.Locked)
+
+        // Different LAN client can still authenticate immediately.
+        assertTrue(manager.verifyPin(validPin, null, now, clientKey = "192.168.1.20") is PinVerifyResult.Success)
+
+        // Distributed brute force across distinct IPs triggers global lock.
+        val totalRemaining = LanAuthManager.GLOBAL_MAX_FAILED_ATTEMPTS - LanAuthManager.MAX_FAILED_ATTEMPTS
+        for (i in 1..totalRemaining) {
+            val res = manager.verifyPin(wrongPin, null, now, clientKey = "10.0.0.$i")
+            if (i < totalRemaining) {
+                assertTrue(res is PinVerifyResult.Invalid)
+            } else {
+                assertTrue(res is PinVerifyResult.Locked)
+            }
+        }
+        assertTrue(manager.verifyPin(validPin, null, now, clientKey = "192.168.1.99") is PinVerifyResult.Locked)
     }
 
     @Test
@@ -144,16 +187,23 @@ class LanAuthManagerTest {
     @Test
     fun isSameOriginValidatesOriginAndRefererAgainstHost() {
         val manager = LanAuthManager()
-        fun req(host: String?, origin: String? = null, referer: String? = null): HttpRequest {
+        fun req(
+            host: String?,
+            origin: String? = null,
+            referer: String? = null,
+            clientHeader: String? = null,
+        ): HttpRequest {
             val headers = buildMap {
                 if (host != null) put("host", host)
                 if (origin != null) put("origin", origin)
                 if (referer != null) put("referer", referer)
+                if (clientHeader != null) put(LanAuthManager.CLIENT_HEADER_NAME, clientHeader)
             }
             return HttpRequest("POST", "/api/auth/pair", "/api/auth/pair", emptyMap(), headers, ByteArray(0))
         }
 
-        assertTrue(manager.isSameOrigin(req(host = "192.168.1.5:8088")))
+        assertFalse(manager.isSameOrigin(req(host = "192.168.1.5:8088")))
+        assertTrue(manager.isSameOrigin(req(host = "192.168.1.5:8088", clientHeader = LanAuthManager.CLIENT_HEADER_VALUE)))
         assertTrue(manager.isSameOrigin(req(host = "192.168.1.5:8088", origin = "http://192.168.1.5:8088")))
         assertTrue(manager.isSameOrigin(req(host = "192.168.1.5:8088", referer = "http://192.168.1.5:8088/")))
         assertTrue(manager.isSameOrigin(req(host = "192.168.1.5", origin = "http://192.168.1.5:80")))
@@ -161,6 +211,28 @@ class LanAuthManagerTest {
         assertFalse(manager.isSameOrigin(req(host = "192.168.1.5:8088", referer = "http://evil.example/page")))
         assertFalse(manager.isSameOrigin(req(host = "192.168.1.5:8088", origin = "null")))
         assertFalse(manager.isSameOrigin(req(host = null, origin = "http://192.168.1.5:8088")))
+    }
+
+    @Test
+    fun isAllowedHostAllowsLanAndBlocksDnsRebindingDomains() {
+        val manager = LanAuthManager()
+        fun req(host: String?): HttpRequest {
+            val headers = if (host != null) mapOf("host" to host) else emptyMap()
+            return HttpRequest("GET", "/api/summary", "/api/summary", emptyMap(), headers, ByteArray(0))
+        }
+
+        assertTrue(manager.isAllowedHost(req("127.0.0.1:8088")))
+        assertTrue(manager.isAllowedHost(req("localhost:8088")))
+        assertTrue(manager.isAllowedHost(req("[::1]:8088")))
+        assertTrue(manager.isAllowedHost(req("192.168.1.5:8088")))
+        assertTrue(manager.isAllowedHost(req("10.0.0.8:8088")))
+        assertTrue(manager.isAllowedHost(req("172.16.0.5:8088")))
+        assertTrue(manager.isAllowedHost(req("100.64.0.1:8088")))
+        assertTrue(manager.isAllowedHost(req("linti.local:8088"), allowedHosts = setOf("linti.local")))
+        assertFalse(manager.isAllowedHost(req("evil.example:8088")))
+        assertFalse(manager.isAllowedHost(req("attacker.com")))
+        assertFalse(manager.isAllowedHost(req(null)))
+        assertFalse(manager.isAllowedHost(req("192.168.1.5:notaport")))
     }
 
     @Test

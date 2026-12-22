@@ -62,10 +62,36 @@ object ImageOcrBitmaps {
         val orientation = readExifOrientation(sourcePath)
         val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
 
-        val sample = uploadSampleSize(bounds.outWidth, bounds.outHeight)
+        val preOrientMatrix = Matrix().apply {
+            applyExifTransform(this, orientation)
+            if (normalizedRotation != 0) postRotate(normalizedRotation.toFloat())
+        }
+        val fullBounds = RectF(0f, 0f, bounds.outWidth.toFloat(), bounds.outHeight.toFloat())
+        val fullMappedBounds = RectF()
+        preOrientMatrix.mapRect(fullMappedBounds, fullBounds)
+        val fullDisplayWidth = fullMappedBounds.width()
+        val fullDisplayHeight = fullMappedBounds.height()
+        val estimatedCrop = ImageCropMath.normalize(
+            ImageCropMath.scaleRect(
+                rect = previewCropRect,
+                previewWidth = previewWidth,
+                previewHeight = previewHeight,
+                fullWidth = fullDisplayWidth,
+                fullWidthHeight = fullDisplayHeight,
+            ),
+            fullDisplayWidth,
+            fullDisplayHeight,
+        )
+        val sample = uploadSampleSize(
+            rawWidth = bounds.outWidth,
+            rawHeight = bounds.outHeight,
+            cropDisplayWidth = estimatedCrop.width,
+            cropDisplayHeight = estimatedCrop.height,
+        )
         val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sample }
         val decoded = BitmapFactory.decodeFile(sourcePath, decodeOptions)
             ?: throw OcrException(OcrFailureKind.BAD_REQUEST, "图片无法解码，请重拍或更换图片")
+        var upload: Bitmap? = null
         try {
             // 与预览完全一致的顺序：先 EXIF 扶正（含翻转），再顺时针应用用户旋转。
             val orientMatrix = Matrix().apply {
@@ -114,38 +140,50 @@ object ImageOcrBitmaps {
             val cropBottom = kotlin.math.ceil(sourceRect.bottom.toDouble()).toInt().coerceIn(cropTop + 1, decoded.height)
             val cropWidth = cropRight - cropLeft
             val cropHeight = cropBottom - cropTop
-            val cropped = if (orientMatrix.isIdentity &&
+
+            val cropMapped = RectF(0f, 0f, cropWidth.toFloat(), cropHeight.toFloat())
+            orientMatrix.mapRect(cropMapped)
+            val mappedMaxSide = maxOf(cropMapped.width(), cropMapped.height())
+            val needsScale = mappedMaxSide > OcrLimits.UPLOAD_MAX_DIMENSION_PX
+            val isFullIdentity = orientMatrix.isIdentity &&
+                !needsScale &&
                 ImageCropMath.isFullImage(displayCrop, displayWidth, displayHeight)
-            ) {
+
+            // 合并正交旋转/翻转与降采样到单次 createBitmap，避免中间 cropped 位图双倍占用内存。
+            upload = if (isFullIdentity) {
                 decoded
             } else {
-                // 使用纯正交旋转/翻转矩阵（不乘 sample），避免大图 OOM。
+                val combinedMatrix = Matrix(orientMatrix).apply {
+                    if (needsScale) {
+                        val scale = OcrLimits.UPLOAD_MAX_DIMENSION_PX.toFloat() / mappedMaxSide
+                        postScale(scale, scale)
+                    }
+                }
                 Bitmap.createBitmap(
-                    decoded, cropLeft, cropTop, cropWidth, cropHeight, orientMatrix, true,
+                    decoded, cropLeft, cropTop, cropWidth, cropHeight, combinedMatrix, true,
                 )
             }
+            // 生成 upload 后立即释放 decoded，避免 JPEG 压缩期间双份位图同时驻留内存。
+            if (upload !== decoded && !decoded.isRecycled) {
+                decoded.recycle()
+            }
+            var file: File? = null
             try {
-                val upload = scaledUploadBitmap(cropped)
-                var file: File? = null
-                try {
-                    val created = File.createTempFile("ocr_upload_", ".jpg", outputDir)
-                    file = created
-                    created.outputStream().use { output ->
-                        if (!upload.compress(Bitmap.CompressFormat.JPEG, OcrLimits.UPLOAD_JPEG_QUALITY, output)) {
-                            throw OcrException(OcrFailureKind.BAD_REQUEST, "上传副本生成失败，请重试")
-                        }
+                val created = File.createTempFile("ocr_upload_", ".jpg", outputDir)
+                file = created
+                created.outputStream().use { output ->
+                    if (!upload.compress(Bitmap.CompressFormat.JPEG, OcrLimits.UPLOAD_JPEG_QUALITY, output)) {
+                        throw OcrException(OcrFailureKind.BAD_REQUEST, "上传副本生成失败，请重试")
                     }
-                    file = null
-                    return created
-                } finally {
-                    file?.delete()
-                    if (upload != cropped) upload.recycle()
                 }
+                file = null
+                return created
             } finally {
-                if (cropped != decoded) cropped.recycle()
+                file?.delete()
             }
         } finally {
-            decoded.recycle()
+            if (upload != null && upload !== decoded && !upload.isRecycled) upload.recycle()
+            if (!decoded.isRecycled) decoded.recycle()
         }
     }
 
@@ -172,27 +210,29 @@ object ImageOcrBitmaps {
         }
     }
 
-    private fun scaledUploadBitmap(source: Bitmap): Bitmap {
-        val maxSide = maxOf(source.width, source.height)
-        if (maxSide <= OcrLimits.UPLOAD_MAX_DIMENSION_PX) return source
-        val scale = OcrLimits.UPLOAD_MAX_DIMENSION_PX.toFloat() / maxSide
-        val targetWidth = (source.width * scale).toInt().coerceAtLeast(1)
-        val targetHeight = (source.height * scale).toInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
-    }
-
     private fun previewSampleSize(width: Int, height: Int, maxSide: Int): Int {
         var sample = 1
         while (maxOf(width, height) / sample > maxSide) sample *= 2
         return sample
     }
 
-    private fun uploadSampleSize(width: Int, height: Int): Int {
+    internal fun uploadSampleSize(
+        rawWidth: Int,
+        rawHeight: Int,
+        cropDisplayWidth: Float,
+        cropDisplayHeight: Float,
+    ): Int {
         var sample = 1
-        while (width.toLong() * height.toLong() / (sample.toLong() * sample) >
+        while (rawWidth.toLong() * rawHeight.toLong() / (sample.toLong() * sample) >
             OcrLimits.PREVIEW_MAX_PIXELS.toLong()
         ) {
             sample *= 2
+        }
+        val cropMaxSide = maxOf(cropDisplayWidth, cropDisplayHeight)
+        if (cropMaxSide > OcrLimits.UPLOAD_MAX_DIMENSION_PX) {
+            while (cropMaxSide / (sample * 2) >= OcrLimits.UPLOAD_MAX_DIMENSION_PX) {
+                sample *= 2
+            }
         }
         return sample
     }

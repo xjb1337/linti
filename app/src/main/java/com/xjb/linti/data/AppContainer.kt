@@ -84,7 +84,10 @@ class AppContainer(
         imageStore = imageStore,
     )
     val confirmImportUseCase = ConfirmImportUseCase(repository)
-    val updateClient = UpdateClient(applicationContext.cacheDir)
+    val updateClient = UpdateClient(
+        cacheDirectory = applicationContext.cacheDir,
+        apkSignerSha256Provider = { apkFile -> UpdateClient.readApkSignerSha256(applicationContext, apkFile) },
+    )
     val updateInstaller = UpdateInstaller(applicationContext)
     val lanWebController = LanWebController(
         context = applicationContext,
@@ -105,12 +108,42 @@ class AppContainer(
                 Log.w("AppContainer", "seedSampleDataIfEmpty failed", error)
             }
             try {
+                cleanStaleStagingDirectories(imageStore.directory.parentFile)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("AppContainer", "cleanStaleStagingDirectories failed", error)
+            }
+            try {
                 repository.cleanImages()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("AppContainer", "cleanImages failed", error)
             }
+        }
+    }
+
+    internal companion object {
+        const val STALE_STAGE_MAX_AGE_MS = 60L * 60L * 1000L
+
+        internal fun cleanStaleStagingDirectories(
+            parentDir: File?,
+            nowMillis: Long = System.currentTimeMillis(),
+            maxAgeMillis: Long = STALE_STAGE_MAX_AGE_MS,
+        ): Int {
+            val dir = parentDir ?: return 0
+            val children = dir.listFiles() ?: return 0
+            var removed = 0
+            children.forEach { child ->
+                if (child.isDirectory &&
+                    (child.name.startsWith("backup-stage-") || child.name.startsWith("bank-share-stage-")) &&
+                    nowMillis - child.lastModified() > maxAgeMillis
+                ) {
+                    if (child.deleteRecursively()) removed++
+                }
+            }
+            return removed
         }
     }
 

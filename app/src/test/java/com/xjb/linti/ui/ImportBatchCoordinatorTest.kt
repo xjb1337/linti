@@ -159,5 +159,27 @@ class ImportBatchCoordinatorTest {
         coordinator.batchDeleteDrafts(setOf(0, 1, 2, 3))
         assertTrue(coordinator.importState.value.drafts.isEmpty())
         assertNull(coordinator.importState.value.jobId)
+        assertTrue(coordinator.draftLocalIds.value.isEmpty())
+    }
+
+    @Test
+    fun draftLocalIdsRemainStableAcrossEditsAndRemapOnDelete() = runBlocking {
+        assertTrue(coordinator.importFromText(PasteImportTemplates.fullSampleText, ImportMethod.LOCAL_ONLY))
+        val initialIds = coordinator.draftLocalIds.value
+        assertEquals(6, initialIds.size)
+        assertEquals(6, initialIds.distinct().size)
+
+        // Editing stem/answer and changing type must not change any draft local ID
+        val first = coordinator.importState.value.drafts[0]
+        coordinator.updateImportDraft(0, first.copy(stem = first.stem + "（修改后）", answer = "D"))
+        coordinator.batchChangeDraftType(setOf(1, 3), QuestionType.ESSAY)
+        assertEquals(initialIds, coordinator.draftLocalIds.value)
+
+        // Deleting indices 1 and 3 preserves exact IDs for indices 0, 2, 4, 5
+        coordinator.batchDeleteDrafts(setOf(1, 3))
+        assertEquals(
+            listOf(initialIds[0], initialIds[2], initialIds[4], initialIds[5]),
+            coordinator.draftLocalIds.value,
+        )
     }
 }

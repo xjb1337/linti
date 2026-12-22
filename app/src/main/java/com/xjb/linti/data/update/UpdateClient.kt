@@ -1,5 +1,11 @@
 package com.xjb.linti.data.update
 
+import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.Signature
+import android.os.Build
+import com.xjb.linti.BuildConfig
 import com.xjb.linti.data.net.SharedHttp
 import com.xjb.linti.data.net.awaitResponse
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +29,8 @@ class UpdateClient(
         .callTimeout(2, TimeUnit.MINUTES)
         .followRedirects(true)
         .build(),
+    private val allowedCertSha256: Set<String> = parseAllowedCertSha256(BuildConfig.RELEASE_CERT_SHA256),
+    private val apkSignerSha256Provider: ((File) -> Set<String>)? = null,
 ) {
     suspend fun check(currentVersion: String): UpdateCheck = withContext(Dispatchers.IO) {
         val release = UpdateProtocol.parseRelease(readText(UpdateProtocol.API_URL, 1_048_576))
@@ -129,6 +137,7 @@ class UpdateClient(
                 if (!UpdateProtocol.checksumMatches(expected, actual)) {
                     throw UpdateException(UpdateFailure.CHECKSUM, "SHA-256 与校验文件不一致")
                 }
+                verifySignerCertificateIfConfigured(partial)
                 if (!partial.renameTo(target)) {
                     throw UpdateException(UpdateFailure.STORAGE, "无法保存安装包")
                 }
@@ -136,6 +145,18 @@ class UpdateClient(
             }
         } finally {
             partial.delete()
+        }
+    }
+
+    private fun verifySignerCertificateIfConfigured(apkFile: File) {
+        if (allowedCertSha256.isEmpty()) return
+        val provider = apkSignerSha256Provider
+            ?: throw UpdateException(UpdateFailure.CHECKSUM, "无法校验安装包签名证书")
+        val actualSigners = provider(apkFile)
+            .mapNotNull(UpdateProtocol::normalizeSha256)
+            .toSet()
+        if (actualSigners.isEmpty() || actualSigners.none { it in allowedCertSha256 }) {
+            throw UpdateException(UpdateFailure.CHECKSUM, "安装包签名证书不在受信任白名单内")
         }
     }
 
@@ -200,8 +221,59 @@ class UpdateClient(
         .header("User-Agent", "Linti-Android")
         .build()
 
-    private companion object {
-        const val MAX_APK_BYTES = 200L * 1024L * 1024L
-        const val PROGRESS_INTERVAL_NANOS = 180_000_000L
+    companion object {
+        private const val MAX_APK_BYTES = 200L * 1024L * 1024L
+        private const val PROGRESS_INTERVAL_NANOS = 180_000_000L
+
+        /** 解析逗号分隔的 SHA-256 签名指纹白名单；无效项被忽略。 */
+        fun parseAllowedCertSha256(raw: String): Set<String> = raw
+            .split(',')
+            .mapNotNull { token -> token.trim().takeIf { it.isNotEmpty() }?.let(UpdateProtocol::normalizeSha256) }
+            .toSet()
+
+        fun readApkSignerSha256(context: Context, apkFile: File): Set<String> {
+            val pm = context.packageManager
+            val info = readArchivePackageInfo(pm, apkFile.absolutePath) ?: return emptySet()
+            val signatures = extractSignatures(info) ?: return emptySet()
+            return signatures.mapNotNull { signature ->
+                runCatching { sha256Hex(signature.toByteArray()) }.getOrNull()
+            }.toSet()
+        }
+
+        private fun readArchivePackageInfo(pm: PackageManager, apkPath: String): PackageInfo? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(
+                    apkPath,
+                    PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+                )
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                readArchivePackageInfoApi28(pm, apkPath)
+            } else {
+                readArchivePackageInfoLegacy(pm, apkPath)
+            }
+
+        @Suppress("DEPRECATION")
+        private fun readArchivePackageInfoApi28(pm: PackageManager, apkPath: String): PackageInfo? =
+            pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNING_CERTIFICATES)
+
+        @Suppress("DEPRECATION")
+        private fun readArchivePackageInfoLegacy(pm: PackageManager, apkPath: String): PackageInfo? =
+            pm.getPackageArchiveInfo(apkPath, PackageManager.GET_SIGNATURES)
+
+        private fun extractSignatures(info: PackageInfo): Array<Signature>? =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val signingInfo = info.signingInfo ?: return null
+                if (signingInfo.hasMultipleSigners()) signingInfo.apkContentsSigners
+                else signingInfo.signingCertificateHistory
+            } else {
+                legacySignatures(info)
+            }
+
+        @Suppress("DEPRECATION")
+        private fun legacySignatures(info: PackageInfo): Array<Signature>? = info.signatures
+
+        private fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
+            .digest(bytes)
+            .joinToString("") { "%02x".format(it.toInt() and 0xff) }
     }
 }

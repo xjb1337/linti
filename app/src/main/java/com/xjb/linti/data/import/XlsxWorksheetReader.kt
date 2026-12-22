@@ -7,11 +7,16 @@ import java.net.URI
 // XLSX 首个工作表的行列读取：题目提取与分文件答案导入共用。
 // 空单元格按列位置占位返回，保证缺失单元格不会让后续列左移。
 object XlsxWorksheetReader {
-    // 工作表选择：FILE_NAME 按文件名取最小（既有行为）；WORKBOOK_TAB 按
-    // workbook.xml 的页签顺序取第一个 sheet（分文件答案读取用）。
-    enum class SheetOrder { FILE_NAME, WORKBOOK_TAB }
+    // 工作表选择：FILE_NAME 按文件名取最小（既有行为）；WORKBOOK_TAB 严格按
+    // workbook.xml 的页签顺序取第一个 sheet（分文件答案读取用，缺失或损坏直接报错）；
+    // WORKBOOK_TAB_OR_FILE_NAME 优先按页签顺序，仅当 workbook.xml 缺失时回退自然文件名顺序。
+    enum class SheetOrder { FILE_NAME, WORKBOOK_TAB, WORKBOOK_TAB_OR_FILE_NAME }
 
     private const val MAX_COLUMNS = 16384 // Excel 最大列数（XFD）
+    private const val MAX_ROWS = 5000
+    private const val MAX_NON_EMPTY_CELLS = 100_000
+    private const val MAX_DENSE_CELLS = 250_000
+    private const val MAX_ROW_WIDTH = 512
     private const val WORKBOOK_ENTRY = "xl/workbook.xml"
     private const val WORKBOOK_RELS_ENTRY = "xl/_rels/workbook.xml.rels"
     private const val REL_NAMESPACE =
@@ -34,15 +39,25 @@ object XlsxWorksheetReader {
             return SheetRows(rows = emptyList(), error = "XLSX 读取失败：${error.message ?: "文件可能已损坏"}")
         }
         val sheetEntry = when (order) {
-            SheetOrder.FILE_NAME -> entries.keys
-                .filter { it.startsWith("xl/worksheets/") }
-                .minByOrNull { it }
+            SheetOrder.FILE_NAME -> firstSheetByNaturalFileName(entries)
                 ?: return SheetRows(rows = emptyList(), error = "XLSX 中未找到工作表")
             SheetOrder.WORKBOOK_TAB -> firstSheetByWorkbookOrder(entries)
                 ?: return SheetRows(
                     rows = emptyList(),
                     error = "无法从 XLSX 工作簿确定首个工作表（页签关系缺失或损坏），请重新导出该文件后重试",
                 )
+            SheetOrder.WORKBOOK_TAB_OR_FILE_NAME -> {
+                if (WORKBOOK_ENTRY in entries || WORKBOOK_RELS_ENTRY in entries) {
+                    firstSheetByWorkbookOrder(entries)
+                        ?: return SheetRows(
+                            rows = emptyList(),
+                            error = "无法从 XLSX 工作簿确定首个工作表（页签关系缺失或损坏），请重新导出该文件后重试",
+                        )
+                } else {
+                    firstSheetByNaturalFileName(entries)
+                        ?: return SheetRows(rows = emptyList(), error = "XLSX 中未找到工作表")
+                }
+            }
         }
         val sharedStrings = entries["xl/sharedStrings.xml"]?.let(::parseSharedStrings).orEmpty()
         val rows = runCatching {
@@ -52,6 +67,16 @@ object XlsxWorksheetReader {
         }
         return SheetRows(rows = rows)
     }
+
+    private fun firstSheetByNaturalFileName(entries: Map<String, ByteArray>): String? =
+        entries.keys
+            .filter { it.startsWith("xl/worksheets/") }
+            .minWithOrNull(
+                compareBy<String>(
+                    { name -> Regex("""sheet(\d+)\.xml$""").find(name)?.groupValues?.get(1)?.toIntOrNull() ?: Int.MAX_VALUE },
+                    { it },
+                ),
+            )
 
     // 解析 workbook.xml 的首个 <sheet r:id> 与 workbook.xml.rels 的 Id→Target，
     // 只认第一个页签：关系缺失、目标文件不存在或解析失败一律返回 null 报错，
@@ -107,10 +132,12 @@ object XlsxWorksheetReader {
         val document = XmlSupport.parse(bytes)
         val rowNodes = document.getElementsByTagNameNS("*", "row")
         val rows = mutableListOf<List<String>>()
-        if (rowNodes.length > 5000) {
-            throw IllegalArgumentException("XLSX 工作表超过 5000 行上限，请拆分文件后导入")
+        if (rowNodes.length > MAX_ROWS) {
+            throw IllegalArgumentException("XLSX 工作表超过 $MAX_ROWS 行上限，请拆分文件后导入")
         }
-        for (rowIndex in 0 until minOf(rowNodes.length, 5000)) {
+        var totalNonEmptyCells = 0
+        var totalDenseCells = 0L
+        for (rowIndex in 0 until minOf(rowNodes.length, MAX_ROWS)) {
             val rowNode = rowNodes.item(rowIndex) as? Element ?: continue
             val cells = rowNode.getElementsByTagNameNS("*", "c")
             val values = mutableMapOf<Int, String>()
@@ -131,10 +158,22 @@ object XlsxWorksheetReader {
                     "inlineStr" -> collectAllText(cell)
                     else -> childValue(cell, "v") ?: collectAllText(cell)
                 }
-                if (value.isNotBlank()) values[column] = value
+                if (value.isNotBlank()) {
+                    if (++totalNonEmptyCells > MAX_NON_EMPTY_CELLS) {
+                        throw IllegalArgumentException("XLSX 非空单元格超过 $MAX_NON_EMPTY_CELLS 上限，请拆分文件后导入")
+                    }
+                    if (column >= MAX_ROW_WIDTH) {
+                        throw IllegalArgumentException("XLSX 有效列宽超过 $MAX_ROW_WIDTH 列上限（检测到列 $reference），请清理多余空白列后导入")
+                    }
+                    values[column] = value
+                }
             }
             if (values.isEmpty()) continue
             val maxColumn = values.keys.maxOrNull() ?: continue
+            totalDenseCells += (maxColumn + 1).toLong()
+            if (totalDenseCells > MAX_DENSE_CELLS) {
+                throw IllegalArgumentException("XLSX 表格展平后单元格总数超过上限，请清理多余空白列或拆分文件后导入")
+            }
             rows += (0..maxColumn).map { values[it].orEmpty() }
         }
         return rows

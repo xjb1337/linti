@@ -218,6 +218,27 @@ class TopicPracticeTest {
         assertEquals(3, TopicPractice.countsByType(questions, setOf(1)).getValue(QuestionType.MULTI))
     }
 
+    @Test
+    fun `drawQuestions fails when grouped buckets cannot satisfy count and warns on partial draw`() {
+        val group5 = (1L..5L).map { idx ->
+            question(idx, bankId = 1, type = QuestionType.SINGLE).copy(
+                groupId = 99L,
+                groupType = QuestionGroupType.SHARED_STEM,
+                sharedStem = "共用题干",
+                groupOrder = idx.toInt(),
+            )
+        }
+        val emptyResult = TopicPractice.drawQuestions(group5, count = 4)
+        assertTrue(emptyResult is TopicDrawResult.Failure)
+
+        val single = question(6L, bankId = 1, type = QuestionType.SINGLE)
+        val partialResult = TopicPractice.drawQuestions(group5 + single, count = 4)
+        assertTrue(partialResult is TopicDrawResult.Success)
+        val success = partialResult as TopicDrawResult.Success
+        assertEquals(listOf(6L), success.questions.map { it.id })
+        assertTrue(!success.warning.isNullOrBlank())
+    }
+
     private fun assertCounts(
         available: Int,
         enabled: Set<Int>,

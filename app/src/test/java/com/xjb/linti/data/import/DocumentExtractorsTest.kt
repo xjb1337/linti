@@ -219,6 +219,74 @@ class DocumentExtractorsTest {
         assertTrue(result.warnings.single().contains(".docx"))
     }
 
+    @Test
+    fun `XLSX rejects sparse wide column instead of allocating dense row`() {
+        val sheetXml = """<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>题干</t></is></c><c r="XFD1" t="inlineStr"><is><t>残留</t></is></c></row></sheetData></worksheet>"""
+        val xlsx = zipOf("xl/worksheets/sheet1.xml" to sheetXml.toByteArray(Charsets.UTF_8))
+
+        val result = XlsxWorksheetReader.read(ByteArrayInputStream(xlsx))
+
+        assertTrue(result.error.orEmpty().contains("有效列宽"))
+        assertTrue(result.rows.isEmpty())
+    }
+
+    @Test
+    fun `XLSX question extractor honors workbook tab order when workbook xml is present`() = runBlocking {
+        val workbookXml = """<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="First" sheetId="1" r:id="rId2"/><sheet name="Second" sheetId="2" r:id="rId1"/></sheets></workbook>"""
+        val relsXml = """<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"""
+        val sheet1 = """<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>题干</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>错误页签题目</t></is></c></row></sheetData></worksheet>"""
+        val sheet2 = """<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>题干</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>首页签真实题目</t></is></c></row></sheetData></worksheet>"""
+        val xlsx = zipOf(
+            "xl/workbook.xml" to workbookXml.toByteArray(Charsets.UTF_8),
+            "xl/_rels/workbook.xml.rels" to relsXml.toByteArray(Charsets.UTF_8),
+            "xl/worksheets/sheet1.xml" to sheet1.toByteArray(Charsets.UTF_8),
+            "xl/worksheets/sheet2.xml" to sheet2.toByteArray(Charsets.UTF_8),
+        )
+
+        val extraction = XlsxDocumentExtractor().extract(ByteArrayInputStream(xlsx), "tabs.xlsx")
+
+        assertTrue(extraction.text.contains("首页签真实题目"))
+        assertTrue(!extraction.text.contains("错误页签题目"))
+    }
+
+    @Test
+    fun `DOCX streaming parser loads only referenced media and keeps nested paragraph text separate`() = runBlocking {
+        val documentXml = """
+            <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+            <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+              <w:body>
+                <w:p>
+                  <w:r><w:t>1. 含图题干</w:t></w:r>
+                  <w:drawing><a:blip r:embed="rIdImg1"/></w:drawing>
+                  <w:txbxContent><w:p><w:r><w:t>文本框内容</w:t></w:r></w:p></w:txbxContent>
+                </w:p>
+              </w:body>
+            </w:document>
+        """.trimIndent()
+        val relsXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+              <Relationship Id="rIdImg1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/used.png"/>
+            </Relationships>
+        """.trimIndent()
+        val usedBytes = byteArrayOf(1, 2, 3, 4)
+        val unusedBytes = ByteArray(1024) { 9 }
+        val docx = zipOf(
+            "word/document.xml" to documentXml.toByteArray(Charsets.UTF_8),
+            "word/_rels/document.xml.rels" to relsXml.toByteArray(Charsets.UTF_8),
+            "word/media/used.png" to usedBytes,
+            "word/media/unused.png" to unusedBytes,
+        )
+
+        val extraction = DocxDocumentExtractor().extract(ByteArrayInputStream(docx), "media.docx")
+
+        assertEquals(1, extraction.embeddedImages.size)
+        assertTrue(extraction.embeddedImages.values.single().contentEquals(usedBytes))
+        assertTrue(extraction.text.contains("1. 含图题干"))
+        assertTrue(extraction.text.contains("文本框内容"))
+        assertTrue(extraction.text.contains(DocxImages.marker("image0")))
+    }
+
     private fun zipOf(vararg entries: Pair<String, ByteArray>): ByteArray {
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->

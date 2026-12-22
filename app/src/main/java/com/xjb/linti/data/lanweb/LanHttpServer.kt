@@ -32,6 +32,7 @@ class LanHttpServer(
     private val handler: LanHttpHandler,
     private val onActivity: (Long) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
+    private val shouldRecordActivity: (HttpRequest) -> Boolean = { !isPassiveProbePath(it.path) },
 ) {
     private val lifecycleLock = Any()
     private val runningFlag = AtomicBoolean(false)
@@ -161,25 +162,28 @@ class LanHttpServer(
         aiDispatcher: CoroutineDispatcher,
     ) {
         activeRequestsRef.incrementAndGet()
-        val now = clock()
-        lastActivityRef.set(now)
-        try {
-            onActivity(now)
-        } catch (_: Throwable) {
-            // Activity callbacks must never break HTTP handling.
-        }
 
         try {
             socket.soTimeout = SOCKET_TIMEOUT_MS
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
+            val remoteAddress = socket.inetAddress?.hostAddress.orEmpty()
 
-            val parseResult = readRequest(input, output)
+            val parseResult = readRequest(input, output, remoteAddress)
             when (parseResult) {
                 is ParseResult.Error -> writeResponse(output, parseResult.response, isHead = false)
                 is ParseResult.Empty -> Unit
                 is ParseResult.Success -> {
                     val request = parseResult.request
+                    if (shouldRecordActivity(request)) {
+                        val now = clock()
+                        lastActivityRef.set(now)
+                        try {
+                            onActivity(now)
+                        } catch (_: Throwable) {
+                            // Activity callbacks must never break HTTP handling.
+                        }
+                    }
                     val isAiRequest = isAiSlowPath(request.path)
                     if (isAiRequest) {
                         socket.soTimeout = AI_SOCKET_TIMEOUT_MS
@@ -242,7 +246,11 @@ class LanHttpServer(
         data object Empty : ParseResult
     }
 
-    private fun readRequest(input: BufferedInputStream, output: OutputStream): ParseResult {
+    private fun readRequest(
+        input: BufferedInputStream,
+        output: OutputStream,
+        remoteAddress: String,
+    ): ParseResult {
         val headerBytes = when (val headerResult = readHeaderBlock(input)) {
             HeaderReadResult.Eof -> return ParseResult.Empty
             HeaderReadResult.TooLarge -> return ParseResult.Error(
@@ -292,6 +300,11 @@ class LanHttpServer(
             if (colonIdx <= 0) continue
             val key = line.substring(0, colonIdx).trim().lowercase(Locale.ROOT)
             val value = line.substring(colonIdx + 1).trim()
+            if (key in SINGLETON_HEADERS && headers.containsKey(key)) {
+                return ParseResult.Error(
+                    HttpResponse.error(400, "Bad Request", "DUPLICATE_HEADER", "不允许重复的请求头: $key"),
+                )
+            }
             if (key == "cookie" && headers.containsKey("cookie")) {
                 headers["cookie"] = "${headers["cookie"]}; $value"
             } else {
@@ -351,6 +364,7 @@ class LanHttpServer(
                 queryParams = queryParams,
                 headers = headers,
                 body = body,
+                remoteAddress = remoteAddress,
             ),
         )
     }
@@ -503,7 +517,11 @@ class LanHttpServer(
         private const val MAX_CONCURRENT_CONNECTIONS = 16
         const val MAX_CONCURRENT_AI_REQUESTS = 4
         private val AI_SLOW_PATH_REGEX = Regex("^/api/questions/\\d+/(?:ai-explanation/generate|ai-followup)$")
+        private val SINGLETON_HEADERS = setOf("content-length", "host", "origin", "referer")
+        private val PASSIVE_PROBE_PATHS = setOf("/api/auth/status", "/favicon.ico")
         const val MAX_HEADER_BYTES = 16 * 1024
         const val MAX_BODY_BYTES = 1024 * 1024
+
+        fun isPassiveProbePath(path: String): Boolean = path in PASSIVE_PROBE_PATHS
     }
 }

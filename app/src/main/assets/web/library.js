@@ -12,6 +12,7 @@ import {
   QUESTION_DISPLAY_TYPES,
   TYPE_LABELS,
   TYPE_SHORT_LABELS,
+  MISTAKE_REASONS as SHARED_MISTAKE_REASONS,
   formatAnswerDisplay,
   getQuestionDisplayType,
   renderHighlightedText,
@@ -43,12 +44,7 @@ const BROWSE_FILTERS = [
   { id: 'mastered', label: '已斩' },
 ];
 
-const MISTAKE_REASONS = [
-  { id: 'CARELESS', label: '粗心马虎' },
-  { id: 'KNOWLEDGE_GAP', label: '知识盲区' },
-  { id: 'MISREAD', label: '审题偏差' },
-  { id: 'CONFUSED', label: '选项混淆' },
-];
+const MISTAKE_REASONS = SHARED_MISTAKE_REASONS.map(({ value, label }) => ({ id: value, label }));
 
 const WRONG_REASON_FILTERS = [
   { id: '', label: '全部' },
@@ -762,8 +758,11 @@ function paintBankBrowse(root, ctx) {
               'aria-pressed': String(Boolean(item.isFavorite)),
               onClick: async () => {
                 try {
-                  const res = await ctx.api.toggleFavorite(item.id);
-                  item.isFavorite = typeof res?.isFavorite === 'boolean' ? res.isFavorite : !item.isFavorite;
+                  const desired = !item.isFavorite;
+                  const res = typeof ctx.api.setFavorite === 'function'
+                    ? await ctx.api.setFavorite(item.id, desired)
+                    : await ctx.api.toggleFavorite(item.id);
+                  item.isFavorite = typeof res?.isFavorite === 'boolean' ? res.isFavorite : desired;
                   ctx.toast(item.isFavorite ? '已加入收藏' : '已取消收藏', 'success');
                   rerender();
                 } catch (err) {
@@ -1617,7 +1616,11 @@ function paintCollections(root, ctx) {
               className: 'btn btn-ghost btn-sm lib-fav-remove-btn',
               onClick: async () => {
                 try {
-                  await ctx.api.toggleFavorite(item.id);
+                  if (typeof ctx.api.setFavorite === 'function') {
+                    await ctx.api.setFavorite(item.id, false);
+                  } else {
+                    await ctx.api.toggleFavorite(item.id);
+                  }
                   collectionsState.items = collectionsState.items.filter((x) => x.id !== item.id);
                   collectionsState.matchedIds = collectionsState.matchedIds.filter((id) => id !== item.id);
                   collectionsState.total = Math.max(0, collectionsState.total - 1);

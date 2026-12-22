@@ -29,18 +29,26 @@ data class StudyAggregate(
     val totalCorrect: Int,
     val streakDays: Int,
     val sessionCount: Int,
+    val viewedCount: Int = 0,
 ) {
     val accuracy: Double
-        get() = if (totalAnswered == 0) 0.0 else totalCorrect.toDouble() / totalAnswered
+        get() {
+            val graded = (totalAnswered - viewedCount).coerceAtLeast(0)
+            return if (graded == 0) 0.0 else totalCorrect.toDouble() / graded
+        }
 }
 
 data class DailyStudyPoint(
     val date: LocalDate,
     val answeredCount: Int,
     val correctCount: Int,
+    val viewedCount: Int = 0,
 ) {
     val accuracy: Double
-        get() = if (answeredCount == 0) 0.0 else correctCount.toDouble() / answeredCount
+        get() {
+            val graded = (answeredCount - viewedCount).coerceAtLeast(0)
+            return if (graded == 0) 0.0 else correctCount.toDouble() / graded
+        }
 }
 
 data class QuestionTypeStat(
@@ -48,9 +56,13 @@ data class QuestionTypeStat(
     val answeredCount: Int,
     val correctCount: Int,
     val questionCount: Int,
+    val viewedCount: Int = 0,
 ) {
     val accuracy: Double
-        get() = if (answeredCount == 0) 0.0 else correctCount.toDouble() / answeredCount
+        get() {
+            val graded = (answeredCount - viewedCount).coerceAtLeast(0)
+            return if (graded == 0) 0.0 else correctCount.toDouble() / graded
+        }
 }
 
 data class WeakTagStat(
@@ -59,9 +71,13 @@ data class WeakTagStat(
     val correctCount: Int,
     val wrongCount: Int,
     val questionCount: Int,
+    val viewedCount: Int = 0,
 ) {
     val accuracy: Double
-        get() = if (answeredCount == 0) 0.0 else correctCount.toDouble() / answeredCount
+        get() {
+            val graded = correctCount + wrongCount
+            return if (graded == 0) 0.0 else correctCount.toDouble() / graded
+        }
 }
 
 data class WeakChapterMetric(
@@ -95,10 +111,15 @@ object StudyStatsCalculator {
         var totalAnswered = 0
         var todayAnswered = 0
         var totalCorrect = 0
+        var viewedCount = 0
         val days = mutableSetOf<LocalDate>()
         scopedAttempts.forEach { attempt ->
             totalAnswered++
-            if (attempt.isCorrect && !attempt.answerViewed) totalCorrect++
+            if (attempt.answerViewed) {
+                viewedCount++
+            } else if (attempt.isCorrect) {
+                totalCorrect++
+            }
             if (attempt.answeredAt >= todayStart) todayAnswered++
             days += Instant.ofEpochMilli(attempt.answeredAt).atZone(zone).toLocalDate()
         }
@@ -109,7 +130,7 @@ object StudyStatsCalculator {
             days += Instant.ofEpochMilli(session.at).atZone(zone).toLocalDate()
         }
         var streak = 0
-        var expected = today
+        var expected = if (today in days) today else today.minusDays(1)
         for (day in days.sortedDescending()) {
             if (day == expected) {
                 streak++
@@ -124,6 +145,7 @@ object StudyStatsCalculator {
             totalCorrect = totalCorrect,
             streakDays = streak,
             sessionCount = completedSessions.size,
+            viewedCount = viewedCount,
         )
     }
 
@@ -144,11 +166,14 @@ object StudyStatsCalculator {
         }
         val answeredByDay = mutableMapOf<LocalDate, Int>()
         val correctByDay = mutableMapOf<LocalDate, Int>()
+        val viewedByDay = mutableMapOf<LocalDate, Int>()
         scopedAttempts.forEach { attempt ->
             val date = Instant.ofEpochMilli(attempt.answeredAt).atZone(zone).toLocalDate()
             if (!date.isBefore(startDate) && !date.isAfter(today)) {
                 answeredByDay[date] = (answeredByDay[date] ?: 0) + 1
-                if (attempt.isCorrect && !attempt.answerViewed) {
+                if (attempt.answerViewed) {
+                    viewedByDay[date] = (viewedByDay[date] ?: 0) + 1
+                } else if (attempt.isCorrect) {
                     correctByDay[date] = (correctByDay[date] ?: 0) + 1
                 }
             }
@@ -166,6 +191,7 @@ object StudyStatsCalculator {
                 date = date,
                 answeredCount = answeredByDay[date] ?: 0,
                 correctCount = correctByDay[date] ?: 0,
+                viewedCount = viewedByDay[date] ?: 0,
             )
         }
     }
@@ -181,10 +207,13 @@ object StudyStatsCalculator {
         val questionCounts = scopedQuestions.groupingBy { it.type }.eachCount()
         val answeredByType = mutableMapOf<QuestionType, Int>()
         val correctByType = mutableMapOf<QuestionType, Int>()
+        val viewedByType = mutableMapOf<QuestionType, Int>()
         scopedAttempts.forEach { attempt ->
             val type = questionById[attempt.questionId]?.type ?: return@forEach
             answeredByType[type] = (answeredByType[type] ?: 0) + 1
-            if (attempt.isCorrect && !attempt.answerViewed) {
+            if (attempt.answerViewed) {
+                viewedByType[type] = (viewedByType[type] ?: 0) + 1
+            } else if (attempt.isCorrect) {
                 correctByType[type] = (correctByType[type] ?: 0) + 1
             }
         }
@@ -198,6 +227,7 @@ object StudyStatsCalculator {
                     answeredCount = answered,
                     correctCount = correctByType[type] ?: 0,
                     questionCount = questionCounts[type] ?: 0,
+                    viewedCount = viewedByType[type] ?: 0,
                 )
             }
         }.sortedWith(
@@ -232,29 +262,32 @@ object StudyStatsCalculator {
         val answeredCounts = mutableMapOf<String, Int>()
         val correctCounts = mutableMapOf<String, Int>()
         val wrongCounts = mutableMapOf<String, Int>()
+        val viewedCounts = mutableMapOf<String, Int>()
         scopedAttempts.forEach { attempt ->
             val tags = tagsByQuestionId[attempt.questionId] ?: return@forEach
-            val isTrulyCorrect = attempt.isCorrect && !attempt.answerViewed
             tags.forEach { tag ->
                 answeredCounts[tag] = (answeredCounts[tag] ?: 0) + 1
-                if (isTrulyCorrect) {
-                    correctCounts[tag] = (correctCounts[tag] ?: 0) + 1
-                } else {
-                    wrongCounts[tag] = (wrongCounts[tag] ?: 0) + 1
+                when {
+                    attempt.answerViewed -> viewedCounts[tag] = (viewedCounts[tag] ?: 0) + 1
+                    attempt.isCorrect -> correctCounts[tag] = (correctCounts[tag] ?: 0) + 1
+                    else -> wrongCounts[tag] = (wrongCounts[tag] ?: 0) + 1
                 }
             }
         }
         return answeredCounts.entries.mapNotNull { (tag, answered) ->
             val wrong = wrongCounts[tag] ?: 0
-            if (answered < minAttempts || wrong <= 0) {
+            val correct = correctCounts[tag] ?: 0
+            val graded = correct + wrong
+            if (graded < minAttempts || wrong <= 0) {
                 null
             } else {
                 WeakTagStat(
                     tag = tag,
                     answeredCount = answered,
-                    correctCount = correctCounts[tag] ?: 0,
+                    correctCount = correct,
                     wrongCount = wrong,
                     questionCount = questionCounts[tag] ?: 0,
+                    viewedCount = viewedCounts[tag] ?: 0,
                 )
             }
         }.sortedWith(
@@ -267,7 +300,7 @@ object StudyStatsCalculator {
 
     /**
      * 薄弱章节评分（仅限指定 `bankId`，排除 `ESSAY` 题，只列 `total >= 1` 的章节）：
-     * - `accuracy` = 该章 attempts 中 `(!answerViewed && isCorrect)` 占比（无 attempt 时 0.0）
+     * - `accuracy` = 该章非 `answerViewed` 的 attempts 中 `isCorrect` 占比（无独立作答时 0.0）
      * - `unansweredRatio` = `(total - answered) / total`
      * - `sampleWeight` = `min(1.0, attemptCount / 3.0)`
      * - `weakScore` = `((1 - accuracy) * 0.65 + unansweredRatio * 0.35) * sampleWeight`
@@ -302,8 +335,9 @@ object StudyStatsCalculator {
                     !attemptsByQuestion[q.id].isNullOrEmpty() || q.id in legacyAnsweredIds
                 }
                 val attemptCount = chAttempts.size
-                val accuracy = if (attemptCount == 0) 0.0 else {
-                    chAttempts.count { !it.answerViewed && it.isCorrect }.toDouble() / attemptCount
+                val gradedAttempts = chAttempts.filter { !it.answerViewed }
+                val accuracy = if (gradedAttempts.isEmpty()) 0.0 else {
+                    gradedAttempts.count { it.isCorrect }.toDouble() / gradedAttempts.size
                 }
                 val unansweredRatio = (total - answered).toDouble() / total
                 val sampleWeight = minOf(1.0, attemptCount / 3.0)

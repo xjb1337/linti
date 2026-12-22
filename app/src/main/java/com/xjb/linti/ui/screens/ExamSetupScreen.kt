@@ -35,7 +35,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,7 +60,6 @@ import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatScore
-import kotlinx.coroutines.launch
 
 @Composable
 fun ExamSetupScreen(
@@ -72,7 +70,6 @@ fun ExamSetupScreen(
 ) {
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val examDrafts by viewModel.examDrafts.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     var config by remember(bankId) { mutableStateOf<ExamConfig?>(null) }
     var available by remember(bankId) { mutableStateOf<Map<QuestionDisplayType, Int>>(emptyMap()) }
     var countInputs by remember(bankId) { mutableStateOf<Map<QuestionDisplayType, String>>(emptyMap()) }
@@ -117,7 +114,7 @@ fun ExamSetupScreen(
                         enabled = !starting,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            scope.launch {
+                            viewModel.launchTask {
                                 starting = true
                                 try {
                                     val result = viewModel.resumeExam(bankId)
@@ -138,7 +135,7 @@ fun ExamSetupScreen(
         if (showDiscardConfirm) {
             LintiConfirmationSheet("放弃本场考试？", "未交卷的作答将被删除。", "放弃", danger = true, confirmEnabled = !starting,
                 onDismiss = { showDiscardConfirm = false }, onConfirm = {
-                    scope.launch {
+                    viewModel.launchTask {
                         starting = true
                         try {
                             if (viewModel.discardExamDraft(draft.draftId)) showDiscardConfirm = false
@@ -400,7 +397,7 @@ fun ExamSetupScreen(
                     onClick = {
                         val configToStart = formConfig
                         val scoreToStart = enteredPassScore
-                        if (configToStart != null && scoreToStart != null && !invalidPassScore) scope.launch {
+                        if (configToStart != null && scoreToStart != null && !invalidPassScore) viewModel.launchTask {
                             starting = true
                             try {
                                 val result = viewModel.startExam(bankId, configToStart.copy(passScore = scoreToStart))

@@ -30,16 +30,16 @@ object ExamEligibility {
         }
         val labels = effectiveOptions.map { it.label.uppercase(Locale.ROOT) }
         if (labels.size < 2 || labels.distinct().size != labels.size ||
-            labels.any { it.length != 1 || it[0] !in 'A'..'H' } ||
+            labels.any { it.length != 1 || it[0] !in AnswerNormalizer.ANSWER_LETTERS } ||
             effectiveOptions.any { it.text.isBlank() }
         ) return false
 
         val answer = Normalizer.normalize(question.answer, Normalizer.Form.NFKC)
             .uppercase(Locale.ROOT)
-        if (answer.any { it !in 'A'..'H' && !it.isWhitespace() && it !in ",;、/|+.()[]{}" }) {
+        if (answer.any { it !in AnswerNormalizer.ANSWER_LETTERS && !it.isWhitespace() && it !in ",;、/|+.()[]{}" }) {
             return false
         }
-        val letters = answer.filter { it in 'A'..'H' }
+        val letters = answer.filter { it in AnswerNormalizer.ANSWER_LETTERS }
         if (letters.isEmpty() || (question.type == QuestionType.SINGLE && letters.toSet().size != 1)) {
             return false
         }

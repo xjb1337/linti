@@ -4,13 +4,14 @@ import java.text.Normalizer
 import java.util.Locale
 
 object AnswerNormalizer {
-    private val answerLetters = 'A'..'H'
+    val ANSWER_LETTERS: CharRange = 'A'..'Z'
+    const val MAX_OPTION_COUNT: Int = 26
 
     fun normalizeLetters(raw: String?): String {
         if (raw.isNullOrBlank()) return ""
         val normalized = Normalizer.normalize(raw, Normalizer.Form.NFKC).uppercase(Locale.ROOT)
         return normalized
-            .filter { it in answerLetters }
+            .filter { it in ANSWER_LETTERS }
             .toList()
             .distinct()
             .sorted()
@@ -24,9 +25,11 @@ object AnswerNormalizer {
             .lowercase(Locale.ROOT)
             .trim('。', '.', '！', '!', '；', ';', ' ')
         return when {
-            value in setOf("错误", "错", "×", "x", "f", "false", "否", "不正确") -> "false"
+            value in setOf("错误", "错", "×", "x", "f", "false", "否", "不正确", "非正确", "不对", "不准确", "有误") -> "false"
             value in setOf("正确", "对", "√", "t", "true", "是") -> "true"
-            value.contains("不正确") || value.contains("错误") -> "false"
+            value.contains("不正确") || value.contains("非正确") || value.contains("不完全正确") ||
+                value.contains("不准确") || value.contains("错误") || value.contains("不对") ||
+                value.contains("有误") -> "false"
             value.contains("正确") -> "true"
             else -> null
         }
@@ -66,8 +69,15 @@ object AnswerNormalizer {
     }
 
     fun fillMatches(userAnswer: String?, correctAnswer: String, acceptedAnswers: List<List<String>> = emptyList()): Boolean {
-        if (acceptedAnswers.isEmpty()) return normalizeFillForComparison(userAnswer) == normalizeFillForComparison(correctAnswer)
-        val parts = if (acceptedAnswers.size == 1) listOf(userAnswer.orEmpty()) else userAnswer.orEmpty().split(Regex("[；;\\n]"))
+        if (acceptedAnswers.isEmpty()) {
+            val expected = normalizeFillForComparison(correctAnswer)
+            return expected.isNotEmpty() && normalizeFillForComparison(userAnswer) == expected
+        }
+        val parts = if (acceptedAnswers.size == 1) {
+            listOf(userAnswer.orEmpty())
+        } else {
+            userAnswer.orEmpty().split(Regex("[；;\\n]")).dropLastWhile { it.isBlank() }
+        }
         return parts.size == acceptedAnswers.size && parts.zip(acceptedAnswers).all { (actual, alternatives) ->
             val normalized = normalizeFillForComparison(actual)
             normalized.isNotEmpty() && alternatives.any { normalizeFillForComparison(it) == normalized }

@@ -132,6 +132,7 @@ internal class QuizExamCoordinator(
     private val examDraftWrites = Channel<PendingExamDraftWrite>(Channel.CONFLATED)
     private val sequenceProgressMutex = Mutex()
     private val masteredMutex = Mutex()
+    private val bookmarkMutex = Mutex()
     private var sessionTokenCounter = 0L
     private val notifiedCommitted = mutableSetOf<Long>()
     private var examPaperReviewVisible = false
@@ -254,11 +255,13 @@ internal class QuizExamCoordinator(
         val sourceIndex = quizQuestions.getOrNull(startIndex)?.let { quizQuestion ->
             sourceIndexById[quizQuestion.questionId]
         } ?: 0
-        repository.saveSequencePosition(
-            bankId = bankId,
-            currentIndex = sourceIndex,
-            now = clock.nowMillis(),
-        )
+        sequenceProgressMutex.withLock {
+            repository.saveSequencePosition(
+                bankId = bankId,
+                currentIndex = sourceIndex,
+                now = clock.nowMillis(),
+            )
+        }
         return QuizStartResult(true)
     }
 
@@ -1059,7 +1062,9 @@ internal class QuizExamCoordinator(
         val bankId = state.bankId
         if (state.active && state.tracksSequencePosition && bankId != null) {
             scope.launch {
-                repository.saveSequencePosition(bankId, state.sequenceSourceIndex(), clock.nowMillis())
+                sequenceProgressMutex.withLock {
+                    repository.saveSequencePosition(bankId, state.sequenceSourceIndex(), clock.nowMillis())
+                }
             }
         }
         rememberPracticeSession()
@@ -1255,11 +1260,21 @@ internal class QuizExamCoordinator(
         val current = _quizState.value
         if (examIsBusy(current)) return
         val questionId = current.currentQuestion?.questionId ?: return
+        val token = current.sessionToken
         scope.launch {
-            val now = System.currentTimeMillis()
-            val isFavorite = repository.toggleFavorite(questionId, now)
+            val isFavorite = try {
+                bookmarkMutex.withLock {
+                    repository.toggleFavorite(questionId, clock.nowMillis())
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("QuizExamCoordinator", "toggleCurrentBookmark failed", error)
+                onMessage("收藏操作失败，请重试")
+                return@launch
+            }
             _quizState.update { state ->
-                if (state.sessionToken != current.sessionToken || examIsBusy(state)) return@update state
+                if (state.sessionToken != token || examIsBusy(state)) return@update state
                 state.copy(
                     bookmarkedIds = if (isFavorite) {
                         state.bookmarkedIds + questionId
@@ -1268,7 +1283,7 @@ internal class QuizExamCoordinator(
                     },
                 )
             }
-            if (_quizState.value.sessionToken == current.sessionToken) saveExamProgress()
+            if (_quizState.value.sessionToken == token) saveExamProgress()
             onMessage(if (isFavorite) "已收藏" else "已取消收藏")
         }
     }
@@ -1610,7 +1625,7 @@ internal class QuizExamCoordinator(
 
     private fun buildPracticeQuestions(questions: List<Question>): List<QuizQuestion> {
         val shuffle = shouldShufflePractice()
-        val seed = sessionTokenCounter + 1L
+        val seed = clock.nowMillis() xor (sessionTokenCounter + 1L)
         return questions.map { question ->
             if (shuffle) {
                 val isShared = question.groupType == QuestionGroupType.SHARED_OPTIONS

@@ -50,6 +50,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,9 +134,9 @@ fun ImageOcrScreen(
     }
 
     var showBillingConfirm by remember { mutableStateOf(false) }
-    var cameraUri by remember { mutableStateOf<Uri?>(null) }
-    var cameraFile by remember { mutableStateOf<File?>(null) }
-    var cameraAppendMode by remember { mutableStateOf(false) }
+    var cameraUriString by rememberSaveable { mutableStateOf<String?>(null) }
+    var cameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var cameraAppendMode by rememberSaveable { mutableStateOf(false) }
 
     val currentPage = state.currentPage
     val rotation = currentPage?.rotationDegrees ?: 0
@@ -169,10 +170,11 @@ fun ImageOcrScreen(
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
     ) { success ->
-        val uri = cameraUri
-        val photo = cameraFile
+        val uri = cameraUriString?.let(Uri::parse)
+        val photo = cameraFilePath?.let(::File)
         val append = cameraAppendMode
-        cameraFile = null
+        cameraUriString = null
+        cameraFilePath = null
         viewModel.launchTask {
             if (success && uri != null) {
                 if (append) {
@@ -194,8 +196,8 @@ fun ImageOcrScreen(
                 "${context.packageName}.fileprovider",
                 photo,
             )
-            cameraUri = uri
-            cameraFile = photo
+            cameraUriString = uri.toString()
+            cameraFilePath = photo.absolutePath
             cameraAppendMode = append
             cameraLauncher.launch(uri)
         } catch (_: android.content.ActivityNotFoundException) {

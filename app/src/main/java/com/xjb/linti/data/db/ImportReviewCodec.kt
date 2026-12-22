@@ -110,20 +110,26 @@ object ImportReviewCodec {
         )
     }.getOrNull()
 
-    fun extractImageFileNames(json: String): List<String> = runCatching {
+    /**
+     * 解析校对草稿引用的全部题图文件名。
+     * 不吞异常：若草稿 JSON 损坏必须向上抛出，以便 cleanImages() 中止本轮清理，避免误删暂存图片。
+     */
+    fun extractImageFileNames(json: String): List<String> {
         val root = JSONObject(json)
-        val draftsArray = root.optJSONArray("drafts") ?: return@runCatching emptyList()
-        buildList {
+        if (!root.has("drafts") || root.isNull("drafts")) return emptyList()
+        val draftsArray = root.getJSONArray("drafts")
+        return buildList {
             for (i in 0 until draftsArray.length()) {
-                val obj = draftsArray.optJSONObject(i) ?: continue
-                val imagesArray = obj.optJSONArray("images") ?: continue
+                val obj = draftsArray.getJSONObject(i)
+                if (!obj.has("images") || obj.isNull("images")) continue
+                val imagesArray = obj.getJSONArray("images")
                 for (j in 0 until imagesArray.length()) {
-                    val fileName = imagesArray.optJSONObject(j)?.optString("fileName").orEmpty()
+                    val fileName = imagesArray.getJSONObject(j).optString("fileName").orEmpty()
                     if (fileName.isNotBlank()) add(fileName)
                 }
             }
         }
-    }.getOrDefault(emptyList())
+    }
 
     private fun encodeDraft(draft: DraftQuestion): JSONObject = JSONObject()
         .put("sourceNumber", draft.sourceNumber)

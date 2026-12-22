@@ -224,4 +224,27 @@ class OpenAiCompatibleAiClientTest {
         assertTrue(OpenAiCompatibleAiClient.SYSTEM_PROMPT.contains("SHARED_OPTIONS"))
         assertTrue(OpenAiCompatibleAiClient.SYSTEM_PROMPT.contains("MULTI"))
     }
+
+    @Test fun emitsWarningWhenInputExceedsMaxCharsAndIsTruncated() = runBlocking {
+        val q1 = """{"questions":[{"sourceNumber":"1","type":"SINGLE","stem":"截断后题目","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A"}]}"""
+        val okPayload = JSONObject().put(
+            "choices",
+            org.json.JSONArray().put(JSONObject().put("message", JSONObject().put("content", q1))),
+        ).toString()
+        val totalChunks = (OpenAiCompatibleAiClient.MAX_INPUT_CHARS + OpenAiCompatibleAiClient.MAX_CHUNK_CHARS - 1) /
+            OpenAiCompatibleAiClient.MAX_CHUNK_CHARS
+        repeat(totalChunks) {
+            server.enqueue(MockResponse().setResponseCode(200).setBody(okPayload))
+        }
+        val oversized = "甲".repeat(OpenAiCompatibleAiClient.MAX_INPUT_CHARS + 500)
+        val client = OpenAiCompatibleAiClient(
+            "https://api.deepseek.com",
+            "sk-test-key",
+            "deepseek-flash",
+            testHttpClient(),
+            maxRetriesPerChunk = 0,
+        )
+        val result = client.parseQuestionsDetailed(oversized)
+        assertTrue(result.warnings.any { it.contains("超过 AI 单次处理上限") && it.contains("截断") })
+    }
 }

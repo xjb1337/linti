@@ -32,7 +32,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,6 +47,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiFilterChip
@@ -54,6 +58,13 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+internal class PasteImportDraftHolder : ViewModel() {
+    var rawText by mutableStateOf("")
+}
 
 data class PasteTemplateExample(
     val title: String,
@@ -143,6 +154,9 @@ fun estimateQuestionCount(rawText: String): Int {
     }
 }
 
+private const val PASTE_ESTIMATE_SYNC_THRESHOLD = 8_000
+private const val PASTE_ESTIMATE_DEBOUNCE_MS = 200L
+
 @Composable
 fun PasteImportScreen(
     onBack: () -> Unit,
@@ -153,13 +167,23 @@ fun PasteImportScreen(
 ) {
     val palette = LocalLintiPalette.current
     val clipboard = LocalClipboardManager.current
-    var rawText by rememberSaveable { mutableStateOf("") }
+    // 存入 ViewModel 而非 rememberSaveable Bundle，防止粘贴 >500KB 大文本时旋转/切后台触发 TransactionTooLargeException。
+    val draftHolder: PasteImportDraftHolder = viewModel()
+    val rawText = draftHolder.rawText
     var method by rememberSaveable { mutableStateOf(ImportMethod.LOCAL_ONLY) }
     var showTemplates by remember { mutableStateOf(false) }
     var clipboardNotice by remember { mutableStateOf<String?>(null) }
 
     val charCount = rawText.length
-    val estimatedCount = remember(rawText) { estimateQuestionCount(rawText) }
+    var estimatedCount by remember { mutableIntStateOf(if (rawText.length <= PASTE_ESTIMATE_SYNC_THRESHOLD) estimateQuestionCount(rawText) else 0) }
+    LaunchedEffect(rawText) {
+        if (rawText.length <= PASTE_ESTIMATE_SYNC_THRESHOLD) {
+            estimatedCount = estimateQuestionCount(rawText)
+        } else {
+            delay(PASTE_ESTIMATE_DEBOUNCE_MS)
+            estimatedCount = withContext(Dispatchers.Default) { estimateQuestionCount(rawText) }
+        }
+    }
     val aiUnavailable = method == ImportMethod.AI_ONLY && !hasApiKey
 
     Column(
@@ -186,7 +210,7 @@ fun PasteImportScreen(
                             if (clipText.isBlank()) {
                                 clipboardNotice = "剪贴板为空"
                             } else {
-                                rawText = clipText
+                                draftHolder.rawText = clipText
                                 clipboardNotice = null
                             }
                         },
@@ -230,7 +254,7 @@ fun PasteImportScreen(
                 if (rawText.isNotEmpty()) {
                     TextButton(
                         onClick = {
-                            rawText = ""
+                            draftHolder.rawText = ""
                             clipboardNotice = null
                         },
                         enabled = !isImporting,
@@ -290,7 +314,7 @@ fun PasteImportScreen(
             OutlinedTextField(
                 value = rawText,
                 onValueChange = {
-                    rawText = it
+                    draftHolder.rawText = it
                     if (clipboardNotice != null) clipboardNotice = null
                 },
                 enabled = !isImporting,
@@ -432,7 +456,7 @@ fun PasteImportScreen(
                         .fillMaxWidth()
                         .testTag("paste-fill-sample-btn"),
                     onClick = {
-                        rawText = PasteImportTemplates.fullSampleText
+                        draftHolder.rawText = PasteImportTemplates.fullSampleText
                         clipboardNotice = null
                         showTemplates = false
                     },

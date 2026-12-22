@@ -350,6 +350,38 @@ class DeepSeekOcrClientTest {
         assertTrue(error is OcrException && error.kind == OcrFailureKind.NO_KEY)
     }
 
+    @Test
+    fun `api key with whitespace or non ascii chars fails fast with AUTH`() {
+        val withNewline = runCatching { DeepSeekOcrClient(apiKey = "sk-abc\ndef") }.exceptionOrNull()
+        assertTrue(withNewline is OcrException && withNewline.kind == OcrFailureKind.AUTH)
+
+        val withSpace = runCatching { DeepSeekOcrClient(apiKey = "sk-abc def") }.exceptionOrNull()
+        assertTrue(withSpace is OcrException && withSpace.kind == OcrFailureKind.AUTH)
+
+        val withCjk = runCatching { DeepSeekOcrClient(apiKey = "sk-中文") }.exceptionOrNull()
+        assertTrue(withCjk is OcrException && withCjk.kind == OcrFailureKind.AUTH)
+    }
+
+    @Test
+    fun `server error message redacts api key`() {
+        val secretKey = "sk-secret-ocr-12345"
+        val secretClient = DeepSeekOcrClient(
+            apiKey = secretKey,
+            endpoint = server.url("/v1/tools/ocr").toString(),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(400)
+                .setBody(JSONObject().put("error", JSONObject().put("message", "bad key $secretKey")).toString()),
+        )
+        val error = runCatching {
+            runBlocking { secretClient.recognizeFile(uploadFile, "scan.pdf", knownPageCount = 1) }
+        }.exceptionOrNull()
+        assertTrue(error is OcrException && error.kind == OcrFailureKind.BAD_REQUEST)
+        assertTrue(!error!!.message.orEmpty().contains(secretKey))
+        assertTrue(error.message.orEmpty().contains("[已隐藏]"))
+    }
+
     private fun String.countOccurrences(pattern: String): Int =
         split(pattern).size - 1
 }

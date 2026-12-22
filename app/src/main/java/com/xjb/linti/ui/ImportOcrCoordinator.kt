@@ -2,8 +2,10 @@ package com.xjb.linti.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
+import android.util.LruCache
 import com.xjb.linti.data.AppContainer
 import com.xjb.linti.data.db.ImportReviewSnapshot
 import com.xjb.linti.data.import.AiConfigurationException
@@ -112,14 +114,28 @@ internal class ImportOcrCoordinator(
 
     private var activeImportJob: Job? = null
     private val draftPersistMutex = Mutex()
+    private val draftLocalIdTracker = DraftLocalIdTracker()
+    private val _draftLocalIds = MutableStateFlow<List<Long>>(emptyList())
+    internal val draftLocalIds: StateFlow<List<Long>> = _draftLocalIds.asStateFlow()
     private val splitMatchGeneration = AtomicLong()
     private val ocrGeneration = AtomicLong()
     private val imagePageIdSeq = AtomicLong()
     private var ocrJob: Job? = null
     private var pdfInspection: PdfPageInspection? = null
-    private val imagePreviewBitmaps = mutableMapOf<Long, Bitmap>()
+    private val imagePreviewBitmaps = object : LruCache<Long, Bitmap>(MAX_PREVIEW_CACHE_KB) {
+        override fun sizeOf(key: Long, value: Bitmap): Int =
+            if (value.isRecycled) 1 else maxOf(1, value.allocationByteCount / 1024)
+    }
     private val imageOcrCache = mutableMapOf<Long, CachedImageOcr>()
     private var cachedPdfOcr: CachedPdfOcr? = null
+
+    private fun resetDraftLocalIds(count: Int) {
+        _draftLocalIds.value = draftLocalIdTracker.reset(count)
+    }
+
+    private fun removeDraftLocalIds(indices: Set<Int>) {
+        _draftLocalIds.value = draftLocalIdTracker.removeIndices(indices)
+    }
 
     private var materialPdf: File? = null
     private var materialPdfName: String = ""
@@ -275,7 +291,9 @@ internal class ImportOcrCoordinator(
                 _importProgress.value = ImportProgressUiState()
                 if (!wasBackgrounded && builtState != null) {
                     clearImport()
-                    _importState.value = requireNotNull(builtState)
+                    val ready = requireNotNull(builtState)
+                    resetDraftLocalIds(ready.drafts.size)
+                    _importState.value = ready
                     if (navigateOnSuccess) _importNavigation.trySend(ImportNavigationTarget.REVIEW)
                 }
                 true
@@ -330,6 +348,7 @@ internal class ImportOcrCoordinator(
         val ocrSource = snapshot.ocrSourceName?.let { name ->
             runCatching { OcrImportSource.valueOf(name) }.getOrNull()
         }
+        resetDraftLocalIds(snapshot.drafts.size)
         _importState.value = ImportUiState(
             jobId = jobId,
             fileName = snapshot.fileName,
@@ -505,7 +524,9 @@ internal class ImportOcrCoordinator(
                 _importProgress.value = ImportProgressUiState()
                 if (!wasBackgrounded && builtState != null) {
                     clearImport()
-                    _importState.value = requireNotNull(builtState)
+                    val ready = requireNotNull(builtState)
+                    resetDraftLocalIds(ready.drafts.size)
+                    _importState.value = ready
                     if (navigateOnSuccess) _importNavigation.trySend(ImportNavigationTarget.REVIEW)
                 } else if (wasBackgrounded) {
                     onMessage("「$resolvedFileName」导入完成（共 $recognizedCount 题），可在「最近导入」中继续校对")
@@ -571,6 +592,7 @@ internal class ImportOcrCoordinator(
             warnings = warnings,
         )
         val jobId = repository.insertImportReview(job, state.toReviewSnapshot())
+        resetDraftLocalIds(state.drafts.size)
         _importState.value = state.copy(jobId = jobId)
         return true
     }
@@ -596,9 +618,11 @@ internal class ImportOcrCoordinator(
         var removedImages: List<QuestionImage> = emptyList()
         var shouldReleaseImmediately = false
         var emptyJobIdToDelete: Long? = null
+        var deletedIndices: Set<Int> = emptySet()
         _importState.update { state ->
             val validIndices = indices.filterTo(HashSet()) { it in state.drafts.indices }
             if (validIndices.isEmpty()) return@update state
+            deletedIndices = validIndices
             val keptEntries = state.drafts.withIndex().filter { it.index !in validIndices }
             val removedDrafts = state.drafts.filterIndexed { index, _ -> index in validIndices }
             removedImages = removedDrafts.flatMap { it.images }
@@ -621,6 +645,9 @@ internal class ImportOcrCoordinator(
                 sourcePages = newSourcePages,
                 error = null,
             )
+        }
+        if (deletedIndices.isNotEmpty()) {
+            removeDraftLocalIds(deletedIndices)
         }
         if (shouldReleaseImmediately && removedImages.isNotEmpty()) {
             releaseQuestionImages(removedImages)
@@ -885,9 +912,16 @@ internal class ImportOcrCoordinator(
                         answerFileName = slots.answer.fileName,
                         splitProblems = outcome.problems,
                     )
-                    val jobId = repository.insertImportReview(job, review.toReviewSnapshot())
                     if (splitMatchGeneration.get() != generation) return false
+                    val jobId = repository.insertImportReview(job, review.toReviewSnapshot())
+                    if (splitMatchGeneration.get() != generation) {
+                        runCatching {
+                            draftPersistMutex.withLock { repository.deletePendingImportReview(jobId) }
+                        }
+                        return false
+                    }
                     clearImport()
+                    resetDraftLocalIds(review.drafts.size)
                     _importState.value = review.copy(jobId = jobId)
                     return true
                 }
@@ -959,6 +993,7 @@ internal class ImportOcrCoordinator(
             if (images.isNotEmpty()) releaseQuestionImages(images)
             deleteOcrPreviewFiles()
         }
+        resetDraftLocalIds(0)
         _importState.value = ImportUiState()
     }
 
@@ -1016,7 +1051,9 @@ internal class ImportOcrCoordinator(
             onMessage("已跳过 ${limited.size - loaded.size} 张无法读取的图片")
         }
         clearImageOcrResources()
-        loaded.forEach { imagePreviewBitmaps[it.item.id] = it.preview }
+        loaded.forEach { page ->
+            page.preview?.let { imagePreviewBitmaps.put(page.item.id, it) }
+        }
         _imageOcrPreview.value = loaded.first().preview
         _imageOcrState.value = ImageOcrUiState(
             pages = loaded.map { it.item },
@@ -1024,6 +1061,9 @@ internal class ImportOcrCoordinator(
             importMethod = method,
             recognitionMode = OcrRecognitionMode.TEXT,
         )
+        if (loaded.first().preview == null) {
+            loadPreviewAsync(loaded.first().item, generation)
+        }
         return true
     }
 
@@ -1052,7 +1092,9 @@ internal class ImportOcrCoordinator(
             onMessage("无法读取所选图片，请更换图片后重试")
             return false
         }
-        loaded.forEach { imagePreviewBitmaps[it.item.id] = it.preview }
+        loaded.forEach { page ->
+            page.preview?.let { imagePreviewBitmaps.put(page.item.id, it) }
+        }
         val newIndex = current.pages.size
         val updatedPages = current.pages + loaded.map { it.item }
         _imageOcrPreview.value = loaded.first().preview
@@ -1064,6 +1106,9 @@ internal class ImportOcrCoordinator(
                 canRetryAiOnly = false,
                 pendingBillingConfirm = false,
             )
+        }
+        if (loaded.first().preview == null) {
+            loadPreviewAsync(loaded.first().item, generation)
         }
         return true
     }
@@ -1090,7 +1135,7 @@ internal class ImportOcrCoordinator(
         val index = current.selectedIndex.coerceIn(current.pages.indices)
         val old = current.pages[index]
         cleanupImagePage(old)
-        imagePreviewBitmaps[loaded.item.id] = loaded.preview
+        loaded.preview?.let { imagePreviewBitmaps.put(loaded.item.id, it) }
         val updatedPages = current.pages.toMutableList().also { it[index] = loaded.item }
         _imageOcrPreview.value = loaded.preview
         _imageOcrState.update {
@@ -1102,6 +1147,9 @@ internal class ImportOcrCoordinator(
                 pendingBillingConfirm = false,
             )
         }
+        if (loaded.preview == null) {
+            loadPreviewAsync(loaded.item, generation)
+        }
         return true
     }
 
@@ -1110,37 +1158,37 @@ internal class ImportOcrCoordinator(
         if (index !in current.pages.indices || index == current.selectedIndex) return
         val target = current.pages[index]
         _imageOcrState.update { it.copy(selectedIndex = index) }
-        val cachedBitmap = imagePreviewBitmaps[target.id]
+        val cachedBitmap = imagePreviewBitmaps.get(target.id)
         if (cachedBitmap != null && !cachedBitmap.isRecycled) {
             _imageOcrPreview.value = cachedBitmap
         } else {
-            val generation = ocrGeneration.get()
-            scope.launch {
-                val decoded = withContext(Dispatchers.IO) {
-                    try {
-                        ImageOcrBitmaps.decodeExifCorrectedPreview(target.sourcePath)
-                    } catch (e: Exception) {
-                        Log.w("ImportOcrCoordinator", "Failed to decode OCR preview for ${target.id}", e)
-                        null
+            loadPreviewAsync(target, ocrGeneration.get())
+        }
+    }
+
+    private fun loadPreviewAsync(target: ImageOcrPageItem, generation: Long) {
+        scope.launch {
+            val decoded = withContext(Dispatchers.IO) {
+                try {
+                    ImageOcrBitmaps.decodeExifCorrectedPreview(target.sourcePath)
+                } catch (e: Exception) {
+                    Log.w("ImportOcrCoordinator", "Failed to decode OCR preview for ${target.id}", e)
+                    null
+                }
+            }
+            val stillValid = ocrGeneration.get() == generation &&
+                _imageOcrState.value.pages.any { it.id == target.id }
+            if (decoded != null) {
+                if (!stillValid) {
+                    decoded.recycle()
+                } else {
+                    imagePreviewBitmaps.put(target.id, decoded)
+                    if (_imageOcrState.value.currentPage?.id == target.id) {
+                        _imageOcrPreview.value = decoded
                     }
                 }
-                val stillValid = ocrGeneration.get() == generation &&
-                    _imageOcrState.value.pages.any { it.id == target.id }
-                if (decoded != null) {
-                    if (!stillValid) {
-                        decoded.recycle()
-                    } else {
-                        val previous = imagePreviewBitmaps.put(target.id, decoded)
-                        if (previous != null && previous !== decoded && !previous.isRecycled) {
-                            previous.recycle()
-                        }
-                        if (_imageOcrState.value.currentPage?.id == target.id) {
-                            _imageOcrPreview.value = decoded
-                        }
-                    }
-                } else if (stillValid && _imageOcrState.value.currentPage?.id == target.id) {
-                    _imageOcrPreview.value = null
-                }
+            } else if (stillValid && _imageOcrState.value.currentPage?.id == target.id) {
+                _imageOcrPreview.value = null
             }
         }
     }
@@ -1158,7 +1206,8 @@ internal class ImportOcrCoordinator(
         }
         val nextIndex = index.coerceAtMost(remaining.lastIndex)
         val nextPage = remaining[nextIndex]
-        _imageOcrPreview.value = imagePreviewBitmaps[nextPage.id]
+        val cachedNext = imagePreviewBitmaps.get(nextPage.id)?.takeIf { !it.isRecycled }
+        _imageOcrPreview.value = cachedNext
         val allCached = remaining.all { page ->
             val cached = imageOcrCache[page.id]
             cached != null && cached.purpose == current.recognitionMode.purpose
@@ -1170,6 +1219,9 @@ internal class ImportOcrCoordinator(
                 error = null,
                 canRetryAiOnly = allCached && it.canRetryAiOnly,
             )
+        }
+        if (cachedNext == null) {
+            loadPreviewAsync(nextPage, ocrGeneration.get())
         }
         return false
     }
@@ -1502,6 +1554,7 @@ internal class ImportOcrCoordinator(
                     }
                 } else {
                     clearImport()
+                    resetDraftLocalIds(importState.drafts.size)
                     _importState.value = importState
                     _imageOcrState.update {
                         it.copy(
@@ -1543,7 +1596,7 @@ internal class ImportOcrCoordinator(
 
     private data class LoadedImagePage(
         val item: ImageOcrPageItem,
-        val preview: Bitmap,
+        val preview: Bitmap?,
     )
 
     private suspend fun loadImagePages(
@@ -1558,9 +1611,19 @@ internal class ImportOcrCoordinator(
             try {
                 val copied = copyUriToOcrTemp(uri)
                 temp = copied
-                val preview = ImageOcrBitmaps.decodeExifCorrectedPreview(copied.absolutePath)
+                // 仅对首批可见的第一张图立即解码预览位图，其余张仅做轻量尺寸校验并按需懒解码，避免 20 张同时常驻内存 OOM。
+                val preview = if (result.isEmpty()) {
+                    ImageOcrBitmaps.decodeExifCorrectedPreview(copied.absolutePath)
+                } else {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(copied.absolutePath, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                        error("图片无法解码，请重拍或更换图片")
+                    }
+                    null
+                }
                 if (ocrGeneration.get() != generation) {
-                    preview.recycle()
+                    preview?.recycle()
                     copied.delete()
                     break
                 }
@@ -1584,7 +1647,7 @@ internal class ImportOcrCoordinator(
     }
 
     private fun cleanupLoadedPage(page: LoadedImagePage) {
-        if (!page.preview.isRecycled) page.preview.recycle()
+        page.preview?.takeIf { !it.isRecycled && it !== _imageOcrPreview.value }?.recycle()
         File(page.item.sourcePath).delete()
     }
 
@@ -1597,12 +1660,13 @@ internal class ImportOcrCoordinator(
     private fun cleanupImagePage(page: ImageOcrPageItem) {
         invalidatePageCache(page.id)
         imagePreviewBitmaps.remove(page.id)?.let { bmp ->
-            if (!bmp.isRecycled) bmp.recycle()
+            if (bmp !== _imageOcrPreview.value && !bmp.isRecycled) bmp.recycle()
         }
         File(page.sourcePath).delete()
     }
 
     private fun clearImageOcrResources() {
+        _imageOcrPreview.value = null
         _imageOcrState.value.pages.forEach { page ->
             File(page.sourcePath).delete()
         }
@@ -1610,10 +1674,11 @@ internal class ImportOcrCoordinator(
             File(cached.uploadCopyPath).delete()
         }
         imageOcrCache.clear()
-        imagePreviewBitmaps.values.forEach { bmp ->
+        val cachedBitmaps = imagePreviewBitmaps.snapshot().values
+        imagePreviewBitmaps.evictAll()
+        cachedBitmaps.forEach { bmp ->
             if (!bmp.isRecycled) bmp.recycle()
         }
-        imagePreviewBitmaps.clear()
     }
 
     fun clearMaterialFile() {
@@ -1928,6 +1993,7 @@ internal class ImportOcrCoordinator(
                     }
                 } else {
                     clearImport()
+                    resetDraftLocalIds(importState.drafts.size)
                     _importState.value = importState
                     _pdfOcrState.update {
                         it.copy(
@@ -2001,6 +2067,7 @@ internal class ImportOcrCoordinator(
         val state = _importState.value
         if (state.confirmedBankId != null) {
             deleteOcrPreviewFiles()
+            resetDraftLocalIds(0)
             _importState.value = ImportUiState()
         } else if (state.jobId != null && state.drafts.isNotEmpty()) {
             if (state.isManualEntry && !state.hasManualEntryContent()) {
@@ -2009,6 +2076,7 @@ internal class ImportOcrCoordinator(
             } else {
                 schedulePersistReviewDraft()
             }
+            resetDraftLocalIds(0)
             _importState.value = ImportUiState()
         } else if (state.ocrSource != null || state.drafts.any { it.images.isNotEmpty() }) {
             clearImport()
@@ -2272,6 +2340,7 @@ internal class ImportOcrCoordinator(
 
     private companion object {
         const val MAX_BATCH_IMAGES = 20
+        const val MAX_PREVIEW_CACHE_KB = 32 * 1024
         const val PASTE_IMPORT_LABEL = "文本粘贴导入"
         const val PASTE_IMPORT_FILE_NAME = "paste_import.txt"
         const val TAG = "ImportOcrCoordinator"
@@ -2328,4 +2397,37 @@ internal fun adaptDraftToType(draft: DraftQuestion, targetType: QuestionType): D
         answer = nextAnswer,
         acceptedAnswers = nextAccepted,
     )
+}
+
+/**
+ * 在不修改 domain `DraftQuestion` 结构的前提下，为校对草稿维护一一对应的稳定本地 ID。
+ * 文本编辑、题型转换、单题/批量确认都不会改变 ID；仅在整批加载时重置，在删除时按保留索引重排。
+ */
+internal class DraftLocalIdTracker {
+    private val seq = AtomicLong(0L)
+    private var ids: MutableList<Long> = mutableListOf()
+
+    fun current(): List<Long> = synchronized(this) { ids.toList() }
+
+    fun reset(size: Int): List<Long> = synchronized(this) {
+        ids = MutableList(size.coerceAtLeast(0)) { seq.incrementAndGet() }
+        ids.toList()
+    }
+
+    fun syncToSize(size: Int): List<Long> = synchronized(this) {
+        val target = size.coerceAtLeast(0)
+        while (ids.size < target) {
+            ids.add(seq.incrementAndGet())
+        }
+        if (ids.size > target) {
+            ids = ids.subList(0, target).toMutableList()
+        }
+        ids.toList()
+    }
+
+    fun removeIndices(removed: Set<Int>): List<Long> = synchronized(this) {
+        if (removed.isEmpty()) return ids.toList()
+        ids = ids.filterIndexedTo(mutableListOf()) { index, _ -> index !in removed }
+        ids.toList()
+    }
 }

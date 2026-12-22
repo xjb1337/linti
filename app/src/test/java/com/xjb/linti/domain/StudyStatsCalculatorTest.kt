@@ -210,7 +210,7 @@ class StudyStatsCalculatorTest {
             attempt(1L, bankId = 10L, isCorrect = false),
             attempt(1L, bankId = 10L, isCorrect = false),
             attempt(1L, bankId = 10L, isCorrect = true),
-            // q2: 药动学: 2 attempts, 1 correct, 1 answerViewed (counted as not correct) -> 50%
+            // q2: 药动学: 2 attempts, 1 correct, 1 answerViewed (excluded from accuracy denominator & wrongCount) -> 100%
             attempt(2L, bankId = 10L, isCorrect = true),
             attempt(2L, bankId = 10L, isCorrect = true, answerViewed = true),
             // q3: 冷门噪声: only 1 attempt (< minAttempts = 2) -> filtered out
@@ -224,19 +224,19 @@ class StudyStatsCalculatorTest {
         assertEquals(4, typesAll.size)
         assertEquals(QuestionType.JUDGE, typesAll[0].type) // 0%
         assertEquals(QuestionType.SINGLE, typesAll[1].type) // 33.3%
-        assertEquals(QuestionType.MULTI, typesAll[2].type) // 50%
+        assertEquals(QuestionType.MULTI, typesAll[2].type) // 100% (1/1 graded, 1 viewed)
+        assertEquals(1, typesAll[2].viewedCount)
+        assertEquals(1.0, typesAll[2].accuracy, 1e-6)
         assertEquals(QuestionType.FILL, typesAll[3].type) // 100%
 
         val typesBank10 = StudyStatsCalculator.typeBreakdown(attempts, questions, bankId = 10L)
         assertEquals(3, typesBank10.size)
 
         val weak = StudyStatsCalculator.weakTags(attempts, questions, bankId = 10L)
-        assertEquals(listOf("心血管", "病理", "药动学"), weak.map { it.tag })
+        assertEquals(listOf("心血管", "病理"), weak.map { it.tag })
         assertEquals(3, weak.first().answeredCount)
         assertEquals(2, weak.first().wrongCount)
         assertEquals(1, weak.first().correctCount)
-        assertEquals(2, weak[2].answeredCount)
-        assertEquals(1, weak[2].wrongCount)
 
         val taggedEligible = TopicPractice.eligibleQuestions(
             allQuestions = questions,
@@ -245,5 +245,32 @@ class StudyStatsCalculatorTest {
             tag = "心血管",
         )
         assertEquals(listOf(1L), taggedEligible.map { it.id })
+    }
+
+    @Test
+    fun `streakDays grants yesterday grace period and resets after full missed day`() {
+        val today = LocalDate.of(2026, 6, 10)
+        val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val yesterday = today.minusDays(1).atStartOfDay(zone).plusHours(10).toInstant().toEpochMilli()
+        val twoDaysAgo = today.minusDays(2).atStartOfDay(zone).plusHours(10).toInstant().toEpochMilli()
+        val threeDaysAgo = today.minusDays(3).atStartOfDay(zone).plusHours(10).toInstant().toEpochMilli()
+
+        val grace = StudyStatsCalculator.aggregateForScope(
+            attempts = listOf(attempt(1L, answeredAt = yesterday), attempt(2L, answeredAt = twoDaysAgo)),
+            sessions = emptyList(),
+            todayStart = todayStart,
+            zone = zone,
+            today = today,
+        )
+        assertEquals(2, grace.streakDays)
+
+        val broken = StudyStatsCalculator.aggregateForScope(
+            attempts = listOf(attempt(1L, answeredAt = twoDaysAgo), attempt(2L, answeredAt = threeDaysAgo)),
+            sessions = emptyList(),
+            todayStart = todayStart,
+            zone = zone,
+            today = today,
+        )
+        assertEquals(0, broken.streakDays)
     }
 }

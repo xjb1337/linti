@@ -10,6 +10,7 @@ data class HttpRequest(
     val queryParams: Map<String, String>,
     val headers: Map<String, String>,
     val body: ByteArray,
+    val remoteAddress: String = "",
 ) {
     fun header(name: String): String? = headers[name.lowercase(Locale.ROOT)]
 
@@ -36,7 +37,8 @@ data class HttpRequest(
             rawPath == other.rawPath &&
             queryParams == other.queryParams &&
             headers == other.headers &&
-            body.contentEquals(other.body)
+            body.contentEquals(other.body) &&
+            remoteAddress == other.remoteAddress
     }
 
     override fun hashCode(): Int {
@@ -46,6 +48,7 @@ data class HttpRequest(
         result = 31 * result + queryParams.hashCode()
         result = 31 * result + headers.hashCode()
         result = 31 * result + body.contentHashCode()
+        result = 31 * result + remoteAddress.hashCode()
         return result
     }
 }

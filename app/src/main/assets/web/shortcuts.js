@@ -38,7 +38,7 @@ export const EXAM_SHORTCUT_GROUPS = [
   {
     title: '模考作答',
     items: [
-      { keys: ['A–E', '1–5'], desc: '选择或反选对应选项' },
+      { keys: ['A–F', '1–6'], desc: '选择或反选对应选项' },
       { keys: ['1', '2'], desc: '判断题选「正确 / 错误」' },
       { keys: ['Shift + A–F'], desc: '排除 / 恢复干扰选项' },
       { keys: ['Enter'], desc: '提交多选/填空，或跳转下一题' },

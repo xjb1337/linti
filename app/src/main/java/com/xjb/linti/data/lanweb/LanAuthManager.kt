@@ -9,11 +9,18 @@ class LanAuthManager(
     private val nowProvider: () -> Long = System::currentTimeMillis,
     private val random: SecureRandom = SecureRandom(),
 ) {
+    private class AttemptBucket(
+        var failedAttempts: Int = 0,
+        var lockedUntilMs: Long = 0L,
+        var lastAttemptAt: Long = 0L,
+    )
+
     private val lock = Any()
     private var pin: String = generatePin()
     private var qrToken: String = generateHexToken(16)
-    private var failedAttempts: Int = 0
-    private var lockedUntilMs: Long = 0L
+    private var qrIssuedAt: Long = nowProvider()
+    private val ipAttempts = LinkedHashMap<String, AttemptBucket>()
+    private val globalAttemptBucket = AttemptBucket()
     var lastRotatedAt: Long = nowProvider()
         private set
     private val sessions = LinkedHashMap<String, LanClientSession>()
@@ -24,12 +31,18 @@ class LanAuthManager(
     val currentQrToken: String
         get() = synchronized(lock) { qrToken }
 
+    fun isQrTokenExpired(now: Long = nowProvider()): Boolean =
+        synchronized(lock) { now - qrIssuedAt > QR_TOKEN_TTL_MS }
+
     fun rotateCredentials(now: Long = nowProvider()) {
         synchronized(lock) {
             pin = generatePin()
             qrToken = generateHexToken(16)
-            failedAttempts = 0
-            lockedUntilMs = 0L
+            qrIssuedAt = now
+            ipAttempts.clear()
+            globalAttemptBucket.failedAttempts = 0
+            globalAttemptBucket.lockedUntilMs = 0L
+            globalAttemptBucket.lastAttemptAt = 0L
             lastRotatedAt = now
             sessions.clear()
         }
@@ -39,34 +52,65 @@ class LanAuthManager(
         pin: String,
         userAgent: String?,
         now: Long = nowProvider(),
+        clientKey: String = GLOBAL_CLIENT_KEY,
     ): PinVerifyResult {
         synchronized(lock) {
             pruneExpiredLocked(now)
-            if (lockedUntilMs > now) {
-                val retryAfterSeconds = ((lockedUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+            pruneAttemptBucketsLocked(now)
+
+            if (globalAttemptBucket.lockedUntilMs > now) {
+                val retryAfterSeconds = ((globalAttemptBucket.lockedUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
                 return PinVerifyResult.Locked(retryAfterSeconds)
             }
-            if (lockedUntilMs != 0L) {
-                lockedUntilMs = 0L
-                failedAttempts = 0
+            if (globalAttemptBucket.lockedUntilMs != 0L) {
+                globalAttemptBucket.lockedUntilMs = 0L
+                globalAttemptBucket.failedAttempts = 0
+            }
+
+            val normalizedClient = clientKey.trim().ifEmpty { GLOBAL_CLIENT_KEY }
+            val bucket = ipAttempts.getOrPut(normalizedClient) { AttemptBucket() }
+            if (ipAttempts.size > MAX_TRACKED_CLIENT_BUCKETS) {
+                val oldestKey = ipAttempts.keys.firstOrNull { it != normalizedClient }
+                if (oldestKey != null) ipAttempts.remove(oldestKey)
+            }
+
+            if (bucket.lockedUntilMs > now) {
+                val retryAfterSeconds = ((bucket.lockedUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
+                return PinVerifyResult.Locked(retryAfterSeconds)
+            }
+            if (bucket.lockedUntilMs != 0L) {
+                bucket.lockedUntilMs = 0L
+                bucket.failedAttempts = 0
             }
 
             val candidate = pin.trim()
             if (constantTimeEquals(candidate, this.pin)) {
-                failedAttempts = 0
-                lockedUntilMs = 0L
+                bucket.failedAttempts = 0
+                bucket.lockedUntilMs = 0L
+                bucket.lastAttemptAt = now
+                ipAttempts.remove(normalizedClient)
                 val session = createSessionLocked(userAgent, now)
                 return PinVerifyResult.Success(session)
             }
 
-            failedAttempts += 1
-            if (failedAttempts >= MAX_FAILED_ATTEMPTS) {
-                lockedUntilMs = now + LOCK_DURATION_MS
-                failedAttempts = 0
+            bucket.failedAttempts += 1
+            bucket.lastAttemptAt = now
+            globalAttemptBucket.failedAttempts += 1
+            globalAttemptBucket.lastAttemptAt = now
+
+            if (globalAttemptBucket.failedAttempts >= GLOBAL_MAX_FAILED_ATTEMPTS) {
+                globalAttemptBucket.lockedUntilMs = now + LOCK_DURATION_MS
+                globalAttemptBucket.failedAttempts = 0
                 val retryAfterSeconds = (LOCK_DURATION_MS / 1000L).coerceAtLeast(1L)
                 return PinVerifyResult.Locked(retryAfterSeconds)
             }
-            return PinVerifyResult.Invalid(MAX_FAILED_ATTEMPTS - failedAttempts)
+            if (bucket.failedAttempts >= MAX_FAILED_ATTEMPTS) {
+                bucket.lockedUntilMs = now + LOCK_DURATION_MS
+                bucket.failedAttempts = 0
+                val retryAfterSeconds = (LOCK_DURATION_MS / 1000L).coerceAtLeast(1L)
+                return PinVerifyResult.Locked(retryAfterSeconds)
+            }
+            return PinVerifyResult.Invalid(MAX_FAILED_ATTEMPTS - bucket.failedAttempts)
         }
     }
 
@@ -79,6 +123,9 @@ class LanAuthManager(
         if (candidate.isEmpty()) return null
         synchronized(lock) {
             pruneExpiredLocked(now)
+            if (now - qrIssuedAt > QR_TOKEN_TTL_MS || now < qrIssuedAt - QR_CLOCK_SKEW_MS) {
+                return null
+            }
             if (!constantTimeEquals(candidate, qrToken)) {
                 return null
             }
@@ -130,7 +177,7 @@ class LanAuthManager(
         val origin = request.header("origin")?.trim().orEmpty()
         val referer = request.header("referer")?.trim().orEmpty()
         if (origin.isEmpty() && referer.isEmpty()) {
-            return true
+            return request.header(CLIENT_HEADER_NAME)?.trim() == CLIENT_HEADER_VALUE
         }
         val host = request.header("host")?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (host.isEmpty()) {
@@ -143,6 +190,70 @@ class LanAuthManager(
             return false
         }
         return true
+    }
+
+    /**
+     * Validates the HTTP Host header against loopback, local interface IPs, and
+     * private/link-local numeric IP literals to block DNS rebinding attacks.
+     */
+    fun isAllowedHost(request: HttpRequest, allowedHosts: Set<String> = emptySet()): Boolean {
+        val rawHost = request.header("host")?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (rawHost.isEmpty()) return false
+        val hostname = extractHostname(rawHost) ?: return false
+        if (hostname == "localhost" || hostname == "127.0.0.1" || hostname == "::1") return true
+        if (allowedHosts.any { it.lowercase(Locale.ROOT) == hostname }) return true
+        return isAllowedLanIpLiteral(hostname)
+    }
+
+    private fun extractHostname(rawHost: String): String? {
+        if (rawHost.startsWith("[")) {
+            val closeBracket = rawHost.indexOf(']')
+            if (closeBracket <= 1) return null
+            val tail = rawHost.substring(closeBracket + 1)
+            if (tail.isNotEmpty() && (!tail.startsWith(":") || tail.substring(1).toIntOrNull() == null)) {
+                return null
+            }
+            return rawHost.substring(1, closeBracket).substringBefore('%')
+        }
+        val colonIdx = rawHost.indexOf(':')
+        if (colonIdx >= 0) {
+            // Multiple colons without brackets is invalid HTTP Host syntax.
+            if (rawHost.indexOf(':', colonIdx + 1) >= 0) return null
+            val portPart = rawHost.substring(colonIdx + 1)
+            if (portPart.isEmpty() || portPart.toIntOrNull() == null) return null
+            return rawHost.substring(0, colonIdx).takeIf { it.isNotEmpty() }
+        }
+        return rawHost
+    }
+
+    private fun isAllowedLanIpLiteral(hostname: String): Boolean {
+        val ipv4Parts = hostname.split('.')
+        if (ipv4Parts.size == 4) {
+            val octets = ipv4Parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            val a = octets[0]
+            val b = octets[1]
+            return when {
+                a == 127 -> true
+                a == 10 -> true
+                a == 192 && b == 168 -> true
+                a == 172 && b in 16..31 -> true
+                a == 100 && b in 64..127 -> true // Tailscale / CGNAT LAN
+                a == 169 && b == 254 -> true // Link-local
+                else -> false
+            }
+        }
+        // Basic IPv6 literal check for loopback / ULA (fc00::/7) / link-local (fe80::/10)
+        if (':' in hostname && hostname.all { it.isDigit() || it in 'a'..'f' || it == ':' || it == '.' }) {
+            return hostname == "::1" ||
+                hostname.startsWith("fc") ||
+                hostname.startsWith("fd") ||
+                hostname.startsWith("fe8") ||
+                hostname.startsWith("fe9") ||
+                hostname.startsWith("fea") ||
+                hostname.startsWith("feb")
+        }
+        return false
     }
 
     fun describeUserAgent(userAgent: String?): String {
@@ -203,6 +314,18 @@ class LanAuthManager(
         }
     }
 
+    private fun pruneAttemptBucketsLocked(now: Long) {
+        val iterator = ipAttempts.entries.iterator()
+        while (iterator.hasNext()) {
+            val bucket = iterator.next().value
+            val lockExpired = bucket.lockedUntilMs in 1..now
+            val staleIdle = bucket.lockedUntilMs == 0L && now - bucket.lastAttemptAt > ATTEMPT_BUCKET_TTL_MS
+            if (lockExpired || staleIdle) {
+                iterator.remove()
+            }
+        }
+    }
+
     private fun generatePin(): String {
         val value = random.nextInt(1_000_000)
         return value.toString().padStart(6, '0')
@@ -249,10 +372,18 @@ class LanAuthManager(
 
     companion object {
         const val COOKIE_NAME = "linti_sid"
+        const val CLIENT_HEADER_NAME = "x-linti-client"
+        const val CLIENT_HEADER_VALUE = "1"
+        const val GLOBAL_CLIENT_KEY = "__global__"
         const val SESSION_MAX_AGE_SECONDS = 86400
         const val MAX_FAILED_ATTEMPTS = 5
+        const val GLOBAL_MAX_FAILED_ATTEMPTS = 20
         const val LOCK_DURATION_MS = 60_000L
+        const val QR_TOKEN_TTL_MS = 3L * 60L * 1000L
 
+        private const val QR_CLOCK_SKEW_MS = 5_000L
+        private const val ATTEMPT_BUCKET_TTL_MS = 10L * 60L * 1000L
+        private const val MAX_TRACKED_CLIENT_BUCKETS = 64
         private const val SESSION_MAX_AGE_MS = SESSION_MAX_AGE_SECONDS * 1000L
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
     }

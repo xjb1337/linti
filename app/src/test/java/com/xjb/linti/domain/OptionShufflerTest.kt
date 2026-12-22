@@ -99,4 +99,43 @@ class OptionShufflerTest {
         assertTrue(quizNoGroup.labelMap.isEmpty())
         assertEquals("ACD", quizNoGroup.correctAnswer)
     }
+
+    @Test
+    fun `does not overwrite sharedOptions when question has own options and supports more than 8 options`() {
+        val ownOptions = listOf(QuestionOption("A", "自1"), QuestionOption("B", "自2"), QuestionOption("C", "自3"))
+        val shared = listOf(
+            QuestionOption("A", "共1"), QuestionOption("B", "共2"), QuestionOption("C", "共3"),
+            QuestionOption("D", "共4"), QuestionOption("E", "共5"),
+        )
+        val q = Question(
+            id = 200L,
+            bankId = 1L,
+            type = QuestionType.SINGLE,
+            stem = "同时拥有选项",
+            options = ownOptions,
+            answer = "B",
+            groupId = 7L,
+            groupType = QuestionGroupType.SHARED_OPTIONS,
+            sharedOptions = shared,
+        )
+        val quiz = OptionShuffler.toQuizQuestion(q, points = 1.0, shuffleOptions = true, sharedGroupSeed = 99L)
+        assertEquals(shared, quiz.sharedOptions)
+        assertEquals("B", QuizSession.mapAnswerToOriginal(quiz.correctAnswer, quiz.labelMap))
+
+        val tenOptions = (0 until 10).map { QuestionOption(('A' + it).toString(), "选项$it") }
+        val tenQ = Question(
+            id = 201L,
+            bankId = 1L,
+            type = QuestionType.MULTI,
+            stem = "十选项题",
+            options = tenOptions,
+            answer = "AIJ",
+        )
+        val tenQuiz = OptionShuffler.shuffleDeterministic(tenQ, points = 2.0, seed = 42L)
+        assertEquals("AIJ", QuizSession.mapAnswerToOriginal(tenQuiz.correctAnswer, tenQuiz.labelMap))
+        assertEquals(
+            setOf("选项0", "选项8", "选项9"),
+            tenQuiz.options.filter { it.label in AnswerNormalizer.lettersIn(tenQuiz.correctAnswer) }.map { it.text }.toSet(),
+        )
+    }
 }

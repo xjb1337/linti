@@ -415,3 +415,22 @@ data class LanWebUiState(
     val baseUrl: String?
         get() = primaryAddress?.let { "http://${it.ip}:$port" }
 }
+
+data class ScratchpadSessionState(
+    val sessionToken: Long = -1L,
+    val strokesByQuestion: Map<Long, List<com.xjb.linti.ui.components.StrokePath>> = emptyMap(),
+)
+
+internal data class QuestionEditSessionState(
+    val key: Pair<Long, Long?>,
+    val original: Question? = null,
+    val draft: DraftQuestion? = null,
+    val chapterId: Long? = null,
+    val bankId: Long? = null,
+    val importedImages: List<com.xjb.linti.domain.QuestionImage> = emptyList(),
+    val loading: Boolean = true,
+    val addingImage: Boolean = false,
+    val saving: Boolean = false,
+    val saved: Boolean = false,
+)
+

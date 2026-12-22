@@ -271,15 +271,6 @@ internal class LanExamHandlers(
         } else {
             null
         }
-        val requestedRevision = if (body.has("revision") && !body.isNull("revision")) {
-            parseStrictLong(body, "revision")?.takeIf { it >= 0L }
-                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "revision 参数无效")
-        } else {
-            null
-        }
-        if (baseRevision == null && requestedRevision == null) {
-            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少 baseRevision 或 revision")
-        }
 
         val resolvedBankId = providedBankId
             ?: repository.examDrafts.first().firstOrNull { it.draftId == draftId }?.bankId
@@ -308,16 +299,11 @@ internal class LanExamHandlers(
                 )
             }
 
-            if (baseRevision != null) {
-                if (existing.revision != baseRevision) {
-                    return@withDraftLock revisionConflictResponse(
-                        reason = "STALE_REVISION",
-                        message = "手机端已有更新的作答进度",
-                        latestDraft = existing,
-                        now = now,
-                    )
-                }
-            } else if (requestedRevision != null && requestedRevision <= existing.revision) {
+            if (baseRevision == null) {
+                return@withDraftLock HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少 baseRevision")
+            }
+
+            if (existing.revision != baseRevision) {
                 return@withDraftLock revisionConflictResponse(
                     reason = "STALE_REVISION",
                     message = "手机端已有更新的作答进度",
@@ -358,11 +344,7 @@ internal class LanExamHandlers(
                 existing.currentIndex
             }
 
-            val nextRevision = if (requestedRevision != null && requestedRevision > existing.revision) {
-                requestedRevision
-            } else {
-                existing.revision + 1L
-            }
+            val nextRevision = existing.revision + 1L
             val updated = existing.copy(
                 answers = answers,
                 committedIds = committedIds,
@@ -464,7 +446,10 @@ internal class LanExamHandlers(
                     now = now,
                 )
             }
-            if (baseRevision != null && existing.revision != baseRevision) {
+            if (baseRevision == null) {
+                return@withDraftLock HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少 baseRevision")
+            }
+            if (existing.revision != baseRevision) {
                 return@withDraftLock revisionConflictResponse(
                     reason = "STALE_REVISION",
                     message = "手机端已有更新的作答进度，请先同步后再交卷",

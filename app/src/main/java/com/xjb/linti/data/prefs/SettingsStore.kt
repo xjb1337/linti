@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 enum class AiProvider(val label: String) {
     DEEPSEEK("DeepSeek"),
@@ -35,6 +38,11 @@ data class SettingsSnapshot(
 )
 
 interface SettingsStore {
+    val isUsingPlaintextFallback: Boolean
+        get() = false
+    val plaintextFallbackState: StateFlow<Boolean>
+        get() = DefaultFalseFallbackState
+
     fun snapshot(): SettingsSnapshot
     fun saveAiConfiguration(
         provider: AiProvider,
@@ -51,9 +59,25 @@ interface SettingsStore {
     fun ocrApiKeyForRequest(): String
 }
 
-class SecureSettingsStore(context: Context) : SettingsStore {
+private val DefaultFalseFallbackState: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
+
+class SecureSettingsStore(
+    context: Context,
+    private val encryptedPrefsFactory: ((Context) -> SharedPreferences)? = null,
+) : SettingsStore {
     private val appContext = context.applicationContext
-    private val prefs: SharedPreferences by lazy { createPreferences() }
+    private val _isUsingPlaintextFallback = MutableStateFlow(false)
+    private val prefsHolder: Pair<SharedPreferences, Boolean> by lazy { createPreferences() }
+    private val prefs: SharedPreferences get() = prefsHolder.first
+
+    override val isUsingPlaintextFallback: Boolean
+        get() = prefsHolder.second
+
+    override val plaintextFallbackState: StateFlow<Boolean>
+        get() {
+            _isUsingPlaintextFallback.value = prefsHolder.second
+            return _isUsingPlaintextFallback.asStateFlow()
+        }
 
     override fun snapshot(): SettingsSnapshot {
         val key = prefs.getString(KEY_API_KEY, "").orEmpty()
@@ -95,6 +119,7 @@ class SecureSettingsStore(context: Context) : SettingsStore {
 
     override fun clearApiKey() {
         prefs.edit().remove(KEY_API_KEY).apply()
+        clearFallbackKey(KEY_API_KEY)
     }
 
     override fun setAiExplanationReasoningEffort(effort: AiExplanationReasoningEffort) {
@@ -114,38 +139,53 @@ class SecureSettingsStore(context: Context) : SettingsStore {
 
     override fun clearOcrApiKey() {
         prefs.edit().remove(KEY_OCR_API_KEY).apply()
+        clearFallbackKey(KEY_OCR_API_KEY)
     }
 
     override fun ocrApiKeyForRequest(): String =
         prefs.getString(KEY_OCR_API_KEY, "").orEmpty()
 
-    private fun createPreferences(): SharedPreferences {
-        return runCatching {
-            val masterKey = MasterKey.Builder(appContext)
-                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-                .build()
-            EncryptedSharedPreferences.create(
-                appContext,
-                SECURE_FILE_NAME,
-                masterKey,
-                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-            )
-        }.getOrElse {
-            // Keeps the app usable on devices with a broken keystore. Keys never leave the sandbox.
-            appContext.getSharedPreferences(FALLBACK_FILE_NAME, Context.MODE_PRIVATE)
+    private fun clearFallbackKey(key: String) {
+        val fallback = appContext.getSharedPreferences(FALLBACK_FILE_NAME, Context.MODE_PRIVATE)
+        if (fallback !== prefs && fallback.contains(key)) {
+            fallback.edit().remove(key).apply()
         }
     }
 
-    private companion object {
+    private fun createPreferences(): Pair<SharedPreferences, Boolean> {
+        val encrypted = runCatching {
+            encryptedPrefsFactory?.invoke(appContext) ?: run {
+                val masterKey = MasterKey.Builder(appContext)
+                    .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                    .build()
+                EncryptedSharedPreferences.create(
+                    appContext,
+                    SECURE_FILE_NAME,
+                    masterKey,
+                    EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                    EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+                )
+            }
+        }
+        return encrypted.getOrNull()?.let { pref ->
+            _isUsingPlaintextFallback.value = false
+            pref to false
+        } ?: run {
+            // Keeps the app usable on devices with a broken keystore. Keys never leave the sandbox.
+            _isUsingPlaintextFallback.value = true
+            appContext.getSharedPreferences(FALLBACK_FILE_NAME, Context.MODE_PRIVATE) to true
+        }
+    }
+
+    companion object {
         const val SECURE_FILE_NAME = "linti_secure_settings"
         const val FALLBACK_FILE_NAME = "linti_settings"
-        const val KEY_PROVIDER = "ai_provider"
-        const val KEY_API_KEY = "ai_api_key"
-        const val KEY_BASE_URL = "ai_base_url"
-        const val KEY_MODEL = "ai_model"
-        const val KEY_AI_EXPLANATION_REASONING_EFFORT = "ai_explanation_reasoning_effort"
-        const val KEY_AI_ONLY_ON_FAILURE = "ai_only_on_failure"
-        const val KEY_OCR_API_KEY = "deepseek_ocr_api_key"
+        private const val KEY_PROVIDER = "ai_provider"
+        private const val KEY_API_KEY = "ai_api_key"
+        private const val KEY_BASE_URL = "ai_base_url"
+        private const val KEY_MODEL = "ai_model"
+        private const val KEY_AI_EXPLANATION_REASONING_EFFORT = "ai_explanation_reasoning_effort"
+        private const val KEY_AI_ONLY_ON_FAILURE = "ai_only_on_failure"
+        private const val KEY_OCR_API_KEY = "deepseek_ocr_api_key"
     }
 }

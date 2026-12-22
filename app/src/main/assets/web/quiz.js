@@ -25,16 +25,17 @@ import {
   MODE_LABELS,
   MISTAKE_REASONS,
   HIGHLIGHT_COLORS,
-  ESSAY_PREFIX_CORRECT,
-  ESSAY_PREFIX_WRONG,
   encodeEssayAnswer,
   stripEssayPrefix,
   normalizeJudgeValue,
+  normalizeLetters,
+  gradeQuestionLocally,
   formatAnswerDisplay,
   formatScore,
   getQuestionDisplayType,
   renderHighlightedText,
   saveQuizSnapshot,
+  scheduleQuizSnapshotSave,
 } from './state.js';
 
 const DEFAULT_JUDGE_OPTIONS = [
@@ -202,57 +203,6 @@ function ensureExamTimerRunning(ctx) {
     }
     updateExamTimerDom(activeCtx);
   }, 1000);
-}
-
-function gradeLocallyForExam(question, rawAnswer) {
-  if (!question) return false;
-  const type = question.type;
-  const correctRaw = String(question.answer ?? '');
-  const userRaw = String(rawAnswer ?? '');
-  if (type === 'JUDGE') {
-    const c = normalizeJudgeValue(correctRaw);
-    const u = normalizeJudgeValue(userRaw);
-    return Boolean(c && u && c === u);
-  }
-  if (type === 'SINGLE') {
-    return normalizeLetters(userRaw) === normalizeLetters(correctRaw);
-  }
-  if (type === 'MULTI') {
-    return normalizeLetters(userRaw) === normalizeLetters(correctRaw);
-  }
-  if (type === 'ESSAY') {
-    if (userRaw.startsWith(ESSAY_PREFIX_CORRECT)) return true;
-    if (userRaw.startsWith(ESSAY_PREFIX_WRONG)) return false;
-    return false;
-  }
-  if (type === 'FILL') {
-    const accepted = Array.isArray(question.acceptedAnswers) && question.acceptedAnswers.length > 0
-      ? question.acceptedAnswers
-      : correctRaw.split(/[；;\n]/).map((s) => s.trim()).filter(Boolean);
-    const userParts = userRaw.split(/[；;\n]/).map((s) => s.trim());
-    if (accepted.length === 0) return false;
-    if (accepted.length === 1) {
-      const target = String(accepted[0]).trim().toLowerCase();
-      return userParts.join('').trim().toLowerCase() === target;
-    }
-    if (userParts.length < accepted.length) return false;
-    return accepted.every((ans, idx) => {
-      const alts = String(ans).split('|').map((s) => s.trim().toLowerCase()).filter(Boolean);
-      const val = String(userParts[idx] ?? '').trim().toLowerCase();
-      return alts.length > 0 ? alts.includes(val) : val === String(ans).trim().toLowerCase();
-    });
-  }
-  return userRaw.trim() === correctRaw.trim();
-}
-
-function normalizeLetters(raw) {
-  return String(raw ?? '')
-    .toUpperCase()
-    .replace(/[^A-H]/g, '')
-    .split('')
-    .filter((ch, idx, arr) => arr.indexOf(ch) === idx)
-    .sort()
-    .join('');
 }
 
 function getEffectiveOptions(question) {
@@ -653,7 +603,7 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
 
   if (isExamMode(state)) {
     if (!question.state) question.state = {};
-    const isCorrect = gradeLocallyForExam(question, rawAnswer);
+    const isCorrect = gradeQuestionLocally(question, rawAnswer);
     question.state.lastAttempt = {
       answer: rawAnswer,
       isCorrect,
@@ -673,6 +623,7 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
   try {
     const res = await api.submitAnswer({
       submissionId,
+      practiceSessionId: state.quiz.practiceSessionId || null,
       bankId: state.quiz.bankId || question.bankId,
       questionId: question.id,
       mode: state.quiz.mode,
@@ -933,14 +884,17 @@ async function toggleFavorite(ctx) {
   const question = currentQuestion(state);
   if (!question) return;
   const prev = Boolean(question.state?.isFavorite);
+  const next = !prev;
   if (!question.state) question.state = {};
-  question.state.isFavorite = !prev;
+  question.state.isFavorite = next;
   if (isExamMode(state)) {
-    emitExamDraftChange(ctx, 'bookmark', { questionId: question.id, bookmarked: !prev });
+    emitExamDraftChange(ctx, 'bookmark', { questionId: question.id, bookmarked: next });
   }
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
   try {
-    const res = await api.toggleFavorite(question.id);
+    const res = typeof api.setFavorite === 'function'
+      ? await api.setFavorite(question.id, next)
+      : await api.toggleFavorite(question.id);
     if (typeof res?.isFavorite === 'boolean') {
       question.state.isFavorite = res.isFavorite;
     }
@@ -1680,7 +1634,7 @@ function renderFill(ctx, question) {
         if (exam && !showAns && question.state?.lastAttempt) {
           question.state.lastAttempt = null;
         }
-        saveQuizSnapshot(state.quiz);
+        scheduleQuizSnapshotSave(state.quiz);
         if (exam) {
           emitExamDraftChange(ctx, 'input', { questionId: question.id });
         }
@@ -1750,7 +1704,7 @@ function renderEssay(ctx, question) {
     disabled: state.quiz.submittingId === question.id,
     onInput: (e) => {
       state.quiz.essayDraftByQuestion.set(question.id, e.target.value);
-      saveQuizSnapshot(state.quiz);
+      scheduleQuizSnapshotSave(state.quiz);
       if (exam) {
         emitExamDraftChange(ctx, 'input', { questionId: question.id });
       }

@@ -113,6 +113,8 @@ import com.xjb.linti.domain.WrongQuestionItem
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
+import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOn
@@ -246,8 +248,13 @@ class LintiRepository(
         .flowOn(Dispatchers.IO)
 
     val observableQuestionsByBank: (Long) -> Flow<List<Question>> = { bankId ->
-        combine(questionDao.observeByBank(bankId), imageDao.observeAll()) { rows, images ->
-            attachImages(rows, images)
+        combine(
+            questionDao.observeByBank(bankId),
+            imageDao.observeAll(),
+            questionGroupDao.observeByBank(bankId),
+        ) { rows, images, groups ->
+            val groupsById = groups.associateBy { it.id }
+            attachImages(rows, images, groupsById)
         }.flowOn(Dispatchers.IO)
     }
 
@@ -541,12 +548,6 @@ class LintiRepository(
         questionIds.toList().chunked(500).forEach { questionDao.moveToChapter(it, bankId, chapterId, now) }
     }
 
-    private fun attachImages(rows: List<QuestionEntity>, images: List<QuestionImageEntity>): List<Question> {
-        val byQuestion = images.groupBy { it.questionId }
-        return rows.map { row -> row.toDomain().copy(images = byQuestion[row.id].orEmpty().sortedBy { it.position }
-            .map { QuestionImage(it.fileName, it.width, it.height) }) }
-    }
-
     private suspend fun attachImages(rows: List<QuestionEntity>): List<Question> {
         if (rows.isEmpty()) return emptyList()
         val images = rows.map { it.id }.distinct().chunked(SQL_IN_CHUNK_SIZE).flatMap { imageDao.getByQuestionIds(it) }
@@ -677,17 +678,27 @@ class LintiRepository(
         }
         if (!hasImageFiles) return
         database.withTransaction {
-            val references = imageDao.getAll().map { it.fileName }.toMutableSet()
-            val chunks = examPaperDao.getAllChunks().groupBy { it.sessionId }
-            examPaperDao.getAll().forEach { paper ->
-                ExamPaperCodec.decode(paper, chunks[paper.sessionId].orEmpty()).flatMapTo(references) { q -> q.images.map { it.fileName } }
-            }
-            examDraftDao.getAll().forEach { draft ->
-                ExamDraftCodec.decode(draft, examDraftDao.getChunks(draft.draftId)).questions
-                    .flatMapTo(references) { q -> q.images.map { it.fileName } }
-            }
-            importReviewDraftDao.getAll().forEach { draft ->
-                references.addAll(ImportReviewCodec.extractImageFileNames(draft.payloadJson))
+            val references = try {
+                val collected = imageDao.getAll().map { it.fileName }.toMutableSet()
+                val chunks = examPaperDao.getAllChunks().groupBy { it.sessionId }
+                examPaperDao.getAll().forEach { paper ->
+                    ExamPaperCodec.decode(paper, chunks[paper.sessionId].orEmpty())
+                        .flatMapTo(collected) { q -> q.images.map { it.fileName } }
+                }
+                examDraftDao.getAll().forEach { draft ->
+                    ExamDraftCodec.decode(draft, examDraftDao.getChunks(draft.draftId)).questions
+                        .flatMapTo(collected) { q -> q.images.map { it.fileName } }
+                }
+                importReviewDraftDao.getAll().forEach { draft ->
+                    collected.addAll(ImportReviewCodec.extractImageFileNames(draft.payloadJson))
+                }
+                collected
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                // 宁留勿误删：任意引用源解码失败时中止本轮清理，避免误删暂存图片或中断保存/删除主流程。
+                Log.w("LintiRepository", "cleanImages aborted due to reference decode failure", error)
+                return@withTransaction
             }
             synchronized(store) {
                 references.addAll(store.retainedNames())
@@ -1135,7 +1146,8 @@ class LintiRepository(
             (scheduleEssay ?: (questionDao.getById(questionId)?.type == com.xjb.linti.domain.QuestionType.ESSAY.name))) {
             val prior = flashcardDao.get(questionId)?.toReview()
             val review = FlashcardSchedule.review(questionId, bankId, prior, outcome == QuestionOutcome.CORRECT, QuizClock { now }, reviewZone)
-            flashcardDao.upsert(review.toEntity())
+            val scheduled = if (prior == null) review.copy(firstReviewedAt = 0L) else review
+            flashcardDao.upsert(scheduled.toEntity())
         }
     }
 
@@ -1743,9 +1755,23 @@ class LintiRepository(
             }
             require(payload.masteredQuestions.map { it.questionId }.distinct().size == payload.masteredQuestions.size &&
                 payload.masteredQuestions.all { it.questionId in questionsById && it.masteredAt >= 0 }) { "备份已斩题引用无效" }
+            val bankIds = payload.banks.map { it.id }.toSet()
+            require(bankIds.size == payload.banks.size && bankIds.all { it > 0 } &&
+                questionsById.size == payload.questions.size && payload.questions.all { it.id > 0 && it.bankId in bankIds }) {
+                "备份题库或题目引用无效"
+            }
+            val chaptersById = payload.chapters.associateBy { it.id }
+            require(chaptersById.size == payload.chapters.size && payload.chapters.all {
+                it.id > 0 && it.bankId in bankIds && it.name.isNotBlank() && it.name == it.name.trim()
+            }) { "备份章节引用或名称无效" }
+            require(payload.questions.all { q ->
+                val cid = q.chapterId ?: return@all true
+                val ch = chaptersById[cid]
+                ch != null && ch.bankId == q.bankId
+            }) { "备份题目章节引用无效" }
             val questionGroupsById = payload.questionGroups.associateBy { it.id }
             require(questionGroupsById.size == payload.questionGroups.size &&
-                payload.questionGroups.all { it.id > 0 && it.bankId in payload.banks.map { b -> b.id }.toSet() }) {
+                payload.questionGroups.all { it.id > 0 && it.bankId in bankIds }) {
                 "备份题组引用无效"
             }
             require(payload.questions.all { q ->
@@ -1759,11 +1785,13 @@ class LintiRepository(
                 payload.aiExplanations.all { it.questionId in questionsById }) { "备份 AI 解析题目引用无效" }
             require(payload.flashcardReviews.map { it.questionId }.distinct().size == payload.flashcardReviews.size) { "备份闪卡引用重复" }
             require(payload.flashcardReviews.all { questionsById[it.questionId]?.bankId == it.bankId }) { "备份闪卡题目引用无效" }
-            val bankIds = payload.banks.map { it.id }.toSet()
-            require(bankIds.size == payload.banks.size && bankIds.all { it > 0 } &&
-                questionsById.size == payload.questions.size && payload.questions.all { it.id > 0 && it.bankId in bankIds }) {
-                "备份题库或题目引用无效"
-            }
+            require(payload.favorites.all { it.questionId in questionsById }) { "备份收藏题目引用无效" }
+            require(payload.notes.all { it.questionId in questionsById }) { "备份笔记题目引用无效" }
+            require(payload.wrongItems.all { questionsById[it.questionId]?.bankId == it.bankId }) { "备份错题题目引用无效" }
+            require(payload.progress.all { it.bankId in bankIds }) { "备份练习进度题库引用无效" }
+            require(payload.questionAttempts.all { questionsById[it.questionId]?.bankId == it.bankId }) { "备份答题记录题目引用无效" }
+            val importJobIds = payload.importJobs.map { it.id }.toSet()
+            require(payload.importReviewDrafts.all { it.jobId in importJobIds }) { "备份待校对草稿导入记录引用无效" }
             val examDraftChunksByDraft = payload.examDraftChunks.groupBy { it.draftId }
             val examDraftIds = payload.examDrafts.map { it.draftId }.toSet()
             require(examDraftIds.size == payload.examDrafts.size &&
@@ -1816,20 +1844,16 @@ class LintiRepository(
             }
             val chapterIds = mutableMapOf<Long, Pair<Long, Long>>()
             payload.chapters.forEach { chapter ->
-                require(chapter.id > 0 && chapter.id !in chapterIds) { "备份章节引用重复" }
-                require(chapter.name.isNotBlank() && chapter.name == chapter.name.trim()) { "备份章节名称无效" }
                 val newId = chapterDao.insert(chapter.copy(id = 0))
                 chapterIds[chapter.id] = newId to chapter.bankId
             }
             val restoredQuestions = payload.questions.map { question ->
                 val chapterMapped = question.chapterId?.let { ref ->
-                    val (newId, bankId) = requireNotNull(chapterIds[ref]) { "备份章节引用不存在" }
-                    require(question.bankId == bankId) { "备份章节不属于题目所在题库" }
+                    val (newId, _) = chapterIds.getValue(ref)
                     newId
                 }
                 val groupMapped = question.groupId?.let { ref ->
-                    val (newId, bankId) = requireNotNull(groupIds[ref]) { "备份题组引用不存在" }
-                    require(question.bankId == bankId) { "备份题组不属于题目所在题库" }
+                    val (newId, _) = groupIds.getValue(ref)
                     newId
                 }
                 question.copy(chapterId = chapterMapped, groupId = groupMapped)

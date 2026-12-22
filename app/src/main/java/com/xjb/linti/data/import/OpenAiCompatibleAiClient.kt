@@ -86,7 +86,13 @@ class OpenAiCompatibleAiClient(
         onProgress: (String) -> Unit,
     ): AiParseResult = withContext(Dispatchers.IO) {
         if (text.isBlank()) return@withContext AiParseResult(emptyList())
-        val bounded = text.take(MAX_INPUT_CHARS)
+        val warnings = mutableListOf<String>()
+        val bounded = if (text.length > MAX_INPUT_CHARS) {
+            warnings += "输入文本超过 AI 单次处理上限（$MAX_INPUT_CHARS 字），超出部分已截断未送入识别，建议拆分后分批导入"
+            text.take(MAX_INPUT_CHARS)
+        } else {
+            text
+        }
         val extractedAnswers = LocalQuestionParser().extractEndAnswerBlock(bounded)
         val rawChunks = splitTextIntoChunks(bounded, MAX_CHUNK_CHARS)
         val useStrippedBody = rawChunks.size > 1 &&
@@ -97,10 +103,9 @@ class OpenAiCompatibleAiClient(
         } else {
             rawChunks
         }
-        if (chunks.isEmpty()) return@withContext AiParseResult(emptyList())
+        if (chunks.isEmpty()) return@withContext AiParseResult(emptyList(), warnings)
 
         val accumulated = mutableListOf<DraftQuestion>()
-        val warnings = mutableListOf<String>()
         var firstError: Throwable? = null
 
         chunks.forEachIndexed { index, chunk ->

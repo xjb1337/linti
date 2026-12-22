@@ -347,12 +347,20 @@ function mapOfValuesToObject(map) {
   return out;
 }
 
+let snapshotSaveTimer = null;
+let pendingSnapshotRef = null;
+
 /**
  * Save active quiz session metadata & drafts into sessionStorage so F5 restores state.
  * Accepts either a plain snapshot object or a live quiz state object.
  * @param {Record<string, any>} snapshot
  */
 export function saveQuizSnapshot(snapshot) {
+  if (snapshotSaveTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(snapshotSaveTimer);
+    snapshotSaveTimer = null;
+  }
+  pendingSnapshotRef = null;
   if (!snapshot || typeof snapshot !== 'object') return;
   const questionIds = Array.isArray(snapshot.questionIds)
     ? snapshot.questionIds.map((id) => Number(id)).filter((id) => Number.isFinite(id) && id > 0)
@@ -364,10 +372,21 @@ export function saveQuizSnapshot(snapshot) {
     return;
   }
 
+  const rawSeed = snapshot.shuffleSeed;
+  const normalizedSeed = rawSeed !== undefined && rawSeed !== null && rawSeed !== ''
+    ? String(rawSeed)
+    : null;
+  const rawPracticeSessionId = typeof snapshot.practiceSessionId === 'string' && snapshot.practiceSessionId.trim()
+    ? snapshot.practiceSessionId.trim()
+    : null;
+
   const payload = {
     bankId: snapshot.bankId ?? null,
     bankName: String(snapshot.bankName || ''),
     mode: String(snapshot.mode || 'SEQUENCE'),
+    practiceSessionId: rawPracticeSessionId,
+    shuffleOptions: Boolean(snapshot.shuffleOptions),
+    shuffleSeed: normalizedSeed,
     roundStartedAt: Number(snapshot.roundStartedAt || 0),
     questionIds,
     currentIndex: Math.max(0, Math.min(questionIds.length - 1, Number(snapshot.currentIndex || 0))),
@@ -401,6 +420,41 @@ export function saveQuizSnapshot(snapshot) {
 }
 
 /**
+ * Debounced snapshot save for high-frequency text inputs (FILL / ESSAY).
+ * @param {Record<string, any>} snapshot
+ * @param {number} [delayMs]
+ */
+export function scheduleQuizSnapshotSave(snapshot, delayMs = 300) {
+  pendingSnapshotRef = snapshot;
+  if (typeof window === 'undefined') {
+    saveQuizSnapshot(snapshot);
+    return;
+  }
+  if (snapshotSaveTimer !== null) {
+    window.clearTimeout(snapshotSaveTimer);
+  }
+  snapshotSaveTimer = window.setTimeout(() => {
+    snapshotSaveTimer = null;
+    const target = pendingSnapshotRef;
+    pendingSnapshotRef = null;
+    if (target) saveQuizSnapshot(target);
+  }, delayMs);
+}
+
+/**
+ * Flush any pending debounced snapshot save immediately.
+ */
+export function flushQuizSnapshotSave() {
+  if (snapshotSaveTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(snapshotSaveTimer);
+    snapshotSaveTimer = null;
+  }
+  const target = pendingSnapshotRef;
+  pendingSnapshotRef = null;
+  if (target) saveQuizSnapshot(target);
+}
+
+/**
  * Load quiz session snapshot from sessionStorage.
  * @returns {Record<string, any> | null}
  */
@@ -419,6 +473,13 @@ export function loadQuizSnapshot() {
       bankId: parsed.bankId ?? null,
       bankName: String(parsed.bankName || ''),
       mode: String(parsed.mode || 'SEQUENCE'),
+      practiceSessionId: typeof parsed.practiceSessionId === 'string' && parsed.practiceSessionId.trim()
+        ? parsed.practiceSessionId.trim()
+        : null,
+      shuffleOptions: Boolean(parsed.shuffleOptions),
+      shuffleSeed: parsed.shuffleSeed !== undefined && parsed.shuffleSeed !== null && parsed.shuffleSeed !== ''
+        ? String(parsed.shuffleSeed)
+        : null,
       roundStartedAt: Number(parsed.roundStartedAt || 0),
       questionIds,
       currentIndex: Math.max(0, Math.min(questionIds.length - 1, Number(parsed.currentIndex || 0))),
@@ -441,6 +502,11 @@ export function loadQuizSnapshot() {
 }
 
 export function clearQuizSnapshot() {
+  if (snapshotSaveTimer !== null && typeof window !== 'undefined') {
+    window.clearTimeout(snapshotSaveTimer);
+    snapshotSaveTimer = null;
+  }
+  pendingSnapshotRef = null;
   safeRemoveSession(SESSION_QUIZ_KEY);
 }
 
@@ -514,8 +580,99 @@ export function encodeEssayAnswer(text, isCorrect) {
 export function normalizeJudgeValue(raw) {
   const v = String(raw ?? '').trim().toLowerCase();
   if (['true', 't', '1', '正确', '对', '√', '是'].includes(v)) return 'true';
-  if (['false', 'f', '0', '错误', '错', '×', 'x', '否', '不正确'].includes(v)) return 'false';
+  if (['false', 'f', '0', '错误', '错', '×', 'x', '否', '不正确', '不对'].includes(v)) return 'false';
   return '';
+}
+
+export function normalizeLetters(raw) {
+  return String(raw ?? '')
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '')
+    .split('')
+    .filter((ch, idx, arr) => arr.indexOf(ch) === idx)
+    .sort()
+    .join('');
+}
+
+function normalizeFillPart(raw) {
+  return String(raw ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function splitFillParts(raw) {
+  const parts = String(raw ?? '').split(/[；;\n]/).map((s) => s.trim());
+  while (parts.length > 0 && parts[parts.length - 1] === '') {
+    parts.pop();
+  }
+  return parts;
+}
+
+function resolveFillAlternatives(entry) {
+  if (Array.isArray(entry)) {
+    return entry
+      .map((s) => normalizeFillPart(s))
+      .filter(Boolean);
+  }
+  const str = String(entry ?? '').trim();
+  if (!str) return [];
+  const alts = str
+    .split('|')
+    .map((s) => normalizeFillPart(s))
+    .filter(Boolean);
+  return alts.length > 0 ? alts : [normalizeFillPart(str)];
+}
+
+/**
+ * Shared local grader for practice preview / exam instant feedback & draft hydration.
+ * Supports 2D acceptedAnswers (List<List<String>>) for FILL questions.
+ * @param {Record<string, any> | null | undefined} question
+ * @param {string | null | undefined} rawAnswer
+ * @returns {boolean}
+ */
+export function gradeQuestionLocally(question, rawAnswer) {
+  if (!question) return false;
+  const type = question.type;
+  const correctRaw = String(question.answer ?? '');
+  const userRaw = String(rawAnswer ?? '');
+
+  if (type === 'JUDGE') {
+    const c = normalizeJudgeValue(correctRaw);
+    const u = normalizeJudgeValue(userRaw);
+    return Boolean(c && u && c === u);
+  }
+  if (type === 'SINGLE' || type === 'MULTI') {
+    const expected = normalizeLetters(correctRaw);
+    const actual = normalizeLetters(userRaw);
+    return Boolean(expected && actual && actual === expected);
+  }
+  if (type === 'ESSAY') {
+    if (userRaw.startsWith(ESSAY_PREFIX_CORRECT)) return true;
+    if (userRaw.startsWith(ESSAY_PREFIX_WRONG)) return false;
+    return false;
+  }
+  if (type === 'FILL') {
+    const rawAccepted = Array.isArray(question.acceptedAnswers) && question.acceptedAnswers.length > 0
+      ? question.acceptedAnswers
+      : splitFillParts(correctRaw);
+    const acceptedBlanks = rawAccepted
+      .map((entry) => resolveFillAlternatives(entry))
+      .filter((alts) => alts.length > 0);
+    if (acceptedBlanks.length === 0) return false;
+
+    const userParts = splitFillParts(userRaw);
+    if (userParts.length === 0) return false;
+
+    if (acceptedBlanks.length === 1) {
+      const normalizedUser = normalizeFillPart(userRaw.replace(/[；;\n]+/g, ' ').trim());
+      if (!normalizedUser) return false;
+      return acceptedBlanks[0].includes(normalizedUser);
+    }
+    if (userParts.length !== acceptedBlanks.length) return false;
+    return acceptedBlanks.every((alts, idx) => {
+      const val = normalizeFillPart(userParts[idx]);
+      return Boolean(val) && alts.includes(val);
+    });
+  }
+  return userRaw.trim() !== '' && userRaw.trim() === correctRaw.trim();
 }
 
 export function formatAnswerDisplay(question, rawAnswer) {
@@ -898,6 +1055,9 @@ export function createInitialState() {
       bankId: null,
       bankName: '',
       mode: 'SEQUENCE',
+      practiceSessionId: null,
+      shuffleOptions: false,
+      shuffleSeed: null,
       roundStartedAt: 0,
       questions: [],
       currentIndex: 0,

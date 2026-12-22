@@ -63,5 +63,6 @@ class VolumeKeyAndScratchpadTest {
         val encoded = encodeScratchpadMap(map)
         assertEquals(map, decodeScratchpadMap(encoded))
         assertTrue(decodeScratchpadMap("").isEmpty())
+        assertTrue(decodeScratchpadMap("{not valid json").isEmpty())
     }
 }

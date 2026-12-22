@@ -23,7 +23,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -49,7 +48,6 @@ import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -70,7 +68,6 @@ fun FlashcardsScreen(
     val limit by viewModel.dailyNewCards.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     var selectedBankId by rememberSaveable(bankId) { mutableStateOf<Long?>(null) }
     val effectiveBankId = bankId ?: selectedBankId
     val lock = remember(effectiveBankId) { Mutex() }
@@ -126,7 +123,7 @@ fun FlashcardsScreen(
             val undo = lastUndo
             if (!saving && undo != null) {
                 saving = true
-                scope.launch {
+                viewModel.launchTask {
                     try {
                         lock.withLock {
                             snapshot = viewModel.undoFlashcardReview(
@@ -160,7 +157,7 @@ fun FlashcardsScreen(
                 val prevAll = all
                 val prevTail = tail
                 val nextIndex = if (all && visible.isNotEmpty()) (safeIndex + 1) % visible.size else 0
-                scope.launch {
+                viewModel.launchTask {
                     try {
                         lock.withLock {
                             val result = viewModel.reviewFlashcardWithUndo(ratedId, rating, effectiveBankId)

@@ -60,7 +60,8 @@ class AnswerViewedRepositoryTest {
         val aggregate = repository.studyAggregate(0, ZoneId.of("UTC"))
         assertEquals(3, aggregate.totalAnswered)
         assertEquals(1, aggregate.totalCorrect)
-        assertEquals(1.0 / 3.0, aggregate.accuracy, 0.0001)
+        assertEquals(1, aggregate.viewedCount)
+        assertEquals(0.5, aggregate.accuracy, 0.0001)
 
         commit("虚构看后答错", false, true, 400)
         val wrong = db.wrongItemDao().getByQuestion(1)!!

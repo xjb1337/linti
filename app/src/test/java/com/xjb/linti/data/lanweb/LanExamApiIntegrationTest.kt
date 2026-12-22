@@ -301,6 +301,7 @@ class LanExamApiIntegrationTest {
         val req = Request.Builder()
             .url("$baseUrl/api/auth/pair")
             .header("Origin", baseUrl)
+            .header(LanAuthManager.CLIENT_HEADER_NAME, LanAuthManager.CLIENT_HEADER_VALUE)
             .post(JSONObject().put("pin", authManager.currentPin).toString().toRequestBody(JSON_TYPE))
             .build()
         client.newCall(req).execute().use { resp ->
@@ -328,6 +329,7 @@ class LanExamApiIntegrationTest {
         val builder = Request.Builder().url("$baseUrl$path").method(method, reqBody)
         if (cookie != null) builder.header("Cookie", cookie)
         if (origin != null) builder.header("Origin", origin)
+        builder.header(LanAuthManager.CLIENT_HEADER_NAME, LanAuthManager.CLIENT_HEADER_VALUE)
         client.newCall(builder.build()).execute().use { resp ->
             return resp.code to JSONObject(resp.body!!.string())
         }
@@ -762,6 +764,40 @@ class LanExamApiIntegrationTest {
         assertEquals(displayedCorrectSingleLabel, paperSingle.getString("correctAnswer"))
         assertEquals(displayedCorrectSingleLabel, paperSingle.getString("userAnswer"))
         assertNotNull(paperSingle.getString("explanation"))
+    }
+
+    @Test
+    fun saveAndSubmitRequireBaseRevision() {
+        val cookie = pairCookie()
+        val (startStatus, startBody) = sendJson(
+            method = "POST",
+            path = "/api/exam/start",
+            body = JSONObject().put("bankId", bankId).put("config", fullConfig()),
+            cookie = cookie,
+        )
+        assertEquals(200, startStatus)
+        val draftId = startBody.getJSONObject("draft").getString("draftId")
+
+        val (saveStatus, saveBody) = sendJson(
+            method = "PUT",
+            path = "/api/exam/drafts/$draftId",
+            body = JSONObject().put("bankId", bankId).put("revision", 5),
+            cookie = cookie,
+        )
+        assertEquals(400, saveStatus)
+        assertEquals("INVALID_PARAM", saveBody.getString("code"))
+
+        val (submitStatus, submitBody) = sendJson(
+            method = "POST",
+            path = "/api/exam/drafts/$draftId/submit",
+            body = JSONObject().put("bankId", bankId).put("answers", JSONObject()),
+            cookie = cookie,
+        )
+        assertEquals(400, submitStatus)
+        assertEquals("INVALID_PARAM", submitBody.getString("code"))
+
+        val (delStatus, _) = sendJson("DELETE", "/api/exam/drafts/$draftId", null, cookie)
+        assertEquals(200, delStatus)
     }
 
     @Test

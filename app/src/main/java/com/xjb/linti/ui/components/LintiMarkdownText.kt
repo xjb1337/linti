@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 private sealed interface MarkdownBlock {
@@ -60,20 +61,26 @@ fun LintiMarkdownText(
                 is MarkdownBlock.Heading -> {
                     val headingStyle = when (block.level) {
                         1, 2 -> style.copy(
-                            fontSize = style.fontSize * 1.12f,
-                            lineHeight = style.lineHeight * 1.12f,
+                            fontSize = if (style.fontSize.isSpecified) style.fontSize * 1.12f else style.fontSize,
+                            lineHeight = if (style.lineHeight.isSpecified) style.lineHeight * 1.12f else style.lineHeight,
                             fontWeight = FontWeight.SemiBold,
                         )
                         else -> style.copy(fontWeight = FontWeight.SemiBold)
                     }
+                    val inlineText = remember(block.text, codeBg, codeColor) {
+                        parseInlineMarkdown(block.text, codeBg, codeColor)
+                    }
                     Text(
-                        text = parseInlineMarkdown(block.text, codeBg, codeColor),
+                        text = inlineText,
                         style = headingStyle,
                         color = color,
                     )
                 }
 
                 is MarkdownBlock.BulletItem -> {
+                    val inlineText = remember(block.text, codeBg, codeColor) {
+                        parseInlineMarkdown(block.text, codeBg, codeColor)
+                    }
                     Row(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = "•",
@@ -82,7 +89,7 @@ fun LintiMarkdownText(
                             modifier = Modifier.padding(start = 2.dp, end = 6.dp),
                         )
                         Text(
-                            text = parseInlineMarkdown(block.text, codeBg, codeColor),
+                            text = inlineText,
                             style = style,
                             color = color,
                             modifier = Modifier.weight(1f),
@@ -91,6 +98,9 @@ fun LintiMarkdownText(
                 }
 
                 is MarkdownBlock.OrderedItem -> {
+                    val inlineText = remember(block.text, codeBg, codeColor) {
+                        parseInlineMarkdown(block.text, codeBg, codeColor)
+                    }
                     Row(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = block.prefix,
@@ -100,7 +110,7 @@ fun LintiMarkdownText(
                             modifier = Modifier.padding(end = 6.dp),
                         )
                         Text(
-                            text = parseInlineMarkdown(block.text, codeBg, codeColor),
+                            text = inlineText,
                             style = style,
                             color = color,
                             modifier = Modifier.weight(1f),
@@ -109,6 +119,9 @@ fun LintiMarkdownText(
                 }
 
                 is MarkdownBlock.Quote -> {
+                    val inlineText = remember(block.text, codeBg, codeColor) {
+                        parseInlineMarkdown(block.text, codeBg, codeColor)
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -126,7 +139,7 @@ fun LintiMarkdownText(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = parseInlineMarkdown(block.text, codeBg, codeColor),
+                            text = inlineText,
                             style = style,
                             color = palette.textSecondary,
                             modifier = Modifier.weight(1f),
@@ -135,8 +148,11 @@ fun LintiMarkdownText(
                 }
 
                 is MarkdownBlock.Paragraph -> {
+                    val inlineText = remember(block.text, codeBg, codeColor) {
+                        parseInlineMarkdown(block.text, codeBg, codeColor)
+                    }
                     Text(
-                        text = parseInlineMarkdown(block.text, codeBg, codeColor),
+                        text = inlineText,
                         style = style,
                         color = color,
                     )

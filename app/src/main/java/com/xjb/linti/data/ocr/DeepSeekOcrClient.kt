@@ -87,6 +87,9 @@ class DeepSeekOcrClient(
         if (apiKey.isBlank()) {
             throw OcrException(OcrFailureKind.NO_KEY, "尚未配置 DeepSeek OCR Key，请先在设置中配置")
         }
+        if (apiKey.any { it.code !in 33..126 }) {
+            throw OcrException(OcrFailureKind.AUTH, "DeepSeek OCR Key 格式无效（包含空格、换行或非 ASCII 字符），请重新配置")
+        }
         // 默认端点为硬编码官方 HTTPS 地址；endpoint 参数仅供测试注入 MockWebServer，
         // 生产代码从不传参，不存在 release 侧绕过主机/认证的开关。
     }
@@ -322,11 +325,11 @@ class DeepSeekOcrClient(
         return OcrException(kind, message)
     }
 
-    // 服务器错误信息可能很长，只取首段给用户提示；不落日志
+    // 服务器错误信息可能很长，只取首段给用户提示；脱敏密钥且不落日志
     private fun shortServerMessage(error: JSONObject): String {
         val message = error.optString("message", "").trim()
         if (message.isEmpty()) return "服务返回未说明原因"
-        return message.take(SERVER_MESSAGE_LIMIT)
+        return message.replace(apiKey, "[已隐藏]").take(SERVER_MESSAGE_LIMIT)
     }
 
     private fun readBodyBounded(response: Response, maxBytes: Long): String {

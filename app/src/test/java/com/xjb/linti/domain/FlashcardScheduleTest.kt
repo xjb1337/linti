@@ -126,4 +126,20 @@ class FlashcardScheduleTest {
         assertEquals(now + 600_000L, forgotReview.dueAt)
         assertEquals(1, forgotReview.lapseCount)
     }
+
+    @Test fun nonFlashcardEssayReviewDoesNotConsumeQuotaAndNextDueExcludesQueuedCards() {
+        val now = instant("2026-06-01T12:00:00")
+        val q1 = question(1)
+        val q2 = question(2)
+        val q3 = question(3)
+        // q1 created via practice/exam essay scheduling: firstReviewedAt = 0L, due tomorrow
+        val essayAuto = FlashcardReview(1L, 1L, step = 1, dueAt = now + 86_400_000L, firstReviewedAt = 0L, lastReviewedAt = now, reviewCount = 1, lapseCount = 0)
+        // q2 forgotten 5 min ago, due in 5 min (still today -> in due queue!)
+        val forgotToday = FlashcardReview(2L, 1L, step = 0, dueAt = now + 300_000L, firstReviewedAt = now - 86_400_000L, lastReviewedAt = now - 300_000L, reviewCount = 2, lapseCount = 1)
+        val queue = FlashcardSchedule.queue(listOf(q1, q2, q3), listOf(essayAuto, forgotToday), dailyNewLimit = 1, clock = clock(now), zone = zone)
+        assertEquals(0, queue.introducedToday)
+        assertEquals(listOf(2L, 3L), queue.questions.map { it.id })
+        // nextDueAt must skip q2 (already in queue) and point to q1 (tomorrow)
+        assertEquals(now + 86_400_000L, queue.nextDueAt)
+    }
 }

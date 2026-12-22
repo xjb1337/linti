@@ -99,7 +99,7 @@ object FlashcardSchedule {
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         val start = today.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        val introduced = reviews.count { it.firstReviewedAt >= start && it.firstReviewedAt < end }
+        val introduced = reviews.count { it.firstReviewedAt > 0L && it.firstReviewedAt >= start && it.firstReviewedAt < end }
         val byId = reviews.associateBy { it.questionId }
         val byQuestionId = questions.associateBy { it.id }
         val tailIds = sessionTail.distinct().filter { it in byQuestionId && it in byId }
@@ -109,7 +109,13 @@ object FlashcardSchedule {
         val allowance = dailyNewLimit?.let { (it - introduced).coerceAtLeast(0) } ?: Int.MAX_VALUE
         val fresh = questions.asSequence().filter { it.id !in byId }.take(allowance).toList()
         val tail = tailIds.mapNotNull(byQuestionId::get)
-        val next = questions.asSequence().mapNotNull { byId[it.id]?.dueAt }.filter { it > now }.minOrNull()
-        return FlashcardQueue(due + fresh + tail, next, introduced)
+        val queued = due + fresh + tail
+        val queuedIds = queued.mapTo(HashSet()) { it.id }
+        val next = questions.asSequence()
+            .filter { it.id !in queuedIds }
+            .mapNotNull { byId[it.id]?.dueAt }
+            .filter { it > now }
+            .minOrNull()
+        return FlashcardQueue(queued, next, introduced)
     }
 }

@@ -3,7 +3,7 @@
 ## 1. Room 数据库与迁移
 - 每次修改 `LintiDatabase` 表结构或递增 `version` 时，必须：
   1. 在 `Migrations.kt` 新增对应 `MIGRATION_X_Y` 并在 `LintiDatabase.create()` 中注册。
-  2. 同步更新所有直接打开最新版本号 `LintiDatabase` 的迁移测试（如 `app/src/test/java/com/xjb/linti/data/db/ChapterMigrationTest.kt` 中的 `.addMigrations(...)`）。
+  2. 同步更新所有直接打开最新版本号 `LintiDatabase` 的迁移测试（如 `app/src/test/java/com/xjb/linti/data/db/LintiDatabaseMigrationTest.kt` 中的 `.addMigrations(...)`）。
   3. 提交由 KSP 导出的最新 `app/schemas/com.xjb.linti.data.db.LintiDatabase/<version>.json`。
 - 数据库迁移测试统一维护在 `app/src/test/`（由 CI `./gradlew testDebugUnitTest` 执行），不要在 `app/src/androidTest/` 重复复制。
 

@@ -30,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -42,6 +43,7 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.WarningNote
+import com.xjb.linti.ui.findActivity
 
 @Composable
 fun SplitImportScreen(
@@ -50,9 +52,14 @@ fun SplitImportScreen(
     onMatched: () -> Unit,
 ) {
     val split by viewModel.splitImportState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
 
     DisposableEffect(Unit) {
-        onDispose { viewModel.onSplitScreenLeft() }
+        onDispose {
+            if (context.findActivity()?.isChangingConfigurations != true) {
+                viewModel.onSplitScreenLeft()
+            }
+        }
     }
     BackHandler(onBack = onBack)
 

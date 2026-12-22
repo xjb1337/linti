@@ -61,7 +61,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xjb.linti.data.aigeneration.AiDraftFields
 import com.xjb.linti.data.aigeneration.AiDraftValidator
 import com.xjb.linti.data.aigeneration.AiQuestionDraft
@@ -88,9 +90,67 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+
+internal class AiQuestionUiStateHolder : ViewModel() {
+    data class GenerationCompletion(
+        val createdBankId: Long? = null,
+        val createdBankName: String = "",
+        val openReview: Boolean = false,
+        val openSettings: Boolean = false,
+        val message: String? = null,
+    )
+
+    private val _loading = MutableStateFlow(false)
+    val loading: StateFlow<Boolean> = _loading.asStateFlow()
+
+    private val _error = MutableStateFlow<AiExplanationError?>(null)
+    val error: StateFlow<AiExplanationError?> = _error.asStateFlow()
+
+    private val _errorDetail = MutableStateFlow<String?>(null)
+    val errorDetail: StateFlow<String?> = _errorDetail.asStateFlow()
+
+    private val _pendingCompletion = MutableStateFlow<GenerationCompletion?>(null)
+    val pendingCompletion: StateFlow<GenerationCompletion?> = _pendingCompletion.asStateFlow()
+
+    fun tryBeginGeneration(): Boolean {
+        if (_loading.value) return false
+        _loading.value = true
+        _error.value = null
+        _errorDetail.value = null
+        _pendingCompletion.value = null
+        return true
+    }
+
+    fun onSuccess(target: AiQuestionTarget, bankId: Long) {
+        _pendingCompletion.value = GenerationCompletion(
+            createdBankId = if (target is AiQuestionTarget.New) bankId else null,
+            createdBankName = if (target is AiQuestionTarget.New) target.name.trim() else "",
+            openReview = true,
+        )
+    }
+
+    fun onFailure(reason: AiExplanationError?, detail: String?, openSettings: Boolean = false, message: String? = null) {
+        _error.value = reason
+        _errorDetail.value = detail
+        if (openSettings || message != null) {
+            _pendingCompletion.value = GenerationCompletion(openSettings = openSettings, message = message)
+        }
+    }
+
+    fun onFinished() {
+        _loading.value = false
+    }
+
+    fun consumeCompletion() {
+        _pendingCompletion.value = null
+    }
+}
 
 internal const val AI_QUESTION_MAX_PER_TYPE = 10
 internal const val AI_QUESTION_MAX_TOTAL = 20
@@ -172,6 +232,7 @@ internal fun formatQuestionCountsSummary(counts: Map<QuestionType, Int>, xPairGr
 @Composable
 fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Unit, onSettings: () -> Unit) {
     val repository = viewModel.aiQuestionRepository
+    val uiHolder: AiQuestionUiStateHolder = viewModel()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     var selectedBankId by rememberSaveable(bankId) { mutableStateOf(bankId) }
     var newBankId by rememberSaveable(bankId) { mutableStateOf<Long?>(null) }
@@ -189,9 +250,10 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var counts by rememberSaveable(stateSaver = AiCountsSaver) { mutableStateOf(defaultAiQuestionCounts()) }
     var xPairGroups by rememberSaveable { mutableIntStateOf(0) }
-    var loading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<AiExplanationError?>(null) }
-    var errorDetail by remember { mutableStateOf<String?>(null) }
+    val loading by uiHolder.loading.collectAsStateWithLifecycle()
+    val error by uiHolder.error.collectAsStateWithLifecycle()
+    val errorDetail by uiHolder.errorDetail.collectAsStateWithLifecycle()
+    val pendingCompletion by uiHolder.pendingCompletion.collectAsStateWithLifecycle()
     val materialState = viewModel.materialQuestionState
     val defaultName = defaultAiBankName(topic, materialState.material.value, materialState.fileName.value, materialMode, fallbackName)
     val requestedName = editedName?.takeIf { it.isNotBlank() } ?: defaultName
@@ -199,6 +261,17 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     fun destination(): AiQuestionTarget = (selectedBankId ?: newBankId)?.let { AiQuestionTarget.Existing(it) } ?: AiQuestionTarget.New(requestedName)
     fun rememberCreated(target: AiQuestionTarget, id: Long) {
         if (target is AiQuestionTarget.New) { newBankId = id; createdName = target.name.trim() }
+    }
+    LaunchedEffect(pendingCompletion) {
+        val event = pendingCompletion ?: return@LaunchedEffect
+        if (event.createdBankId != null) {
+            newBankId = event.createdBankId
+            createdName = event.createdBankName
+        }
+        event.message?.let(viewModel::showMessage)
+        if (event.openReview) review = true
+        uiHolder.consumeCompletion()
+        if (event.openSettings) onSettings()
     }
     val goBack = { if (editing != null) editing = null else if (review) review = false else if (materialMode) materialMode = false else onBack() }
     BackHandler { goBack() }
@@ -330,9 +403,8 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                 },
                 onSettings = onSettings,
                 onGenerate = {
-                    if (!loading) {
+                    if (uiHolder.tryBeginGeneration()) {
                         val target = destination()
-                        loading = true; error = null; errorDetail = null
                         viewModel.launchTask {
                             try {
                                 val id = repository.generate(
@@ -342,20 +414,24 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                                     counts = counts,
                                     xPairGroupCount = xPairGroups,
                                 )
-                                rememberCreated(target, id)
-                                review = true
+                                uiHolder.onSuccess(target, id)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: AiExplanationException) {
-                                error = e.reason
-                                errorDetail = aiErrorDetail(e.reason)
-                                if (e.reason == AiExplanationError.NOT_CONFIGURED) {
-                                    viewModel.showMessage(e.reason.message)
-                                    onSettings()
-                                }
+                                uiHolder.onFailure(
+                                    reason = e.reason,
+                                    detail = aiErrorDetail(e.reason),
+                                    openSettings = e.reason == AiExplanationError.NOT_CONFIGURED,
+                                    message = if (e.reason == AiExplanationError.NOT_CONFIGURED) e.reason.message else null,
+                                )
                             } catch (e: Exception) {
-                                errorDetail = "生成失败：${e.message ?: "未知错误，请重试"}"
-                            } finally { loading = false }
+                                uiHolder.onFailure(
+                                    reason = null,
+                                    detail = "生成失败：${e.message ?: "未知错误，请重试"}",
+                                )
+                            } finally {
+                                uiHolder.onFinished()
+                            }
                         }
                     }
                 },

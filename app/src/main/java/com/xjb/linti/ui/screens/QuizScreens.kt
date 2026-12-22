@@ -9,9 +9,7 @@ import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.QuizAnswerSheetModal
 import com.xjb.linti.ui.components.LintiMarkdownText
 import com.xjb.linti.ui.components.QuizNoteSheet
-import com.xjb.linti.ui.components.ScratchpadMapSaver
 import com.xjb.linti.ui.components.ScratchpadOverlay
-import com.xjb.linti.ui.components.StrokePath
 import com.xjb.linti.ui.VolumeKeyDispatcher
 import com.xjb.linti.ui.normalizeEliminationKey
 import com.xjb.linti.ui.theme.LocalLintiPalette
@@ -107,7 +105,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -145,7 +143,6 @@ import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.formatScore
-import kotlinx.coroutines.launch
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.heightIn
@@ -194,8 +191,11 @@ fun QuizScreen(
     val shuffleOptions by viewModel.shufflePracticeOptions.collectAsStateWithLifecycle()
     val volumeKeyNavigation by viewModel.volumeKeyNavigation.collectAsStateWithLifecycle()
     val pagerJump by viewModel.pagerJump.collectAsStateWithLifecycle()
+    val scratchpadState by viewModel.scratchpadState.collectAsStateWithLifecycle()
+    val lastPracticeSession by viewModel.lastPracticeSession.collectAsStateWithLifecycle()
+    val examDrafts by viewModel.examDrafts.collectAsStateWithLifecycle()
+    val banks by viewModel.banks.collectAsStateWithLifecycle()
     val palette = LocalLintiPalette.current
-    val scope = rememberCoroutineScope()
 
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showAnswerSheet by rememberSaveable { mutableStateOf(false) }
@@ -207,18 +207,22 @@ fun QuizScreen(
     var noteOriginal by rememberSaveable { mutableStateOf("") }
     var showNoteDiscardConfirm by rememberSaveable { mutableStateOf(false) }
     var showScratchpad by rememberSaveable { mutableStateOf(false) }
-    var scratchpadByQuestion by rememberSaveable(quiz.sessionToken, stateSaver = ScratchpadMapSaver) {
-        mutableStateOf(emptyMap<Long, List<StrokePath>>())
-    }
     var highlightClearSheetOpen by remember { mutableStateOf(false) }
     var hasInputFocus by remember { mutableStateOf(false) }
     var noteRefresh by remember { mutableIntStateOf(0) }
     var autoNextCancelToken by remember(quiz.sessionToken) { mutableIntStateOf(0) }
     val isSubmitting = submittingToken == quiz.sessionToken
     var isLeaving by remember { mutableStateOf(false) }
+    var isRestoring by remember { mutableStateOf(false) }
     val hasOpenOverlay = showSettings || showAnswerSheet || showSubmitConfirm ||
         showExitConfirm || showRetryConfirm || noteDialogFor != null ||
         showNoteDiscardConfirm || showScratchpad || highlightClearSheetOpen || hasInputFocus
+    val latestReciting by rememberUpdatedState(quiz.reciting)
+    val latestHasOverlay by rememberUpdatedState(
+        showSettings || showAnswerSheet || showSubmitConfirm ||
+            showExitConfirm || showRetryConfirm || noteDialogFor != null ||
+            showNoteDiscardConfirm || showScratchpad || highlightClearSheetOpen,
+    )
     val volumeNavEnabled = quiz.active && quiz.currentQuestion != null && volumeKeyNavigation && !hasOpenOverlay
     LaunchedEffect(quiz.currentIndex, quiz.sessionToken) {
         hasInputFocus = false
@@ -240,6 +244,7 @@ fun QuizScreen(
     }
 
     fun handleBack() {
+        autoNextCancelToken++
         if (quiz.mode == PracticeMode.EXAM) {
             showExitConfirm = true
         } else {
@@ -262,6 +267,11 @@ fun QuizScreen(
     }
 
     if (!quiz.active || quiz.currentQuestion == null) {
+        val activeExamDraft = examDrafts?.firstOrNull()
+        val activeExamBankName = activeExamDraft?.let { draft ->
+            banks.firstOrNull { it.id == draft.bankId }?.name
+        }
+        val resumablePractice = lastPracticeSession
         Column(modifier = Modifier.fillMaxSize()) {
             LintiPageHeader(modifier = Modifier.padding(horizontal = 16.dp), title = "答题", onBack = onBack)
             LintiCard(
@@ -270,7 +280,66 @@ fun QuizScreen(
             ) {
                 EmptyState(
                     title = "当前没有进行中的答题",
-                    action = { OutlinedActionButton(text = "返回", onClick = onBack) },
+                    message = when {
+                        activeExamDraft != null -> if (activeExamBankName != null) {
+                            "检测到未完成的模拟考试「$activeExamBankName」"
+                        } else {
+                            "检测到未完成的模拟考试"
+                        }
+                        resumablePractice != null -> "检测到上次未完成的练习「${resumablePractice.bankName}」"
+                        else -> null
+                    },
+                    action = {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (activeExamDraft != null) {
+                                PrimaryActionButton(
+                                    text = if (isRestoring) "正在恢复…" else "继续未完成的考试",
+                                    enabled = !isRestoring,
+                                    modifier = Modifier.fillMaxWidth().testTag("quiz-restore-exam"),
+                                    onClick = {
+                                        viewModel.launchTask {
+                                            isRestoring = true
+                                            try {
+                                                val result = viewModel.resumeExam(activeExamDraft.bankId)
+                                                if (!result.started) {
+                                                    viewModel.showMessage(result.message ?: "无法继续考试")
+                                                }
+                                            } finally {
+                                                isRestoring = false
+                                            }
+                                        }
+                                    },
+                                )
+                            } else if (resumablePractice != null) {
+                                PrimaryActionButton(
+                                    text = if (isRestoring) "正在恢复…" else "继续上次练习",
+                                    enabled = !isRestoring,
+                                    modifier = Modifier.fillMaxWidth().testTag("quiz-restore-practice"),
+                                    onClick = {
+                                        viewModel.launchTask {
+                                            isRestoring = true
+                                            try {
+                                                val result = viewModel.resumeLastPractice()
+                                                if (!result.started) {
+                                                    viewModel.showMessage(result.message ?: "无法继续练习")
+                                                }
+                                            } finally {
+                                                isRestoring = false
+                                            }
+                                        }
+                                    },
+                                )
+                            }
+                            OutlinedActionButton(
+                                text = "返回",
+                                onClick = onBack,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                    },
                 )
             }
         }
@@ -312,7 +381,7 @@ fun QuizScreen(
     var consecutiveCorrect by rememberSaveable(quiz.sessionToken) {
         mutableIntStateOf(0)
     }
-    LaunchedEffect(quiz.committedIds.size) {
+    LaunchedEffect(quiz.sessionToken, quiz.committedIds.size) {
         val count = quiz.committedIds.size
         val indexAtCommit = quiz.currentIndex
         if (count > lastCommittedCount && quiz.mode != PracticeMode.EXAM) {
@@ -342,10 +411,8 @@ fun QuizScreen(
                     delay(autoNextDelayMs)
                     if (autoNextCancelToken == cancelBefore &&
                         pagerState.settledPage == indexAtCommit &&
-                        !quiz.reciting &&
-                        noteDialogFor == null &&
-                        !showSettings &&
-                        !showAnswerSheet
+                        !latestReciting &&
+                        !latestHasOverlay
                     ) {
                         viewModel.goToQuestion(indexAtCommit + 1)
                     }
@@ -361,10 +428,28 @@ fun QuizScreen(
         currentHasNote = if (questionId == null) false else viewModel.loadNote(questionId).isNotBlank()
     }
 
-    val correctCount = quiz.committedIds.count {
-        it !in quiz.answerViewedIds && viewModel.outcomeFor(it) == QuestionOutcome.CORRECT
+    val (correctCount, wrongCount) = remember(
+        quiz.questions,
+        quiz.committedIds,
+        quiz.answers,
+        quiz.answerViewedIds,
+        quiz.config.multiSelectRule,
+    ) {
+        var c = 0
+        var w = 0
+        val byId = quiz.questions.associateBy { it.questionId }
+        quiz.committedIds.forEach { id ->
+            val q = byId[id] ?: return@forEach
+            val outcome = com.xjb.linti.domain.Grader.gradeQuestion(
+                question = q,
+                answer = quiz.answers[id],
+                multiSelectRule = quiz.config.multiSelectRule,
+            ).outcome
+            if (outcome == QuestionOutcome.CORRECT && id !in quiz.answerViewedIds) c++
+            else if (outcome == QuestionOutcome.WRONG) w++
+        }
+        c to w
     }
-    val wrongCount = quiz.committedIds.count { viewModel.outcomeFor(it) == QuestionOutcome.WRONG }
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         QuizHeader(
@@ -372,12 +457,27 @@ fun QuizScreen(
             viewModel = viewModel,
             hasNote = currentHasNote,
             onBack = { handleBack() },
-            onSetReciting = viewModel::setReciting,
-            onToggleBookmark = viewModel::toggleCurrentBookmark,
-            onToggleScratchpad = { showScratchpad = !showScratchpad },
+            onSetReciting = { reciting ->
+                autoNextCancelToken++
+                viewModel.setReciting(reciting)
+            },
+            onToggleBookmark = {
+                autoNextCancelToken++
+                viewModel.toggleCurrentBookmark()
+            },
+            onToggleScratchpad = {
+                autoNextCancelToken++
+                showScratchpad = !showScratchpad
+            },
             scratchpadOpen = showScratchpad,
-            onOpenNote = { noteDialogFor = quiz.currentQuestion?.questionId },
-            onOpenSettings = { showSettings = true },
+            onOpenNote = {
+                autoNextCancelToken++
+                noteDialogFor = quiz.currentQuestion?.questionId
+            },
+            onOpenSettings = {
+                autoNextCancelToken++
+                showSettings = true
+            },
             onWarningChange = { countdownWarning = it },
         )
         SimpleProgressBar(
@@ -392,29 +492,35 @@ fun QuizScreen(
             progressDescription = "答题进度 ${quiz.currentIndex + 1}/${questions.size}",
         )
         Box(modifier = Modifier.weight(1f)) {
-            val visibleQuestion = questions.getOrNull(pagerState.currentPage) ?: quiz.currentQuestion
-            val sharedGroupKey = visibleQuestion?.groupId ?: visibleQuestion?.questionId ?: 0L
+            val visibleQuestion by remember(questions, pagerState, quiz.currentQuestion) {
+                derivedStateOf { questions.getOrNull(pagerState.currentPage) ?: quiz.currentQuestion }
+            }
+            val currentVisible = visibleQuestion
+            val sharedGroupKey = currentVisible?.groupId ?: currentVisible?.questionId ?: 0L
             var splitFraction by rememberSaveable(quiz.sessionToken, sharedGroupKey) {
                 mutableFloatStateOf(0.36f)
             }
+            val showSharedStem = currentVisible != null && !currentVisible.isXPairMatch && !currentVisible.sharedStem.isNullOrBlank()
+            val clampedSplit = splitFraction.coerceIn(0.20f, 0.65f)
             val pagerBlock: @Composable (Modifier) -> Unit = { pagerMod ->
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = pagerMod
-                        .pointerInput(quiz.sessionToken) {
-                            awaitPointerEventScope {
-                                while (true) {
-                                    val event = awaitPointerEvent(PointerEventPass.Initial)
-                                    if (event.changes.any { it.pressed }) {
-                                        autoNextCancelToken++
+                key(quiz.sessionToken) {
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = pagerMod
+                            .pointerInput(quiz.sessionToken) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.changes.any { it.pressed }) {
+                                            autoNextCancelToken++
+                                        }
                                     }
                                 }
-                            }
-                        },
-                    key = { questions[it].questionId },
-                    beyondViewportPageCount = 1,
-                ) { page ->
-                    val question = questions[page]
+                            },
+                        key = { idx -> questions.getOrNull(idx)?.questionId ?: (-idx.toLong() - 1L) },
+                        beyondViewportPageCount = 1,
+                    ) { page ->
+                        val question = questions.getOrNull(page) ?: return@HorizontalPager
                     QuizQuestionPage(
                         question = question,
                         pageNumber = page + 1,
@@ -448,25 +554,26 @@ fun QuizScreen(
                         onWrongBook = { onWrongBook(quiz.bankId) },
                         onBackToBank = { handleBack() },
                     )
+                    }
                 }
             }
-            if (visibleQuestion != null && !visibleQuestion.isXPairMatch && !visibleQuestion.sharedStem.isNullOrBlank()) {
-                val groupMembers = remember(questions, visibleQuestion.groupId) {
-                    val gid = visibleQuestion.groupId ?: return@remember emptyList<QuizQuestion>()
-                    questions.filter { it.groupId == gid }
-                }
-                val groupPosition = remember(groupMembers, visibleQuestion.questionId) {
-                    val idx = groupMembers.indexOfFirst { it.questionId == visibleQuestion.questionId }
-                    if (idx >= 0) "${idx + 1}/${groupMembers.size}" else null
-                }
-                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-                    Column(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val totalHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (showSharedStem) {
+                        val groupMembers = remember(questions, currentVisible.groupId) {
+                            val gid = currentVisible.groupId ?: return@remember emptyList<QuizQuestion>()
+                            questions.filter { it.groupId == gid }
+                        }
+                        val groupPosition = remember(groupMembers, currentVisible.questionId) {
+                            val idx = groupMembers.indexOfFirst { it.questionId == currentVisible.questionId }
+                            if (idx >= 0) "${idx + 1}/${groupMembers.size}" else null
+                        }
                         key(quiz.sessionToken, sharedGroupKey) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .weight(splitFraction.coerceIn(0.20f, 0.65f))
+                                    .weight(clampedSplit)
                                     .background(palette.surfaceContainer.copy(alpha = 0.65f))
                                     .verticalScroll(rememberScrollState())
                                     .padding(horizontal = 20.dp, vertical = 12.dp)
@@ -474,7 +581,7 @@ fun QuizScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    val badge = if (visibleQuestion.groupType == QuestionGroupType.SHARED_OPTIONS) "共用备选答案" else "共用题干"
+                                    val badge = if (currentVisible.groupType == QuestionGroupType.SHARED_OPTIONS) "共用备选答案" else "共用题干"
                                     StatusPill(
                                         text = if (groupPosition != null) "$badge $groupPosition" else badge,
                                         color = palette.primary,
@@ -483,18 +590,18 @@ fun QuizScreen(
                                 }
                                 SelectionContainer {
                                     Text(
-                                        text = visibleQuestion.sharedStem.orEmpty(),
+                                        text = currentVisible.sharedStem.orEmpty(),
                                         style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale.factor),
                                         color = palette.textPrimary,
                                     )
                                 }
-                                if (visibleQuestion.groupType == QuestionGroupType.SHARED_OPTIONS &&
-                                    visibleQuestion.sharedOptions.isNotEmpty() &&
-                                    visibleQuestion.type != QuestionType.SINGLE &&
-                                    visibleQuestion.type != QuestionType.MULTI
+                                if (currentVisible.groupType == QuestionGroupType.SHARED_OPTIONS &&
+                                    currentVisible.sharedOptions.isNotEmpty() &&
+                                    currentVisible.type != QuestionType.SINGLE &&
+                                    currentVisible.type != QuestionType.MULTI
                                 ) {
                                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        visibleQuestion.sharedOptions.forEach { opt ->
+                                        currentVisible.sharedOptions.forEach { opt ->
                                             Text(
                                                 text = "${opt.label}. ${opt.text}",
                                                 style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale.factor),
@@ -526,28 +633,28 @@ fun QuizScreen(
                                     .background(palette.line),
                             )
                         }
-                        pagerBlock(
-                            Modifier
-                                .fillMaxWidth()
-                                .weight(1f - splitFraction.coerceIn(0.20f, 0.65f)),
-                        )
                     }
+                    pagerBlock(
+                        Modifier
+                            .fillMaxWidth()
+                            .weight(if (showSharedStem) 1f - clampedSplit else 1f),
+                    )
                 }
-            } else {
-                pagerBlock(Modifier.fillMaxSize())
             }
             val currentQid = quiz.currentQuestion?.questionId
             if (showScratchpad && currentQid != null) {
+                val activeStrokes = if (scratchpadState.sessionToken == quiz.sessionToken) {
+                    scratchpadState.strokesByQuestion[currentQid].orEmpty()
+                } else {
+                    emptyList()
+                }
                 ScratchpadOverlay(
-                    strokes = scratchpadByQuestion[currentQid].orEmpty(),
+                    strokes = activeStrokes,
                     onStrokesChange = { updated ->
-                        scratchpadByQuestion = if (updated.isEmpty()) {
-                            scratchpadByQuestion - currentQid
-                        } else {
-                            scratchpadByQuestion + (currentQid to updated)
-                        }
+                        viewModel.setScratchpadStrokes(quiz.sessionToken, currentQid, updated)
                     },
                     onClose = { showScratchpad = false },
+                    normalizedCoordinates = true,
                 )
             }
         }
@@ -776,7 +883,7 @@ fun QuizScreen(
     if (showExitConfirm) {
         LintiConfirmationSheet("退出考试？", "退出后保留进度，考试继续计时。", "退出", confirmEnabled = !isLeaving && !isSubmitting,
             dismissLabel = "继续作答", onDismiss = { showExitConfirm = false }, onConfirm = {
-                scope.launch {
+                viewModel.launchTask {
                     isLeaving = true
                     try {
                         if (viewModel.leaveExam()) { showExitConfirm = false; onBack() }
@@ -791,8 +898,9 @@ fun QuizScreen(
             text = noteText,
             onTextChange = { noteText = it },
             onSave = {
-                scope.launch {
-                    viewModel.saveNote(targetNoteId, noteText)
+                val contentToSave = noteText
+                viewModel.launchTask {
+                    viewModel.saveNote(targetNoteId, contentToSave)
                     noteRefresh++
                     noteDialogFor = null
                 }

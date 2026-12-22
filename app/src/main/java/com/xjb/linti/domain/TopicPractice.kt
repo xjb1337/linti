@@ -9,7 +9,7 @@ data class TopicCountOption(
 )
 
 sealed interface TopicDrawResult {
-    data class Success(val questions: List<Question>) : TopicDrawResult
+    data class Success(val questions: List<Question>, val warning: String? = null) : TopicDrawResult
     data class Failure(val message: String) : TopicDrawResult
 }
 
@@ -107,6 +107,14 @@ object TopicPractice {
             return TopicDrawResult.Failure("练习题量不能超过可练题数")
         }
         val questions = GroupSelector.drawGroupedQuestions(candidates, count, random)
-        return TopicDrawResult.Success(questions)
+        if (questions.isEmpty()) {
+            return TopicDrawResult.Failure("所选范围内的题组无法完整匹配该题量，请调整题量或放宽筛选范围")
+        }
+        val warning = if (questions.size < count) {
+            "因保持题组完整，实际抽取 ${questions.size} 题（目标 $count 题）"
+        } else {
+            null
+        }
+        return TopicDrawResult.Success(questions = questions, warning = warning)
     }
 }

@@ -78,6 +78,7 @@ import com.xjb.linti.domain.QuestionDeduplicator
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.displayType
 import com.xjb.linti.domain.isXPairMatch
+import com.xjb.linti.ui.DraftLocalIdTracker
 import com.xjb.linti.ui.ImportUiState
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.OcrImportSource
@@ -187,14 +188,9 @@ fun ImportReviewScreen(
     val duplicateResult = remember(state.drafts, existingStems) {
         QuestionDeduplicator.findDuplicates(state.drafts, existingStems)
     }
-    val stableDraftKeys = remember(state.drafts) {
-        val seen = HashMap<String, Int>(state.drafts.size)
-        state.drafts.map { draft ->
-            val base = "${draft.sourceNumber}|${draft.stem.hashCode()}|${draft.answer.hashCode()}|${draft.options.size}"
-            val ordinal = seen.getOrDefault(base, 0)
-            seen[base] = ordinal + 1
-            "$base#$ordinal"
-        }
+    val localIdTracker = remember(state.jobId, state.fileName) { DraftLocalIdTracker() }
+    val draftLocalIds = remember(localIdTracker, state.drafts.size) {
+        localIdTracker.syncToSize(state.drafts.size)
     }
 
     fun performBatchDelete(indices: Set<Int>) {
@@ -202,6 +198,7 @@ fun ImportReviewScreen(
         if (valid.isEmpty()) return
         selectedIndices = selectedIndices - valid
         expandedConfirmed = emptySet()
+        localIdTracker.removeIndices(valid)
         onBatchDeleteDrafts(valid)
         viewModel.showMessage("已移除 ${valid.size} 道题目")
     }
@@ -453,7 +450,7 @@ fun ImportReviewScreen(
                     }
                 }
                 if (confirmedExpanded) {
-                    items(confirmed, key = { "confirmed-${stableDraftKeys.getOrNull(it.first) ?: it.first.toString()}" }) { pair ->
+                    items(confirmed, key = { "confirmed-${draftLocalIds.getOrNull(it.first) ?: it.first}" }) { pair ->
                         val index = pair.first
                         val draft = state.drafts[index]
                         val expanded = !batchMode && index in expandedConfirmed
@@ -528,7 +525,7 @@ fun ImportReviewScreen(
                         }
                     }
                 }
-                items(pending, key = { "pending-${stableDraftKeys.getOrNull(it.first) ?: it.first.toString()}" }) { pair ->
+                items(pending, key = { "pending-${draftLocalIds.getOrNull(it.first) ?: it.first}" }) { pair ->
                     val index = pair.first
                     val draft = state.drafts[index]
                     val dupMatch = duplicateResult.matches[index]

@@ -41,7 +41,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -64,7 +63,6 @@ import com.xjb.linti.ui.AiFollowUpThreadState
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.screens.scaledTextStyle
 import com.xjb.linti.ui.theme.LocalLintiPalette
-import kotlinx.coroutines.launch
 
 val LocalAiExplanationSettings = staticCompositionLocalOf<() -> Unit> { {} }
 
@@ -82,7 +80,6 @@ fun AiExplanationSection(
     val requests by viewModel.aiExplanationRequests.collectAsStateWithLifecycle()
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
     val openSettings = LocalAiExplanationSettings.current
-    val scope = rememberCoroutineScope()
     val coordinator = LocalAiFollowUpCoordinator.current
     val followUpThreads = coordinator?.threads?.collectAsStateWithLifecycle()?.value
     val followUpState = followUpThreads?.get(questionId) ?: AiFollowUpThreadState()
@@ -100,7 +97,7 @@ fun AiExplanationSection(
         },
         onAppendToNote = record?.let { current ->
             {
-                scope.launch {
+                viewModel.launchTask {
                     if (viewModel.appendAiExplanationToNote(questionId, current.explanation.content)) {
                         onSavedToNote()
                     }
@@ -138,7 +135,7 @@ fun AiExplanationSection(
             }
         },
         onSaveFollowUpToNote = { content ->
-            scope.launch {
+            viewModel.launchTask {
                 if (viewModel.appendAiExplanationToNote(questionId, content)) {
                     onSavedToNote()
                 }

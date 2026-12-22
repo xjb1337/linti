@@ -11,7 +11,7 @@ class XlsxDocumentExtractor : DocumentExtractor {
                 warnings = listOf("暂不支持旧版 .xls，请另存为 .xlsx 或 CSV 后重试"),
             )
         }
-        val sheet = XlsxWorksheetReader.read(input)
+        val sheet = XlsxWorksheetReader.read(input, XlsxWorksheetReader.SheetOrder.WORKBOOK_TAB_OR_FILE_NAME)
         if (sheet.error != null) {
             return ExtractionResult(
                 text = "",

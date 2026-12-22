@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 局域网 Web 刷题服务的单实例运行时控制器：
@@ -54,6 +55,7 @@ class LanWebController(
         clock = clock,
         onSessionChanged = ::syncSessions,
         aiExplanationRepository = aiExplanationRepository,
+        allowedHostProvider = { _state.value.addresses.mapTo(mutableSetOf()) { it.ip } },
     )
     private val server = LanHttpServer(
         handler = router,
@@ -68,6 +70,7 @@ class LanWebController(
     var onStateChanged: ((LanWebUiState) -> Unit)? = null
 
     private val lifecycleLock = Any()
+    private val lifecycleGeneration = AtomicLong(0L)
     private var startJob: Job? = null
     private var idleWatchJob: Job? = null
     private var startedAtMs: Long = 0L
@@ -76,6 +79,7 @@ class LanWebController(
         synchronized(lifecycleLock) {
             val current = _state.value
             if (current.running || current.starting) return true
+            val gen = lifecycleGeneration.incrementAndGet()
             updateState {
                 it.copy(
                     starting = true,
@@ -88,17 +92,18 @@ class LanWebController(
                 try {
                     val now = clock()
                     val addresses = resolveAddressesSafe()
-                    authManager.rotateCredentials(now)
-                    val boundPort = server.start(preferredPort)
-                    startedAtMs = now
-                    val selectedIndex = pickSelectedIndex(addresses, _state.value.selectedAddressIndex, _state.value.primaryAddress?.ip)
-                    val qrUrl = buildQrUrl(addresses, selectedIndex, boundPort, authManager.currentQrToken)
+                    val boundPort: Int
+                    val qrUrl: String
+                    val selectedIndex: Int
                     synchronized(lifecycleLock) {
-                        if (!isActive || !_state.value.starting) {
-                            runCatching { server.stop() }
-                            authManager.clearAll()
+                        if (!isActive || lifecycleGeneration.get() != gen || !_state.value.starting) {
                             return@launch
                         }
+                        authManager.rotateCredentials(now)
+                        boundPort = server.start(preferredPort)
+                        startedAtMs = now
+                        selectedIndex = pickSelectedIndex(addresses, _state.value.selectedAddressIndex, _state.value.primaryAddress?.ip)
+                        qrUrl = buildQrUrl(addresses, selectedIndex, boundPort, authManager.currentQrToken)
                         updateState {
                             it.copy(
                                 running = true,
@@ -120,9 +125,10 @@ class LanWebController(
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
-                    runCatching { server.stop() }
-                    authManager.clearAll()
                     synchronized(lifecycleLock) {
+                        if (lifecycleGeneration.get() != gen) return@launch
+                        runCatching { server.stop() }
+                        authManager.clearAll()
                         idleWatchJob?.cancel()
                         idleWatchJob = null
                         updateState {
@@ -145,6 +151,7 @@ class LanWebController(
 
     fun stop(idleStopped: Boolean = false) {
         synchronized(lifecycleLock) {
+            lifecycleGeneration.incrementAndGet()
             startJob?.cancel()
             startJob = null
             idleWatchJob?.cancel()
@@ -259,7 +266,7 @@ class LanWebController(
     }
 
     private fun onServerActivity(timestamp: Long) {
-        updateState { current ->
+        updateState(notify = false) { current ->
             if (!current.running || timestamp <= current.lastActivityAt) current
             else current.copy(lastActivityAt = timestamp)
         }
@@ -305,7 +312,10 @@ class LanWebController(
         return "http://${address.ip}:$port/auth/qr?t=$qrToken"
     }
 
-    private inline fun updateState(transform: (LanWebUiState) -> LanWebUiState) {
+    private inline fun updateState(
+        notify: Boolean = true,
+        transform: (LanWebUiState) -> LanWebUiState,
+    ) {
         var changed = false
         var latest = _state.value
         _state.update { current ->
@@ -314,7 +324,7 @@ class LanWebController(
             latest = next
             next
         }
-        if (changed) {
+        if (changed && notify) {
             onStateChanged?.invoke(latest)
         }
     }

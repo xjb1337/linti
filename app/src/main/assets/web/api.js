@@ -110,12 +110,15 @@ export function createApiClient(callbacks = {}) {
       if (connectionStatus === 'connected' || probeInFlight) return;
       probeInFlight = true;
       try {
-        await request('/api/auth/status', {
+        const res = await request('/api/auth/status', {
           method: 'GET',
           ignoreAuthRedirect: true,
           timeoutMs: 6000,
           silentConnection: false,
         });
+        if (res && res.authenticated === false && typeof onUnauthorized === 'function') {
+          onUnauthorized(new ApiError('会话已失效，请重新输入配对码', 401, 'UNAUTHORIZED', res));
+        }
       } catch {
         // markNetworkFailure already scheduled the next backoff attempt.
       } finally {
@@ -162,6 +165,7 @@ export function createApiClient(callbacks = {}) {
       credentials: 'same-origin',
       headers: {
         Accept: 'application/json',
+        'X-Linti-Client': '1',
       },
       signal: controller.signal,
     };
@@ -386,6 +390,12 @@ export function createApiClient(callbacks = {}) {
       if (typeof params.shuffleOptions === 'boolean') {
         qs.set('shuffleOptions', String(params.shuffleOptions));
       }
+      if (params.practiceSessionId) {
+        qs.set('practiceSessionId', String(params.practiceSessionId));
+      }
+      if (params.shuffleSeed !== undefined && params.shuffleSeed !== null && params.shuffleSeed !== '') {
+        qs.set('shuffleSeed', String(params.shuffleSeed));
+      }
       return request(`/api/practice/questions?${qs.toString()}`, { method: 'GET' });
     },
 
@@ -400,6 +410,12 @@ export function createApiClient(callbacks = {}) {
       if (payload.mode) {
         body.mode = String(payload.mode);
       }
+      if (payload.practiceSessionId) {
+        body.practiceSessionId = String(payload.practiceSessionId);
+      }
+      if (payload.shuffleSeed !== undefined && payload.shuffleSeed !== null && payload.shuffleSeed !== '') {
+        body.shuffleSeed = String(payload.shuffleSeed);
+      }
       return request('/api/practice/session', {
         method: 'POST',
         body,
@@ -407,18 +423,22 @@ export function createApiClient(callbacks = {}) {
     },
 
     submitAnswer(payload) {
+      const body = {
+        submissionId: payload.submissionId || generateSubmissionId(),
+        bankId: payload.bankId,
+        questionId: payload.questionId,
+        mode: payload.mode,
+        answer: payload.answer,
+        currentIndex: payload.currentIndex,
+        roundStartedAt: payload.roundStartedAt,
+        answerViewed: Boolean(payload.answerViewed),
+      };
+      if (payload.practiceSessionId) {
+        body.practiceSessionId = String(payload.practiceSessionId);
+      }
       return request('/api/practice/submit', {
         method: 'POST',
-        body: {
-          submissionId: payload.submissionId || generateSubmissionId(),
-          bankId: payload.bankId,
-          questionId: payload.questionId,
-          mode: payload.mode,
-          answer: payload.answer,
-          currentIndex: payload.currentIndex,
-          roundStartedAt: payload.roundStartedAt,
-          answerViewed: Boolean(payload.answerViewed),
-        },
+        body,
       });
     },
 
@@ -426,6 +446,13 @@ export function createApiClient(callbacks = {}) {
     toggleFavorite(questionId) {
       return request(`/api/questions/${encodeURIComponent(String(questionId))}/favorite`, {
         method: 'POST',
+      });
+    },
+
+    setFavorite(questionId, favorite) {
+      return request(`/api/questions/${encodeURIComponent(String(questionId))}/favorite`, {
+        method: 'PUT',
+        body: { favorite: Boolean(favorite) },
       });
     },
 
@@ -564,11 +591,9 @@ export function createApiClient(callbacks = {}) {
     submitExam(draftId, payload = {}) {
       const body = {
         bankId: payload.bankId,
+        baseRevision: Number(payload.baseRevision ?? 0),
         autoSubmitted: Boolean(payload.autoSubmitted),
       };
-      if (payload.baseRevision !== undefined && payload.baseRevision !== null) {
-        body.baseRevision = Number(payload.baseRevision);
-      }
       if (payload.answers && typeof payload.answers === 'object') {
         body.answers = payload.answers;
       }

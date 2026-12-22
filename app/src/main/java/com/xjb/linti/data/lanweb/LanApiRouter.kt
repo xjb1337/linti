@@ -56,12 +56,23 @@ class LanApiRouter(
     private val clock: () -> Long = System::currentTimeMillis,
     private val onSessionChanged: () -> Unit = {},
     private val aiExplanationRepository: AiExplanationRepository? = null,
+    private val allowedHostProvider: () -> Set<String> = { emptySet() },
 ) : LanHttpHandler {
 
-    // Per-session option shuffle mappings (newLabel -> originalLabel) so submit grades accurately.
-    private val sessionLabelMaps = ConcurrentHashMap<String, ConcurrentHashMap<Long, Map<String, String>>>()
+    private class PracticeLabelEntry(
+        val sessionToken: String,
+        val labelMapByQuestion: ConcurrentHashMap<Long, Map<String, String>>,
+        @Volatile var lastAccessAt: Long,
+    )
 
-    // Per-question mutex serializing mistake-reason edits with answer commits / wrong resolves.
+    // Per-practice-session option shuffle mappings (newLabel -> originalLabel), isolated across tabs.
+    private val labelMapLock = Any()
+    private val practiceSessionLabelMaps = LinkedHashMap<String, PracticeLabelEntry>()
+
+    // Fallback per-auth-session map for legacy callers that do not send practiceSessionId.
+    private val legacySessionLabelMaps = ConcurrentHashMap<String, ConcurrentHashMap<Long, Map<String, String>>>()
+
+    // Per-question mutex serializing mistake-reason / favorite edits with answer commits / wrong resolves.
     private val questionLocks = ConcurrentHashMap<Long, Mutex>()
 
     private val examHandlers = LanExamHandlers(
@@ -71,6 +82,10 @@ class LanApiRouter(
     )
 
     override suspend fun handle(request: HttpRequest): HttpResponse {
+        if (!authManager.isAllowedHost(request, allowedHostProvider())) {
+            return HttpResponse.error(403, "Forbidden", "FORBIDDEN_HOST", "非法的访问域名")
+        }
+
         val method = request.method.uppercase(Locale.ROOT)
         val path = request.path
 
@@ -128,7 +143,8 @@ class LanApiRouter(
         if (pin.isEmpty()) {
             return HttpResponse.error(400, "Bad Request", "MISSING_PIN", "请输入 6 位配对码")
         }
-        return when (val result = authManager.verifyPin(pin, request.header("user-agent"), now)) {
+        val clientKey = request.remoteAddress.ifBlank { LanAuthManager.GLOBAL_CLIENT_KEY }
+        return when (val result = authManager.verifyPin(pin, request.header("user-agent"), now, clientKey)) {
             is PinVerifyResult.Success -> {
                 onSessionChanged()
                 HttpResponse.json(
@@ -200,7 +216,7 @@ class LanApiRouter(
         }
         val token = request.cookie(LanAuthManager.COOKIE_NAME)
         if (token != null) {
-            sessionLabelMaps.remove(token)
+            removeSessionLabelMaps(token)
         }
         authManager.revokeSession(token)
         onSessionChanged()
@@ -224,7 +240,7 @@ class LanApiRouter(
         val token = request.cookie(LanAuthManager.COOKIE_NAME)
         val session = authManager.authenticate(token, now)
         if (session == null) {
-            if (token != null) sessionLabelMaps.remove(token)
+            if (token != null) removeSessionLabelMaps(token)
             return HttpResponse.error(401, "Unauthorized", "UNAUTHORIZED", "请先配对登录")
         }
         if (method != "GET" && !authManager.isSameOrigin(request)) {
@@ -309,10 +325,13 @@ class LanApiRouter(
         }
 
         QUESTION_FAVORITE_REGEX.matchEntire(path)?.let { match ->
-            if (method != "POST") return methodNotAllowed()
             val questionId = match.groupValues[1].toLongOrNull()
                 ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "无效的题目 ID")
-            return handleToggleFavorite(questionId, now)
+            return when (method) {
+                "POST" -> handleToggleFavorite(questionId, now)
+                "PUT" -> handleSetFavorite(questionId, request, now)
+                else -> methodNotAllowed()
+            }
         }
 
         QUESTION_NOTE_REGEX.matchEntire(path)?.let { match ->
@@ -878,6 +897,14 @@ class LanApiRouter(
         } else {
             null
         }
+        val rawPracticeSessionId = request.queryParams["practiceSessionId"]?.trim()?.takeIf { it.isNotEmpty() }
+        val rawShuffleSeed = request.queryParams["shuffleSeed"]?.trim()?.takeIf { it.isNotEmpty() }
+        val shuffleSeed = if (rawShuffleSeed != null) {
+            rawShuffleSeed.toLongOrNull()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "shuffleSeed 参数无效")
+        } else {
+            null
+        }
 
         return buildPracticeSessionResponse(
             bankId = bankId,
@@ -890,6 +917,8 @@ class LanApiRouter(
             tagParam = tagParam,
             countParam = countParam,
             sessionToken = sessionToken,
+            requestedPracticeSessionId = rawPracticeSessionId,
+            requestedShuffleSeed = shuffleSeed,
         )
     }
 
@@ -974,6 +1003,23 @@ class LanApiRouter(
             null
         }
 
+        val rawPracticeSessionId = if (body.has("practiceSessionId") && !body.isNull("practiceSessionId")) {
+            (body.opt("practiceSessionId") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+
+        val shuffleSeed = if (body.has("shuffleSeed") && !body.isNull("shuffleSeed")) {
+            when (val raw = body.opt("shuffleSeed")) {
+                is Int -> raw.toLong()
+                is Long -> raw
+                is String -> raw.trim().toLongOrNull()
+                else -> null
+            } ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "shuffleSeed 参数无效")
+        } else {
+            null
+        }
+
         return buildPracticeSessionResponse(
             bankId = bankId,
             mode = mode,
@@ -985,6 +1031,8 @@ class LanApiRouter(
             tagParam = tagParam,
             countParam = countParam,
             sessionToken = sessionToken,
+            requestedPracticeSessionId = rawPracticeSessionId,
+            requestedShuffleSeed = shuffleSeed,
         )
     }
 
@@ -999,6 +1047,8 @@ class LanApiRouter(
         tagParam: String?,
         countParam: Int?,
         sessionToken: String,
+        requestedPracticeSessionId: String? = null,
+        requestedShuffleSeed: Long? = null,
     ): HttpResponse {
         if (mode !in SUPPORTED_PRACTICE_MODES) {
             return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的练习模式: $mode")
@@ -1123,21 +1173,43 @@ class LanApiRouter(
         val recentHistoryMap = repository.recentHistoryFor(selectedIds, RECENT_HISTORY_LIMIT)
         val mistakeReasonMap = repository.mistakeReasonsFor(selectedIds)
 
-        val labelMapStore = sessionLabelMaps.computeIfAbsent(sessionToken) { ConcurrentHashMap() }
-        val groupShuffleSeed = if (shuffleOptions) Random.nextLong() else null
+        val now = clock()
+        val practiceSessionId = requestedPracticeSessionId
+            ?.takeIf { PRACTICE_SESSION_ID_REGEX.matches(it) }
+            ?: UUID.randomUUID().toString()
+        val practiceLabelStore = acquirePracticeLabelStore(practiceSessionId, sessionToken, now)
+        val legacyLabelStore = if (requestedPracticeSessionId == null) {
+            legacySessionLabelMaps.computeIfAbsent(sessionToken) { ConcurrentHashMap() }
+        } else {
+            null
+        }
+        val shuffleSeed = if (shuffleOptions) {
+            requestedShuffleSeed ?: Random.nextLong()
+        } else {
+            null
+        }
         val groupSiblingsMap = buildGroupSiblingsMap(selectedQuestions)
         val questionsArray = JSONArray()
         selectedQuestions.forEach { question ->
-            val quizQuestion = OptionShuffler.toQuizQuestion(
-                question = question,
-                points = 1.0,
-                shuffleOptions = shuffleOptions,
-                sharedGroupSeed = groupShuffleSeed,
-            )
-            if (quizQuestion.labelMap.isNotEmpty()) {
-                labelMapStore[question.id] = quizQuestion.labelMap
+            val quizQuestion = if (shuffleSeed != null) {
+                OptionShuffler.shuffleDeterministic(
+                    question = question,
+                    points = 1.0,
+                    seed = shuffleSeed,
+                )
             } else {
-                labelMapStore.remove(question.id)
+                OptionShuffler.toQuizQuestion(
+                    question = question,
+                    points = 1.0,
+                    shuffleOptions = false,
+                )
+            }
+            if (quizQuestion.labelMap.isNotEmpty()) {
+                practiceLabelStore[question.id] = quizQuestion.labelMap
+                legacyLabelStore?.put(question.id, quizQuestion.labelMap)
+            } else {
+                practiceLabelStore.remove(question.id)
+                legacyLabelStore?.remove(question.id)
             }
 
             val lastSeed = lastAttemptByQuestion[question.id]
@@ -1185,6 +1257,8 @@ class LanApiRouter(
         val payload = JSONObject()
             .put("bankId", responseBankId)
             .put("mode", mode)
+            .put("practiceSessionId", practiceSessionId)
+            .put("shuffleSeed", shuffleSeed?.toString() ?: JSONObject.NULL)
             .put("startIndex", startIndex)
             .put("roundStartedAt", if (explicitQuestionIds == null && mode == "SEQUENCE") roundStartedAt else 0L)
             .put("questions", questionsArray)
@@ -1250,8 +1324,13 @@ class LanApiRouter(
             0L
         }
         val answerViewed = body.optBoolean("answerViewed", false)
+        val practiceSessionId = if (body.has("practiceSessionId") && !body.isNull("practiceSessionId")) {
+            (body.opt("practiceSessionId") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
 
-        val labelMap = sessionLabelMaps[sessionToken]?.get(questionId).orEmpty()
+        val labelMap = lookupLabelMap(sessionToken, practiceSessionId, questionId, now)
         val canMapLabels = labelMap.isNotEmpty() &&
             (question.type == QuestionType.SINGLE || question.type == QuestionType.MULTI)
         val answerForGrading = if (canMapLabels) {
@@ -1313,8 +1392,33 @@ class LanApiRouter(
         if (repository.getQuestion(questionId) == null) {
             return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
         }
-        val isFavorite = repository.toggleFavorite(questionId, now)
+        val isFavorite = withQuestionLock(questionId) {
+            repository.toggleFavorite(questionId, now)
+        }
         return noStoreOkJson(JSONObject().put("isFavorite", isFavorite).toString())
+    }
+
+    private suspend fun handleSetFavorite(
+        questionId: Long,
+        request: HttpRequest,
+        now: Long,
+    ): HttpResponse {
+        if (repository.getQuestion(questionId) == null) {
+            return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
+        }
+        val body = parseJsonObject(request)
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+        val desired = parseStrictBoolean(body, "favorite")
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 favorite 字段")
+        val actual = withQuestionLock(questionId) {
+            val current = repository.isFavorite(questionId)
+            if (current != desired) {
+                repository.toggleFavorite(questionId, now)
+            } else {
+                current
+            }
+        }
+        return noStoreOkJson(JSONObject().put("isFavorite", actual).toString())
     }
 
     private suspend fun handleSaveNote(questionId: Long, request: HttpRequest, now: Long): HttpResponse {
@@ -1686,6 +1790,79 @@ class LanApiRouter(
     private suspend fun <T> withQuestionLock(questionId: Long, block: suspend () -> T): T {
         val mutex = questionLocks.computeIfAbsent(questionId) { Mutex() }
         return mutex.withLock { block() }
+    }
+
+    private fun acquirePracticeLabelStore(
+        practiceSessionId: String,
+        sessionToken: String,
+        now: Long,
+    ): ConcurrentHashMap<Long, Map<String, String>> = synchronized(labelMapLock) {
+        prunePracticeLabelMapsLocked(now)
+        val existing = practiceSessionLabelMaps[practiceSessionId]
+        if (existing != null && existing.sessionToken == sessionToken) {
+            existing.lastAccessAt = now
+            // Move to tail for LRU order
+            practiceSessionLabelMaps.remove(practiceSessionId)
+            practiceSessionLabelMaps[practiceSessionId] = existing
+            return existing.labelMapByQuestion
+        }
+        val entry = PracticeLabelEntry(
+            sessionToken = sessionToken,
+            labelMapByQuestion = ConcurrentHashMap(),
+            lastAccessAt = now,
+        )
+        practiceSessionLabelMaps[practiceSessionId] = entry
+        while (practiceSessionLabelMaps.size > MAX_PRACTICE_SESSIONS) {
+            val oldest = practiceSessionLabelMaps.keys.firstOrNull() ?: break
+            practiceSessionLabelMaps.remove(oldest)
+        }
+        return entry.labelMapByQuestion
+    }
+
+    private fun lookupLabelMap(
+        sessionToken: String,
+        practiceSessionId: String?,
+        questionId: Long,
+        now: Long,
+    ): Map<String, String> {
+        if (practiceSessionId != null) {
+            val entry = synchronized(labelMapLock) {
+                prunePracticeLabelMapsLocked(now)
+                val found = practiceSessionLabelMaps[practiceSessionId]
+                if (found != null && found.sessionToken == sessionToken) {
+                    found.lastAccessAt = now
+                    practiceSessionLabelMaps.remove(practiceSessionId)
+                    practiceSessionLabelMaps[practiceSessionId] = found
+                    found
+                } else {
+                    null
+                }
+            }
+            return entry?.labelMapByQuestion?.get(questionId).orEmpty()
+        }
+        return legacySessionLabelMaps[sessionToken]?.get(questionId).orEmpty()
+    }
+
+    private fun removeSessionLabelMaps(sessionToken: String) {
+        legacySessionLabelMaps.remove(sessionToken)
+        synchronized(labelMapLock) {
+            val iterator = practiceSessionLabelMaps.entries.iterator()
+            while (iterator.hasNext()) {
+                if (iterator.next().value.sessionToken == sessionToken) {
+                    iterator.remove()
+                }
+            }
+        }
+    }
+
+    private fun prunePracticeLabelMapsLocked(now: Long) {
+        val iterator = practiceSessionLabelMaps.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next().value
+            if (now - entry.lastAccessAt > PRACTICE_SESSION_TTL_MS) {
+                iterator.remove()
+            }
+        }
     }
 
     private data class GroupSiblingEntry(
@@ -2063,8 +2240,11 @@ class LanApiRouter(
         const val MAX_PRACTICE_IDS = 500
         const val MAX_FOLLOWUP_HISTORY = 40
         const val RECENT_HISTORY_LIMIT = 5
+        const val MAX_PRACTICE_SESSIONS = 64
+        const val PRACTICE_SESSION_TTL_MS = 24L * 60L * 60L * 1000L
 
         val WHITESPACE_REGEX = Regex("\\s+")
+        val PRACTICE_SESSION_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,128}$")
         val SUPPORTED_PRACTICE_MODES = setOf("SEQUENCE", "RANDOM", "CHAPTER", "TOPIC", "WRONG", "FAVORITE", "CUSTOM")
         val SUPPORTED_BROWSE_FILTERS = setOf("all", "unanswered", "wrong", "favorite", "mastered", "needs_review")
         val SUPPORTED_COLLECTION_TABS = setOf("favorite", "note", "mastered")
@@ -2113,7 +2293,7 @@ class LanApiRouter(
             <body>
               <div class="card">
                 <h1>扫码链接已失效</h1>
-                <p>配对码可能已刷新，请返回首页手动输入手机上显示的 6 位配对码。</p>
+                <p>二维码已过期（3 分钟有效）或配对码已刷新，请刷新二维码或返回首页手动输入 6 位配对码。</p>
                 <a href="/">输入配对码</a>
               </div>
             </body>

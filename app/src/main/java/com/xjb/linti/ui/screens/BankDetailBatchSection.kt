@@ -116,7 +116,7 @@ fun BankDetailBatchSection(
     var showMoveBankSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
-    val counts = remember(questions) {
+    val counts = remember(questions, masteredIds) {
         mapOf(
             BankQuestionFilter.ALL to questions.size,
             BankQuestionFilter.UNANSWERED to questions.count { !it.isAnswered },

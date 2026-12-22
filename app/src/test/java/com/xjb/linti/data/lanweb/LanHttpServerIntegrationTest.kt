@@ -1535,6 +1535,94 @@ class LanHttpServerIntegrationTest {
         extraHeaders: Map<String, String> = emptyMap(),
     ) = sendJson("PUT", path, json, cookie, extraHeaders)
 
+    @Test
+    fun phase0SecurityIsolationHeartbeatAndIdempotentFavorite() {
+        val cookie = authenticateViaQr()
+
+        // 1. DNS rebinding Host rejected with 403 FORBIDDEN_HOST
+        Socket("127.0.0.1", server.port).use { socket ->
+            socket.soTimeout = 5000
+            val req = "GET /api/banks HTTP/1.1\r\nHost: evil.example:${server.port}\r\nCookie: $cookie\r\nConnection: close\r\n\r\n"
+            socket.getOutputStream().write(req.toByteArray(Charsets.ISO_8859_1))
+            socket.getOutputStream().flush()
+            val statusLine = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1).readLine().orEmpty()
+            assertTrue(statusLine.contains(" 403 "))
+        }
+
+        // 2. Duplicate Host header rejected with 400 DUPLICATE_HEADER
+        Socket("127.0.0.1", server.port).use { socket ->
+            socket.soTimeout = 5000
+            val req = "GET /api/banks HTTP/1.1\r\nHost: 127.0.0.1:${server.port}\r\nHost: 127.0.0.1:${server.port}\r\nConnection: close\r\n\r\n"
+            socket.getOutputStream().write(req.toByteArray(Charsets.ISO_8859_1))
+            socket.getOutputStream().flush()
+            val statusLine = socket.getInputStream().bufferedReader(Charsets.ISO_8859_1).readLine().orEmpty()
+            assertTrue(statusLine.contains(" 400 "))
+        }
+
+        // 3. Passive heartbeat /api/auth/status does not bump server.lastActivityAt
+        val beforeHeartbeat = server.lastActivityAt
+        nowMs.addAndGet(60_000L)
+        client.newCall(
+            Request.Builder().url("$baseUrl/api/auth/status").header("Cookie", cookie).build(),
+        ).execute().use { res -> assertEquals(200, res.code) }
+        assertEquals(beforeHeartbeat, server.lastActivityAt)
+
+        // 4. practiceSessionId isolates shuffled and unshuffled tabs & shuffleSeed reproduces order
+        val shuffledRes = getJson(
+            "/api/practice/questions?mode=RANDOM&bankId=$bankId&types=SINGLE&shuffleOptions=true&practiceSessionId=tab-shuffled-01&shuffleSeed=424242",
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            JSONObject(res.body!!.string())
+        }
+        val shuffledAgain = getJson(
+            "/api/practice/questions?mode=RANDOM&bankId=$bankId&types=SINGLE&shuffleOptions=true&practiceSessionId=tab-shuffled-02&shuffleSeed=424242",
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            JSONObject(res.body!!.string())
+        }
+        val shuffledQ1 = findQuestion(shuffledRes.getJSONArray("questions"), singleQId)
+        val shuffledQ2 = findQuestion(shuffledAgain.getJSONArray("questions"), singleQId)
+        assertEquals(shuffledQ1.getString("answer"), shuffledQ2.getString("answer"))
+        assertEquals("424242", shuffledRes.getString("shuffleSeed"))
+
+        // Open unshuffled tab under same cookie — MUST NOT clobber tab-shuffled-01 labelMap!
+        getJson(
+            "/api/practice/questions?mode=RANDOM&bankId=$bankId&types=SINGLE&shuffleOptions=false&practiceSessionId=tab-plain-01",
+            cookie,
+        ).use { assertEquals(200, it.code) }
+
+        postJson(
+            "/api/practice/submit",
+            JSONObject()
+                .put("submissionId", "sub-isolated-shuffle-1")
+                .put("practiceSessionId", "tab-shuffled-01")
+                .put("bankId", bankId)
+                .put("questionId", singleQId)
+                .put("mode", "TOPIC")
+                .put("answer", shuffledQ1.getString("answer")),
+            cookie,
+        ).use { res ->
+            assertEquals(200, res.code)
+            assertTrue(JSONObject(res.body!!.string()).getBoolean("isCorrect"))
+        }
+
+        // 5. PUT /api/questions/{id}/favorite is idempotent
+        putJson("/api/questions/$judgeQId/favorite", JSONObject().put("favorite", true), cookie).use { res ->
+            assertEquals(200, res.code)
+            assertTrue(JSONObject(res.body!!.string()).getBoolean("isFavorite"))
+        }
+        putJson("/api/questions/$judgeQId/favorite", JSONObject().put("favorite", true), cookie).use { res ->
+            assertEquals(200, res.code)
+            assertTrue(JSONObject(res.body!!.string()).getBoolean("isFavorite"))
+        }
+        putJson("/api/questions/$judgeQId/favorite", JSONObject().put("favorite", false), cookie).use { res ->
+            assertEquals(200, res.code)
+            assertFalse(JSONObject(res.body!!.string()).getBoolean("isFavorite"))
+        }
+    }
+
     private fun sendJson(
         method: String,
         path: String,
@@ -1547,6 +1635,7 @@ class LanHttpServerIntegrationTest {
             .method(method, json.toString().toRequestBody(JSON_MEDIA_TYPE))
             .apply {
                 if (cookie != null) header("Cookie", cookie)
+                header(LanAuthManager.CLIENT_HEADER_NAME, LanAuthManager.CLIENT_HEADER_VALUE)
                 extraHeaders.forEach { (k, v) -> header(k, v) }
             }
             .build(),

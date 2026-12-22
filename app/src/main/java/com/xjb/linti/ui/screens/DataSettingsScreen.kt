@@ -106,10 +106,16 @@ fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
 
     val restoreUri = pendingRestoreUri
     if (restoreUri != null) {
-        LintiConfirmationSheet("恢复本机数据？", "这会替换当前题库、学习记录和待校对草稿。旧版备份可能缺少草稿。该操作不可撤销，建议先导出当前数据。",
-            "确认恢复", danger = true, onDismiss = { pendingRestoreUri = null }, onConfirm = {
+        LintiConfirmationSheet(
+            "恢复本机数据？",
+            "这会替换当前题库、学习记录和待校对草稿，并清空未入库的 AI 出题草稿。旧版备份可能缺少草稿。该操作不可撤销，建议先导出当前数据。",
+            "确认恢复",
+            danger = true,
+            onDismiss = { pendingRestoreUri = null },
+            onConfirm = {
                 pendingRestoreUri = null
                 viewModel.startRestoreBackup(restoreUri)
-            })
+            },
+        )
     }
 }

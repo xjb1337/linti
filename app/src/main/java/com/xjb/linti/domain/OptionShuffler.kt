@@ -17,14 +17,15 @@ object OptionShuffler {
         sharedGroupSeed: Long? = null,
     ): QuizQuestion {
         val isSharedOptions = question.groupType == QuestionGroupType.SHARED_OPTIONS
-        val effectiveOptions = if (isSharedOptions && question.options.isEmpty() && question.sharedOptions.isNotEmpty()) {
+        val usedSharedOptions = isSharedOptions && question.options.isEmpty() && question.sharedOptions.isNotEmpty()
+        val effectiveOptions = if (usedSharedOptions) {
             question.sharedOptions
         } else {
             question.options
         }
         val canShuffle = shuffleOptions &&
             (question.type == QuestionType.SINGLE || question.type == QuestionType.MULTI) &&
-            effectiveOptions.size >= 2 &&
+            effectiveOptions.size in 2..AnswerNormalizer.MAX_OPTION_COUNT &&
             (!isSharedOptions || question.groupId != null)
         if (!canShuffle) {
             return buildQuizQuestion(question = question, points = points, options = effectiveOptions)
@@ -53,7 +54,7 @@ object OptionShuffler {
             options = newOptions,
             answer = newAnswer.ifBlank { question.answer },
             labelMap = labelMap,
-            sharedOptions = if (isSharedOptions && question.sharedOptions.isNotEmpty()) newOptions else question.sharedOptions,
+            sharedOptions = if (usedSharedOptions) newOptions else question.sharedOptions,
         )
     }
 

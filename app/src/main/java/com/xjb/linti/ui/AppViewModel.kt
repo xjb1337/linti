@@ -111,6 +111,12 @@ class LintiViewModel(
     private val _questionCollection = MutableStateFlow<QuestionCollectionState?>(null)
     val questionCollection: StateFlow<QuestionCollectionState?> = _questionCollection.asStateFlow()
 
+    private val _scratchpadState = MutableStateFlow(ScratchpadSessionState())
+    val scratchpadState: StateFlow<ScratchpadSessionState> = _scratchpadState.asStateFlow()
+
+    private val _questionEditSession = MutableStateFlow<QuestionEditSessionState?>(null)
+    internal val questionEditSession: StateFlow<QuestionEditSessionState?> = _questionEditSession.asStateFlow()
+
     private val _backupBusy = MutableStateFlow(false)
     val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
 
@@ -1035,6 +1041,186 @@ class LintiViewModel(
 
     fun showMessage(text: String) {
         _message.value = text
+    }
+
+    fun setScratchpadStrokes(
+        sessionToken: Long,
+        questionId: Long,
+        strokes: List<com.xjb.linti.ui.components.StrokePath>,
+    ) {
+        val current = _scratchpadState.value
+        val base = if (current.sessionToken == sessionToken) current.strokesByQuestion else emptyMap()
+        val updated = if (strokes.isEmpty()) base - questionId else base + (questionId to strokes)
+        _scratchpadState.value = ScratchpadSessionState(
+            sessionToken = sessionToken,
+            strokesByQuestion = updated,
+        )
+    }
+
+    internal fun ensureQuestionEditSession(questionId: Long, newBankId: Long?) {
+        val key = questionId to newBankId
+        val existing = _questionEditSession.value
+        if (existing != null && existing.key == key) return
+        if (existing != null && !existing.saved && existing.importedImages.isNotEmpty()) {
+            releaseQuestionImages(existing.importedImages)
+        }
+        _questionEditSession.value = QuestionEditSessionState(key = key, loading = true)
+        viewModelScope.launch {
+            val loaded = if (newBankId != null) {
+                Question(bankId = newBankId, sourceFileName = "手动新增", createdAt = clock.nowMillis())
+            } else {
+                questionForEdit(questionId)
+            }
+            val current = _questionEditSession.value
+            if (current?.key != key) return@launch
+            _questionEditSession.value = current.copy(
+                original = loaded,
+                draft = loaded?.let { q ->
+                    DraftQuestion(
+                        sourceNumber = q.sourceNumber,
+                        type = q.type,
+                        stem = q.stem,
+                        options = q.options,
+                        answer = q.answer,
+                        explanation = q.explanation,
+                        tags = q.tags,
+                        knowledgePoint = q.knowledgePoint,
+                        confidence = q.confidence,
+                        needsReview = q.needsReview,
+                        reviewReasons = q.reviewReasons,
+                        sourceFileName = q.sourceFileName,
+                        rawSnippet = q.rawSnippet,
+                        acceptedAnswers = q.acceptedAnswers,
+                        images = q.images,
+                    )
+                },
+                chapterId = loaded?.chapterId,
+                bankId = loaded?.bankId,
+                loading = false,
+            )
+        }
+    }
+
+    internal fun updateQuestionEditDraft(key: Pair<Long, Long?>, draft: DraftQuestion) {
+        val current = _questionEditSession.value ?: return
+        if (current.key != key) return
+        _questionEditSession.value = current.copy(draft = draft)
+    }
+
+    internal fun updateQuestionEditLocation(key: Pair<Long, Long?>, bankId: Long?, chapterId: Long?) {
+        val current = _questionEditSession.value ?: return
+        if (current.key != key) return
+        _questionEditSession.value = current.copy(bankId = bankId, chapterId = chapterId)
+    }
+
+    internal fun addQuestionEditImage(key: Pair<Long, Long?>, uri: Uri, cameraFile: java.io.File? = null) {
+        val current = _questionEditSession.value ?: run {
+            cameraFile?.delete()
+            return
+        }
+        if (current.key != key || current.addingImage || (current.draft?.images?.size ?: 4) >= 4) {
+            cameraFile?.delete()
+            return
+        }
+        _questionEditSession.value = current.copy(addingImage = true)
+        viewModelScope.launch {
+            try {
+                val image = importQuestionImage(uri)
+                val latest = _questionEditSession.value
+                if (latest == null || latest.key != key) {
+                    releaseQuestionImages(listOf(image))
+                } else {
+                    _questionEditSession.value = latest.copy(
+                        importedImages = latest.importedImages + image,
+                        draft = latest.draft?.let { it.copy(images = it.images + image) },
+                        addingImage = false,
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                val latest = _questionEditSession.value
+                if (latest?.key == key) {
+                    _questionEditSession.value = latest.copy(addingImage = false)
+                }
+                _message.value = "添加图片失败：${error.message ?: "无法读取图片"}"
+            } finally {
+                cameraFile?.delete()
+            }
+        }
+    }
+
+    internal fun saveQuestionEditSession(
+        key: Pair<Long, Long?>,
+        onSaved: () -> Unit,
+    ) {
+        val current = _questionEditSession.value ?: return
+        if (current.key != key || current.saving || current.addingImage) return
+        val currentDraft = current.draft ?: return
+        val original = current.original ?: return
+        if (currentDraft.stem.isBlank()) {
+            _message.value = "题干不能为空"
+            return
+        }
+        if (currentDraft.type == QuestionType.ESSAY && currentDraft.answer.isBlank()) {
+            _message.value = "请填写参考答案"
+            return
+        }
+        if (currentDraft.type == QuestionType.FILL && currentDraft.acceptedAnswers.isNotEmpty()) {
+            val blanks = Regex("_{2,}|＿{2,}|（\\s*）|\\(\\s*\\)").findAll(currentDraft.stem).count()
+            if (blanks != currentDraft.acceptedAnswers.size || currentDraft.acceptedAnswers.any { it.isEmpty() || it.any(String::isBlank) }) {
+                _message.value = "空数与答案数不一致，或答案为空"
+                return
+            }
+        }
+        if ((currentDraft.type == QuestionType.SINGLE || currentDraft.type == QuestionType.MULTI) &&
+            currentDraft.options.isEmpty()
+        ) {
+            _message.value = "请至少保留一个选项"
+            return
+        }
+        _questionEditSession.value = current.copy(saving = true)
+        viewModelScope.launch {
+            val merged = original.copy(
+                sourceNumber = currentDraft.sourceNumber,
+                type = currentDraft.type,
+                stem = currentDraft.stem,
+                options = if (currentDraft.type == QuestionType.ESSAY) emptyList() else currentDraft.options,
+                answer = currentDraft.answer,
+                explanation = currentDraft.explanation,
+                tags = currentDraft.tags,
+                knowledgePoint = currentDraft.knowledgePoint,
+                confidence = currentDraft.confidence,
+                needsReview = currentDraft.needsReview,
+                reviewReasons = currentDraft.reviewReasons,
+                sourceFileName = currentDraft.sourceFileName,
+                rawSnippet = currentDraft.rawSnippet,
+                acceptedAnswers = if (currentDraft.type == QuestionType.FILL) currentDraft.acceptedAnswers else emptyList(),
+                images = currentDraft.images,
+                chapterId = current.chapterId,
+                bankId = current.bankId ?: original.bankId,
+            )
+            val saved = saveQuestionEdit(merged)
+            val latest = _questionEditSession.value
+            if (latest?.key == key) {
+                _questionEditSession.value = latest.copy(saving = false, saved = saved)
+            }
+            if (saved) {
+                _message.value = "已保存"
+                if (latest?.key == key) onSaved()
+            } else {
+                _message.value = "保存失败，请重试"
+            }
+        }
+    }
+
+    internal fun closeQuestionEditSession(key: Pair<Long, Long?>) {
+        val current = _questionEditSession.value ?: return
+        if (current.key != key) return
+        if (!current.saved && current.importedImages.isNotEmpty()) {
+            releaseQuestionImages(current.importedImages)
+        }
+        _questionEditSession.value = null
     }
 
     /**
