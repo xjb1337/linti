@@ -22,7 +22,7 @@ import org.junit.Test
 
 class BackupCodecTest {
     @Test
-    fun `round trips exam drafts in version fifteen`() {
+    fun `round trips exam drafts in current version`() {
         val payload = BackupPayload(
             exportedAt = 10,
             examDrafts = listOf(ExamDraftEntity("draft-1", 1, 7)),
@@ -407,5 +407,34 @@ class BackupCodecTest {
                 )
             }
         }
+    }
+
+    @Test
+    fun `rejects non finite double fields in backup json`() {
+        val payload = BackupPayload(
+            exportedAt = 10,
+            banks = listOf(QuestionBankEntity(1, "题库甲", 1, 1)),
+            questions = listOf(
+                QuestionEntity(
+                    id = 2, bankId = 1, sourceNumber = "1", type = "SINGLE", stem = "题干",
+                    optionsJson = "[]", answer = "A", explanation = "", sourceFileName = "a.txt",
+                    createdAt = 1, updatedAt = 1, confidence = 0.8,
+                ),
+            ),
+            sessions = listOf(
+                QuizSessionEntity(
+                    id = 7, bankId = 1, bankName = "题库甲", mode = "EXAM", configJson = "{}",
+                    questionIdsJson = "[2]", answersJson = "{}", flagsJson = "[]", bookmarksJson = "[]",
+                    startedAt = 10, endedAt = 20, score = 10.0, passed = true, statsJson = "[]", status = "COMPLETED",
+                ),
+            ),
+        )
+        val encoded = BackupCodec.encode(payload)
+        val badConfidence = encoded.replace("\"confidence\":0.8", "\"confidence\":\"NaN\"")
+        assertTrue(runCatching { BackupCodec.decode(badConfidence) }.isFailure)
+        val badScore = encoded.replace("\"score\":10.0", "\"score\":\"Infinity\"")
+            .replace("\"score\":10,", "\"score\":\"Infinity\",")
+            .replace("\"score\":10}", "\"score\":\"Infinity\"}")
+        assertTrue(runCatching { BackupCodec.decode(badScore) }.isFailure)
     }
 }

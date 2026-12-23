@@ -22,7 +22,11 @@ object JsonCodec {
         return List(array.length()) { index ->
             val image = array.getJSONObject(index)
             QuestionImage(image.getString("fileName"), image.getInt("width"), image.getInt("height")).also {
-                require(QuestionImageStore.FILE_NAME.matches(it.fileName) && it.width in 1..2048 && it.height in 1..2048) { "图片引用无效" }
+                require(
+                    QuestionImageStore.FILE_NAME.matches(it.fileName) &&
+                        it.width in 1..QuestionImageStore.MAX_EDGE &&
+                        it.height in 1..QuestionImageStore.MAX_EDGE,
+                ) { "图片引用无效" }
             }
         }
     }
@@ -31,13 +35,24 @@ object JsonCodec {
         values.forEach { alternatives -> put(JSONArray().apply { alternatives.forEach { put(it) } }) }
     }.toString()
 
-    fun decodeAnswerAlternatives(json: String?): List<List<String>> = runCatching {
-        val array = JSONArray(json ?: "[]")
-        (0 until array.length()).map { i ->
-            val answers = array.getJSONArray(i)
-            (0 until answers.length()).map { answers.getString(it) }
-        }
-    }.getOrDefault(emptyList())
+    fun decodeAnswerAlternatives(json: String?): List<List<String>> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(json)
+            buildList {
+                for (i in 0 until array.length()) {
+                    val answers = array.optJSONArray(i) ?: continue
+                    val entry = buildList {
+                        for (j in 0 until answers.length()) {
+                            val value = answers.opt(j)
+                            if (value is String) add(value)
+                        }
+                    }
+                    if (entry.isNotEmpty()) add(entry)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
 
     fun encodeOptions(options: List<QuestionOption>): String {
         val array = JSONArray()
@@ -157,20 +172,20 @@ object JsonCodec {
         return runCatching {
             val value = JSONObject(json)
             ExamConfig(
-                singleCount = value.optInt("singleCount", 0),
-                multiCount = value.optInt("multiCount", 0),
-                xPairCount = value.optInt("xPairCount", 0),
-                judgeCount = value.optInt("judgeCount", 0),
-                fillCount = value.optInt("fillCount", 0),
-                essayCount = value.optInt("essayCount", 0),
-                singlePoints = value.optDouble("singlePoints", 2.0),
-                multiPoints = value.optDouble("multiPoints", 2.0),
-                xPairPoints = value.optDouble("xPairPoints", 2.0),
-                judgePoints = value.optDouble("judgePoints", 2.0),
-                fillPoints = value.optDouble("fillPoints", 2.0),
-                essayPoints = value.optDouble("essayPoints", 2.0),
-                durationMinutes = value.optInt("durationMinutes", 60),
-                passScore = value.optDouble("passScore", 60.0),
+                singleCount = value.optFiniteInt("singleCount") ?: 0,
+                multiCount = value.optFiniteInt("multiCount") ?: 0,
+                xPairCount = value.optFiniteInt("xPairCount") ?: 0,
+                judgeCount = value.optFiniteInt("judgeCount") ?: 0,
+                fillCount = value.optFiniteInt("fillCount") ?: 0,
+                essayCount = value.optFiniteInt("essayCount") ?: 0,
+                singlePoints = value.optFiniteDouble("singlePoints") ?: 2.0,
+                multiPoints = value.optFiniteDouble("multiPoints") ?: 2.0,
+                xPairPoints = value.optFiniteDouble("xPairPoints") ?: 2.0,
+                judgePoints = value.optFiniteDouble("judgePoints") ?: 2.0,
+                fillPoints = value.optFiniteDouble("fillPoints") ?: 2.0,
+                essayPoints = value.optFiniteDouble("essayPoints") ?: 2.0,
+                durationMinutes = value.optFiniteInt("durationMinutes")?.takeIf { it > 0 } ?: 60,
+                passScore = value.optFiniteDouble("passScore") ?: 60.0,
                 shuffleOptions = value.optBoolean("shuffleOptions", false),
                 wrongFirst = value.optBoolean("wrongFirst", false),
                 unansweredFirst = value.optBoolean("unansweredFirst", false),
@@ -237,7 +252,8 @@ object JsonCodec {
 
     private fun JSONObject.optFiniteInt(name: String): Int? {
         val value = optFiniteDouble(name) ?: return null
-        if (value % 1.0 != 0.0) return null
+        if (!value.isFinite() || value % 1.0 != 0.0) return null
+        if (value < Int.MIN_VALUE.toDouble() || value > Int.MAX_VALUE.toDouble()) return null
         return value.toInt()
     }
 
@@ -257,16 +273,8 @@ object JsonCodec {
         if (json.isNullOrBlank()) return ExamConfigSnapshot(null, null)
         return runCatching {
             val obj = JSONObject(json)
-            val passScore = if (obj.isNull("passScore")) {
-                null
-            } else {
-                obj.optDouble("passScore").takeIf { !it.isNaN() }
-            }
-            val durationMinutes = if (obj.isNull("durationMinutes")) {
-                null
-            } else {
-                obj.optInt("durationMinutes")
-            }
+            val passScore = obj.optFiniteDouble("passScore")
+            val durationMinutes = obj.optFiniteInt("durationMinutes")?.takeIf { it > 0 }
             ExamConfigSnapshot(passScore = passScore, durationMinutes = durationMinutes)
         }.getOrDefault(ExamConfigSnapshot(null, null))
     }

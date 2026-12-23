@@ -127,4 +127,68 @@ class AiExplanationRepositoryTest {
             assertEquals("原解析", db.questionDao().getById(4)!!.explanation)
         }
     }
+
+    @Test fun groupedQuestionContextPropagatedToExplainAndFollowUp() = runBlocking {
+        val groupId = db.questionGroupDao().insert(
+            com.xjb.linti.data.db.QuestionGroupEntity(
+                bankId = 1,
+                groupType = com.xjb.linti.domain.QuestionGroupType.SHARED_OPTIONS.name,
+                sharedStem = "共用病例资料",
+                sharedOptionsJson = """[{"label":"A","text":"甲选项"},{"label":"B","text":"乙选项"}]""",
+                createdAt = 10,
+            ),
+        )
+        db.questionDao().insert(
+            QuestionEntity(
+                id = 5,
+                bankId = 1,
+                sourceNumber = "2",
+                type = "SINGLE",
+                stem = "共用备选答案子题",
+                optionsJson = "[]",
+                answer = "A",
+                explanation = "",
+                sourceFileName = "grouped.txt",
+                createdAt = 10,
+                updatedAt = 20,
+                groupId = groupId,
+                groupOrder = 0,
+            ),
+        )
+        var capturedExplain: Question? = null
+        var capturedFollowUp: Question? = null
+        val capturingRepo = AiExplanationRepository(
+            db,
+            settings,
+            object : AiExplanationClient {
+                override suspend fun explain(question: Question, config: AiExplanationConfig): String {
+                    capturedExplain = question
+                    return "题组解析"
+                }
+
+                override suspend fun askFollowUp(
+                    question: Question,
+                    baseExplanation: String?,
+                    history: List<AiFollowUpTurn>,
+                    userQuestion: String,
+                    config: AiExplanationConfig,
+                ): String {
+                    capturedFollowUp = question
+                    return "题组追问回答"
+                }
+            },
+        ) { 200 }
+
+        capturingRepo.generate(5)
+        assertEquals(com.xjb.linti.domain.QuestionGroupType.SHARED_OPTIONS, capturedExplain?.groupType)
+        assertEquals("共用病例资料", capturedExplain?.sharedStem)
+        assertEquals(2, capturedExplain?.sharedOptions?.size)
+        assertEquals("甲选项", capturedExplain?.sharedOptions?.first()?.text)
+
+        val followUp = capturingRepo.askFollowUp(5, "题组解析", emptyList(), "为什么选A？")
+        assertTrue(followUp.isSuccess)
+        assertEquals(com.xjb.linti.domain.QuestionGroupType.SHARED_OPTIONS, capturedFollowUp?.groupType)
+        assertEquals("共用病例资料", capturedFollowUp?.sharedStem)
+        assertEquals(2, capturedFollowUp?.sharedOptions?.size)
+    }
 }

@@ -17,7 +17,11 @@ import java.util.zip.ZipOutputStream
 fun backupImageReferences(payload: BackupPayload): Map<String, QuestionImage> {
     val result = linkedMapOf<String, QuestionImage>()
     fun add(image: QuestionImage) {
-        require(QuestionImageStore.FILE_NAME.matches(image.fileName) && image.width in 1..2048 && image.height in 1..2048) { "备份图片引用无效" }
+        require(
+            QuestionImageStore.FILE_NAME.matches(image.fileName) &&
+                image.width in 1..QuestionImageStore.MAX_EDGE &&
+                image.height in 1..QuestionImageStore.MAX_EDGE,
+        ) { "备份图片引用无效" }
         val previous = result.putIfAbsent(image.fileName, image)
         require(previous == null || previous == image) { "备份图片尺寸不一致" }
     }
@@ -116,32 +120,30 @@ object BackupArchive {
         }
     }
 
-    /** 导出前轻量校验：仅流式计算 SHA-256 并检查大小上限，不整图读入内存或重复解码 Bitmap。 */
-    fun verifyImageForExport(file: File, image: QuestionImage) {
+    private fun verifyImageSha256(file: File, image: QuestionImage) {
         require(file.isFile && file.length() in 1..MAX_IMAGE_BYTES.toLong()) { "备份图片缺失或过大" }
         val digest = java.security.MessageDigest.getInstance("SHA-256")
         val buffer = ByteArray(8192)
-        file.inputStream().buffered().use { input ->
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                digest.update(buffer, 0, read)
+        java.security.DigestInputStream(file.inputStream().buffered(), digest).use { input ->
+            while (input.read(buffer) >= 0) {
+                // streaming hash calculation
             }
         }
-        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        val actual = QuestionImageStore.sha256Hex(digest)
         require(actual == image.fileName.substringBefore('.')) { "备份图片校验失败" }
     }
 
+    /** 导出前轻量校验：仅流式计算 SHA-256 并检查大小上限，不整图读入内存或重复解码 Bitmap。 */
+    fun verifyImageForExport(file: File, image: QuestionImage) {
+        verifyImageSha256(file, image)
+    }
+
+    /** 流式校验 SHA-256 并仅解码一次图片边界尺寸与 MIME 类型，避免整图读入内存与重复解码。 */
     fun verifyImage(file: File, image: QuestionImage) {
-        require(file.isFile && file.length() in 1..MAX_IMAGE_BYTES.toLong()) { "备份图片缺失或过大" }
-        val bytes = file.readBytes()
-        require(QuestionImageStore.sha256(bytes) == image.fileName.substringBefore('.')) { "备份图片校验失败" }
+        verifyImageSha256(file, image)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
         val expectedMime = if (image.fileName.endsWith(".png")) "image/png" else "image/jpeg"
         require(bounds.outWidth == image.width && bounds.outHeight == image.height && bounds.outMimeType == expectedMime) { "备份图片尺寸或格式无效" }
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = 4 })
-        requireNotNull(bitmap) { "备份图片无法解码" }
-        bitmap.recycle()
     }
 }

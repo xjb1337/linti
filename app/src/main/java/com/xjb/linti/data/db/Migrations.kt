@@ -233,3 +233,15 @@ val MIGRATION_16_17 = object : Migration(16, 17) {
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_import_jobs_status_created_at` ON `import_jobs` (`status`, `created_at`)")
     }
 }
+
+val MIGRATION_17_18 = object : Migration(17, 18) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DROP INDEX IF EXISTS `index_favorites_question_id`")
+        db.execSQL("DROP INDEX IF EXISTS `index_notes_question_id`")
+        db.execSQL("DROP INDEX IF EXISTS `index_practice_progress_bank_id`")
+        db.execSQL("DROP INDEX IF EXISTS `index_question_attempts_question_id`")
+        db.execSQL("DROP INDEX IF EXISTS `index_question_attempts_bank_id`")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_sessions_mode_status_ended_at` ON `quiz_sessions` (`mode`, `status`, `ended_at`)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_wrong_items_pending_review_bank_id` ON `wrong_items` (`pending_review`, `bank_id`)")
+    }
+}

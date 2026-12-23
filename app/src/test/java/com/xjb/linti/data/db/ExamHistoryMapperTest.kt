@@ -405,4 +405,29 @@ class ExamHistoryMapperTest {
         assertNull(legacyStats.single().displayType)
         assertEquals(QuestionDisplayType.MULTI, legacyStats.single().effectiveDisplayType)
     }
+
+    @Test
+    fun `decodeExamConfigSnapshot 与 decodeTypeStats 拒绝非有限数与溢出整数`() {
+        val infSnapshot = JsonCodec.decodeExamConfigSnapshot("""{"passScore":"Infinity","durationMinutes":0}""")
+        assertNull(infSnapshot.passScore)
+        assertNull(infSnapshot.durationMinutes)
+
+        val negInfSnapshot = JsonCodec.decodeExamConfigSnapshot("""{"passScore":"-Infinity","durationMinutes":-5}""")
+        assertNull(negInfSnapshot.passScore)
+        assertNull(negInfSnapshot.durationMinutes)
+
+        val nanSnapshot = JsonCodec.decodeExamConfigSnapshot("""{"passScore":"NaN","durationMinutes":1e20}""")
+        assertNull(nanSnapshot.passScore)
+        assertNull(nanSnapshot.durationMinutes)
+
+        val overflowStat = JsonCodec.decodeTypeStats(
+            """[{"type":"SINGLE","total":999999999999,"correct":0,"wrong":0,"unanswered":0,"score":0.0,"maxScore":10.0}]""",
+        )
+        assertTrue(overflowStat.isEmpty())
+
+        val badConfig = JsonCodec.decodeExamConfig("""{"durationMinutes":-10,"passScore":"Infinity","singlePoints":"NaN"}""")
+        assertEquals(60, badConfig.durationMinutes)
+        assertEquals(60.0, badConfig.passScore, 0.0)
+        assertEquals(2.0, badConfig.singlePoints, 0.0)
+    }
 }

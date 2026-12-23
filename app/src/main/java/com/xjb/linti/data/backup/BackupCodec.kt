@@ -209,6 +209,7 @@ object BackupCodec {
         val drafts = snapshotJson.requiredArray("drafts").requiredObjects("drafts")
         require(jobId > 0 && updatedAt >= 0 && drafts.isNotEmpty()) { "备份校对草稿无效" }
         val snapshot = requireNotNull(ImportReviewCodec.decode(snapshotJson.toString())) { "备份校对草稿无效" }
+        require(snapshot.drafts.size == drafts.size) { "备份校对草稿无效" }
         drafts.zip(snapshot.drafts).forEach { (encoded, decoded) ->
             encoded.backupString("stem")
             encoded.backupString("answer")
@@ -289,10 +290,10 @@ object BackupCodec {
                     }
                 }
                 checkFields(spec.strings, false) { it is String }
-                checkFields(spec.numbers, false) { it is Number }
+                checkFields(spec.numbers, false) { it is Number && it.toDouble().isFinite() }
                 checkFields(spec.booleans, false) { it is Boolean }
                 checkFields(spec.nullableStrings, true) { it is String }
-                checkFields(spec.nullableNumbers, true) { it is Number }
+                checkFields(spec.nullableNumbers, true) { it is Number && it.toDouble().isFinite() }
                 checkFields(spec.nullableBooleans, true) { it is Boolean }
             }
         }
@@ -422,7 +423,14 @@ object BackupCodec {
         explanation = json.optString("explanation"),
         tags = json.nullableString("tags"),
         knowledgePoint = json.nullableString("knowledgePoint"),
-        confidence = json.optDouble("confidence", 1.0),
+        confidence = json.optDouble("confidence", 1.0).let { value ->
+            if (version >= 8) {
+                require(value.isFinite()) { "备份题目置信度无效" }
+                value
+            } else {
+                if (value.isFinite()) value else 1.0
+            }
+        },
         needsReview = json.optBoolean("needsReview", false),
         reviewReasonsJson = json.optString("reviewReasonsJson", "[]").also { if (version >= 11) JSONArray(it) },
         sourceFileName = json.optString("sourceFileName"),
@@ -797,7 +805,9 @@ object BackupCodec {
         if (!has(key) || isNull(key)) null else optLong(key)
 
     private fun JSONObject.nullableDouble(key: String): Double? =
-        if (!has(key) || isNull(key)) null else optDouble(key)
+        if (!has(key) || isNull(key)) null else optDouble(key).also {
+            require(it.isFinite()) { "备份字段 $key 不是有限数值" }
+        }
 
     private fun JSONObject.nullableBoolean(key: String): Boolean? =
         if (!has(key) || isNull(key)) null else optBoolean(key)

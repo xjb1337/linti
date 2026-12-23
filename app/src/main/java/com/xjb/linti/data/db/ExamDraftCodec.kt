@@ -174,27 +174,19 @@ object ExamDraftCodec {
     private fun readIds(array: JSONArray): Set<Long> =
         (0 until array.length()).map { array.getLong(it) }.toSet()
 
-    private fun chunks(id: String, kind: String, ordinal: Int, text: String): List<ExamDraftChunkEntity> {
-        val rows = mutableListOf<ExamDraftChunkEntity>()
-        var start = 0
-        while (start < text.length) {
-            var end = minOf(start + CHUNK_SIZE, text.length)
-            if (end < text.length && Character.isHighSurrogate(text[end - 1]) && Character.isLowSurrogate(text[end])) {
-                end--
-            }
-            rows += ExamDraftChunkEntity(id, kind, ordinal, rows.size, text.substring(start, end))
-            start = end
+    private fun chunks(id: String, kind: String, ordinal: Int, text: String): List<ExamDraftChunkEntity> =
+        ChunkedText.split(text, CHUNK_SIZE) { part, content ->
+            ExamDraftChunkEntity(id, kind, ordinal, part, content)
         }
-        return rows
-    }
 
     private fun assemble(
         rows: Map<Pair<String, Int>, List<ExamDraftChunkEntity>>,
         kind: String,
         ordinal: Int,
-    ): String {
-        val parts = rows[kind to ordinal].orEmpty().sortedBy { it.part }
-        require(parts.isNotEmpty() && parts.indices.all { parts[it].part == it }) { "考试进度不完整" }
-        return parts.joinToString("") { it.content }
-    }
+    ): String = ChunkedText.assemble(
+        parts = rows[kind to ordinal].orEmpty(),
+        partIndex = { it.part },
+        content = { it.content },
+        errorMessage = "考试进度不完整",
+    )
 }

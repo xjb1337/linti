@@ -129,7 +129,8 @@ object BankShareArchive {
             q.images.forEach { image ->
                 require(
                     QuestionImageStore.FILE_NAME.matches(image.fileName) &&
-                        image.width in 1..2048 && image.height in 1..2048,
+                        image.width in 1..QuestionImageStore.MAX_EDGE &&
+                        image.height in 1..QuestionImageStore.MAX_EDGE,
                 ) { "分享包图片引用无效" }
                 val previous = result.putIfAbsent(image.fileName, image)
                 require(previous == null || previous == image) { "分享包图片尺寸不一致" }
@@ -274,7 +275,9 @@ object BankShareArchive {
         return root.toString()
     }
 
-    fun decodeJson(json: String): BankSharePayload {
+    fun decodeJson(json: String): BankSharePayload = decodeJsonWithImages(json).first
+
+    private fun decodeJsonWithImages(json: String): Pair<BankSharePayload, Map<String, QuestionImage>> {
         val root = runCatching { JSONObject(json) }.getOrElse {
             throw IllegalArgumentException("题库分享包格式无效")
         }
@@ -436,8 +439,8 @@ object BankShareArchive {
             questions = questions,
             pastPapers = pastPapers,
         )
-        imageReferences(payload)
-        return payload
+        val refs = imageReferences(payload)
+        return payload to refs
     }
 
     fun write(output: OutputStream, payload: BankSharePayload, store: QuestionImageStore): BankShareExportResult {
@@ -512,8 +515,7 @@ object BankShareArchive {
                 }
             }
             val manifestText = requireNotNull(json) { "不是有效的题库分享包（缺少 $ENTRY_MANIFEST）" }
-            val payload = decodeJson(manifestText)
-            val refs = imageReferences(payload)
+            val (payload, refs) = decodeJsonWithImages(manifestText)
             val actualImages = names.filter { it.startsWith("images/") && it != "images/" }
                 .map { it.removePrefix("images/") }
                 .toSet()

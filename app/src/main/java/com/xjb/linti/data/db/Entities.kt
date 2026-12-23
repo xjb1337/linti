@@ -251,7 +251,6 @@ data class ImportReviewDraftEntity(
             onDelete = ForeignKey.CASCADE,
         ),
     ],
-    indices = [Index("question_id")],
 )
 data class FavoriteEntity(
     @PrimaryKey @ColumnInfo(name = "question_id") val questionId: Long,
@@ -268,7 +267,6 @@ data class FavoriteEntity(
             onDelete = ForeignKey.CASCADE,
         ),
     ],
-    indices = [Index("question_id")],
 )
 data class NoteEntity(
     @PrimaryKey @ColumnInfo(name = "question_id") val questionId: Long,
@@ -297,6 +295,7 @@ data class NoteEntity(
         Index("bank_id"),
         Index("pending_review"),
         Index("last_wrong_at"),
+        Index(value = ["pending_review", "bank_id"]),
     ],
 )
 data class WrongItemEntity(
@@ -338,7 +337,6 @@ data class FlashcardReviewEntity(
             onDelete = ForeignKey.CASCADE,
         ),
     ],
-    indices = [Index("bank_id")],
 )
 data class PracticeProgressEntity(
     @ColumnInfo(name = "bank_id") val bankId: Long,
@@ -362,6 +360,7 @@ data class PracticeProgressEntity(
     indices = [
         Index("bank_id"),
         Index("started_at"),
+        Index(value = ["mode", "status", "ended_at"]),
     ],
 )
 data class QuizSessionEntity(
@@ -487,8 +486,6 @@ data class ExamPaperChunkEntity(
         ),
     ],
     indices = [
-        Index("question_id"),
-        Index("bank_id"),
         Index("answered_at"),
         Index(value = ["question_id", "answered_at"]),
         Index(value = ["bank_id", "mode", "answered_at"]),

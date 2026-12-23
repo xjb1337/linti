@@ -29,8 +29,10 @@ class QuestionImageStore(val directory: File) {
         const val MAX_INPUT_BYTES = 30 * 1024 * 1024
         val FILE_NAME = Regex("[0-9a-f]{64}\\.(jpg|png)")
         const val MAX_IMAGE_BYTES_DECODE_PIXELS = 12_000_000L
-        fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256")
-            .digest(bytes).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        fun sha256Hex(digest: MessageDigest): String =
+            digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        fun sha256(bytes: ByteArray): String =
+            sha256Hex(MessageDigest.getInstance("SHA-256").apply { update(bytes) })
 
         /**
          * 计算解码降采样倍数：防止 4095x4095 等临界尺寸以 sample=1 分配 ~64MB 位图，

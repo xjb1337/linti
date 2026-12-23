@@ -29,7 +29,7 @@ fun QuestionBankEntity.toDomain(): QuestionBank = QuestionBank(
     note = note,
 )
 
-fun QuestionEntity.toDomain(): Question = Question(
+fun QuestionEntity.toDomain(group: QuestionGroupEntity? = null): Question = Question(
     id = id,
     bankId = bankId,
     chapterId = chapterId,
@@ -53,6 +53,11 @@ fun QuestionEntity.toDomain(): Question = Question(
     updatedAt = updatedAt,
     groupId = groupId,
     groupOrder = groupOrder,
+    sharedStem = group?.sharedStem?.takeIf { it.isNotBlank() },
+    groupType = group?.groupType?.let { typeName ->
+        QuestionGroupType.entries.firstOrNull { it.name == typeName }
+    },
+    sharedOptions = group?.sharedOptionsJson?.let { JsonCodec.decodeOptions(it) }.orEmpty(),
 )
 
 fun Question.toEntity(): QuestionEntity = QuestionEntity(
@@ -230,15 +235,36 @@ fun questionTypeFromStorage(value: String): QuestionType =
 // 模考历史只依赖交卷时保存的快照；满分仅在分题型统计完整（条目齐全、
 // 各题型题数之和与会话保存的题数一致）时求和给出，不用组卷配置的计划满分
 // 代替实际满分，也不读取现有题目重新判分。
-private fun QuizSessionEntity.historyTypeStats(): List<TypeStats> =
+private fun historyTypeStats(statsJson: String?): List<TypeStats> =
     JsonCodec.decodeTypeStats(statsJson)
 
-private fun QuizSessionEntity.historyTotalQuestions(): Int? =
+private fun historyTotalQuestions(questionIdsJson: String): Int? =
     JsonCodec.decodeLongList(questionIdsJson).takeIf { it.isNotEmpty() }?.size
+
+private fun QuizSessionEntity.historyTypeStats(): List<TypeStats> =
+    historyTypeStats(statsJson)
+
+private fun QuizSessionEntity.historyTotalQuestions(): Int? =
+    historyTotalQuestions(questionIdsJson)
 
 private fun historyMaxScore(stats: List<TypeStats>, totalQuestions: Int?): Double? {
     if (stats.isEmpty() || totalQuestions == null) return null
     return stats.takeIf { it.sumOf { stat -> stat.total } == totalQuestions }?.sumOf { it.maxScore }
+}
+
+fun ExamHistorySummaryRow.toExamHistoryEntry(): ExamHistoryEntry {
+    val stats = historyTypeStats(statsJson)
+    val totalQuestions = historyTotalQuestions(questionIdsJson)
+    return ExamHistoryEntry(
+        sessionId = id,
+        bankId = bankId,
+        bankName = bankName,
+        submittedAt = endedAt?.takeIf { it > 0 },
+        score = score,
+        maxScore = historyMaxScore(stats, totalQuestions),
+        passed = passed,
+        accuracy = examAccuracy(correctCount, wrongCount, unansweredCount, totalQuestions),
+    )
 }
 
 fun QuizSessionEntity.toExamHistoryEntry(): ExamHistoryEntry {

@@ -19,7 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 
 /**
- * 统一覆盖 LintiDatabase 全部 schema 迁移路径（1→2 … 13→14 及 1→15 全链 Room 打开；
+ * 统一覆盖 LintiDatabase 全部 schema 迁移路径（1→2 … 17→18 及 1→18 全链 Room 打开；
  * 13→14 另由 ImportReviewDraftPersistenceTest 覆盖）。
  */
 @RunWith(AndroidJUnit4::class)
@@ -125,7 +125,7 @@ class LintiDatabaseMigrationTest {
 
     @Test
     fun migrate4To5AndFullChainToLatestPreservesData() = runBlocking {
-        val name = "linti-migration-4-5-to-17.db"
+        val name = "linti-migration-4-5-to-18.db"
         val tables = listOf("question_banks", "questions", "wrong_items", "quiz_sessions", "question_attempts", "exam_papers", "exam_paper_chunks")
         val before = mutableMapOf<String, List<Map<String, String?>>>()
         helper.createDatabase(name, 4).use { db ->
@@ -151,7 +151,7 @@ class LintiDatabaseMigrationTest {
                 MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
                 MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11,
                 MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16,
-                MIGRATION_16_17,
+                MIGRATION_16_17, MIGRATION_17_18,
             ).allowMainThreadQueries().build()
         try {
             assertEquals("虚构题", room.questionDao().getById(1)!!.stem)
@@ -464,6 +464,50 @@ class LintiDatabaseMigrationTest {
                 val cols = buildList { while (c.moveToNext()) add(c.getString(2)) }
                 assertEquals(listOf("status", "created_at"), cols)
             }
+            db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
+        }
+    }
+
+    @Test
+    fun migrate17To18UpdatesIndicesAndPreservesData() {
+        val name = "linti-migration-17-18.db"
+        helper.createDatabase(name, 17).use { db ->
+            db.execSQL("INSERT INTO question_banks (id, name, created_at, updated_at) VALUES (1, '题库', 1, 2)")
+            db.execSQL("INSERT INTO questions (id, bank_id, source_number, type, stem, options_json, answer, explanation, confidence, needs_review, review_reasons_json, source_file_name, created_at, updated_at) VALUES (1, 1, '1', 'SINGLE', '题干', '[]', 'A', '', 1, 0, '[]', 'a.txt', 1, 2)")
+            db.execSQL("INSERT INTO favorites (question_id, created_at) VALUES (1, 10)")
+            db.execSQL("INSERT INTO notes (question_id, content, created_at, updated_at) VALUES (1, '笔记', 10, 20)")
+            db.execSQL("INSERT INTO practice_progress (bank_id, mode, current_index, answered_count, last_opened_at, round_started_at) VALUES (1, 'SEQUENCE', 0, 1, 30, 0)")
+            db.execSQL("INSERT INTO wrong_items (question_id, bank_id, wrong_count, last_wrong_at, corrected, pending_review, correct_streak) VALUES (1, 1, 2, 40, 0, 1, 0)")
+            db.execSQL("INSERT INTO quiz_sessions (id, bank_id, bank_name, mode, config_json, question_ids_json, answers_json, flags_json, bookmarks_json, started_at, ended_at, score, passed, stats_json, status, answered_count, correct_count, wrong_count, unanswered_count) VALUES (5, 1, '题库', 'EXAM', '{}', '[1]', '{}', '[]', '[]', 10, 50, 2.0, 1, '[]', 'COMPLETED', 1, 1, 0, 0)")
+            db.execSQL("INSERT INTO question_attempts (id, question_id, bank_id, mode, answer, is_correct, answered_at, session_id, submission_id, answer_viewed) VALUES (7, 1, 1, 'SEQUENCE', 'A', 1, 50, NULL, 'sub-18', 0)")
+        }
+        helper.runMigrationsAndValidate(name, 18, true, MIGRATION_17_18).use { db ->
+            db.execSQL("PRAGMA foreign_keys = ON")
+            fun indexNames(table: String): Set<String> = db.query("PRAGMA index_list('$table')").use { c ->
+                buildSet { while (c.moveToNext()) add(c.getString(1)) }
+            }
+            fun indexCols(index: String): List<String> = db.query("PRAGMA index_info('$index')").use { c ->
+                buildList { while (c.moveToNext()) add(c.getString(2)) }
+            }
+            assertFalse("index_favorites_question_id" in indexNames("favorites"))
+            assertFalse("index_notes_question_id" in indexNames("notes"))
+            assertFalse("index_practice_progress_bank_id" in indexNames("practice_progress"))
+            val attemptIndices = indexNames("question_attempts")
+            assertFalse("index_question_attempts_question_id" in attemptIndices)
+            assertFalse("index_question_attempts_bank_id" in attemptIndices)
+            assertTrue("index_question_attempts_question_id_answered_at" in attemptIndices)
+            assertTrue("index_question_attempts_bank_id_mode_answered_at" in attemptIndices)
+
+            assertTrue("index_quiz_sessions_mode_status_ended_at" in indexNames("quiz_sessions"))
+            assertEquals(listOf("mode", "status", "ended_at"), indexCols("index_quiz_sessions_mode_status_ended_at"))
+            assertTrue("index_wrong_items_pending_review_bank_id" in indexNames("wrong_items"))
+            assertEquals(listOf("pending_review", "bank_id"), indexCols("index_wrong_items_pending_review_bank_id"))
+
+            db.query("SELECT COUNT(*) FROM favorites").use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
+            db.query("SELECT COUNT(*) FROM notes").use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
+            db.query("SELECT COUNT(*) FROM wrong_items").use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
+            db.query("SELECT COUNT(*) FROM quiz_sessions").use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
+            db.query("SELECT COUNT(*) FROM question_attempts").use { assertTrue(it.moveToFirst()); assertEquals(1, it.getInt(0)) }
             db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
         }
     }

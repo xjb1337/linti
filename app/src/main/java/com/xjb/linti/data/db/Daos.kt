@@ -5,8 +5,9 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
-import com.xjb.linti.data.repo.LintiRepository
 import kotlinx.coroutines.flow.Flow
+
+internal const val SQL_IN_CHUNK_SIZE = 500
 
 @Dao
 interface AiExplanationDao {
@@ -117,6 +118,7 @@ interface PastPaperDao {
     @Insert suspend fun insertItems(items: List<PastPaperItemEntity>)
     @Update suspend fun updateItem(item: PastPaperItemEntity)
     @Query("SELECT * FROM past_paper_items WHERE paper_id = :paperId ORDER BY position, question_id") suspend fun getItems(paperId: Long): List<PastPaperItemEntity>
+    @Query("SELECT * FROM past_paper_items WHERE paper_id IN (:paperIds) ORDER BY paper_id, position, question_id") suspend fun getItemsByPaperIds(paperIds: List<Long>): List<PastPaperItemEntity>
     @Query("SELECT * FROM past_paper_items WHERE paper_id = :paperId ORDER BY position, question_id") fun observeItems(paperId: Long): Flow<List<PastPaperItemEntity>>
     @Query("SELECT * FROM past_paper_items ORDER BY paper_id, position, question_id") suspend fun getAllItems(): List<PastPaperItemEntity>
     @Query("SELECT DISTINCT paper_id FROM past_paper_items WHERE question_id = :questionId") suspend fun paperIdsForQuestion(questionId: Long): List<Long>
@@ -280,6 +282,9 @@ interface QuestionDao {
 interface FlashcardReviewDao {
     @Query("SELECT * FROM flashcard_reviews ORDER BY question_id")
     suspend fun getAll(): List<FlashcardReviewEntity>
+
+    @Query("SELECT * FROM flashcard_reviews WHERE bank_id = :bankId ORDER BY question_id")
+    suspend fun getByBank(bankId: Long): List<FlashcardReviewEntity>
 
     @Query("SELECT * FROM flashcard_reviews ORDER BY question_id")
     fun observeAll(): Flow<List<FlashcardReviewEntity>>
@@ -502,6 +507,38 @@ interface WrongItemDao {
     )
     suspend fun getRows(): List<WrongQuestionRow>
 
+    @Query("SELECT question_id FROM wrong_items WHERE pending_review = 1")
+    fun observePendingIds(): Flow<List<Long>>
+
+    @Query(
+        """
+        SELECT
+            w.question_id AS questionId,
+            w.bank_id AS bankId,
+            b.name AS bankName,
+            w.wrong_count AS wrongCount,
+            w.last_wrong_at AS lastWrongAt,
+            w.corrected AS corrected,
+            w.pending_review AS pendingReview,
+            w.correct_streak AS correctStreak,
+            w.mastered_at AS masteredAt,
+            w.mistake_reason AS mistakeReason,
+            q.source_number AS sourceNumber,
+            q.type AS type,
+            q.stem AS stem,
+            q.tags AS tags,
+            q.knowledge_point AS knowledgePoint
+        FROM wrong_items w
+        INNER JOIN questions q ON q.id = w.question_id
+        INNER JOIN question_banks b ON b.id = w.bank_id
+        WHERE w.pending_review = 1
+          AND (:bankId IS NULL OR w.bank_id = :bankId)
+          AND (:questionId IS NULL OR w.question_id = :questionId)
+        ORDER BY w.last_wrong_at DESC
+        """,
+    )
+    suspend fun getPendingRows(bankId: Long? = null, questionId: Long? = null): List<WrongQuestionRow>
+
     @Query("SELECT * FROM wrong_items")
     suspend fun getAll(): List<WrongItemEntity>
 
@@ -566,7 +603,7 @@ interface MasteredQuestionDao {
     suspend fun deleteByIdsChunk(questionIds: List<Long>)
 
     suspend fun deleteByIds(ids: Collection<Long>) {
-        ids.distinct().chunked(LintiRepository.SQL_IN_CHUNK_SIZE).forEach { deleteByIdsChunk(it) }
+        ids.distinct().chunked(SQL_IN_CHUNK_SIZE).forEach { deleteByIdsChunk(it) }
     }
 
     @Query("DELETE FROM mastered_questions")
@@ -686,6 +723,27 @@ interface QuizSessionDao {
     )
     suspend fun getCompletedExamSessions(): List<QuizSessionEntity>
 
+    @Query(
+        """
+        SELECT
+            id,
+            bank_id AS bankId,
+            bank_name AS bankName,
+            ended_at AS endedAt,
+            score,
+            passed,
+            stats_json AS statsJson,
+            question_ids_json AS questionIdsJson,
+            correct_count AS correctCount,
+            wrong_count AS wrongCount,
+            unanswered_count AS unansweredCount
+        FROM quiz_sessions
+        WHERE mode = 'EXAM' AND status = 'COMPLETED'
+        ORDER BY ended_at DESC, id DESC
+        """,
+    )
+    suspend fun getCompletedExamSummaries(): List<ExamHistorySummaryRow>
+
     @Query("DELETE FROM quiz_sessions")
     suspend fun deleteAll()
 
@@ -695,6 +753,20 @@ interface QuizSessionDao {
     @Query("DELETE FROM quiz_sessions WHERE mode = 'EXAM' AND status = 'COMPLETED'")
     suspend fun deleteCompletedExamSessions()
 }
+
+data class ExamHistorySummaryRow(
+    val id: Long,
+    val bankId: Long?,
+    val bankName: String,
+    val endedAt: Long?,
+    val score: Double?,
+    val passed: Boolean?,
+    val statsJson: String?,
+    val questionIdsJson: String,
+    val correctCount: Int,
+    val wrongCount: Int,
+    val unansweredCount: Int,
+)
 
 @Dao
 interface ExamDraftDao {
@@ -797,6 +869,9 @@ interface QuestionAttemptDao {
     @Query("SELECT DISTINCT question_id FROM question_attempts WHERE bank_id = :bankId")
     suspend fun answeredQuestionIds(bankId: Long): List<Long>
 
+    @Query("SELECT DISTINCT session_id FROM question_attempts WHERE bank_id = :bankId AND session_id IS NOT NULL")
+    suspend fun sessionIdsForBank(bankId: Long): List<Long>
+
     @Query(
         """
         SELECT COUNT(DISTINCT a.question_id) FROM question_attempts a
@@ -820,12 +895,18 @@ interface QuestionAttemptDao {
 
     @Query(
         """
-        SELECT * FROM question_attempts
-        WHERE question_id IN (:questionIds)
-        ORDER BY answered_at ASC, id ASC
+        SELECT id, question_id AS questionId, is_correct AS isCorrect, answer_viewed AS answerViewed, answered_at AS answeredAt
+        FROM question_attempts a
+        WHERE a.question_id IN (:questionIds)
+          AND (
+            SELECT COUNT(*) FROM question_attempts b
+            WHERE b.question_id = a.question_id
+              AND (b.answered_at > a.answered_at OR (b.answered_at = a.answered_at AND b.id > a.id))
+          ) < :limit
+        ORDER BY a.answered_at ASC, a.id ASC
         """,
     )
-    suspend fun recentAttemptsFor(questionIds: List<Long>): List<QuestionAttemptEntity>
+    suspend fun recentAttemptsFor(questionIds: List<Long>, limit: Int): List<AttemptHistoryRow>
 
     @Query("UPDATE question_attempts SET bank_id = :bankId WHERE question_id = :questionId")
     suspend fun updateBank(questionId: Long, bankId: Long)
@@ -833,6 +914,14 @@ interface QuestionAttemptDao {
     @Query("DELETE FROM question_attempts")
     suspend fun deleteAll()
 }
+
+data class AttemptHistoryRow(
+    val id: Long,
+    val questionId: Long,
+    val isCorrect: Boolean,
+    val answerViewed: Boolean,
+    val answeredAt: Long,
+)
 
 @Dao
 interface AiQuestionDraftDao {
@@ -861,6 +950,8 @@ interface QuestionImageDao {
     fun observeByBank(bankId: Long): Flow<List<QuestionImageEntity>>
     @Query("SELECT qi.* FROM question_images qi INNER JOIN wrong_items w ON w.question_id = qi.question_id ORDER BY qi.question_id, qi.position")
     fun observeForWrongItems(): Flow<List<QuestionImageEntity>>
+    @Query("SELECT qi.* FROM question_images qi INNER JOIN wrong_items w ON w.question_id = qi.question_id ORDER BY qi.question_id, qi.position")
+    suspend fun getForWrongItems(): List<QuestionImageEntity>
     @Query("SELECT * FROM question_images ORDER BY question_id, position")
     fun observeAll(): Flow<List<QuestionImageEntity>>
     @Insert suspend fun insertAll(images: List<QuestionImageEntity>)

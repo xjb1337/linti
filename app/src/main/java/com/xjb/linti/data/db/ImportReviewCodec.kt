@@ -64,7 +64,7 @@ object ImportReviewCodec {
         val drafts = buildList {
             for (i in 0 until draftsArray.length()) {
                 val obj = draftsArray.optJSONObject(i) ?: continue
-                add(decodeDraft(obj))
+                runCatching { decodeDraft(obj) }.getOrNull()?.let(::add)
             }
         }
         val warningsArray = root.optJSONArray("warnings")
@@ -93,7 +93,7 @@ object ImportReviewCodec {
             kind = DocumentKind.fromStorage(kindStorage),
             drafts = drafts,
             warnings = warnings,
-            failedCount = root.optInt("failedCount", 0),
+            failedCount = root.optInt("failedCount", 0).coerceAtLeast(0),
             targetBankId = targetBankId,
             targetChapterId = targetChapterId,
             newBankName = root.optString("newBankName", ""),
@@ -166,7 +166,7 @@ object ImportReviewCodec {
             }
         }
         val acceptedJson = obj.optJSONArray("acceptedAnswers")?.toString() ?: "[]"
-        val images = JsonCodec.decodeImages(obj.optJSONArray("images"))
+        val images = decodeImagesLenient(obj.optJSONArray("images"))
         return DraftQuestion(
             sourceNumber = obj.optString("sourceNumber", ""),
             type = QuestionType.entries.firstOrNull { it.name == obj.optString("type") } ?: QuestionType.SINGLE,
@@ -177,7 +177,7 @@ object ImportReviewCodec {
             explanation = obj.optString("explanation", ""),
             tags = obj.optString("tags", "").takeIf { it.isNotBlank() && !obj.isNull("tags") },
             knowledgePoint = obj.optString("knowledgePoint", "").takeIf { it.isNotBlank() && !obj.isNull("knowledgePoint") },
-            confidence = obj.optDouble("confidence", 1.0),
+            confidence = obj.optDouble("confidence", 1.0).takeIf { it.isFinite() } ?: 1.0,
             needsReview = obj.optBoolean("needsReview", false),
             reviewReasons = reasons,
             sourceFileName = obj.optString("sourceFileName", ""),
@@ -190,6 +190,24 @@ object ImportReviewCodec {
             sharedOptions = decodeOptionsRaw(obj.optJSONArray("sharedOptions")),
             groupOrder = obj.optInt("groupOrder", 0).coerceAtLeast(0),
         )
+    }
+
+    private fun decodeImagesLenient(array: JSONArray?): List<com.xjb.linti.domain.QuestionImage> {
+        if (array == null) return emptyList()
+        val maxImages = com.xjb.linti.data.images.QuestionImageStore.MAX_IMAGES
+        val maxEdge = com.xjb.linti.data.images.QuestionImageStore.MAX_EDGE
+        val pattern = com.xjb.linti.data.images.QuestionImageStore.FILE_NAME
+        return buildList {
+            for (i in 0 until minOf(array.length(), maxImages)) {
+                val item = array.optJSONObject(i) ?: continue
+                val fileName = item.optString("fileName", "")
+                val width = item.optInt("width", -1)
+                val height = item.optInt("height", -1)
+                if (pattern.matches(fileName) && width in 1..maxEdge && height in 1..maxEdge) {
+                    add(com.xjb.linti.domain.QuestionImage(fileName, width, height))
+                }
+            }
+        }
     }
 
     // 保留空文本选项（手动或半成品编辑中可能出现未填完的选项）

@@ -22,6 +22,15 @@ class AiExplanationRepository(
 ) {
     private val explanations = database.aiExplanationDao()
     private val questions = database.questionDao()
+    private val questionGroups = database.questionGroupDao()
+
+    private suspend fun loadQuestionWithGroup(questionId: Long): Question? {
+        val entity = questions.getById(questionId) ?: return null
+        val group = entity.groupId?.let { groupId ->
+            questionGroups.getByIds(listOf(groupId)).firstOrNull()
+        }
+        return entity.toDomain(group)
+    }
 
     fun configurationError(): AiExplanationError? = try {
         explanationConfig(settings)
@@ -39,7 +48,7 @@ class AiExplanationRepository(
 
     suspend fun generate(questionId: Long, onDelta: ((String) -> Unit)? = null) {
         val config = explanationConfig(settings)
-        val question = questions.getById(questionId)?.toDomain()
+        val question = loadQuestionWithGroup(questionId)
             ?: throw AiExplanationException(AiExplanationError.QUESTION_MISSING)
         val raw = if (onDelta != null) {
             client.explainStream(question, config, onDelta)
@@ -111,7 +120,7 @@ class AiExplanationRepository(
         userQuestion: String,
         onDelta: ((String) -> Unit)? = null,
     ): Result<String> {
-        val question = questions.getById(questionId)?.toDomain()
+        val question = loadQuestionWithGroup(questionId)
             ?: return Result.failure(AiExplanationException(AiExplanationError.QUESTION_MISSING))
         return askFollowUp(
             question = question,

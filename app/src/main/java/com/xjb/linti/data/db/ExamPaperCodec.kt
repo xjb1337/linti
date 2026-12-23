@@ -169,29 +169,22 @@ object ExamPaperCodec {
     private fun outcome(value: String): QuestionOutcome =
         QuestionOutcome.entries.firstOrNull { it.name == value } ?: throw IllegalStateException("原卷判分无效")
 
-    private fun chunks(sessionId: Long, kind: String, ordinal: Int, text: String): List<ExamPaperChunkEntity> {
-        val rows = mutableListOf<ExamPaperChunkEntity>()
-        var start = 0
-        while (start < text.length) {
-            var end = minOf(start + CHUNK_SIZE, text.length)
-            if (end < text.length && Character.isHighSurrogate(text[end - 1]) && Character.isLowSurrogate(text[end])) {
-                end--
-            }
-            rows += ExamPaperChunkEntity(sessionId, kind, ordinal, rows.size, text.substring(start, end))
-            start = end
+    private fun chunks(sessionId: Long, kind: String, ordinal: Int, text: String): List<ExamPaperChunkEntity> =
+        ChunkedText.split(text, CHUNK_SIZE) { part, content ->
+            ExamPaperChunkEntity(sessionId, kind, ordinal, part, content)
         }
-        return rows
-    }
 
     private fun assemble(
         rows: Map<Pair<String, Int>, List<ExamPaperChunkEntity>>,
         kind: String,
         ordinal: Int,
-    ): String {
-        val parts = rows[kind to ordinal].orEmpty().sortedBy { it.part }
-        check(parts.isNotEmpty() && parts.indices.all { parts[it].part == it }) { "原卷快照不完整" }
-        return parts.joinToString("") { it.content }
-    }
+    ): String = ChunkedText.assemble(
+        parts = rows[kind to ordinal].orEmpty(),
+        partIndex = { it.part },
+        content = { it.content },
+        errorMessage = "原卷快照不完整",
+        onInvalid = { throw IllegalStateException(it) },
+    )
 
     private fun JSONObject.requiredString(name: String): String {
         if (!has(name) || isNull(name)) throw IllegalStateException("原卷缺少字段 $name")
