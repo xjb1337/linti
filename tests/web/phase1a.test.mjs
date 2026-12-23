@@ -1,15 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-
-function createMemoryStorage() {
-  const map = new Map();
-  return {
-    getItem: (k) => (map.has(String(k)) ? map.get(String(k)) : null),
-    setItem: (k, v) => map.set(String(k), String(v)),
-    removeItem: (k) => map.delete(String(k)),
-    clear: () => map.clear(),
-  };
-}
+import { createMemoryStorage } from './helpers.mjs';
 
 globalThis.window = {
   localStorage: createMemoryStorage(),

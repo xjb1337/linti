@@ -144,8 +144,8 @@ class LanAuthManagerTest {
     }
 
     @Test
-    fun verifyPinLocksPerClientIpWithoutBlockingOtherClientsAndEnforcesGlobalCap() {
-        var now = 1_000L
+    fun verifyPinLocksPerClientIpWithoutBlockingOtherClients() {
+        val now = 1_000L
         val manager = LanAuthManager(nowProvider = { now })
         val validPin = manager.currentPin
         val wrongPin = if (validPin == "000000") "999999" else "000000"
@@ -158,17 +158,29 @@ class LanAuthManagerTest {
         // Different LAN client can still authenticate immediately.
         assertTrue(manager.verifyPin(validPin, null, now, clientKey = "192.168.1.20") is PinVerifyResult.Success)
 
-        // Distributed brute force across distinct IPs triggers global lock.
-        val totalRemaining = LanAuthManager.GLOBAL_MAX_FAILED_ATTEMPTS - LanAuthManager.MAX_FAILED_ATTEMPTS
-        for (i in 1..totalRemaining) {
+        // Distributed failures across distinct IPs must NOT lock out the owner's device.
+        for (i in 1..25) {
             val res = manager.verifyPin(wrongPin, null, now, clientKey = "10.0.0.$i")
-            if (i < totalRemaining) {
-                assertTrue(res is PinVerifyResult.Invalid)
-            } else {
-                assertTrue(res is PinVerifyResult.Locked)
-            }
+            assertTrue(res is PinVerifyResult.Invalid)
         }
-        assertTrue(manager.verifyPin(validPin, null, now, clientKey = "192.168.1.99") is PinVerifyResult.Locked)
+        assertTrue(manager.verifyPin(validPin, null, now, clientKey = "192.168.1.99") is PinVerifyResult.Success)
+    }
+
+    @Test
+    fun createSessionCapsActiveSessionsAndEvictsOldest() {
+        var now = 1_000L
+        val manager = LanAuthManager(nowProvider = { now })
+        val token = manager.currentQrToken
+        val created = (1..(LanAuthManager.MAX_ACTIVE_SESSIONS + 2)).map {
+            now += 100L
+            manager.redeemQrToken(token, "iPad", now)!!
+        }
+
+        assertEquals(LanAuthManager.MAX_ACTIVE_SESSIONS, manager.activeSessions(now).size)
+        assertNull(manager.authenticate(created[0].token, now))
+        assertNull(manager.authenticate(created[1].token, now))
+        assertNotNull(manager.authenticate(created[2].token, now))
+        assertNotNull(manager.authenticate(created.last().token, now))
     }
 
     @Test
@@ -224,11 +236,19 @@ class LanAuthManagerTest {
         assertTrue(manager.isAllowedHost(req("127.0.0.1:8088")))
         assertTrue(manager.isAllowedHost(req("localhost:8088")))
         assertTrue(manager.isAllowedHost(req("[::1]:8088")))
+        assertTrue(manager.isAllowedHost(req("[fe80::1]:8088")))
+        assertTrue(manager.isAllowedHost(req("[fd12:3456::1]:8088")))
+        assertTrue(manager.isAllowedHost(req("[fc00::1]:8088")))
         assertTrue(manager.isAllowedHost(req("192.168.1.5:8088")))
         assertTrue(manager.isAllowedHost(req("10.0.0.8:8088")))
         assertTrue(manager.isAllowedHost(req("172.16.0.5:8088")))
         assertTrue(manager.isAllowedHost(req("100.64.0.1:8088")))
         assertTrue(manager.isAllowedHost(req("linti.local:8088"), allowedHosts = setOf("linti.local")))
+        assertFalse(manager.isAllowedHost(req("[fe80:::1]:8088")))
+        assertFalse(manager.isAllowedHost(req("[fe80::1::2]:8088")))
+        assertFalse(manager.isAllowedHost(req("[fc99999::1]:8088")))
+        assertFalse(manager.isAllowedHost(req("[fc::1]:8088")))
+        assertFalse(manager.isAllowedHost(req("[2001:db8::1]:8088")))
         assertFalse(manager.isAllowedHost(req("evil.example:8088")))
         assertFalse(manager.isAllowedHost(req("attacker.com")))
         assertFalse(manager.isAllowedHost(req(null)))

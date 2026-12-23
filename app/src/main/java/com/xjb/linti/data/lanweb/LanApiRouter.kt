@@ -38,14 +38,11 @@ import com.xjb.linti.domain.WrongQuestionItem
 import com.xjb.linti.domain.displayType
 import com.xjb.linti.domain.parseKnowledgeTags
 import com.xjb.linti.ui.AiFollowUpPreset
-import java.io.ByteArrayOutputStream
-import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.zip.GZIPOutputStream
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
@@ -76,25 +73,23 @@ class LanApiRouter(
         @Volatile var lastAccessAt: Long,
     )
 
-    private class CachedStaticAsset(
-        val bytes: ByteArray,
-        val gzipBytes: ByteArray?,
-        val etag: String,
-        val contentType: String,
+    private class LegacyLabelEntry(
+        val labelMapByQuestion: ConcurrentHashMap<Long, Map<String, String>>,
+        @Volatile var lastAccessAt: Long,
     )
 
     // Per-practice-session option shuffle mappings (newLabel -> originalLabel), isolated across tabs.
     private val labelMapLock = Any()
     private val practiceSessionLabelMaps = LinkedHashMap<String, PracticeLabelEntry>()
 
-    // Fallback per-auth-session map for legacy callers that do not send practiceSessionId.
-    private val legacySessionLabelMaps = ConcurrentHashMap<String, ConcurrentHashMap<Long, Map<String, String>>>()
+    // Fallback per-auth-session map for legacy callers that do not send practiceSessionId (bounded + TTL).
+    private val legacySessionLabelMaps = LinkedHashMap<String, LegacyLabelEntry>()
 
     // Fixed striped mutexes serializing mistake-reason / favorite edits with answer commits / wrong resolves.
-    private val questionLockStripes = Array(LOCK_STRIPE_COUNT) { Mutex() }
+    private val questionLockStripes = Array(LAN_LOCK_STRIPE_COUNT) { Mutex() }
 
     // Cached static web assets with pre-computed ETag and optional gzip payload.
-    private val staticAssetCache = ConcurrentHashMap<String, CachedStaticAsset>()
+    private val staticHandler = LanStaticHandler(assetProvider)
 
     private val examHandlers = LanExamHandlers(
         repository = repository,
@@ -118,7 +113,7 @@ class LanApiRouter(
             return handleApi(method, path, request)
         }
 
-        return if (method == "GET") handleStaticAsset(path, request.rawPath, request) else methodNotAllowed()
+        return if (method == "GET") staticHandler.handle(path, request.rawPath, request) else methodNotAllowed()
     }
 
     private fun handleQrAuth(request: HttpRequest): HttpResponse {
@@ -449,7 +444,7 @@ class LanApiRouter(
             val draftId = match.groupValues[1]
             return when (method) {
                 "PUT" -> examHandlers.handleSaveExamDraft(draftId, request, now)
-                "DELETE" -> examHandlers.handleDiscardExamDraft(draftId)
+                "DELETE" -> examHandlers.handleDiscardExamDraft(draftId, request, now)
                 else -> methodNotAllowed()
             }
         }
@@ -1158,7 +1153,7 @@ class LanApiRouter(
             parseStrictBoolean(body, "shuffleOptions")
                 ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "shuffleOptions 参数无效")
         } else {
-            false
+            quizPreferences.shufflePracticeOptions.value
         }
 
         val chapterIdParam = if (body.has("chapterId") && !body.isNull("chapterId")) {
@@ -1402,7 +1397,7 @@ class LanApiRouter(
             ?: UUID.randomUUID().toString()
         val practiceLabelStore = acquirePracticeLabelStore(practiceSessionId, sessionToken, now)
         val legacyLabelStore = if (requestedPracticeSessionId == null) {
-            legacySessionLabelMaps.computeIfAbsent(sessionToken) { ConcurrentHashMap() }
+            acquireLegacyLabelStore(sessionToken, now)
         } else {
             null
         }
@@ -1553,11 +1548,20 @@ class LanApiRouter(
             return HttpResponse.error(401, "Unauthorized", "SESSION_CHANGED", "配对已变更，旧答案未提交")
         }
         val sessionToken = session.token
-        val questionId = body.optLong("questionId", 0L).takeIf { it > 0L }
+        val questionId = parseStrictLong(body, "questionId")?.takeIf { it > 0L }
             ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 questionId")
         val question = repository.getQuestion(questionId)
             ?: return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
-        val bankId = body.optLong("bankId", question.bankId).takeIf { it > 0L } ?: question.bankId
+        val bankId = if (body.has("bankId") && !body.isNull("bankId")) {
+            val parsedBankId = parseStrictLong(body, "bankId")?.takeIf { it > 0L }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "bankId 参数无效")
+            if (parsedBankId != question.bankId && repository.getBank(parsedBankId) == null) {
+                return HttpResponse.error(404, "Not Found", "BANK_NOT_FOUND", "题库不存在")
+            }
+            parsedBankId
+        } else {
+            question.bankId
+        }
         val rawMode = body.optString("mode", "SEQUENCE").trim().uppercase(Locale.ROOT)
         val practiceMode = mapPracticeMode(rawMode)
             ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "不支持的练习模式: $rawMode")
@@ -1565,16 +1569,23 @@ class LanApiRouter(
         val submissionId = body.optString("submissionId", "").trim().ifEmpty { UUID.randomUUID().toString() }
         val rawAnswer = if (body.has("answer") && !body.isNull("answer")) body.optString("answer", "") else ""
         val currentIndex = if (body.has("currentIndex") && !body.isNull("currentIndex")) {
-            body.optInt("currentIndex", 0).coerceAtLeast(0)
+            parseStrictInt(body, "currentIndex")?.takeIf { it >= 0 }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "currentIndex 参数无效")
         } else {
             null
         }
         val roundStartedAt = if (body.has("roundStartedAt") && !body.isNull("roundStartedAt")) {
-            body.optLong("roundStartedAt", 0L).coerceAtLeast(0L)
+            parseStrictLong(body, "roundStartedAt")?.takeIf { it >= 0L }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "roundStartedAt 参数无效")
         } else {
             0L
         }
-        val answerViewed = body.optBoolean("answerViewed", false)
+        val answerViewed = if (body.has("answerViewed") && !body.isNull("answerViewed")) {
+            parseStrictBoolean(body, "answerViewed")
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "answerViewed 必须为布尔值")
+        } else {
+            false
+        }
         val practiceSessionId = if (body.has("practiceSessionId") && !body.isNull("practiceSessionId")) {
             (body.opt("practiceSessionId") as? String)?.trim()?.takeIf { it.isNotEmpty() }
         } else {
@@ -1678,7 +1689,15 @@ class LanApiRouter(
         }
         val body = parseJsonObject(request)
             ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
-        val content = if (body.has("content") && !body.isNull("content")) body.optString("content", "") else ""
+        val content = if (body.has("content") && !body.isNull("content")) {
+            (body.opt("content") as? String)
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "content 必须为字符串")
+        } else {
+            ""
+        }
+        if (content.length > MAX_NOTE_LENGTH) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "笔记内容过长（最多 $MAX_NOTE_LENGTH 字）")
+        }
         repository.saveNote(questionId, content, now)
         return noStoreOkJson(
             JSONObject()
@@ -1694,10 +1713,8 @@ class LanApiRouter(
         }
         val body = parseJsonObject(request)
             ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
-        if (!body.has("mastered")) {
-            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少 mastered 字段")
-        }
-        val mastered = body.optBoolean("mastered", false)
+        val mastered = parseStrictBoolean(body, "mastered")
+            ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少或无效的 mastered 字段")
         if (mastered) {
             repository.markQuestionMastered(questionId, now)
         } else {
@@ -1989,6 +2006,9 @@ class LanApiRouter(
         } else {
             ""
         }
+        if (rawPrompt.length > MAX_FOLLOWUP_PROMPT_LENGTH) {
+            return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "追问内容过长（最多 $MAX_FOLLOWUP_PROMPT_LENGTH 字）")
+        }
         val userQuestion = preset?.prompt ?: rawPrompt
         if (userQuestion.isEmpty()) {
             return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "请输入追问内容或选择预设")
@@ -2006,7 +2026,12 @@ class LanApiRouter(
         repo.configurationError()?.let { return aiErrorResponse(it) }
 
         val providedBase = if (body.has("baseExplanation") && !body.isNull("baseExplanation")) {
-            (body.opt("baseExplanation") as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            val base = (body.opt("baseExplanation") as? String)?.trim()
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "baseExplanation 参数无效")
+            if (base.length > MAX_FOLLOWUP_BASE_EXPLANATION_LENGTH) {
+                return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "baseExplanation 过长")
+            }
+            base.takeIf { it.isNotEmpty() }
         } else {
             null
         }
@@ -2083,7 +2108,7 @@ class LanApiRouter(
     }
 
     private fun handleGetImage(fileName: String, rawPath: String, request: HttpRequest): HttpResponse {
-        if (containsUnsafePathTokens(rawPath) || !QuestionImageStore.FILE_NAME.matches(fileName)) {
+        if (LanStaticHandler.containsUnsafePathTokens(rawPath) || !QuestionImageStore.FILE_NAME.matches(fileName)) {
             return HttpResponse.error(400, "Bad Request", "INVALID_IMAGE_NAME", "图片文件名非法")
         }
         val etag = "\"$fileName\""
@@ -2091,7 +2116,7 @@ class LanApiRouter(
             "Cache-Control" to "private, max-age=31536000, immutable",
             "ETag" to etag,
         )
-        if (etagMatches(request.header("if-none-match"), etag)) {
+        if (LanStaticHandler.etagMatches(request.header("if-none-match"), etag)) {
             return HttpResponse.notModified(cacheHeaders)
         }
         val imageFile = imageStore.file(QuestionImage(fileName, 0, 0))
@@ -2108,96 +2133,6 @@ class LanApiRouter(
             contentType = contentType,
             extraHeaders = cacheHeaders,
         )
-    }
-
-    private fun handleStaticAsset(path: String, rawPath: String, request: HttpRequest): HttpResponse {
-        if (containsUnsafePathTokens(rawPath) || containsUnsafePathTokens(path)) {
-            return HttpResponse.text(400, "Bad Request", "非法路径")
-        }
-        val relative = if (path == "/" || path.isEmpty()) "index.html" else path.removePrefix("/")
-        if (relative.isEmpty() || relative.startsWith("/") || relative.contains("//")) {
-            return HttpResponse.text(400, "Bad Request", "非法路径")
-        }
-        val segments = relative.split("/")
-        if (segments.any { it.isEmpty() || it == "." || it == ".." || it.startsWith(".") }) {
-            return HttpResponse.text(400, "Bad Request", "非法路径")
-        }
-        val extension = relative.substringAfterLast('.', missingDelimiterValue = "").lowercase(Locale.ROOT)
-        val contentType = STATIC_CONTENT_TYPES[extension]
-            ?: return HttpResponse.text(404, "Not Found", "资源不存在")
-
-        val asset = staticAssetCache[relative] ?: run {
-            val rawBytes = assetProvider(relative)
-                ?: return HttpResponse.text(404, "Not Found", "资源不存在")
-            val etag = computeShortEtag(rawBytes)
-            val gzipBytes = if (extension in COMPRESSIBLE_EXTENSIONS && rawBytes.size >= GZIP_MIN_BYTES) {
-                compressGzip(rawBytes)?.takeIf { it.size < rawBytes.size }
-            } else {
-                null
-            }
-            CachedStaticAsset(
-                bytes = rawBytes,
-                gzipBytes = gzipBytes,
-                etag = etag,
-                contentType = contentType,
-            ).also { staticAssetCache[relative] = it }
-        }
-
-        val commonHeaders = linkedMapOf(
-            "Cache-Control" to "no-cache",
-            "ETag" to asset.etag,
-            "Vary" to "Accept-Encoding",
-        )
-        if (etagMatches(request.header("if-none-match"), asset.etag)) {
-            return HttpResponse.notModified(commonHeaders)
-        }
-
-        val acceptsGzip = request.header("accept-encoding")?.lowercase(Locale.ROOT)?.contains("gzip") == true
-        val payloadBytes = if (acceptsGzip && asset.gzipBytes != null) {
-            commonHeaders["Content-Encoding"] = "gzip"
-            asset.gzipBytes
-        } else {
-            asset.bytes
-        }
-
-        return HttpResponse.bytes(
-            status = 200,
-            reason = "OK",
-            bytes = payloadBytes,
-            contentType = asset.contentType,
-            extraHeaders = commonHeaders,
-        )
-    }
-
-    private fun computeShortEtag(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        val sb = StringBuilder(18)
-        sb.append('"')
-        for (i in 0 until 8) {
-            val v = digest[i].toInt() and 0xFF
-            sb.append("0123456789abcdef"[v ushr 4])
-            sb.append("0123456789abcdef"[v and 0x0F])
-        }
-        sb.append('"')
-        return sb.toString()
-    }
-
-    private fun etagMatches(ifNoneMatch: String?, currentEtag: String): Boolean {
-        val header = ifNoneMatch?.trim().orEmpty()
-        if (header.isEmpty()) return false
-        if (header == "*") return true
-        val normalizedCurrent = currentEtag.removePrefix("W/").trim()
-        return header.split(',').any { candidate ->
-            candidate.trim().removePrefix("W/").trim() == normalizedCurrent
-        }
-    }
-
-    private fun compressGzip(raw: ByteArray): ByteArray? = try {
-        val out = ByteArrayOutputStream(raw.size / 2)
-        GZIPOutputStream(out).use { it.write(raw) }
-        out.toByteArray()
-    } catch (_: Exception) {
-        null
     }
 
     private suspend fun buildRichQuestionArray(
@@ -2271,7 +2206,7 @@ class LanApiRouter(
     }
 
     private suspend fun <T> withQuestionLock(questionId: Long, block: suspend () -> T): T {
-        val idx = (questionId.hashCode() and Int.MAX_VALUE) % LOCK_STRIPE_COUNT
+        val idx = (questionId.hashCode() and Int.MAX_VALUE) % LAN_LOCK_STRIPE_COUNT
         return questionLockStripes[idx].withLock { block() }
     }
 
@@ -2302,6 +2237,30 @@ class LanApiRouter(
         return entry.labelMapByQuestion
     }
 
+    private fun acquireLegacyLabelStore(
+        sessionToken: String,
+        now: Long,
+    ): ConcurrentHashMap<Long, Map<String, String>> = synchronized(labelMapLock) {
+        pruneLegacyLabelMapsLocked(now)
+        val existing = legacySessionLabelMaps[sessionToken]
+        if (existing != null) {
+            existing.lastAccessAt = now
+            legacySessionLabelMaps.remove(sessionToken)
+            legacySessionLabelMaps[sessionToken] = existing
+            return existing.labelMapByQuestion
+        }
+        val entry = LegacyLabelEntry(
+            labelMapByQuestion = ConcurrentHashMap(),
+            lastAccessAt = now,
+        )
+        legacySessionLabelMaps[sessionToken] = entry
+        while (legacySessionLabelMaps.size > MAX_LEGACY_SESSIONS) {
+            val oldest = legacySessionLabelMaps.keys.firstOrNull() ?: break
+            legacySessionLabelMaps.remove(oldest)
+        }
+        return entry.labelMapByQuestion
+    }
+
     private fun lookupLabelMap(
         sessionToken: String,
         practiceSessionId: String?,
@@ -2323,18 +2282,35 @@ class LanApiRouter(
             }
             return entry?.labelMapByQuestion?.get(questionId).orEmpty()
         }
-        return legacySessionLabelMaps[sessionToken]?.get(questionId).orEmpty()
+        val legacyEntry = synchronized(labelMapLock) {
+            pruneLegacyLabelMapsLocked(now)
+            val found = legacySessionLabelMaps[sessionToken]
+            if (found != null) {
+                found.lastAccessAt = now
+                legacySessionLabelMaps.remove(sessionToken)
+                legacySessionLabelMaps[sessionToken] = found
+            }
+            found
+        }
+        return legacyEntry?.labelMapByQuestion?.get(questionId).orEmpty()
     }
 
     private fun removeSessionLabelMaps(sessionToken: String) {
-        legacySessionLabelMaps.remove(sessionToken)
         synchronized(labelMapLock) {
+            legacySessionLabelMaps.remove(sessionToken)
             val iterator = practiceSessionLabelMaps.entries.iterator()
             while (iterator.hasNext()) {
                 if (iterator.next().value.sessionToken == sessionToken) {
                     iterator.remove()
                 }
             }
+        }
+    }
+
+    fun clearAllSessionLabelMaps() {
+        synchronized(labelMapLock) {
+            legacySessionLabelMaps.clear()
+            practiceSessionLabelMaps.clear()
         }
     }
 
@@ -2348,23 +2324,18 @@ class LanApiRouter(
         }
     }
 
-    private data class GroupSiblingEntry(
-        val questionId: Long,
-        val index: Int,
-        val order: Int,
-    )
-
-    private fun buildGroupSiblingsMap(questions: List<Question>): Map<Long, List<GroupSiblingEntry>> {
-        val grouped = mutableMapOf<Long, MutableList<GroupSiblingEntry>>()
-        questions.forEachIndexed { index, question ->
-            val groupId = question.groupId ?: return@forEachIndexed
-            grouped.getOrPut(groupId) { mutableListOf() }
-                .add(GroupSiblingEntry(questionId = question.id, index = index, order = question.groupOrder))
-        }
-        return grouped.mapValues { (_, list) ->
-            list.sortedWith(compareBy<GroupSiblingEntry> { it.order }.thenBy { it.index })
+    private fun pruneLegacyLabelMapsLocked(now: Long) {
+        val iterator = legacySessionLabelMaps.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next().value
+            if (now - entry.lastAccessAt > LEGACY_SESSION_TTL_MS) {
+                iterator.remove()
+            }
         }
     }
+
+    private fun buildGroupSiblingsMap(questions: List<Question>): Map<Long, List<LanGroupSibling>> =
+        buildGroupSiblingsMap(questions, { it.groupId }, { it.id }, { it.groupOrder })
 
     private fun encodeQuestionJson(
         question: Question,
@@ -2378,7 +2349,7 @@ class LanApiRouter(
         mistakeReason: MistakeReason?,
         recentHistory: List<Boolean>,
         hasAiExplanation: Boolean,
-        groupSiblings: List<GroupSiblingEntry>? = null,
+        groupSiblings: List<LanGroupSibling>? = null,
     ): JSONObject {
         val stateJson = JSONObject()
             .put("isFavorite", isFavorite)
@@ -2410,76 +2381,22 @@ class LanApiRouter(
             .put("state", stateJson)
     }
 
-    private fun encodeAcceptedAnswers(acceptedAnswers: List<List<String>>): JSONArray {
-        val acceptedArray = JSONArray()
-        acceptedAnswers.forEach { alternatives ->
-            val altArray = JSONArray()
-            alternatives.forEach { altArray.put(it) }
-            acceptedArray.put(altArray)
-        }
-        return acceptedArray
-    }
-
-    private fun encodeImages(images: List<QuestionImage>): JSONArray {
-        val imagesArray = JSONArray()
-        images.forEach { image ->
-            imagesArray.put(
-                JSONObject()
-                    .put("fileName", image.fileName)
-                    .put("url", "/api/images/${image.fileName}")
-                    .put("width", image.width)
-                    .put("height", image.height),
-            )
-        }
-        return imagesArray
-    }
-
     private fun encodeGroup(
         question: Question,
-        siblings: List<GroupSiblingEntry>? = null,
+        siblings: List<LanGroupSibling>? = null,
         sharedOptionsOverride: List<QuestionOption>? = null,
     ): Any = if (question.groupId != null) {
-        val resolvedSiblings = siblings?.takeIf { it.isNotEmpty() }
-            ?: listOf(GroupSiblingEntry(questionId = question.id, index = 0, order = question.groupOrder))
-        val siblingArray = JSONArray()
-        resolvedSiblings.forEach { entry ->
-            siblingArray.put(
-                JSONObject()
-                    .put("questionId", entry.questionId)
-                    .put("index", entry.index)
-                    .put("order", entry.order),
-            )
-        }
-        val effectiveSharedOptions = sharedOptionsOverride ?: question.sharedOptions
-        JSONObject()
-            .put("groupId", question.groupId)
-            .put("groupOrder", question.groupOrder)
-            .put("groupType", question.groupType?.name ?: "SHARED_STEM")
-            .put("sharedStem", question.sharedStem.orEmpty())
-            .put("sharedOptions", encodeOptions(effectiveSharedOptions))
-            .put("totalInGroup", resolvedSiblings.size)
-            .put("siblingIndices", siblingArray)
+        encodeGroupObject(
+            groupId = question.groupId,
+            groupOrder = question.groupOrder,
+            groupType = question.groupType?.name ?: "SHARED_STEM",
+            sharedStem = question.sharedStem.orEmpty(),
+            sharedOptions = sharedOptionsOverride ?: question.sharedOptions,
+            questionId = question.id,
+            siblings = siblings,
+        )
     } else {
         JSONObject.NULL
-    }
-
-    private fun encodeHighlights(spans: List<HighlightSpan>): JSONArray {
-        val array = JSONArray()
-        spans.forEach { span ->
-            array.put(
-                JSONObject()
-                    .put("start", span.start)
-                    .put("end", span.end)
-                    .put("color", span.color.name),
-            )
-        }
-        return array
-    }
-
-    private fun encodeBooleanHistory(history: List<Boolean>): JSONArray {
-        val array = JSONArray()
-        history.forEach { array.put(it) }
-        return array
     }
 
     private fun encodeLongArray(ids: List<Long>): JSONArray {
@@ -2524,6 +2441,7 @@ class LanApiRouter(
             val rawRole = (item.opt("role") as? String)?.trim()?.uppercase(Locale.ROOT) ?: return null
             val role = AiFollowUpRole.entries.firstOrNull { it.name == rawRole } ?: return null
             val content = (item.opt("content") as? String)?.trim() ?: return null
+            if (content.length > MAX_FOLLOWUP_TURN_LENGTH) return null
             if (content.isNotEmpty()) {
                 turns += AiFollowUpTurn(role = role, content = content)
             }
@@ -2548,29 +2466,6 @@ class LanApiRouter(
             DEFAULT_PAGE_SIZE
         }
         return page to pageSize
-    }
-
-    private fun parseStrictInt(body: JSONObject, key: String): Int? {
-        if (!body.has(key) || body.isNull(key)) return null
-        return when (val raw = body.opt(key)) {
-            is Int -> raw
-            is Long -> raw.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
-            else -> null
-        }
-    }
-
-    private fun parseStrictLong(body: JSONObject, key: String): Long? {
-        if (!body.has(key) || body.isNull(key)) return null
-        return when (val raw = body.opt(key)) {
-            is Int -> raw.toLong()
-            is Long -> raw
-            else -> null
-        }
-    }
-
-    private fun parseStrictBoolean(body: JSONObject, key: String): Boolean? {
-        if (!body.has(key) || body.isNull(key)) return null
-        return body.opt(key) as? Boolean
     }
 
     private fun parseRequiredQuestionIdArray(
@@ -2652,18 +2547,6 @@ class LanApiRouter(
         return items.subList(start, end)
     }
 
-    private fun encodeOptions(options: List<QuestionOption>): JSONArray {
-        val array = JSONArray()
-        options.forEach { option ->
-            array.put(
-                JSONObject()
-                    .put("label", option.label)
-                    .put("text", option.text),
-            )
-        }
-        return array
-    }
-
     private fun mapShuffledAnswerToOriginal(
         shuffledAnswer: String,
         labelMap: Map<String, String>,
@@ -2684,34 +2567,6 @@ class LanApiRouter(
         "RECITE" -> PracticeMode.RECITE
         else -> null
     }
-
-    private fun parseJsonObject(request: HttpRequest): JSONObject? {
-        val text = request.bodyText().trim()
-        if (text.isEmpty()) return JSONObject()
-        return try {
-            JSONObject(text)
-        } catch (_: JSONException) {
-            null
-        }
-    }
-
-    private fun containsUnsafePathTokens(path: String): Boolean {
-        val lower = path.lowercase(Locale.ROOT)
-        return lower.contains("..") ||
-            lower.contains('\\') ||
-            lower.contains('\u0000') ||
-            lower.contains("%2e") ||
-            lower.contains("%5c") ||
-            lower.contains("%2f") ||
-            lower.contains("%00")
-    }
-
-    private fun noStoreOkJson(json: String): HttpResponse = HttpResponse.json(
-        status = 200,
-        reason = "OK",
-        json = json,
-        extraHeaders = mapOf("Cache-Control" to "no-store"),
-    )
 
     private suspend fun handleGetDueFlashcards(request: HttpRequest): HttpResponse {
         val rawBankId = request.queryParams["bankId"]
@@ -2950,18 +2805,21 @@ class LanApiRouter(
 
     private companion object {
         const val UNCATEGORIZED_CHAPTER_ID = -1L
-        const val LOCK_STRIPE_COUNT = 64
         const val DEFAULT_PAGE_SIZE = 20
         const val MAX_PAGE_SIZE = 100
         const val MAX_WRONG_LIMIT = 500
         const val MAX_PRACTICE_IDS = 500
         const val MAX_FOLLOWUP_HISTORY = 40
+        const val MAX_FOLLOWUP_PROMPT_LENGTH = 2_000
+        const val MAX_FOLLOWUP_BASE_EXPLANATION_LENGTH = 16_000
+        const val MAX_FOLLOWUP_TURN_LENGTH = 4_000
+        const val MAX_NOTE_LENGTH = 10_000
         const val RECENT_HISTORY_LIMIT = 5
         const val MAX_HIGHLIGHTS = 200
         const val MAX_PRACTICE_SESSIONS = 64
         const val PRACTICE_SESSION_TTL_MS = 24L * 60L * 60L * 1000L
-        const val GZIP_MIN_BYTES = 512
-        val COMPRESSIBLE_EXTENSIONS = setOf("html", "css", "js", "json", "svg")
+        const val MAX_LEGACY_SESSIONS = 32
+        const val LEGACY_SESSION_TTL_MS = 24L * 60L * 60L * 1000L
 
         val WHITESPACE_REGEX = Regex("\\s+")
         val PRACTICE_SESSION_ID_REGEX = Regex("^[A-Za-z0-9_-]{8,128}$")
@@ -2986,16 +2844,6 @@ class LanApiRouter(
         val EXAM_HISTORY_DETAIL_REGEX = Regex("^/api/exam/history/(\\d+)$")
         val EXAM_HISTORY_PAPER_REGEX = Regex("^/api/exam/history/(\\d+)/paper$")
         val FLASHCARD_REVIEW_REGEX = Regex("^/api/flashcards/(\\d+)/review$")
-
-        val STATIC_CONTENT_TYPES = mapOf(
-            "html" to "text/html; charset=utf-8",
-            "css" to "text/css; charset=utf-8",
-            "js" to "application/javascript; charset=utf-8",
-            "json" to "application/json; charset=utf-8",
-            "svg" to "image/svg+xml",
-            "png" to "image/png",
-            "ico" to "image/x-icon",
-        )
 
         val INVALID_QR_HTML = """
             <!doctype html>

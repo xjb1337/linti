@@ -20,7 +20,6 @@ class LanAuthManager(
     private var qrToken: String = generateHexToken(16)
     private var qrIssuedAt: Long = nowProvider()
     private val ipAttempts = LinkedHashMap<String, AttemptBucket>()
-    private val globalAttemptBucket = AttemptBucket()
     var lastRotatedAt: Long = nowProvider()
         private set
     private val sessions = LinkedHashMap<String, LanClientSession>()
@@ -40,9 +39,6 @@ class LanAuthManager(
             qrToken = generateHexToken(16)
             qrIssuedAt = now
             ipAttempts.clear()
-            globalAttemptBucket.failedAttempts = 0
-            globalAttemptBucket.lockedUntilMs = 0L
-            globalAttemptBucket.lastAttemptAt = 0L
             lastRotatedAt = now
             sessions.clear()
         }
@@ -57,15 +53,6 @@ class LanAuthManager(
         synchronized(lock) {
             pruneExpiredLocked(now)
             pruneAttemptBucketsLocked(now)
-
-            if (globalAttemptBucket.lockedUntilMs > now) {
-                val retryAfterSeconds = ((globalAttemptBucket.lockedUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
-                return PinVerifyResult.Locked(retryAfterSeconds)
-            }
-            if (globalAttemptBucket.lockedUntilMs != 0L) {
-                globalAttemptBucket.lockedUntilMs = 0L
-                globalAttemptBucket.failedAttempts = 0
-            }
 
             val normalizedClient = clientKey.trim().ifEmpty { GLOBAL_CLIENT_KEY }
             val bucket = ipAttempts.getOrPut(normalizedClient) { AttemptBucket() }
@@ -95,15 +82,7 @@ class LanAuthManager(
 
             bucket.failedAttempts += 1
             bucket.lastAttemptAt = now
-            globalAttemptBucket.failedAttempts += 1
-            globalAttemptBucket.lastAttemptAt = now
 
-            if (globalAttemptBucket.failedAttempts >= GLOBAL_MAX_FAILED_ATTEMPTS) {
-                globalAttemptBucket.lockedUntilMs = now + LOCK_DURATION_MS
-                globalAttemptBucket.failedAttempts = 0
-                val retryAfterSeconds = (LOCK_DURATION_MS / 1000L).coerceAtLeast(1L)
-                return PinVerifyResult.Locked(retryAfterSeconds)
-            }
             if (bucket.failedAttempts >= MAX_FAILED_ATTEMPTS) {
                 bucket.lockedUntilMs = now + LOCK_DURATION_MS
                 bucket.failedAttempts = 0
@@ -243,17 +222,47 @@ class LanAuthManager(
                 else -> false
             }
         }
-        // Basic IPv6 literal check for loopback / ULA (fc00::/7) / link-local (fe80::/10)
-        if (':' in hostname && hostname.all { it.isDigit() || it in 'a'..'f' || it == ':' || it == '.' }) {
-            return hostname == "::1" ||
-                hostname.startsWith("fc") ||
-                hostname.startsWith("fd") ||
-                hostname.startsWith("fe8") ||
-                hostname.startsWith("fe9") ||
-                hostname.startsWith("fea") ||
-                hostname.startsWith("feb")
+        // Strict IPv6 literal check for loopback / ULA (fc00::/7) / link-local (fe80::/10)
+        if (':' in hostname) {
+            return isAllowedLanIpv6Literal(hostname)
         }
         return false
+    }
+
+    private fun isAllowedLanIpv6Literal(hostname: String): Boolean {
+        if (!isValidIpv6Literal(hostname)) return false
+        if (hostname == "::1" || hostname == "0:0:0:0:0:0:0:1") return true
+        val firstGroup = hostname.substringBefore(':').ifEmpty { return false }
+        if ('.' in firstGroup) return false
+        val firstHextet = firstGroup.toIntOrNull(16) ?: return false
+        return firstHextet in 0xfc00..0xfdff || firstHextet in 0xfe80..0xfebf
+    }
+
+    private fun isValidIpv6Literal(hostname: String): Boolean {
+        if (!hostname.all { it.isDigit() || it in 'a'..'f' || it == ':' || it == '.' }) return false
+        if (hostname.contains(":::")) return false
+        val doubleColonSplit = hostname.split("::")
+        if (doubleColonSplit.size > 2) return false
+        val hasCompression = doubleColonSplit.size == 2
+        val leftGroups = if (doubleColonSplit[0].isEmpty()) emptyList() else doubleColonSplit[0].split(':')
+        val rightGroups = if (hasCompression && doubleColonSplit[1].isNotEmpty()) doubleColonSplit[1].split(':') else emptyList()
+        val allGroups = leftGroups + rightGroups
+        var hextetCount = 0
+        for ((idx, group) in allGroups.withIndex()) {
+            if (group.isEmpty()) return false
+            if ('.' in group) {
+                if (idx != allGroups.lastIndex) return false
+                val octets = group.split('.')
+                if (octets.size != 4 || octets.any { it.isEmpty() || it.length > 3 || it.toIntOrNull() !in 0..255 }) {
+                    return false
+                }
+                hextetCount += 2
+            } else {
+                if (group.length > 4) return false
+                hextetCount += 1
+            }
+        }
+        return if (hasCompression) hextetCount < 8 else hextetCount == 8
     }
 
     fun describeUserAgent(userAgent: String?): String {
@@ -292,6 +301,10 @@ class LanAuthManager(
     }
 
     private fun createSessionLocked(userAgent: String?, now: Long): LanClientSession {
+        while (sessions.size >= MAX_ACTIVE_SESSIONS) {
+            val oldestToken = sessions.entries.minByOrNull { it.value.lastSeenAt }?.key ?: break
+            sessions.remove(oldestToken)
+        }
         val session = LanClientSession(
             token = generateHexToken(32),
             deviceLabel = describeUserAgent(userAgent),
@@ -376,8 +389,8 @@ class LanAuthManager(
         const val CLIENT_HEADER_VALUE = "1"
         const val GLOBAL_CLIENT_KEY = "__global__"
         const val SESSION_MAX_AGE_SECONDS = 86400
+        const val MAX_ACTIVE_SESSIONS = 32
         const val MAX_FAILED_ATTEMPTS = 5
-        const val GLOBAL_MAX_FAILED_ATTEMPTS = 20
         const val LOCK_DURATION_MS = 60_000L
         const val QR_TOKEN_TTL_MS = 3L * 60L * 1000L
 

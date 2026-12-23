@@ -33,6 +33,7 @@ import {
   formatAnswerDisplay,
   formatScore,
   getQuestionDisplayType,
+  isQuestionFlagged as isIdFlagged,
   renderHighlightedText,
   saveQuizSnapshot,
   scheduleQuizSnapshotSave,
@@ -131,15 +132,7 @@ function canShowExamAnswer(state) {
 }
 
 function isQuestionFlagged(state, questionId) {
-  const flagged = state?.quiz?.flaggedIds;
-  if (!flagged || questionId === null || questionId === undefined) return false;
-  if (flagged instanceof Set) {
-    return flagged.has(questionId) || flagged.has(Number(questionId)) || flagged.has(String(questionId));
-  }
-  if (Array.isArray(flagged)) {
-    return flagged.some((id) => String(id) === String(questionId));
-  }
-  return false;
+  return isIdFlagged(questionId, state?.quiz?.flaggedIds);
 }
 
 function canUseAiForQuestion(state, question) {
@@ -794,7 +787,10 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
 
   try {
-    if (ctx.answerOutbox && !ctx.answerOutbox.stage(payload)) return;
+    if (ctx.answerOutbox && !ctx.answerOutbox.stage(payload)) {
+      toast?.('本地暂存空间不足或写入失败，请清理缓存后重试', 'error');
+      return;
+    }
     if (state.connectionStatus === 'disconnected' && ctx.answerOutbox) {
       throw new ApiError('手机连接中断', 0, 'NETWORK_ERROR');
     }
@@ -838,6 +834,10 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
         pendingSync: true,
         submissionId,
       };
+      if (!Array.isArray(question.recentHistory)) {
+        question.recentHistory = [];
+      }
+      question.recentHistory = [...question.recentHistory, localCorrect].slice(-5);
       toast?.('网络中断，作答已暂存将在恢复后自动同步', 'info');
     } else {
       toast?.(err?.message || '提交失败，请重试', 'error');
@@ -1132,16 +1132,20 @@ async function toggleMastered(ctx) {
   if (!question.state) question.state = {};
   question.state.isMastered = next;
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
+  let needsRerender = false;
   try {
     const res = await api.setMastered(question.id, next);
-    if (typeof res?.isMastered === 'boolean') {
+    if (typeof res?.isMastered === 'boolean' && res.isMastered !== next) {
       question.state.isMastered = res.isMastered;
+      needsRerender = true;
     }
     toast?.(question.state.isMastered ? '已斩题，后续练习将自动跳过' : '已恢复该题', 'info');
   } catch (err) {
     question.state.isMastered = prev;
+    needsRerender = true;
     toast?.(err?.message || '操作失败', 'error');
-  } finally {
+  }
+  if (needsRerender) {
     notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
   }
 }
@@ -1170,14 +1174,21 @@ async function updateMistakeReason(ctx, question, reasonValue) {
   const next = prev === reasonValue ? null : reasonValue;
   question.mistakeReason = next;
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  let needsRerender = false;
   try {
     const res = await api.setMistakeReason(question.id, next);
-    question.mistakeReason = res?.mistakeReason ?? next;
+    const resolved = res?.mistakeReason ?? next;
+    if (resolved !== next) {
+      question.mistakeReason = resolved;
+      needsRerender = true;
+    }
     toast?.(question.mistakeReason ? '已标记错因' : '已取消错因标记', 'info');
   } catch (err) {
     question.mistakeReason = prev;
+    needsRerender = true;
     toast?.(err?.message || '标记错因失败', 'error');
-  } finally {
+  }
+  if (needsRerender) {
     notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
   }
 }
@@ -1211,20 +1222,35 @@ async function toggleNeedsReview(ctx) {
   const next = !prev;
   question.needsReview = next;
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  let needsRerender = false;
   try {
     const res = await api.setQuestionReview(
       question.id,
       next,
       next ? '刷题时标记待复核' : null,
     );
-    question.needsReview = Boolean(res?.needsReview);
+    const resolved = Boolean(res?.needsReview);
+    if (resolved !== next) {
+      question.needsReview = resolved;
+      needsRerender = true;
+    }
     toast?.(question.needsReview ? '已标记为待复核' : '已取消待复核标记', 'info');
   } catch (err) {
     question.needsReview = prev;
+    needsRerender = true;
     toast?.(err?.message || '更新复核状态失败', 'error');
-  } finally {
+  }
+  if (needsRerender) {
     notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
   }
+}
+
+function highlightsEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((x, i) => {
+    const y = b[i];
+    return x && y && Number(x.start) === Number(y.start) && Number(x.end) === Number(y.end) && x.color === y.color;
+  });
 }
 
 async function deleteStemHighlight(ctx, question, span) {
@@ -1237,14 +1263,20 @@ async function deleteStemHighlight(ctx, question, span) {
   );
   question.highlights = next;
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  let needsRerender = false;
   try {
     const res = await api.replaceQuestionHighlights(question.id, next);
-    question.highlights = Array.isArray(res?.highlights) ? res.highlights : next;
+    if (Array.isArray(res?.highlights) && !highlightsEqual(res.highlights, next)) {
+      question.highlights = res.highlights;
+      needsRerender = true;
+    }
     toast?.('已删除该条高亮', 'info');
   } catch (err) {
     question.highlights = prev;
+    needsRerender = true;
     toast?.(err?.message || '删除高亮失败', 'error');
-  } finally {
+  }
+  if (needsRerender) {
     notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
   }
 }
@@ -1261,14 +1293,20 @@ async function clearStemHighlights(ctx, question) {
   const prev = Array.isArray(question.highlights) ? [...question.highlights] : [];
   question.highlights = [];
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
+  let needsRerender = false;
   try {
     const res = await api.clearQuestionHighlights(question.id);
-    question.highlights = Array.isArray(res?.highlights) ? res.highlights : [];
+    if (Array.isArray(res?.highlights) && res.highlights.length > 0) {
+      question.highlights = res.highlights;
+      needsRerender = true;
+    }
     toast?.('已清除题干高亮', 'info');
   } catch (err) {
     question.highlights = prev;
+    needsRerender = true;
     toast?.(err?.message || '清除高亮失败', 'error');
-  } finally {
+  }
+  if (needsRerender) {
     notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
   }
 }
@@ -1382,6 +1420,10 @@ function findMatchingHighlightSpan(question, start, end) {
 }
 
 function attachStemSelectionHandlers(ctx, question, stemEl) {
+  if (!String(question?.stem || '').length) {
+    activeStemHlTarget = null;
+    return;
+  }
   activeStemHlTarget = { ctx, question, stemEl };
   bindSelectionChangeListener();
 
@@ -1394,6 +1436,8 @@ function attachStemSelectionHandlers(ctx, question, stemEl) {
       const range = sel.getRangeAt(0);
       const offsets = getStemSelectionOffsets(stemEl, range);
       if (!offsets) return;
+      const stemLen = String(question?.stem || '').length;
+      if (offsets.start < 0 || offsets.end > stemLen || offsets.end <= offsets.start) return;
       showHighlightToolbar(ctx, question, stemEl, range, offsets, null);
     }, 10);
   };
@@ -1974,6 +2018,11 @@ function renderFill(ctx, question) {
         draft[idx] = e.target.value;
         if (exam && !showAns && question.state?.lastAttempt) {
           question.state.lastAttempt = null;
+          const submitBtn = e.target.closest('.fill-block')?.querySelector('.question-action-row .btn-primary');
+          if (submitBtn && !isQuestionSubmitting(state, question.id)) {
+            submitBtn.textContent = '保存本题答案';
+          }
+          notifyStateChange(ctx, { refreshMain: false, refreshCompanion: true });
         }
         scheduleQuizSnapshotSave(state.quiz);
         if (exam) {
@@ -2562,6 +2611,7 @@ export function renderQuizMain(root, ctx) {
             {
               type: 'button',
               className: `tool-btn${hasAi ? ' is-ai-cached' : ''}`,
+              dataset: { quizAction: 'ai' },
               title: '打开 AI 助教 (A)',
               onClick: () => callOpenAi(ctx),
             },
@@ -2574,6 +2624,7 @@ export function renderQuizMain(root, ctx) {
         {
           type: 'button',
           className: `tool-btn${hasNote ? ' is-active' : ''}`,
+          dataset: { quizAction: 'note' },
           title: '打开笔记 (N)',
           onClick: () => callFocusNote(ctx),
         },

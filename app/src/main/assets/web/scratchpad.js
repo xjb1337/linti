@@ -179,6 +179,25 @@ export function createScratchpadController(options) {
     redraw();
   }
 
+  function drawDot(stroke, pt) {
+    if (!ctx2d) return;
+    const p = denormalizePoint(pt, canvasWidth, canvasHeight);
+    const r = computeStrokeWidth(stroke.width, p.p, stroke.tool) / 2;
+    ctx2d.save();
+    ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (stroke.tool === 'eraser') {
+      ctx2d.globalCompositeOperation = 'destination-out';
+      ctx2d.fillStyle = 'rgba(0,0,0,1)';
+    } else {
+      ctx2d.globalCompositeOperation = 'source-over';
+      ctx2d.fillStyle = resolveStrokeColor(stroke.color);
+    }
+    ctx2d.beginPath();
+    ctx2d.arc(p.x, p.y, Math.max(0.75, r), 0, Math.PI * 2);
+    ctx2d.fill();
+    ctx2d.restore();
+  }
+
   function drawStroke(stroke) {
     if (!ctx2d || !stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) return;
     ctx2d.save();
@@ -202,14 +221,31 @@ export function createScratchpadController(options) {
       ctx2d.arc(pt.x, pt.y, Math.max(0.75, r), 0, Math.PI * 2);
       ctx2d.fill();
     } else {
+      let activeWidth = null;
+      let prevPt = denormalizePoint(stroke.points[0], canvasWidth, canvasHeight);
       for (let i = 1; i < stroke.points.length; i += 1) {
-        const p0 = denormalizePoint(stroke.points[i - 1], canvasWidth, canvasHeight);
-        const p1 = denormalizePoint(stroke.points[i], canvasWidth, canvasHeight);
-        const avgP = (p0.p + p1.p) / 2;
-        ctx2d.lineWidth = computeStrokeWidth(stroke.width, avgP, stroke.tool);
-        ctx2d.beginPath();
-        ctx2d.moveTo(p0.x, p0.y);
-        ctx2d.lineTo(p1.x, p1.y);
+        const nextPt = denormalizePoint(stroke.points[i], canvasWidth, canvasHeight);
+        const avgP = (prevPt.p + nextPt.p) / 2;
+        const w = Math.round(computeStrokeWidth(stroke.width, avgP, stroke.tool) * 4) / 4;
+        if (activeWidth === null) {
+          activeWidth = w;
+          ctx2d.lineWidth = w;
+          ctx2d.beginPath();
+          ctx2d.moveTo(prevPt.x, prevPt.y);
+          ctx2d.lineTo(nextPt.x, nextPt.y);
+        } else if (w === activeWidth) {
+          ctx2d.lineTo(nextPt.x, nextPt.y);
+        } else {
+          ctx2d.stroke();
+          activeWidth = w;
+          ctx2d.lineWidth = w;
+          ctx2d.beginPath();
+          ctx2d.moveTo(prevPt.x, prevPt.y);
+          ctx2d.lineTo(nextPt.x, nextPt.y);
+        }
+        prevPt = nextPt;
+      }
+      if (activeWidth !== null) {
         ctx2d.stroke();
       }
     }
@@ -257,7 +293,7 @@ export function createScratchpadController(options) {
       width: baseWidth,
       points: [pt],
     };
-    redraw();
+    drawDot(currentStroke, pt);
   }
 
   function onPointerMove(e) {
@@ -496,8 +532,9 @@ export function createScratchpadController(options) {
         if (open) resizeCanvas();
       });
       resizeObserver.observe(overlayEl);
+    } else {
+      window.addEventListener('resize', handleWindowResize, { passive: true });
     }
-    window.addEventListener('resize', handleWindowResize, { passive: true });
     return overlayEl;
   }
 

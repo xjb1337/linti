@@ -762,6 +762,8 @@ export function createApiClient(callbacks = {}) {
       let es = null;
       let retryTimer = null;
       let retryIdx = 0;
+      let consecutiveErrors = 0;
+      let probingAuth = false;
       let lastRev = Number(sinceRev || 0);
 
       function clearRetry() {
@@ -781,6 +783,33 @@ export function createApiClient(callbacks = {}) {
         }, delay);
       }
 
+      async function probeAuthOnRepeatedFailure() {
+        if (probingAuth || closed) return;
+        probingAuth = true;
+        try {
+          const payload = await request('/api/auth/status', {
+            ignoreAuthRedirect: true,
+            silentConnection: true,
+          });
+          if (closed) return;
+          if (payload && payload.authenticated === false) {
+            closed = true;
+            clearRetry();
+            onUnauthorized?.(new ApiError('会话已失效，请重新配对', 401, 'UNAUTHORIZED', payload));
+            return;
+          }
+        } catch (err) {
+          if (err?.code === 'SESSION_CHANGED' || err?.status === 401) {
+            closed = true;
+            clearRetry();
+            return;
+          }
+        } finally {
+          probingAuth = false;
+        }
+        if (!closed) schedule();
+      }
+
       function connect() {
         if (closed) return;
         const qs = new URLSearchParams();
@@ -790,11 +819,17 @@ export function createApiClient(callbacks = {}) {
           es = new EventSource(url, { withCredentials: true });
         } catch {
           onStatus?.('error');
-          schedule();
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 2) {
+            probeAuthOnRepeatedFailure();
+          } else {
+            schedule();
+          }
           return;
         }
         es.onopen = () => {
           retryIdx = 0;
+          consecutiveErrors = 0;
           onStatus?.('open');
         };
         es.addEventListener('sync', (ev) => {
@@ -815,7 +850,13 @@ export function createApiClient(callbacks = {}) {
             es = null;
           }
           onStatus?.('error');
-          if (!closed) schedule();
+          if (closed) return;
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 2) {
+            probeAuthOnRepeatedFailure();
+          } else {
+            schedule();
+          }
         };
       }
 

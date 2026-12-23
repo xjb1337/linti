@@ -1434,7 +1434,6 @@ class LanHttpServerIntegrationTest {
     private class FakeSettingsStore : SettingsStore {
         private var current = SettingsSnapshot()
         private var storedKey = ""
-        private var storedOcrKey = ""
 
         override fun snapshot(): SettingsSnapshot = current
 
@@ -1468,18 +1467,6 @@ class LanHttpServerIntegrationTest {
         }
 
         override fun apiKeyForRequest(): String = storedKey
-
-        override fun saveOcrApiKey(key: String) {
-            storedOcrKey = key
-            current = current.copy(hasOcrApiKey = key.isNotBlank())
-        }
-
-        override fun clearOcrApiKey() {
-            storedOcrKey = ""
-            current = current.copy(hasOcrApiKey = false)
-        }
-
-        override fun ocrApiKeyForRequest(): String = storedOcrKey
     }
 
     private class FakeAiExplanationClient : AiExplanationClient {

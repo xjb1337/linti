@@ -25,6 +25,7 @@ export function parseInline(source) {
   const input = String(source ?? '');
   const len = input.length;
   const tokens = [];
+  const unclosedAfter = new Map();
   let textBuf = '';
 
   const flushText = () => {
@@ -32,6 +33,19 @@ export function parseInline(source) {
       tokens.push({ type: 'text', value: textBuf });
       textBuf = '';
     }
+  };
+
+  const findClosingCached = (fromIndex, delim, checkWordBoundary) => {
+    const key = `${delim}:${checkWordBoundary ? 'w' : 'a'}`;
+    const minUnclosed = unclosedAfter.get(key);
+    if (minUnclosed !== undefined && fromIndex >= minUnclosed) {
+      return -1;
+    }
+    const closeIdx = findClosingDelimiter(input, fromIndex, delim, checkWordBoundary);
+    if (closeIdx === -1) {
+      unclosedAfter.set(key, minUnclosed === undefined ? fromIndex : Math.min(minUnclosed, fromIndex));
+    }
+    return closeIdx;
   };
 
   let i = 0;
@@ -80,7 +94,7 @@ export function parseInline(source) {
       const prevChar = i > 0 ? input[i - 1] : '';
       const canOpen = ch === '*' || !isWordChar(prevChar);
       if (canOpen) {
-        const closeIdx = findClosingDelimiter(input, i + 2, delim, ch === '_');
+        const closeIdx = findClosingCached(i + 2, delim, ch === '_');
         if (closeIdx !== -1 && closeIdx > i + 2) {
           const inner = input.slice(i + 2, closeIdx);
           if (inner.trim().length > 0) {
@@ -102,7 +116,7 @@ export function parseInline(source) {
       const nextChar = i + 1 < len ? input[i + 1] : '';
       const canOpen = nextChar && !/\s/.test(nextChar) && (ch === '*' || !isWordChar(prevChar));
       if (canOpen) {
-        const closeIdx = findClosingDelimiter(input, i + 1, ch, ch === '_');
+        const closeIdx = findClosingCached(i + 1, ch, ch === '_');
         if (closeIdx !== -1 && closeIdx > i + 1) {
           const inner = input.slice(i + 1, closeIdx);
           if (inner.trim().length > 0 && !/\s$/.test(inner)) {
@@ -170,6 +184,7 @@ const HR_RE = /^ {0,3}(?:(\*\s*){3,}|(-\s*){3,}|(_\s*){3,})$/;
 const UL_RE = /^ {0,3}[-*+]\s+(.*)$/;
 const OL_RE = /^ {0,3}(\d+)[.)]\s+(.*)$/;
 const BQ_RE = /^ {0,3}>\s?(.*)$/;
+const MAX_BLOCKQUOTE_DEPTH = 16;
 
 function isBlockStarter(line) {
   return (
@@ -185,9 +200,10 @@ function isBlockStarter(line) {
 /**
  * Parse a markdown string into a safe block AST (no DOM dependency).
  * @param {string} source
+ * @param {number} [depth]
  * @returns {Array<Record<string, any>>}
  */
-export function parseMarkdown(source) {
+export function parseMarkdown(source, depth = 0) {
   const normalized = String(source ?? '').replace(/\r\n?/g, '\n');
   if (!normalized.trim()) return [];
   const lines = normalized.split('\n');
@@ -209,17 +225,14 @@ export function parseMarkdown(source) {
       const fence = fenceMatch[1];
       const fenceChar = fence[0];
       const fenceLen = fence.length;
+      const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`);
       const lang = fenceMatch[2].trim().split(/\s+/)[0] || '';
       const codeLines = [];
       i += 1;
       while (i < lines.length) {
         const closeLine = lines[i];
         const trimmed = closeLine.trimStart();
-        if (
-          closeLine.length - trimmed.length <= 3
-          && trimmed.startsWith(fenceChar.repeat(fenceLen))
-          && new RegExp(`^${fenceChar}{${fenceLen},}\\s*$`).test(trimmed)
-        ) {
+        if (closeLine.length - trimmed.length <= 3 && closeRe.test(trimmed)) {
           i += 1;
           break;
         }
@@ -256,7 +269,10 @@ export function parseMarkdown(source) {
         quoteLines.push(bqMatch[1]);
         i += 1;
       }
-      blocks.push({ type: 'blockquote', blocks: parseMarkdown(quoteLines.join('\n')) });
+      const innerBlocks = depth >= MAX_BLOCKQUOTE_DEPTH
+        ? [{ type: 'paragraph', children: parseInline(quoteLines.join('\n')) }]
+        : parseMarkdown(quoteLines.join('\n'), depth + 1);
+      blocks.push({ type: 'blockquote', blocks: innerBlocks });
       continue;
     }
 

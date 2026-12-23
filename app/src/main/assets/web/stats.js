@@ -8,6 +8,7 @@ import {
   icon,
   clearChildren,
   TYPE_SHORT_LABELS,
+  formatShortDate,
 } from './state.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -28,13 +29,6 @@ function svgEl(tag, attrs = {}, text = null) {
 function formatPct(acc) {
   if (acc === null || acc === undefined || !Number.isFinite(Number(acc))) return '—';
   return `${Math.round(Number(acc) * 100)}%`;
-}
-
-function formatShortDate(isoDate) {
-  const s = String(isoDate || '');
-  const parts = s.split('-');
-  if (parts.length !== 3) return s;
-  return `${Number(parts[1])}/${Number(parts[2])}`;
 }
 
 /**

@@ -1,15 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-
-function createMemoryStorage() {
-  const map = new Map();
-  return {
-    getItem: (k) => (map.has(String(k)) ? map.get(String(k)) : null),
-    setItem: (k, v) => map.set(String(k), String(v)),
-    removeItem: (k) => map.delete(String(k)),
-    clear: () => map.clear(),
-  };
-}
+import { createMemoryStorage, createStrictFakeDocument } from './helpers.mjs';
 
 globalThis.window = {
   localStorage: createMemoryStorage(),
@@ -28,60 +19,6 @@ const {
 } = await import('../../app/src/main/assets/web/scratchpad.js');
 const { parseHashRoute, ROUTES } = await import('../../app/src/main/assets/web/state.js');
 const { SHORTCUT_GROUPS, EXAM_SHORTCUT_GROUPS } = await import('../../app/src/main/assets/web/shortcuts.js');
-
-function createStrictFakeDocument() {
-  function makeNode(tag) {
-    const node = {
-      tagName: String(tag).toUpperCase(),
-      className: '',
-      children: [],
-      attributes: {},
-      start: 1,
-      _text: '',
-      appendChild(child) {
-        this.children.push(child);
-        return child;
-      },
-      setAttribute(k, v) {
-        this.attributes[k] = String(v);
-      },
-    };
-    Object.defineProperty(node, 'textContent', {
-      get() {
-        if (this.children.length === 0) return this._text;
-        return this.children.map((c) => c.textContent).join('');
-      },
-      set(v) {
-        this._text = String(v ?? '');
-        this.children = [];
-      },
-    });
-    Object.defineProperty(node, 'innerHTML', {
-      get() {
-        throw new Error('Forbidden innerHTML read');
-      },
-      set() {
-        throw new Error('Forbidden innerHTML write');
-      },
-    });
-    Object.defineProperty(node, 'outerHTML', {
-      set() {
-        throw new Error('Forbidden outerHTML write');
-      },
-    });
-    return node;
-  }
-
-  return {
-    createElement: (tag) => makeNode(tag),
-    createDocumentFragment: () => makeNode('#FRAGMENT'),
-    createTextNode: (text) => ({
-      tagName: '#TEXT',
-      textContent: String(text ?? ''),
-      children: [],
-    }),
-  };
-}
 
 function collectTags(node, out = []) {
   if (node.tagName && !node.tagName.startsWith('#')) {
@@ -228,4 +165,23 @@ test('stats route and Phase 1B keyboard shortcuts are registered', () => {
   assert.ok(practiceKeys.includes('Shift + ← / →'));
   assert.ok(examKeys.includes('M'));
   assert.ok(examKeys.includes('Shift + ← / →'));
+});
+
+test('parseMarkdown handles unclosed emphasis markers quickly and caps blockquote depth', () => {
+  const start = Date.now();
+  const unclosed = parseInline('**a '.repeat(2000) + '*b '.repeat(2000));
+  assert.ok(unclosed.length > 0);
+  assert.ok(Date.now() - start < 500, 'parseInline should finish in linear time');
+
+  const deeplyNested = `${'> '.repeat(60)}hello`;
+  const blocks = parseMarkdown(deeplyNested);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].type, 'blockquote');
+  let depth = 0;
+  let cur = blocks[0];
+  while (cur && cur.type === 'blockquote') {
+    depth += 1;
+    cur = cur.blocks?.[0];
+  }
+  assert.ok(depth <= 17, `Expected bounded blockquote depth, got ${depth}`);
 });

@@ -11,6 +11,7 @@ import {
   QUESTION_DISPLAY_TYPES,
   TYPE_SHORT_LABELS,
   getQuestionDisplayType,
+  isQuestionFlagged as isIdFlagged,
 } from './state.js';
 
 const LONG_GROUP_THRESHOLD = 60;
@@ -75,14 +76,7 @@ const EXAM_FILTERS_BLIND = [
 ];
 
 function isQuestionFlagged(question, flaggedIds) {
-  if (!question || !flaggedIds) return false;
-  if (flaggedIds instanceof Set) {
-    return flaggedIds.has(question.id) || flaggedIds.has(Number(question.id)) || flaggedIds.has(String(question.id));
-  }
-  if (Array.isArray(flaggedIds)) {
-    return flaggedIds.some((id) => String(id) === String(question.id));
-  }
-  return false;
+  return Boolean(question) && isIdFlagged(question.id, flaggedIds);
 }
 
 export function computeSheetStats(questions, opts = {}) {
@@ -294,14 +288,19 @@ export function renderAnswerSheet(container, opts) {
   );
   nodes.push(summary);
 
-  // Filter chips
+  // Filter chips (reuse precomputed stats counts instead of re-filtering questions 4-5x)
+  const filterCounts = {
+    all: stats.total,
+    unanswered: stats.unanswered,
+    flagged: stats.flagged,
+    wrong: showResult ? stats.wrong : 0,
+    favorite: stats.favorite,
+  };
   const filterRow = h(
     'div',
     { className: 'sheet-filters', role: 'tablist', 'aria-label': '答题卡筛选' },
     ...filters.map((f) => {
-      const count = f.id === 'all'
-        ? stats.total
-        : questions.filter((q) => matchesFilter(q, f.id, filterOpts)).length;
+      const count = filterCounts[f.id] ?? 0;
       return h(
         'button',
         {
@@ -399,6 +398,11 @@ export function renderAnswerSheet(container, opts) {
         grid,
       );
 
+      const chevronEl = icon('chevronDown', {
+        size: 14,
+        className: `sheet-group-chevron${isCollapsed ? ' is-collapsed' : ''}`,
+      });
+      let sectionEl = null;
       const headerBtn = h(
         'button',
         {
@@ -411,7 +415,12 @@ export function renderAnswerSheet(container, opts) {
             if (typeof opts?.onToggleGroup === 'function') {
               opts.onToggleGroup(type, nextCollapsed);
             }
-            renderAnswerSheet(container, opts);
+            headerBtn.classList.toggle('is-collapsed', nextCollapsed);
+            headerBtn.setAttribute('aria-expanded', String(!nextCollapsed));
+            chevronEl.classList.toggle('is-collapsed', nextCollapsed);
+            gridWrap.classList.toggle('is-collapsed', nextCollapsed);
+            gridWrap.hidden = nextCollapsed;
+            if (sectionEl) sectionEl.classList.toggle('is-collapsed', nextCollapsed);
           },
         },
         h('span', { className: 'sheet-group-title' }, `${label} · ${items.length}`),
@@ -419,21 +428,17 @@ export function renderAnswerSheet(container, opts) {
           'span',
           { className: 'sheet-group-meta' },
           h('span', { className: 'sheet-group-count' }, `已答 ${groupAnswered}/${items.length}`),
-          icon('chevronDown', {
-            size: 14,
-            className: `sheet-group-chevron${isCollapsed ? ' is-collapsed' : ''}`,
-          }),
+          chevronEl,
         ),
       );
 
-      groupsWrap.appendChild(
-        h(
-          'section',
-          { className: `sheet-group${isCollapsed ? ' is-collapsed' : ''}` },
-          headerBtn,
-          gridWrap,
-        ),
+      sectionEl = h(
+        'section',
+        { className: `sheet-group${isCollapsed ? ' is-collapsed' : ''}` },
+        headerBtn,
+        gridWrap,
       );
+      groupsWrap.appendChild(sectionEl);
     }
   }
   nodes.push(groupsWrap);

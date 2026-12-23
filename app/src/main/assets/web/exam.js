@@ -16,6 +16,7 @@ import {
   formatAnswerDisplay,
   formatScore,
   formatDurationText,
+  formatShortDate,
   h,
   icon,
   clearChildren,
@@ -271,17 +272,6 @@ function formatDateTime(ts) {
     return `${y}-${m}-${day} ${hh}:${mm}`;
   } catch {
     return '—';
-  }
-}
-
-function formatShortDate(ts) {
-  const num = Number(ts);
-  if (!Number.isFinite(num) || num <= 0) return '';
-  try {
-    const d = new Date(num);
-    return `${d.getMonth() + 1}/${d.getDate()}`;
-  } catch {
-    return '';
   }
 }
 

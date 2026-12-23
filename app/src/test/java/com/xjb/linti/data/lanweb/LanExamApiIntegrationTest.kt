@@ -828,12 +828,6 @@ class LanExamApiIntegrationTest {
         assertEquals(200, delStatus)
     }
 
-    @Test
-    fun unusedQuestionRefSanity() {
-        assertNull(runBlocking { repository.getExamDraft(bankId) })
-        assertTrue(xPairQ1Id > 0 && xPairQ2Id > 0)
-    }
-
     companion object {
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
     }

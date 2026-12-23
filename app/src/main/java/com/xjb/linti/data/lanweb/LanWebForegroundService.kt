@@ -168,6 +168,22 @@ class LanWebForegroundService : Service() {
             }
         }
 
+        val publicContentText = when {
+            state.starting -> "正在启动局域网服务…"
+            !state.running -> "服务已停止"
+            else -> "局域网服务运行中 · 已连 ${state.connectedClients} 台（解锁查看配对码）"
+        }
+        val publicNotification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
+            .setContentTitle("临题 · 电脑/平板刷题运行中")
+            .setContentText(publicContentText)
+            .setOngoing(true)
+            .setSilent(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .build()
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("临题 · 电脑/平板刷题运行中")
@@ -177,6 +193,8 @@ class LanWebForegroundService : Service() {
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
             .setContentIntent(contentPendingIntent)
             .addAction(0, "停止服务", stopPendingIntent)
             .build()

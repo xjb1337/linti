@@ -12,14 +12,11 @@ import com.xjb.linti.domain.ExamBuilder
 import com.xjb.linti.domain.ExamConfig
 import com.xjb.linti.domain.ExamEligibility
 import com.xjb.linti.domain.ExamPaperQuestion
-import com.xjb.linti.domain.HighlightSpan
 import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.MultiSelectRule
 import com.xjb.linti.domain.OptionShuffler
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.QuestionDisplayType
-import com.xjb.linti.domain.QuestionImage
-import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuizCountdown
@@ -37,7 +34,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
-import org.json.JSONException
 import org.json.JSONObject
 
 /**
@@ -55,7 +51,7 @@ internal class LanExamHandlers(
     private val reviewZone: ZoneId = ZoneId.systemDefault(),
 ) {
     private val examBuilder = ExamBuilder()
-    private val draftLockStripes = Array(LOCK_STRIPE_COUNT) { Mutex() }
+    private val draftLockStripes = Array(LAN_LOCK_STRIPE_COUNT) { Mutex() }
 
     suspend fun handleGetExamSetup(request: HttpRequest, now: Long): HttpResponse {
         val bankId = parseRequiredBankIdParam(request.queryParams["bankId"])
@@ -405,8 +401,9 @@ internal class LanExamHandlers(
                 existing.bookmarkedIds
             }
             val currentIndex = if (body.has("currentIndex") && !body.isNull("currentIndex")) {
-                parseStrictInt(body, "currentIndex")?.coerceIn(0, existing.questions.lastIndex)
+                val parsedIndex = parseStrictInt(body, "currentIndex")
                     ?: return@withDraftLock HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "currentIndex 参数无效")
+                if (existing.questions.isEmpty()) 0 else parsedIndex.coerceIn(0, existing.questions.lastIndex)
             } else {
                 existing.currentIndex
             }
@@ -443,10 +440,37 @@ internal class LanExamHandlers(
         }
     }
 
-    suspend fun handleDiscardExamDraft(draftId: String): HttpResponse {
+    suspend fun handleDiscardExamDraft(
+        draftId: String,
+        request: HttpRequest? = null,
+        now: Long = System.currentTimeMillis(),
+    ): HttpResponse {
+        val baseRevision = if (request != null && request.body.isNotEmpty()) {
+            val body = parseJsonObject(request)
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
+            if (body.has("baseRevision") && !body.isNull("baseRevision")) {
+                parseStrictLong(body, "baseRevision")?.takeIf { it >= 0L }
+                    ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "baseRevision 参数无效")
+            } else {
+                null
+            }
+        } else {
+            null
+        }
         val summary = repository.examDrafts.first().firstOrNull { it.draftId == draftId }
             ?: return HttpResponse.error(404, "Not Found", "DRAFT_NOT_FOUND", "考试进度不存在")
         return withDraftLock(summary.bankId) {
+            if (baseRevision != null) {
+                val existing = repository.getExamDraft(summary.bankId)
+                if (existing == null || existing.draftId != draftId || existing.revision != baseRevision) {
+                    return@withDraftLock revisionConflictResponse(
+                        reason = if (existing == null) "DRAFT_NOT_FOUND" else if (existing.draftId != draftId) "DRAFT_MISMATCH" else "STALE_REVISION",
+                        message = if (existing == null) "考试进度已不存在" else "手机端已有更新的作答进度",
+                        latestDraft = existing,
+                        now = now,
+                    )
+                }
+            }
             val deleted = repository.discardExamDraft(draftId)
             if (!deleted) {
                 return@withDraftLock HttpResponse.error(404, "Not Found", "DRAFT_NOT_FOUND", "考试进度不存在")
@@ -728,7 +752,7 @@ internal class LanExamHandlers(
         } ?: return HttpResponse.error(404, "Not Found", "PAPER_NOT_FOUND", "原卷快照不存在")
 
         val detail = repository.getExamHistoryDetail(sessionId)
-        val sessionEntity = repository.getAllSessions().firstOrNull { it.id == sessionId }
+        val sessionEntity = repository.getSession(sessionId)
         val flaggedIds = sessionEntity?.let { JsonCodec.decodeLongSet(it.flagsJson) }.orEmpty()
         val siblingsMap = buildGroupSiblingsForPaper(review.questions)
         val aiExplainedIds = repository.getAiExplainedQuestionIds(review.questions.map { it.questionId })
@@ -994,35 +1018,13 @@ internal class LanExamHandlers(
         return array
     }
 
-    private data class GroupSibling(
-        val questionId: Long,
-        val index: Int,
-        val order: Int,
-    )
+    private fun buildGroupSiblingsForQuiz(questions: List<QuizQuestion>): Map<Long, List<LanGroupSibling>> =
+        buildGroupSiblingsMap(questions, { it.groupId }, { it.questionId }, { it.groupOrder })
 
-    private fun buildGroupSiblingsForQuiz(questions: List<QuizQuestion>): Map<Long, List<GroupSibling>> {
-        val grouped = mutableMapOf<Long, MutableList<GroupSibling>>()
-        questions.forEachIndexed { index, q ->
-            val gid = q.groupId ?: return@forEachIndexed
-            grouped.getOrPut(gid) { mutableListOf() }.add(GroupSibling(q.questionId, index, q.groupOrder))
-        }
-        return grouped.mapValues { (_, list) ->
-            list.sortedWith(compareBy<GroupSibling> { it.order }.thenBy { it.index })
-        }
-    }
+    private fun buildGroupSiblingsForPaper(questions: List<ExamPaperQuestion>): Map<Long, List<LanGroupSibling>> =
+        buildGroupSiblingsMap(questions, { it.groupId }, { it.questionId }, { it.groupOrder })
 
-    private fun buildGroupSiblingsForPaper(questions: List<ExamPaperQuestion>): Map<Long, List<GroupSibling>> {
-        val grouped = mutableMapOf<Long, MutableList<GroupSibling>>()
-        questions.forEachIndexed { index, q ->
-            val gid = q.groupId ?: return@forEachIndexed
-            grouped.getOrPut(gid) { mutableListOf() }.add(GroupSibling(q.questionId, index, q.groupOrder))
-        }
-        return grouped.mapValues { (_, list) ->
-            list.sortedWith(compareBy<GroupSibling> { it.order }.thenBy { it.index })
-        }
-    }
-
-    private fun encodeQuizGroup(question: QuizQuestion, siblings: List<GroupSibling>?): Any =
+    private fun encodeQuizGroup(question: QuizQuestion, siblings: List<LanGroupSibling>?): Any =
         if (question.groupId != null) {
             encodeGroupObject(
                 groupId = question.groupId,
@@ -1037,7 +1039,7 @@ internal class LanExamHandlers(
             JSONObject.NULL
         }
 
-    private fun encodePaperGroup(question: ExamPaperQuestion, siblings: List<GroupSibling>?): Any =
+    private fun encodePaperGroup(question: ExamPaperQuestion, siblings: List<LanGroupSibling>?): Any =
         if (question.groupId != null) {
             encodeGroupObject(
                 groupId = question.groupId,
@@ -1051,86 +1053,6 @@ internal class LanExamHandlers(
         } else {
             JSONObject.NULL
         }
-
-    private fun encodeGroupObject(
-        groupId: Long,
-        groupOrder: Int,
-        groupType: String,
-        sharedStem: String,
-        sharedOptions: List<QuestionOption>,
-        questionId: Long,
-        siblings: List<GroupSibling>?,
-    ): JSONObject {
-        val resolved = siblings?.takeIf { it.isNotEmpty() } ?: listOf(GroupSibling(questionId, 0, groupOrder))
-        val siblingArray = JSONArray()
-        resolved.forEach { entry ->
-            siblingArray.put(
-                JSONObject()
-                    .put("questionId", entry.questionId)
-                    .put("index", entry.index)
-                    .put("order", entry.order),
-            )
-        }
-        return JSONObject()
-            .put("groupId", groupId)
-            .put("groupOrder", groupOrder)
-            .put("groupType", groupType)
-            .put("sharedStem", sharedStem)
-            .put("sharedOptions", encodeOptions(sharedOptions))
-            .put("totalInGroup", resolved.size)
-            .put("siblingIndices", siblingArray)
-    }
-
-    private fun encodeOptions(options: List<QuestionOption>): JSONArray {
-        val array = JSONArray()
-        options.forEach { option ->
-            array.put(JSONObject().put("label", option.label).put("text", option.text))
-        }
-        return array
-    }
-
-    private fun encodeAcceptedAnswers(acceptedAnswers: List<List<String>>): JSONArray {
-        val outer = JSONArray()
-        acceptedAnswers.forEach { alts ->
-            val inner = JSONArray()
-            alts.forEach { inner.put(it) }
-            outer.put(inner)
-        }
-        return outer
-    }
-
-    private fun encodeImages(images: List<QuestionImage>): JSONArray {
-        val array = JSONArray()
-        images.forEach { image ->
-            array.put(
-                JSONObject()
-                    .put("fileName", image.fileName)
-                    .put("url", "/api/images/${image.fileName}")
-                    .put("width", image.width)
-                    .put("height", image.height),
-            )
-        }
-        return array
-    }
-
-    private fun encodeHighlights(spans: List<HighlightSpan>): JSONArray {
-        val array = JSONArray()
-        spans.forEach { span ->
-            array.put(
-                JSONObject()
-                    .put("start", span.start)
-                    .put("end", span.end)
-                    .put("color", span.color.name),
-            )
-        }
-        return array
-    }
-
-    private fun encodeBooleanHistory(history: List<Boolean>): JSONArray {
-        val array = JSONArray()
-        history.forEach { array.put(it) }
-        return array
-    }
 
     private fun encodeLongSet(ids: Set<Long>): JSONArray {
         val array = JSONArray()
@@ -1139,40 +1061,12 @@ internal class LanExamHandlers(
     }
 
     private suspend fun <T> withDraftLock(bankId: Long, block: suspend () -> T): T {
-        val idx = (bankId.hashCode() and Int.MAX_VALUE) % LOCK_STRIPE_COUNT
+        val idx = (bankId.hashCode() and Int.MAX_VALUE) % LAN_LOCK_STRIPE_COUNT
         return draftLockStripes[idx].withLock { block() }
     }
 
     private fun parseRequiredBankIdParam(raw: String?): Long? =
         raw?.trim()?.takeIf { it.isNotEmpty() }?.toLongOrNull()?.takeIf { it > 0L }
-
-    private fun parseJsonObject(request: HttpRequest): JSONObject? {
-        val text = request.bodyText().trim()
-        if (text.isEmpty()) return JSONObject()
-        return try {
-            JSONObject(text)
-        } catch (_: JSONException) {
-            null
-        }
-    }
-
-    private fun parseStrictInt(body: JSONObject, key: String): Int? {
-        if (!body.has(key) || body.isNull(key)) return null
-        return when (val raw = body.opt(key)) {
-            is Int -> raw
-            is Long -> raw.takeIf { it in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() }?.toInt()
-            else -> null
-        }
-    }
-
-    private fun parseStrictLong(body: JSONObject, key: String): Long? {
-        if (!body.has(key) || body.isNull(key)) return null
-        return when (val raw = body.opt(key)) {
-            is Int -> raw.toLong()
-            is Long -> raw
-            else -> null
-        }
-    }
 
     private fun parseStrictDouble(body: JSONObject, key: String): Double? {
         if (!body.has(key) || body.isNull(key)) return null
@@ -1190,11 +1084,6 @@ internal class LanExamHandlers(
     private fun parseOptionalPoints(body: JSONObject, key: String, default: Double): Double? {
         if (!body.has(key) || body.isNull(key)) return default
         return parseStrictDouble(body, key)?.takeIf { it.isFinite() && it in 0.0..MAX_EXAM_POINTS }
-    }
-
-    private fun parseOptionalBoolean(body: JSONObject, key: String, default: Boolean): Boolean? {
-        if (!body.has(key) || body.isNull(key)) return default
-        return body.opt(key) as? Boolean
     }
 
     private fun parseAnswersMap(raw: Any?, validQuestionIds: Set<Long>): Map<Long, String>? {
@@ -1232,15 +1121,7 @@ internal class LanExamHandlers(
         return result
     }
 
-    private fun noStoreOkJson(json: String): HttpResponse = HttpResponse.json(
-        status = 200,
-        reason = "OK",
-        json = json,
-        extraHeaders = mapOf("Cache-Control" to "no-store"),
-    )
-
     private companion object {
-        const val LOCK_STRIPE_COUNT = 64
         const val MAX_EXAM_COUNT = 500
         const val MAX_EXAM_POINTS = 100.0
         const val MAX_DURATION_MINUTES = 600

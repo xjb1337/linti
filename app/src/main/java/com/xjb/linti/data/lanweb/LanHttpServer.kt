@@ -42,7 +42,8 @@ class LanHttpServer(
     private val lastActivityRef = AtomicLong(0L)
     private val activeRequestsRef = AtomicInteger(0)
     private val aiSemaphore = Semaphore(MAX_CONCURRENT_AI_REQUESTS)
-    private val sseSemaphore = Semaphore(MAX_CONCURRENT_SSE_CONNECTIONS)
+    @Volatile
+    private var sseSemaphore = Semaphore(MAX_CONCURRENT_SSE_CONNECTIONS)
     private val connectionsPerIp = ConcurrentHashMap<String, AtomicInteger>()
     private val activeSockets: MutableSet<Socket> = ConcurrentHashMap.newKeySet()
 
@@ -74,6 +75,7 @@ class LanHttpServer(
             val connectionDispatcher = Dispatchers.IO.limitedParallelism(MAX_CONCURRENT_CONNECTIONS)
             val aiDispatcher = Dispatchers.IO.limitedParallelism(MAX_CONCURRENT_AI_REQUESTS)
 
+            sseSemaphore = Semaphore(MAX_CONCURRENT_SSE_CONNECTIONS)
             serverSocket = socket
             serverScope = scope
             boundPort = socket.localPort
@@ -178,9 +180,17 @@ class LanHttpServer(
         aiDispatcher: CoroutineDispatcher,
     ) {
         val remoteAddress = socket.inetAddress?.hostAddress.orEmpty().ifBlank { "unknown" }
-        val ipCounter = connectionsPerIp.computeIfAbsent(remoteAddress) { AtomicInteger(0) }
-        if (ipCounter.incrementAndGet() > MAX_CONCURRENT_CONNECTIONS_PER_IP) {
-            ipCounter.decrementAndGet()
+        var allowed = false
+        connectionsPerIp.compute(remoteAddress) { _, existing ->
+            val current = existing?.get() ?: 0
+            if (current >= MAX_CONCURRENT_CONNECTIONS_PER_IP) {
+                existing
+            } else {
+                allowed = true
+                (existing ?: AtomicInteger(0)).also { it.incrementAndGet() }
+            }
+        }
+        if (!allowed) {
             try {
                 socket.soTimeout = HEADER_READ_TIMEOUT_MS
                 writeResponse(
@@ -222,17 +232,6 @@ class LanHttpServer(
                         received.incrementAndGet()
                         requestCount += 1
                         val request = parseResult.request
-                        val isPassive = !shouldRecordActivity(request)
-                        if (!isPassive) {
-                            val now = clock()
-                            lastActivityRef.set(now)
-                            try {
-                                onActivity(now)
-                            } catch (_: Throwable) {
-                                // Activity callbacks must never break HTTP handling.
-                            }
-                        }
-
                         val isHead = request.method.equals("HEAD", ignoreCase = true)
                         val keepAlive = requestCount < MAX_REQUESTS_PER_CONNECTION &&
                             wantsKeepAlive(request, parseResult.httpVersion)
@@ -270,9 +269,22 @@ class LanHttpServer(
                             activeRequestsRef.decrementAndGet()
                         }
 
+                        // Record activity only after routing/auth succeeds; ignore passive probes and 401/403/404/405/429 scans.
+                        val isPassive = !shouldRecordActivity(request)
+                        if (!isPassive && response.status !in NON_ACTIVITY_STATUSES) {
+                            val now = clock()
+                            lastActivityRef.set(now)
+                            try {
+                                onActivity(now)
+                            } catch (_: Throwable) {
+                                // Activity callbacks must never break HTTP handling.
+                            }
+                        }
+
                         val sseStream = response.sseStream
                         if (sseStream != null && !isHead) {
-                            if (!sseSemaphore.tryAcquire()) {
+                            val currentSseSemaphore = sseSemaphore
+                            if (!currentSseSemaphore.tryAcquire()) {
                                 writeResponse(
                                     output = output,
                                     response = HttpResponse.error(
@@ -287,22 +299,34 @@ class LanHttpServer(
                                 break
                             }
                             handedOffToSse = true
-                            // Launch SSE stream off connectionDispatcher so it never starves regular HTTP requests.
-                            scope.launch(Dispatchers.IO) {
-                                try {
-                                    socket.soTimeout = 0
-                                    writeSseHeaders(output, response)
-                                    sseStream(output)
-                                } catch (_: IOException) {
-                                    // Client disconnected.
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (_: Throwable) {
-                                    // Stream terminated unexpectedly.
-                                } finally {
-                                    sseSemaphore.release()
-                                    releaseSocket(socket, remoteAddress, ipCounter)
+                            val released = AtomicBoolean(false)
+                            val releaseOnce = {
+                                if (released.compareAndSet(false, true)) {
+                                    currentSseSemaphore.release()
+                                    releaseSocket(socket, remoteAddress)
                                 }
+                            }
+                            // Launch SSE stream off connectionDispatcher so it never starves regular HTTP requests.
+                            try {
+                                val job = scope.launch(Dispatchers.IO) {
+                                    try {
+                                        socket.soTimeout = 0
+                                        writeSseHeaders(output, response)
+                                        sseStream(output)
+                                    } catch (_: IOException) {
+                                        // Client disconnected.
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Throwable) {
+                                        // Stream terminated unexpectedly.
+                                    } finally {
+                                        releaseOnce()
+                                    }
+                                }
+                                job.invokeOnCompletion { releaseOnce() }
+                            } catch (t: Throwable) {
+                                releaseOnce()
+                                throw t
                             }
                             return
                         }
@@ -318,15 +342,15 @@ class LanHttpServer(
             // Client disconnected or network error.
         } finally {
             if (!handedOffToSse) {
-                releaseSocket(socket, remoteAddress, ipCounter)
+                releaseSocket(socket, remoteAddress)
             }
         }
     }
 
-    private fun releaseSocket(socket: Socket, remoteAddress: String, ipCounter: AtomicInteger) {
+    private fun releaseSocket(socket: Socket, remoteAddress: String) {
         activeSockets.remove(socket)
-        if (ipCounter.decrementAndGet() <= 0) {
-            connectionsPerIp.remove(remoteAddress, ipCounter)
+        connectionsPerIp.computeIfPresent(remoteAddress) { _, counter ->
+            if (counter.decrementAndGet() <= 0) null else counter
         }
         try {
             socket.close()
@@ -415,10 +439,20 @@ class LanHttpServer(
         }
 
         val contentLengthHeader = headers["content-length"]
-        val transferEncoding = headers["transfer-encoding"]?.lowercase(Locale.ROOT)
-        if (transferEncoding != null && "chunked" in transferEncoding) {
+        val transferEncoding = headers["transfer-encoding"]?.lowercase(Locale.ROOT)?.trim()
+        if (!transferEncoding.isNullOrEmpty()) {
+            if (contentLengthHeader != null) {
+                return ParseResult.Error(
+                    HttpResponse.error(400, "Bad Request", "INVALID_TRANSFER_ENCODING", "不允许同时包含 Transfer-Encoding 和 Content-Length"),
+                )
+            }
+            if ("chunked" in transferEncoding) {
+                return ParseResult.Error(
+                    HttpResponse.error(411, "Length Required", "LENGTH_REQUIRED", "不支持分块请求体"),
+                )
+            }
             return ParseResult.Error(
-                HttpResponse.error(411, "Length Required", "LENGTH_REQUIRED", "不支持分块请求体"),
+                HttpResponse.error(501, "Not Implemented", "UNSUPPORTED_TRANSFER_ENCODING", "不支持的 Transfer-Encoding"),
             )
         }
 
@@ -513,18 +547,22 @@ class LanHttpServer(
     }
 
     private fun readExactBytes(input: BufferedInputStream, length: Int): ByteArray? {
-        val buffer = ByteArray(length)
-        var offset = 0
-        while (offset < length) {
+        if (length == 0) return ByteArray(0)
+        val initialCap = minOf(length, READ_CHUNK_BYTES)
+        val out = ByteArrayOutputStream(initialCap)
+        val chunk = ByteArray(initialCap)
+        var remaining = length
+        while (remaining > 0) {
             val read = try {
-                input.read(buffer, offset, length - offset)
+                input.read(chunk, 0, minOf(chunk.size, remaining))
             } catch (_: EOFException) {
                 return null
             }
             if (read == -1) return null
-            offset += read
+            out.write(chunk, 0, read)
+            remaining -= read
         }
-        return buffer
+        return out.toByteArray()
     }
 
     private fun parseQueryParams(rawQuery: String): Map<String, String> {
@@ -657,6 +695,8 @@ class LanHttpServer(
         private val AI_SLOW_PATH_REGEX = Regex("^/api/questions/\\d+/(?:ai-explanation/generate|ai-followup)$")
         private val SINGLETON_HEADERS = setOf("content-length", "host", "origin", "referer")
         private val PASSIVE_PROBE_PATHS = setOf("/api/auth/status", "/favicon.ico", "/api/events")
+        private val NON_ACTIVITY_STATUSES = setOf(401, 403, 404, 405, 429)
+        private const val READ_CHUNK_BYTES = 8 * 1024
         const val MAX_HEADER_BYTES = 16 * 1024
         const val MAX_BODY_BYTES = 1024 * 1024
 

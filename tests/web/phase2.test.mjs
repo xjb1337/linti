@@ -1,15 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-
-function createMemoryStorage() {
-  const map = new Map();
-  return {
-    getItem: (k) => (map.has(String(k)) ? map.get(String(k)) : null),
-    setItem: (k, v) => map.set(String(k), String(v)),
-    removeItem: (k) => map.delete(String(k)),
-    clear: () => map.clear(),
-  };
-}
+import { createMemoryStorage, createStrictFakeDocument } from './helpers.mjs';
 
 globalThis.window = {
   localStorage: createMemoryStorage(),
@@ -36,55 +27,6 @@ const {
   filterPapersByQuery,
   groupPapers,
 } = await import('../../app/src/main/assets/web/papers.js');
-
-function createStrictFakeDocument() {
-  function makeNode(tag) {
-    const node = {
-      tagName: String(tag).toUpperCase(),
-      className: '',
-      children: [],
-      attributes: {},
-      start: 1,
-      _text: '',
-      appendChild(child) {
-        this.children.push(child);
-        return child;
-      },
-      setAttribute(k, v) {
-        this.attributes[k] = String(v);
-      },
-    };
-    Object.defineProperty(node, 'textContent', {
-      get() {
-        if (this.children.length === 0) return this._text;
-        return this.children.map((c) => c.textContent).join('');
-      },
-      set(v) {
-        this._text = String(v ?? '');
-        this.children = [];
-      },
-    });
-    Object.defineProperty(node, 'innerHTML', {
-      get() {
-        throw new Error('Forbidden innerHTML read');
-      },
-      set() {
-        throw new Error('Forbidden innerHTML write');
-      },
-    });
-    return node;
-  }
-
-  return {
-    createElement: (tag) => makeNode(tag),
-    createDocumentFragment: () => makeNode('#FRAGMENT'),
-    createTextNode: (text) => ({
-      tagName: '#TEXT',
-      textContent: String(text ?? ''),
-      children: [],
-    }),
-  };
-}
 
 test('ROUTES and parseHashRoute support flashcards and papers', () => {
   assert.ok(ROUTES.includes('flashcards'));

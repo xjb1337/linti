@@ -126,6 +126,8 @@ let syncRefreshTimer = null;
 let pendingSyncFlags = { summary: false, workbench: false, library: false, examHub: false };
 let sessionScope = null;
 let answerOutbox = createAnswerOutbox(null);
+let refreshStatsSeq = 0;
+let bankMetaSeq = 0;
 
 // Ensure stats state bucket exists
 if (!state.stats) {
@@ -159,6 +161,7 @@ async function refreshStats(force = false) {
     : null;
   const key = bankId === null ? '__all__' : String(bankId);
   if (!force && state.stats.loading) return;
+  const seq = ++refreshStatsSeq;
   state.stats.scope = bankId === null ? 'all' : 'bank';
   state.stats.loading = true;
   state.stats.error = null;
@@ -167,6 +170,7 @@ async function refreshStats(force = false) {
   }
   try {
     const res = await api.getStats(bankId);
+    if (seq !== refreshStatsSeq) return;
     // Ignore stale response if scope/bank changed mid-flight
     const curBankId = state.stats.scope === 'bank' ? state.activeBankId : null;
     const curKey = curBankId === null || curBankId === undefined ? '__all__' : String(curBankId);
@@ -175,8 +179,10 @@ async function refreshStats(force = false) {
     state.stats.loadedBankKey = key;
     state.stats.error = null;
   } catch (err) {
+    if (seq !== refreshStatsSeq) return;
     state.stats.error = err?.message || '加载统计数据失败';
   } finally {
+    if (seq !== refreshStatsSeq) return;
     state.stats.loading = false;
     if (state.view === 'app' && state.route === 'stats') {
       renderRouteContent();
@@ -387,10 +393,31 @@ function bindAnswerSession(scope) {
 function applySyncedAnswer({ item, res }) {
   const target = state.quiz.questions?.find(q => String(q.id) === String(item.questionId));
   if (target?.state?.lastAttempt?.submissionId !== item.submissionId) return;
-  target.state.lastAttempt = { ...target.state.lastAttempt, isCorrect: res.isCorrect, pendingSync: false };
+  const wasPending = Boolean(target.state.lastAttempt.pendingSync);
+  const prevCorrect = Boolean(target.state.lastAttempt.isCorrect);
+  const isCorrect = Boolean(res.isCorrect);
+  target.state.lastAttempt = { ...target.state.lastAttempt, isCorrect, pendingSync: false };
   if (typeof res.isWrongPending === 'boolean') target.state.isWrongPending = res.isWrongPending;
   if (typeof res.correctAnswer === 'string' && res.correctAnswer) target.answer = res.correctAnswer;
   if (typeof res.explanation === 'string' && res.explanation) target.explanation = res.explanation;
+  if (!Array.isArray(target.recentHistory)) {
+    target.recentHistory = [isCorrect];
+  } else if (wasPending && target.recentHistory.length > 0 && target.recentHistory[target.recentHistory.length - 1] === prevCorrect) {
+    target.recentHistory = [...target.recentHistory.slice(0, -1), isCorrect].slice(-5);
+  } else if (!wasPending) {
+    target.recentHistory = [...target.recentHistory, isCorrect].slice(-5);
+  }
+}
+
+function resetClientSession() {
+  stopSyncStream();
+  syncLastRev = 0;
+  bindAnswerSession(null);
+  teardownQuizSession();
+  clearQuizSnapshot();
+  resetLibraryCache();
+  state.shortcutsOpen = false;
+  state.lightboxImage = null;
 }
 
 async function flushOfflineSubmissions() {
@@ -422,15 +449,12 @@ const api = createApiClient({
   getSessionScope: () => state.view === 'app' ? sessionScope : null,
   onUnauthorized: () => {
     if (state.view !== 'pair' && state.view !== 'boot') {
-      stopSyncStream();
       bootOffline = false;
       bootErrorMessage = '';
-      teardownQuizSession();
+      resetClientSession();
       state.view = 'pair';
       state.pairPin = '';
       state.pairError = '会话已失效，请重新输入配对码';
-      state.shortcutsOpen = false;
-      state.lightboxImage = null;
       render();
     }
   },
@@ -449,8 +473,11 @@ const api = createApiClient({
       if (state.view === 'boot' && bootOffline) {
         bootstrap();
       } else if (state.view === 'app') {
+        const hadSyncStream = Boolean(syncStream);
         startSyncStream();
-        checkHeartbeat();
+        if (hadSyncStream || typeof api.subscribeEvents !== 'function') {
+          checkHeartbeat();
+        }
       }
     }
   },
@@ -465,8 +492,9 @@ async function handleManualRetry() {
       return;
     }
     if (res && !res.authenticated && state.view !== 'pair' && state.view !== 'boot') {
-      teardownQuizSession();
+      resetClientSession();
       state.view = 'pair';
+      state.pairPin = '';
       state.pairError = '连接会话已重置，请重新配对';
       render();
       return;
@@ -500,8 +528,9 @@ async function checkHeartbeat() {
     }
     if (res && typeof res.appVersion === 'string') state.appVersion = res.appVersion;
     if (res && !res.authenticated && state.view !== 'pair' && state.view !== 'boot') {
-      teardownQuizSession();
+      resetClientSession();
       state.view = 'pair';
+      state.pairPin = '';
       state.pairError = '连接会话已重置，请重新配对';
       render();
     }
@@ -602,19 +631,22 @@ async function submitPairPin() {
     }
   } finally {
     state.pairSubmitting = false;
-    render();
-    window.requestAnimationFrame(() => {
-      const input = document.getElementById('pin-input');
-      if (input && state.view === 'pair' && state.pairLockUntil <= Date.now()) {
-        input.focus();
-      }
-    });
+    if (state.view === 'pair') {
+      render();
+      window.requestAnimationFrame(() => {
+        const input = document.getElementById('pin-input');
+        if (input && state.view === 'pair' && state.pairLockUntil <= Date.now()) {
+          input.focus();
+        }
+      });
+    }
   }
 }
 
 async function logout() {
   bindAnswerSession(null);
   stopSyncStream();
+  syncLastRev = 0;
   teardownQuizSession();
   clearQuizSnapshot();
   resetLibraryCache();
@@ -667,23 +699,27 @@ async function refreshSummary() {
 }
 
 async function loadBankMeta(bankId, shouldRender = true) {
+  const seq = ++bankMetaSeq;
   if (bankId === null || bankId === undefined) {
     state.bankMeta = null;
     return;
   }
   try {
     const meta = await api.getBankMeta(bankId);
+    if (seq !== bankMetaSeq) return;
+    if (String(state.activeBankId) !== String(bankId)) return;
     state.bankMeta = meta || null;
     state.config.chapterId = null;
     state.config.tag = '';
     state.config.types = [];
   } catch (err) {
+    if (seq !== bankMetaSeq) return;
     if (err.status !== 401) {
       toast(err.message || '加载筛选信息失败', 'error');
     }
     state.bankMeta = null;
   }
-  if (shouldRender && state.view === 'app' && state.route !== 'quiz') {
+  if (shouldRender && seq === bankMetaSeq && state.view === 'app' && state.route !== 'quiz') {
     refreshShellChrome();
     renderRouteContent();
   }
@@ -963,6 +999,18 @@ function scheduleExamDraftSave(delayMs = 450) {
   }, delayMs);
 }
 
+const KEEPALIVE_MAX_BYTES = 60 * 1024;
+
+function utf8ByteLength(str) {
+  try {
+    if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(str).byteLength;
+    if (typeof Blob !== 'undefined') return new Blob([str]).size;
+  } catch {
+    // Fallback below
+  }
+  return str.length * 3;
+}
+
 function sendExamDraftKeepalive() {
   if (!isActiveExam() || !state.quiz.examDirty || state.quiz.examConflict || examSaveInFlight || examSubmitInFlight) {
     return;
@@ -970,16 +1018,35 @@ function sendExamDraftKeepalive() {
   try {
     const draftId = state.quiz.examDraftId;
     const payload = buildExamDraftPayload();
-    fetch(`/api/exam/drafts/${encodeURIComponent(String(draftId))}`, {
+    const bodyText = JSON.stringify(payload);
+    const bytes = utf8ByteLength(bodyText);
+    const url = `/api/exam/drafts/${encodeURIComponent(String(draftId))}`;
+    const headers = {
+      'Content-Type': 'application/json',
+      'X-Linti-Client': '1',
+      ...(sessionScope ? { 'X-Linti-Session-Scope': sessionScope } : {}),
+    };
+    if (bytes > KEEPALIVE_MAX_BYTES) {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        flushExamDraftNow();
+      } else {
+        // Browsers silently drop keepalive fetches > 64 KB; try a non-keepalive best-effort write and warn.
+        console.warn(`[linti] Exam draft payload (${bytes} B) exceeds keepalive limit; falling back to normal fetch.`);
+        fetch(url, {
+          method: 'PUT',
+          headers,
+          credentials: 'same-origin',
+          body: bodyText,
+        }).catch(() => {});
+      }
+      return;
+    }
+    fetch(url, {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Linti-Client': '1',
-        ...(sessionScope ? { 'X-Linti-Session-Scope': sessionScope } : {}),
-      },
+      headers,
       credentials: 'same-origin',
       keepalive: true,
-      body: JSON.stringify(payload),
+      body: bodyText,
     }).catch(() => {});
   } catch {
     // Best-effort only.
@@ -1434,7 +1501,7 @@ function getQuizContext() {
         renderOverlays();
         return;
       }
-      navigateTo('study');
+      navigateTo('study', null, { skipSummaryRefresh: true });
       loadWorkbenchData(state.activeBankId);
     },
     onRequestExamLeave: () => {
@@ -1624,12 +1691,26 @@ function mountQuizWorkspace() {
     },
     onNoteSaved: (questionId, content) => {
       const target = state.quiz.questions.find((q) => String(q.id) === String(questionId));
+      const hadNote = Boolean(target?.state?.note && String(target.state.note).trim());
       if (target) {
         target.note = content;
         if (target.state) target.state.note = content;
       }
-      if (quizMainHostEl && state.route === 'quiz') {
-        renderQuizIntoHost();
+      const hasNote = Boolean(content && String(content).trim());
+      const activeQ = currentQuizQuestion();
+      if (quizMainHostEl && state.route === 'quiz' && activeQ && String(activeQ.id) === String(questionId)) {
+        const noteBtn = quizMainHostEl.querySelector('[data-quiz-action="note"]');
+        if (noteBtn) {
+          noteBtn.classList.toggle('is-active', hasNote);
+          const lbl = noteBtn.querySelector('.tool-label');
+          if (lbl) lbl.textContent = hasNote ? '有笔记' : '笔记';
+        }
+        const savedNoteText = quizMainHostEl.querySelector('.saved-note-text');
+        if (hadNote === hasNote && (!hasNote || savedNoteText)) {
+          if (savedNoteText) savedNoteText.textContent = String(content);
+        } else {
+          renderQuizIntoHost();
+        }
       }
       persistQuizSnapshot();
     },
@@ -1638,8 +1719,14 @@ function mountQuizWorkspace() {
       if (target) {
         target.hasAiExplanation = Boolean(hasExplanation);
       }
-      if (quizMainHostEl && state.route === 'quiz') {
-        renderQuizIntoHost();
+      const activeQ = currentQuizQuestion();
+      if (quizMainHostEl && state.route === 'quiz' && activeQ && String(activeQ.id) === String(questionId)) {
+        const aiBtn = quizMainHostEl.querySelector('[data-quiz-action="ai"]');
+        if (aiBtn) {
+          aiBtn.classList.toggle('is-ai-cached', Boolean(hasExplanation));
+        } else {
+          renderQuizIntoHost();
+        }
       }
     },
   });
@@ -1969,7 +2056,7 @@ function navigateToRouteSilently(route, replace = false, query = null) {
   }, 0);
 }
 
-function navigateTo(route, query = null) {
+function navigateTo(route, query = null, opts = {}) {
   const allowedRoutes = ['study', 'bank', 'flashcards', 'papers', 'wrong', 'collections', 'stats', 'quiz', 'exam', 'exam-result', 'exam-review'];
   const safe = allowedRoutes.includes(route) ? route : 'study';
   if (safe === 'quiz' && (!Array.isArray(state.quiz.questions) || state.quiz.questions.length === 0)) {
@@ -1992,16 +2079,16 @@ function navigateTo(route, query = null) {
           toast('进度暂存失败，请检查网络连接后重试', 'error');
           return;
         }
-        performRouteTransition(safe, query);
+        performRouteTransition(safe, query, opts);
       });
       return;
     }
     teardownQuizSession();
   }
-  performRouteTransition(safe, query);
+  performRouteTransition(safe, query, opts);
 }
 
-function performRouteTransition(safe, query = null) {
+function performRouteTransition(safe, query = null, opts = {}) {
   if (state.route === 'quiz' && safe !== 'quiz') {
     teardownQuizSession();
   }
@@ -2021,7 +2108,7 @@ function performRouteTransition(safe, query = null) {
   navigateToRouteSilently(safe, false, query);
   render();
   window.scrollTo({ top: 0, behavior: 'auto' });
-  if (safe === 'study') {
+  if (safe === 'study' && !opts?.skipSummaryRefresh) {
     refreshSummary();
   } else if (safe === 'stats') {
     refreshStats(true);
@@ -2880,13 +2967,18 @@ window.addEventListener('hashchange', () => {
   else if (route === 'stats') refreshStats(true);
 });
 
+let resizeRafId = null;
 window.addEventListener('resize', () => {
-  syncQuizViewportLock();
-  syncSidebarCollapseUi();
-  if (state.view === 'app' && state.route === 'quiz' && quizShellEl) {
-    syncCompanionLayoutClasses();
-    if (companionCtrl) companionCtrl.update(buildCompanionOptions());
-  }
+  if (resizeRafId !== null) return;
+  resizeRafId = window.requestAnimationFrame(() => {
+    resizeRafId = null;
+    syncQuizViewportLock();
+    syncSidebarCollapseUi();
+    if (state.view === 'app' && state.route === 'quiz' && quizShellEl) {
+      syncCompanionLayoutClasses();
+      if (companionCtrl) companionCtrl.update(buildCompanionOptions());
+    }
+  });
 });
 
 window.addEventListener('beforeunload', () => {

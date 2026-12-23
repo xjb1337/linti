@@ -130,6 +130,7 @@ class LanWebController(
                     synchronized(lifecycleLock) {
                         if (lifecycleGeneration.get() != gen) return@launch
                         runCatching { server.stop() }
+                        router.clearAllSessionLabelMaps()
                         authManager.clearAll()
                         idleWatchJob?.cancel()
                         idleWatchJob = null
@@ -159,6 +160,7 @@ class LanWebController(
             idleWatchJob?.cancel()
             idleWatchJob = null
             runCatching { server.stop() }
+            router.clearAllSessionLabelMaps()
             authManager.clearAll()
             startedAtMs = 0L
             updateState {
@@ -180,6 +182,7 @@ class LanWebController(
         synchronized(lifecycleLock) {
             if (!_state.value.running) return
             val now = clock()
+            router.clearAllSessionLabelMaps()
             authManager.rotateCredentials(now)
             updateState { current ->
                 current.copy(
