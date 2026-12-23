@@ -1,6 +1,6 @@
 # Linti 项目开发约束
 
-## 1. Room 数据库与迁移（当前 schema `v17`）
+## 1. Room 数据库与迁移（当前 schema `v18`）
 - 每次修改 `LintiDatabase` 表结构、索引或递增 `version` 时，必须：
   1. 在 `Migrations.kt` 新增对应 `MIGRATION_X_Y` 并在 `LintiDatabase.create()` 中注册；创建索引时必须与 Room `@Entity(indices = [...])` 默认命名（`index_<table>_<col1>_<col2>...`）一字不差。
   2. 同步更新所有直接打开最新版本号 `LintiDatabase` 的迁移测试（如 `app/src/test/java/com/xjb/linti/data/db/LintiDatabaseMigrationTest.kt` 中的 `.addMigrations(...)`），并补齐对应版本的迁移回归测试。
