@@ -62,7 +62,9 @@ import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.StatusPill
 import androidx.compose.foundation.layout.PaddingValues
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
+import android.util.Log
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -74,12 +76,19 @@ fun PastPapersScreen(viewModel: LintiViewModel, bankId: Long, onBack: () -> Unit
     var selecting by rememberSaveable { mutableStateOf(false) }
     val items by remember(paperId) { viewModel.pastPaperItems(paperId ?: -1L) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val paper = papers.firstOrNull { it.id == paperId }
+    val availableQuestions = remember(questions, items) {
+        val existingIds = items.mapTo(mutableSetOf()) { it.questionId }
+        questions.filterNot { it.id in existingIds }
+    }
     val scope = rememberCoroutineScope()
     fun perform(block: suspend () -> Unit) {
         scope.launch {
             try {
                 block()
-            } catch (error: IllegalArgumentException) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("PastPapersScreen", "Past paper action failed", error)
                 viewModel.showMessage(error.message ?: "操作失败")
             }
         }
@@ -100,7 +109,7 @@ fun PastPapersScreen(viewModel: LintiViewModel, bankId: Long, onBack: () -> Unit
             }
         }
         selecting && paper != null -> PastPaperQuestionSelectionContent(
-            questions = questions.filter { q -> items.none { it.questionId == q.id } },
+            questions = availableQuestions,
             onBack = { selecting = false },
             onAdd = { ids -> perform { viewModel.addQuestionsToPastPaper(paper.id, ids); selecting = false } },
         )
@@ -136,16 +145,16 @@ fun PastPaperListContent(papers: List<PastPaper>, onBack: () -> Unit, onCreate: 
             contentPadding = PaddingValues(top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item {
+            item(contentType = "paper_list_header") {
                 LintiPageHeader(title = "真题", onBack = onBack, modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp),
                     actions = { TextButton(onClick = onCreate) { Text("新建") } })
             }
             grouped.forEach { (year, group) ->
-                item(key = "year-$year") {
+                item(key = "year-$year", contentType = "paper_year_header") {
                     Text("${year}年", style = MaterialTheme.typography.titleMedium,
                         modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp).testTag("paper-year-$year"))
                 }
-                items(group, key = { "paper-${it.id}" }) { paper ->
+                items(group, key = { "paper-${it.id}" }, contentType = { "paper_row" }) { paper ->
                     LintiCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("paper-${paper.id}"), onClick = { onOpen(paper.id) }) {
                         Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -232,7 +241,7 @@ fun PastPaperDetailContent(
                 }
             }
         }
-        items(ordered, key = { it.questionId }) { item ->
+        items(ordered, key = { it.questionId }, contentType = { "paper_detail_item" }) { item ->
             val question = byId[item.questionId]
             if (question != null) LintiCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("paper-item-${item.questionId}")) {
                 Column {
@@ -269,13 +278,16 @@ fun PastPaperDetailContent(
 @Composable
 fun PastPaperQuestionSelectionContent(questions: List<Question>, onBack: () -> Unit, onAdd: (List<Long>) -> Unit) {
     var selected by remember { mutableStateOf<List<Long>>(emptyList()) }
+    val selectable = remember(questions) {
+        questions.filter { it.origin != com.xjb.linti.domain.QuestionOrigin.AI_GENERATED }
+    }
     LazyColumn(modifier = Modifier.fillMaxSize()) {
         stickyHeader {
             LintiPageHeader(title = "加题", onBack = onBack, modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp), actions = {
                 TextButton(enabled = selected.isNotEmpty(), onClick = { onAdd(selected) }) { Text("加入 (${selected.size})") }
             })
         }
-        items(questions.filter { it.origin != com.xjb.linti.domain.QuestionOrigin.AI_GENERATED }, key = { it.id }) { question ->
+        items(selectable, key = { it.id }, contentType = { "paper_selectable_question" }) { question ->
             val toggle = { selected = if (question.id in selected) selected - question.id else selected + question.id }
             Row(modifier = Modifier.fillMaxWidth().clickable { toggle() }.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = question.id in selected, onCheckedChange = { toggle() }, modifier = Modifier.testTag("paper-select-${question.id}"))

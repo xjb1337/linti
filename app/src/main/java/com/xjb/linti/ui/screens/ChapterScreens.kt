@@ -46,7 +46,10 @@ import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiPageHeader
+import android.util.Log
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -58,7 +61,10 @@ fun ChapterScreen(viewModel: LintiViewModel, bankId: Long, onBack: () -> Unit) {
         scope.launch {
             try {
                 block()
-            } catch (error: IllegalArgumentException) {
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("ChapterScreen", "Chapter action failed", error)
                 viewModel.showMessage(error.message ?: "操作失败")
             }
         }
@@ -85,20 +91,29 @@ fun ChapterContent(
     onReorder: (Long, Int) -> Unit,
     onMove: (Set<Long>, Long?) -> Unit,
 ) {
-    var inQuestions by remember { mutableStateOf(false) }
-    var currentChapter by remember { mutableStateOf<Long?>(null) }
+    var inQuestions by rememberSaveable { mutableStateOf(false) }
+    var currentChapter by rememberSaveable { mutableStateOf<Long?>(null) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
-    var editing by remember { mutableStateOf(false) }
-    var editingChapter by remember { mutableStateOf<Chapter?>(null) }
-    var name by remember { mutableStateOf("") }
-    var deleting by remember { mutableStateOf<Chapter?>(null) }
+    var editing by rememberSaveable { mutableStateOf(false) }
+    var editingChapterId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var deletingChapterId by rememberSaveable { mutableStateOf<Long?>(null) }
     var moveMenu by remember { mutableStateOf(false) }
+    val editingChapter = remember(chapters, editingChapterId) {
+        editingChapterId?.let { id -> chapters.firstOrNull { it.id == id } }
+    }
+    val deleting = remember(chapters, deletingChapterId) {
+        deletingChapterId?.let { id -> chapters.firstOrNull { it.id == id } }
+    }
     val exitQuestions = { inQuestions = false; selected = emptySet() }
     BackHandler(enabled = inQuestions && !editing) { exitQuestions() }
     BackHandler(enabled = editing) { editing = false }
-    val ordered = chapters.sortedWith(compareBy(Chapter::sortOrder, Chapter::id))
-    val shown = questions.filter { it.chapterId == currentChapter }
-    val title = if (currentChapter == null) "未分类" else ordered.firstOrNull { it.id == currentChapter }?.name ?: "章节"
+    val ordered = remember(chapters) { chapters.sortedWith(compareBy(Chapter::sortOrder, Chapter::id)) }
+    val shown = remember(questions, currentChapter) { questions.filter { it.chapterId == currentChapter } }
+    val countsByChapter = remember(questions) { questions.groupingBy { it.chapterId }.eachCount() }
+    val title = remember(currentChapter, ordered) {
+        if (currentChapter == null) "未分类" else ordered.firstOrNull { it.id == currentChapter }?.name ?: "章节"
+    }
 
     if (editing) {
         val duplicate = ordered.any { it.id != editingChapter?.id && it.name == name.trim() }
@@ -137,12 +152,12 @@ fun ChapterContent(
                                 }
                             }
                         }
-                    } else TextButton(onClick = { editingChapter = null; name = ""; editing = true }) { Text("新建") }
+                    } else TextButton(onClick = { editingChapterId = null; name = ""; editing = true }) { Text("新建") }
                 })
         }
         if (inQuestions) {
-            item { Text("已选 ${selected.size} 题", modifier = Modifier.padding(horizontal = 20.dp)) }
-            items(shown, key = { it.id }) { question ->
+            item(contentType = "chapter_selection_count") { Text("已选 ${selected.size} 题", modifier = Modifier.padding(horizontal = 20.dp)) }
+            items(shown, key = { it.id }, contentType = { "chapter_question" }) { question ->
                 Row(modifier = Modifier.fillMaxWidth().clickable {
                     selected = if (question.id in selected) selected - question.id else selected + question.id
                 }.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -153,8 +168,8 @@ fun ChapterContent(
                 }
             }
         } else {
-            items(ordered, key = { it.id }) { chapter ->
-                val count = questions.count { it.chapterId == chapter.id }
+            items(ordered, key = { it.id }, contentType = { "chapter_row" }) { chapter ->
+                val count = countsByChapter[chapter.id] ?: 0
                 LintiCard(modifier = Modifier.padding(horizontal = 16.dp)) {
                     Column {
                         Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { currentChapter = chapter.id; inQuestions = true }, verticalAlignment = Alignment.CenterVertically) {
@@ -165,17 +180,17 @@ fun ChapterContent(
                         Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                             IconButton(enabled = chapter != ordered.first(), onClick = { onReorder(chapter.id, -1) }) { Icon(Icons.Outlined.ArrowUpward, "上移${chapter.name}") }
                             IconButton(enabled = chapter != ordered.last(), onClick = { onReorder(chapter.id, 1) }) { Icon(Icons.Outlined.ArrowDownward, "下移${chapter.name}") }
-                            IconButton(onClick = { editingChapter = chapter; name = chapter.name; editing = true }) { Icon(Icons.Outlined.Edit, "重命名${chapter.name}") }
-                            IconButton(onClick = { deleting = chapter }) { Icon(Icons.Outlined.DeleteOutline, "删除${chapter.name}") }
+                            IconButton(onClick = { editingChapterId = chapter.id; name = chapter.name; editing = true }) { Icon(Icons.Outlined.Edit, "重命名${chapter.name}") }
+                            IconButton(onClick = { deletingChapterId = chapter.id }) { Icon(Icons.Outlined.DeleteOutline, "删除${chapter.name}") }
                         }
                     }
                 }
             }
-            item {
+            item(contentType = "chapter_uncategorized") {
                 LintiCard(modifier = Modifier.padding(horizontal = 16.dp), onClick = { currentChapter = null; inQuestions = true }) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("未分类", modifier = Modifier.weight(1f))
-                        Text("${questions.count { it.chapterId == null }} 题")
+                        Text("${countsByChapter[null] ?: 0} 题")
                         Icon(Icons.Outlined.ChevronRight, contentDescription = null)
                     }
                 }
@@ -183,8 +198,8 @@ fun ChapterContent(
         }
     }
     deleting?.let { chapter ->
-        val count = questions.count { it.chapterId == chapter.id }
+        val count = countsByChapter[chapter.id] ?: 0
         LintiConfirmationSheet("删除 ${chapter.name}？", "$count 题将回到未分类", "删除", danger = true,
-            onConfirm = { onDelete(chapter.id); deleting = null }, onDismiss = { deleting = null })
+            onConfirm = { onDelete(chapter.id); deletingChapterId = null }, onDismiss = { deletingChapterId = null })
     }
 }

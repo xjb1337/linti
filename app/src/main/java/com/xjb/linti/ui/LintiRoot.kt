@@ -93,7 +93,6 @@ import com.xjb.linti.ui.screens.BankDetailBatchSection
 import com.xjb.linti.ui.screens.ChapterScreen
 import com.xjb.linti.ui.screens.DataSettingsScreen
 import com.xjb.linti.ui.screens.LanWebScreen
-import com.xjb.linti.ui.screens.OcrSettingsScreen
 import com.xjb.linti.ui.screens.PastPapersScreen
 import com.xjb.linti.ui.screens.PasteImportScreen
 import com.xjb.linti.ui.screens.BankHomeScreen
@@ -105,10 +104,8 @@ import com.xjb.linti.ui.screens.ExamSetupScreen
 import com.xjb.linti.ui.screens.FavoritesScreen
 import com.xjb.linti.ui.screens.FlashcardsScreen
 import com.xjb.linti.ui.screens.HomeScreen
-import com.xjb.linti.ui.screens.ImageOcrScreen
 import com.xjb.linti.ui.screens.ImportReviewScreen
 import com.xjb.linti.ui.screens.NotesScreen
-import com.xjb.linti.ui.screens.PdfOcrScreen
 import com.xjb.linti.ui.screens.QuestionEditScreen
 import com.xjb.linti.ui.screens.QuizScreen
 import com.xjb.linti.ui.screens.ReciteScreen
@@ -129,7 +126,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val pendingExamNavigation by viewModel.pendingExamNavigation.collectAsStateWithLifecycle()
     val activeBankId by viewModel.activeBankId.collectAsStateWithLifecycle()
-    val eyeCarePaperMode by viewModel.eyeCarePaperMode.collectAsStateWithLifecycle()
     val appearanceConfig by viewModel.appearanceConfig.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -277,85 +273,59 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 .consumeWindowInsets(innerPadding),
             contentAlignment = Alignment.TopCenter,
         ) {
+        fun tabEnter(
+            from: String?,
+            to: String?,
+            pop: Boolean,
+        ): EnterTransition {
+            val isTabSwitch = from in Routes.topLevel && to in Routes.topLevel
+            return if (isTabSwitch) {
+                when (appearanceConfig.tabTransitionStyle) {
+                    TabTransitionStyle.FADE -> fadeIn(tween(180, easing = LintiMotion.EaseOut))
+                    TabTransitionStyle.SLIDE -> {
+                        val direction = tabIndex(to) - tabIndex(from)
+                        slideInHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { width ->
+                            if (direction > 0) width else if (direction < 0) -width else 0
+                        } + fadeIn(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
+                    }
+                    TabTransitionStyle.NONE -> EnterTransition.None
+                }
+            } else {
+                slideInHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) {
+                    if (pop) -it / 10 else it / 4
+                } + fadeIn(tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut))
+            }
+        }
+        fun tabExit(
+            from: String?,
+            to: String?,
+            pop: Boolean,
+        ): ExitTransition {
+            val isTabSwitch = from in Routes.topLevel && to in Routes.topLevel
+            return if (isTabSwitch) {
+                when (appearanceConfig.tabTransitionStyle) {
+                    TabTransitionStyle.FADE -> fadeOut(tween(140, easing = LintiMotion.EaseOut))
+                    TabTransitionStyle.SLIDE -> {
+                        val direction = tabIndex(to) - tabIndex(from)
+                        slideOutHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { width ->
+                            if (direction > 0) -width / 4 else if (direction < 0) width / 4 else 0
+                        } + fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
+                    }
+                    TabTransitionStyle.NONE -> ExitTransition.None
+                }
+            } else {
+                slideOutHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) {
+                    if (pop) it / 3 else -it / 10
+                } + fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
+            }
+        }
         NavHost(
             navController = navController,
             startDestination = Routes.Home,
-            enterTransition = {
-                val isTabSwitch = initialState.destination.route in Routes.topLevel &&
-                    targetState.destination.route in Routes.topLevel
-                if (isTabSwitch) {
-                    when (appearanceConfig.tabTransitionStyle) {
-                        TabTransitionStyle.FADE -> fadeIn(tween(180, easing = LintiMotion.EaseOut))
-                        TabTransitionStyle.SLIDE -> {
-                            val direction = tabIndex(targetState.destination.route) - tabIndex(initialState.destination.route)
-                            slideInHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { width ->
-                                if (direction > 0) width else if (direction < 0) -width else 0
-                            } + fadeIn(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
-                        }
-                        TabTransitionStyle.NONE -> EnterTransition.None
-                    }
-                } else {
-                    slideInHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { it / 4 } +
-                        fadeIn(tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut))
-                }
-            },
-            exitTransition = {
-                val isTabSwitch = initialState.destination.route in Routes.topLevel &&
-                    targetState.destination.route in Routes.topLevel
-                if (isTabSwitch) {
-                    when (appearanceConfig.tabTransitionStyle) {
-                        TabTransitionStyle.FADE -> fadeOut(tween(140, easing = LintiMotion.EaseOut))
-                        TabTransitionStyle.SLIDE -> {
-                            val direction = tabIndex(targetState.destination.route) - tabIndex(initialState.destination.route)
-                            slideOutHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { width ->
-                                if (direction > 0) -width / 4 else if (direction < 0) width / 4 else 0
-                            } + fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
-                        }
-                        TabTransitionStyle.NONE -> ExitTransition.None
-                    }
-                } else {
-                    slideOutHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { -it / 10 } +
-                        fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
-                }
-            },
-            popEnterTransition = {
-                val isTabSwitch = initialState.destination.route in Routes.topLevel &&
-                    targetState.destination.route in Routes.topLevel
-                if (isTabSwitch) {
-                    when (appearanceConfig.tabTransitionStyle) {
-                        TabTransitionStyle.FADE -> fadeIn(tween(180, easing = LintiMotion.EaseOut))
-                        TabTransitionStyle.SLIDE -> {
-                            val direction = tabIndex(targetState.destination.route) - tabIndex(initialState.destination.route)
-                            slideInHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { width ->
-                                if (direction > 0) width else if (direction < 0) -width else 0
-                            } + fadeIn(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
-                        }
-                        TabTransitionStyle.NONE -> EnterTransition.None
-                    }
-                } else {
-                    slideInHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { -it / 10 } +
-                        fadeIn(tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut))
-                }
-            },
-            popExitTransition = {
-                val isTabSwitch = initialState.destination.route in Routes.topLevel &&
-                    targetState.destination.route in Routes.topLevel
-                if (isTabSwitch) {
-                    when (appearanceConfig.tabTransitionStyle) {
-                        TabTransitionStyle.FADE -> fadeOut(tween(140, easing = LintiMotion.EaseOut))
-                        TabTransitionStyle.SLIDE -> {
-                            val direction = tabIndex(targetState.destination.route) - tabIndex(initialState.destination.route)
-                            slideOutHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { width ->
-                                if (direction > 0) -width / 4 else if (direction < 0) width / 4 else 0
-                            } + fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
-                        }
-                        TabTransitionStyle.NONE -> ExitTransition.None
-                    }
-                } else {
-                    slideOutHorizontally(tween(LintiMotion.NavSlideMillis, easing = LintiMotion.EaseOut)) { it / 3 } +
-                        fadeOut(tween(LintiMotion.NavFadeMillis, easing = LintiMotion.EaseOut))
-                }
-            },
+            enterTransition = { tabEnter(initialState.destination.route, targetState.destination.route, pop = false) },
+            exitTransition = { tabExit(initialState.destination.route, targetState.destination.route, pop = false) },
+            popEnterTransition = { tabEnter(initialState.destination.route, targetState.destination.route, pop = true) },
+            popExitTransition = { tabExit(initialState.destination.route, targetState.destination.route, pop = true) },
             modifier = if (showNavigationRail) {
                 Modifier
                     .widthIn(max = TabletContentMaxWidth)
@@ -370,8 +340,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 HomeScreen(
                     viewModel = viewModel,
                     onReview = { navController.navigate(Routes.Review) },
-                    onImageOcr = { navController.navigate(Routes.ImageOcr) },
-                    onPdfOcr = { navController.navigate(Routes.PdfOcr) },
                     onOpenBank = { navController.navigate(Routes.bank(it)) },
                     onAiQuestions = { navController.navigate(Routes.AiQuestionsHome) },
                     onQuiz = { navController.navigate(Routes.Quiz) },
@@ -402,8 +370,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onQuiz = { navController.navigate(Routes.Quiz) },
                     onReview = { navController.navigate(Routes.Review) },
                     onSplitImport = { navController.navigate(Routes.SplitImport) },
-                    onImageOcr = { navController.navigate(Routes.ImageOcr) },
-                    onPdfOcr = { navController.navigate(Routes.PdfOcr) },
                     onPasteImport = { navController.navigate(Routes.PasteImport) },
                     onAiQuestions = { navController.navigate(Routes.AiQuestionsHome) },
                     onOpenAiSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
@@ -435,9 +401,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
             }
             page(Routes.SettingsAi, edgeToEdgeTop = true) {
                 AiServiceSettingsScreen(viewModel, onBack = { navController.popBackStack() })
-            }
-            page(Routes.SettingsOcr, edgeToEdgeTop = true) {
-                OcrSettingsScreen(viewModel, onBack = { navController.popBackStack() })
             }
             page(Routes.SettingsData, edgeToEdgeTop = true) {
                 DataSettingsScreen(viewModel, onBack = { navController.popBackStack() })
@@ -489,30 +452,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                             popUpTo(Routes.SplitImport) { inclusive = true }
                         }
                     },
-                )
-            }
-            page(Routes.ImageOcr) {
-                ImageOcrScreen(
-                    viewModel = viewModel,
-                    onBack = { navController.popBackStack() },
-                    onRecognized = {
-                        navController.navigate(Routes.Review) {
-                            popUpTo(Routes.ImageOcr) { inclusive = true }
-                        }
-                    },
-                    onOpenSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
-                )
-            }
-            page(Routes.PdfOcr) {
-                PdfOcrScreen(
-                    viewModel = viewModel,
-                    onBack = { navController.popBackStack() },
-                    onRecognized = {
-                        navController.navigate(Routes.Review) {
-                            popUpTo(Routes.PdfOcr) { inclusive = true }
-                        }
-                    },
-                    onOpenSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
                 )
             }
             page(
@@ -711,8 +650,8 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onEditQuestion = { questionId ->
                         navController.navigate(Routes.questionEdit(questionId))
                     },
-                    eyeCarePaper = eyeCarePaperMode,
-                    onToggleEyeCarePaper = { viewModel.setEyeCarePaperMode(!eyeCarePaperMode) },
+                    eyeCarePaper = appearanceConfig.eyeCarePaper,
+                    onToggleEyeCarePaper = { viewModel.setEyeCarePaperMode(!appearanceConfig.eyeCarePaper) },
                 )
             }
             page(Routes.Result, edgeToEdgeTop = true) {

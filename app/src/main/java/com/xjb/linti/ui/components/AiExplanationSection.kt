@@ -63,6 +63,8 @@ import com.xjb.linti.ui.AiFollowUpThreadState
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.screens.scaledTextStyle
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 val LocalAiExplanationSettings = staticCompositionLocalOf<() -> Unit> { {} }
 
@@ -77,19 +79,32 @@ fun AiExplanationSection(
 ) {
     val record by remember(viewModel, questionId) { viewModel.observeAiExplanation(questionId) }
         .collectAsStateWithLifecycle(initialValue = null)
-    val requests by viewModel.aiExplanationRequests.collectAsStateWithLifecycle()
+    val requestFlow = remember(viewModel, questionId) {
+        viewModel.aiExplanationRequests
+            .map { it[questionId] ?: AiExplanationRequestState() }
+            .distinctUntilChanged()
+    }
+    val request by requestFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.aiExplanationRequests.value[questionId] ?: AiExplanationRequestState(),
+    )
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
     val openSettings = LocalAiExplanationSettings.current
     val coordinator = LocalAiFollowUpCoordinator.current
-    val followUpThreads = coordinator?.threads?.collectAsStateWithLifecycle()?.value
-    val followUpState = followUpThreads?.get(questionId) ?: AiFollowUpThreadState()
+    val followUpFlow = remember(coordinator, questionId) {
+        coordinator?.threads
+            ?.map { it[questionId] ?: AiFollowUpThreadState() }
+            ?.distinctUntilChanged()
+    }
+    val followUpState = followUpFlow?.collectAsStateWithLifecycle(
+        initialValue = coordinator?.stateFor(questionId) ?: AiFollowUpThreadState(),
+    )?.value ?: AiFollowUpThreadState()
     val baseExplanation = record?.explanation?.content
 
     AiExplanationContent(
         record = record,
         questionId = questionId,
         fontScale = fontScale,
-        request = requests[questionId] ?: AiExplanationRequestState(),
+        request = request,
         onGenerate = { viewModel.requestAiExplanation(questionId, openSettings) },
         onDelete = {
             coordinator?.clear(questionId)

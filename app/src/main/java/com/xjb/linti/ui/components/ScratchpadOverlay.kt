@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -33,7 +35,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,19 +80,44 @@ fun eraseStrokeAt(
     x: Float,
     y: Float,
     hitRadiusPx: Float,
+): List<StrokePath> = eraseStrokeAtScaled(strokes, x, y, 1f, 1f, hitRadiusPx)
+
+private fun eraseStrokeAtScaled(
+    strokes: List<StrokePath>,
+    xPx: Float,
+    yPx: Float,
+    scaleX: Float,
+    scaleY: Float,
+    hitRadiusPx: Float,
 ): List<StrokePath> {
     val hitIndex = strokes.indexOfLast { stroke ->
-        strokeHitsPoint(stroke, x, y, hitRadiusPx)
+        strokeHitsPoint(stroke, xPx, yPx, scaleX, scaleY, hitRadiusPx)
     }
     return if (hitIndex < 0) strokes else strokes.filterIndexed { index, _ -> index != hitIndex }
 }
 
-private fun strokeHitsPoint(stroke: StrokePath, x: Float, y: Float, radius: Float): Boolean {
+private fun strokeHitsPoint(
+    stroke: StrokePath,
+    x: Float,
+    y: Float,
+    scaleX: Float,
+    scaleY: Float,
+    radius: Float,
+): Boolean {
     val pts = stroke.points
     if (pts.isEmpty()) return false
-    if (pts.size == 1) return hypot(pts[0].x - x, pts[0].y - y) <= radius
+    if (pts.size == 1) return hypot(pts[0].x * scaleX - x, pts[0].y * scaleY - y) <= radius
     for (i in 0 until pts.lastIndex) {
-        if (distancePointToSegment(x, y, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) <= radius) {
+        if (
+            distancePointToSegment(
+                x,
+                y,
+                pts[i].x * scaleX,
+                pts[i].y * scaleY,
+                pts[i + 1].x * scaleX,
+                pts[i + 1].y * scaleY,
+            ) <= radius
+        ) {
             return true
         }
     }
@@ -168,11 +194,6 @@ internal fun decodeScratchpadMap(raw: String): Map<Long, List<StrokePath>> {
     }
 }
 
-val ScratchpadMapSaver: Saver<Map<Long, List<StrokePath>>, String> = Saver(
-    save = { encodeScratchpadMap(it) },
-    restore = { decodeScratchpadMap(it) },
-)
-
 private fun toStoredPoint(x: Float, y: Float, widthPx: Float, heightPx: Float, normalized: Boolean): StrokePoint =
     if (normalized) {
         StrokePoint(
@@ -191,36 +212,14 @@ private fun eraseStrokeAtCanvas(
     heightPx: Float,
     hitRadiusPx: Float,
     normalized: Boolean,
-): List<StrokePath> {
-    if (!normalized) return eraseStrokeAt(strokes, xPx, yPx, hitRadiusPx)
-    val safeW = widthPx.coerceAtLeast(1f)
-    val safeH = heightPx.coerceAtLeast(1f)
-    val hitIndex = strokes.indexOfLast { stroke ->
-        val pts = stroke.points
-        if (pts.isEmpty()) return@indexOfLast false
-        if (pts.size == 1) {
-            hypot(pts[0].x * safeW - xPx, pts[0].y * safeH - yPx) <= hitRadiusPx
-        } else {
-            var hit = false
-            for (i in 0 until pts.lastIndex) {
-                if (distancePointToSegment(
-                        xPx,
-                        yPx,
-                        pts[i].x * safeW,
-                        pts[i].y * safeH,
-                        pts[i + 1].x * safeW,
-                        pts[i + 1].y * safeH,
-                    ) <= hitRadiusPx
-                ) {
-                    hit = true
-                    break
-                }
-            }
-            hit
-        }
-    }
-    return if (hitIndex < 0) strokes else strokes.filterIndexed { index, _ -> index != hitIndex }
-}
+): List<StrokePath> = eraseStrokeAtScaled(
+    strokes = strokes,
+    xPx = xPx,
+    yPx = yPx,
+    scaleX = if (normalized) widthPx.coerceAtLeast(1f) else 1f,
+    scaleY = if (normalized) heightPx.coerceAtLeast(1f) else 1f,
+    hitRadiusPx = hitRadiusPx,
+)
 
 private fun buildStrokePath(points: List<StrokePoint>, widthPx: Float, heightPx: Float, normalized: Boolean): Path {
     val sx = if (normalized) widthPx else 1f
@@ -247,18 +246,35 @@ fun ScratchpadOverlay(
     var colorIndex by remember { mutableIntStateOf(0) }
     var eraserMode by remember { mutableStateOf(false) }
     val activePointBuffer = remember { ArrayList<StrokePoint>() }
+    val activePath = remember { Path() }
+    var activePathCanvasW by remember { mutableFloatStateOf(0f) }
+    var activePathCanvasH by remember { mutableFloatStateOf(0f) }
     var activeVersion by remember { mutableIntStateOf(0) }
     var cachedCanvasWidth by remember { mutableFloatStateOf(0f) }
     var cachedCanvasHeight by remember { mutableFloatStateOf(0f) }
-    val cachedPaths = remember(strokes, normalizedCoordinates, cachedCanvasWidth, cachedCanvasHeight) {
+    val pathCache = remember(normalizedCoordinates, cachedCanvasWidth, cachedCanvasHeight) {
+        java.util.IdentityHashMap<StrokePath, Path>()
+    }
+    val strokeStyleCache = remember(density) { HashMap<Float, Stroke>() }
+    val cachedPaths = remember(strokes, pathCache, normalizedCoordinates, cachedCanvasWidth, cachedCanvasHeight) {
         val w = cachedCanvasWidth
         val h = cachedCanvasHeight
         if (normalizedCoordinates && (w <= 0f || h <= 0f)) {
             emptyList()
         } else {
-            strokes.map { stroke ->
-                if (stroke.points.size > 1) buildStrokePath(stroke.points, w, h, normalizedCoordinates) else null
+            val activeSet = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<StrokePath, Boolean>())
+            val list = strokes.map { stroke ->
+                activeSet.add(stroke)
+                if (stroke.points.size > 1) {
+                    pathCache.getOrPut(stroke) {
+                        buildStrokePath(stroke.points, w, h, normalizedCoordinates)
+                    }
+                } else {
+                    null
+                }
             }
+            pathCache.keys.retainAll(activeSet)
+            list
         }
     }
     val latestStrokes by androidx.compose.runtime.rememberUpdatedState(strokes)
@@ -318,28 +334,35 @@ fun ScratchpadOverlay(
                                 }
                             }
                         } else {
+                            val sx = if (normalizedCoordinates) canvasW else 1f
+                            val sy = if (normalizedCoordinates) canvasH else 1f
                             activePointBuffer.clear()
-                            activePointBuffer.add(
-                                toStoredPoint(down.position.x, down.position.y, canvasW, canvasH, normalizedCoordinates),
-                            )
+                            activePath.reset()
+                            val startPt = toStoredPoint(down.position.x, down.position.y, canvasW, canvasH, normalizedCoordinates)
+                            activePointBuffer.add(startPt)
+                            activePath.moveTo(startPt.x * sx, startPt.y * sy)
+                            activePathCanvasW = canvasW
+                            activePathCanvasH = canvasH
                             activeVersion++
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id } ?: break
                                 change.consume()
                                 if (!change.pressed) break
-                                activePointBuffer.add(
-                                    toStoredPoint(change.position.x, change.position.y, canvasW, canvasH, normalizedCoordinates),
-                                )
+                                val nextPt = toStoredPoint(change.position.x, change.position.y, canvasW, canvasH, normalizedCoordinates)
+                                activePointBuffer.add(nextPt)
+                                activePath.lineTo(nextPt.x * sx, nextPt.y * sy)
                                 activeVersion++
                             }
                             if (activePointBuffer.isNotEmpty()) {
                                 val finished = StrokePath(activePointBuffer.toList(), widthDp, colorIndex)
                                 activePointBuffer.clear()
+                                activePath.reset()
                                 activeVersion++
                                 latestOnStrokesChange(latestStrokes + finished)
                             } else {
                                 activePointBuffer.clear()
+                                activePath.reset()
                                 activeVersion++
                             }
                         }
@@ -359,10 +382,13 @@ fun ScratchpadOverlay(
                     drawCircle(color = color, radius = pxWidth / 2f, center = Offset(p.x * sx, p.y * sy))
                 } else if (stroke.points.size > 1) {
                     val path = cachedPaths.getOrNull(index) ?: buildStrokePath(stroke.points, w, h, normalizedCoordinates)
+                    val style = strokeStyleCache.getOrPut(stroke.widthDp) {
+                        Stroke(width = pxWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    }
                     drawPath(
                         path = path,
                         color = color,
-                        style = Stroke(width = pxWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        style = style,
                     )
                 }
             }
@@ -373,10 +399,18 @@ fun ScratchpadOverlay(
                     val p = activePointBuffer[0]
                     drawCircle(color = color, radius = pxWidth / 2f, center = Offset(p.x * sx, p.y * sy))
                 } else {
+                    val style = strokeStyleCache.getOrPut(widthDp) {
+                        Stroke(width = pxWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    }
+                    val pathToDraw = if (!normalizedCoordinates || (activePathCanvasW == w && activePathCanvasH == h)) {
+                        activePath
+                    } else {
+                        buildStrokePath(activePointBuffer, w, h, normalizedCoordinates)
+                    }
                     drawPath(
-                        path = buildStrokePath(activePointBuffer, w, h, normalizedCoordinates),
+                        path = pathToDraw,
                         color = color,
-                        style = Stroke(width = pxWidth, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                        style = style,
                     )
                 }
             }
@@ -393,7 +427,9 @@ fun ScratchpadOverlay(
                 shadowElevation = 2.dp,
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    modifier = Modifier
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {

@@ -150,11 +150,28 @@ fun TopicPracticeSetupContent(
     var selectedCount by remember { mutableStateOf<Int?>(null) }
 
     val singleBankId = selectedBankIds.singleOrNull()
+    val enabledBankIds = remember(questions) {
+        questions.mapTo(mutableSetOf()) { it.bankId }
+    }
     val bankChapters = remember(chapters, singleBankId) {
         chapters.filter { it.bankId == singleBankId }.sortedWith(compareBy(Chapter::sortOrder, Chapter::id))
     }
     var selectedChapterIds by remember(selectedBankIds, chapters) {
         mutableStateOf<Set<Long?>>(bankChapters.map { it.id }.toSet() + setOf(null))
+    }
+    val chapterEntries = remember(bankChapters) {
+        bankChapters.map { it.id to it.name } + listOf(null to "未分类")
+    }
+    val chapterCounts = remember(questions, selectedBankIds, selectedDisplayTypes, chapterEntries, singleBankId) {
+        if (singleBankId == null) emptyMap()
+        else chapterEntries.associate { (chapterId, _) ->
+            chapterId to TopicPractice.eligibleQuestionsByDisplayType(
+                allQuestions = questions,
+                bankIds = selectedBankIds,
+                displayTypes = selectedDisplayTypes,
+                chapterIds = setOf(chapterId),
+            ).size
+        }
     }
     val chapterFilter = if (singleBankId != null) selectedChapterIds else null
     val countsByDisplayType = remember(questions, selectedBankIds, chapterFilter) {
@@ -215,7 +232,7 @@ fun TopicPracticeSetupContent(
                                     selectedBankIds + bank.id
                                 }
                             },
-                            enabled = questions.any { it.bankId == bank.id },
+                            enabled = bank.id in enabledBankIds,
                             label = {
                                 Text(
                                     text = bank.name,
@@ -232,13 +249,8 @@ fun TopicPracticeSetupContent(
                 item { SectionHeader(title = "章节") }
                 item {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                        (bankChapters.map { it.id to it.name } + listOf(null to "未分类")).forEach { (chapterId, name) ->
-                            val count = TopicPractice.eligibleQuestionsByDisplayType(
-                                allQuestions = questions,
-                                bankIds = selectedBankIds,
-                                displayTypes = selectedDisplayTypes,
-                                chapterIds = setOf(chapterId),
-                            ).size
+                        chapterEntries.forEach { (chapterId, name) ->
+                            val count = chapterCounts[chapterId] ?: 0
                             FilterChip(
                                 selected = chapterId in selectedChapterIds,
                                 onClick = { selectedChapterIds = if (chapterId in selectedChapterIds) selectedChapterIds - chapterId else selectedChapterIds + chapterId },

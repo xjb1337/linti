@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,6 +18,7 @@ import kotlinx.coroutines.launch
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /** AI 解析多轮追问的高频快捷芯片。 */
@@ -58,6 +60,7 @@ data class AiFollowUpThreadState(
 
 internal const val DEFAULT_FOLLOW_UP_MAX_HISTORY_TURNS = 12
 internal const val DEFAULT_FOLLOW_UP_MAX_HISTORY_CHARS = 6_000
+internal const val STREAM_FLUSH_INTERVAL_MS = 40L
 
 /**
  * 对追问历史做滑窗与字符预算裁剪（从最近轮次向前保留），并尽量保持从 user 轮次开始。
@@ -143,6 +146,8 @@ class AiFollowUpCoordinator(
 
     private val messageIdSeq = AtomicLong(0L)
     private val activeJobs = ConcurrentHashMap<Long, Job>()
+    private val activeFlushJobs = ConcurrentHashMap<Long, Job>()
+    private val activeFlushers = ConcurrentHashMap<Long, () -> Unit>()
     private val _threads = MutableStateFlow<Map<Long, AiFollowUpThreadState>>(emptyMap())
     val threads: StateFlow<Map<Long, AiFollowUpThreadState>> = _threads.asStateFlow()
 
@@ -240,6 +245,8 @@ class AiFollowUpCoordinator(
     }
 
     fun cancel(questionId: Long) {
+        activeFlushJobs.remove(questionId)?.cancel()
+        activeFlushers.remove(questionId)?.invoke()
         activeJobs.remove(questionId)?.cancel()
         _threads.update { map ->
             val state = map[questionId] ?: return@update map
@@ -275,30 +282,58 @@ class AiFollowUpCoordinator(
         )
         val streamingId = messageIdSeq.incrementAndGet()
         val accumulated = StringBuilder()
+        val lastEmitMs = AtomicLong(0L)
+        val flushScheduled = AtomicBoolean(false)
+        fun emitSnapshot() {
+            val snapshot = synchronized(accumulated) {
+                if (accumulated.isEmpty()) return
+                accumulated.toString()
+            }
+            lastEmitMs.set(System.nanoTime() / 1_000_000L)
+            _threads.update { map ->
+                val state = map[questionId] ?: return@update map
+                if (!state.loading) return@update map
+                val existingIdx = state.messages.indexOfFirst { it.id == streamingId }
+                val nextMessages = if (existingIdx >= 0) {
+                    state.messages.toMutableList().also {
+                        it[existingIdx] = it[existingIdx].copy(content = snapshot, isStreaming = true)
+                    }
+                } else {
+                    state.messages + AiFollowUpMessage(
+                        id = streamingId,
+                        role = AiFollowUpRole.ASSISTANT,
+                        content = snapshot,
+                        isStreaming = true,
+                    )
+                }
+                map + (questionId to state.copy(messages = nextMessages))
+            }
+        }
+        val flusher: () -> Unit = ::emitSnapshot
+        activeFlushers[questionId] = flusher
         val deltaHandler: ((String) -> Unit)? = if (askFollowUpStreaming != null || externalOnDelta != null) {
             { delta ->
                 if (delta.isNotEmpty()) {
-                    val snapshot = synchronized(accumulated) {
+                    synchronized(accumulated) {
                         accumulated.append(delta)
-                        accumulated.toString()
                     }
-                    _threads.update { map ->
-                        val state = map[questionId] ?: return@update map
-                        if (!state.loading) return@update map
-                        val existingIdx = state.messages.indexOfFirst { it.id == streamingId }
-                        val nextMessages = if (existingIdx >= 0) {
-                            state.messages.toMutableList().also {
-                                it[existingIdx] = it[existingIdx].copy(content = snapshot, isStreaming = true)
+                    val nowMs = System.nanoTime() / 1_000_000L
+                    val prevMs = lastEmitMs.get()
+                    if (prevMs == 0L || nowMs - prevMs >= STREAM_FLUSH_INTERVAL_MS) {
+                        emitSnapshot()
+                    } else if (flushScheduled.compareAndSet(false, true)) {
+                        val waitMs = (STREAM_FLUSH_INTERVAL_MS - (nowMs - prevMs)).coerceAtLeast(1L)
+                        val flushJob = scope.launch {
+                            try {
+                                delay(waitMs)
+                                flushScheduled.set(false)
+                                emitSnapshot()
+                            } catch (e: CancellationException) {
+                                flushScheduled.set(false)
+                                throw e
                             }
-                        } else {
-                            state.messages + AiFollowUpMessage(
-                                id = streamingId,
-                                role = AiFollowUpRole.ASSISTANT,
-                                content = snapshot,
-                                isStreaming = true,
-                            )
                         }
-                        map + (questionId to state.copy(messages = nextMessages))
+                        activeFlushJobs.put(questionId, flushJob)?.cancel()
                     }
                     externalOnDelta?.invoke(delta)
                 }
@@ -326,6 +361,8 @@ class AiFollowUpCoordinator(
                     Result.failure(e)
                 }
 
+                activeFlushJobs.remove(questionId)?.cancel()
+                activeFlushers.remove(questionId)
                 result.fold(
                     onSuccess = { reply ->
                         val cleanReply = reply.trim()
@@ -371,6 +408,8 @@ class AiFollowUpCoordinator(
                     },
                 )
             } finally {
+                activeFlushJobs.remove(questionId)?.cancel()
+                activeFlushers.remove(questionId, flusher)
                 coroutineContext[Job]?.let { activeJobs.remove(questionId, it) }
             }
         }

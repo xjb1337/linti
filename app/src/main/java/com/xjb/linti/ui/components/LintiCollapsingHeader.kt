@@ -96,6 +96,7 @@ fun LintiCollapsingPage(
     val pageHazeEnabled = glassLevel != LiquidGlassLevel.NONE &&
         !isRobolectricEnvironment() &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val activePageHaze = pageHazeEnabled && (collapsed || preCollapseVeilFactor < 1f)
     val hairlineAlpha = when {
         glassLevel == LiquidGlassLevel.NONE -> 0.65f
         isDark -> 0.36f
@@ -106,7 +107,7 @@ fun LintiCollapsingPage(
         Box(
             Modifier
                 .fillMaxSize()
-                .then(if (pageHazeEnabled) Modifier.haze(pageHazeState) else Modifier),
+                .then(if (activePageHaze) Modifier.haze(pageHazeState) else Modifier),
         ) {
             CompositionLocalProvider(
                 LocalLintiHeaderScroll provides null,

@@ -51,6 +51,14 @@ fun LintiMarkdownText(
     val blocks = remember(markdown) { parseMarkdownBlocks(markdown) }
     val codeBg = palette.surfaceContainer
     val codeColor = palette.primary
+    val h12Style = remember(style) {
+        style.copy(
+            fontSize = if (style.fontSize.isSpecified) style.fontSize * 1.12f else style.fontSize,
+            lineHeight = if (style.lineHeight.isSpecified) style.lineHeight * 1.12f else style.lineHeight,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+    val h34Style = remember(style) { style.copy(fontWeight = FontWeight.SemiBold) }
 
     Column(
         modifier = modifier,
@@ -59,14 +67,7 @@ fun LintiMarkdownText(
         blocks.forEach { block ->
             when (block) {
                 is MarkdownBlock.Heading -> {
-                    val headingStyle = when (block.level) {
-                        1, 2 -> style.copy(
-                            fontSize = if (style.fontSize.isSpecified) style.fontSize * 1.12f else style.fontSize,
-                            lineHeight = if (style.lineHeight.isSpecified) style.lineHeight * 1.12f else style.lineHeight,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        else -> style.copy(fontWeight = FontWeight.SemiBold)
-                    }
+                    val headingStyle = if (block.level <= 2) h12Style else h34Style
                     val inlineText = remember(block.text, codeBg, codeColor) {
                         parseInlineMarkdown(block.text, codeBg, codeColor)
                     }
@@ -222,69 +223,85 @@ internal fun parseInlineMarkdown(
     codeColor: Color = Color.Unspecified,
 ): AnnotatedString = buildAnnotatedString {
     var index = 0
+    var noBoldStar = false
+    var noBoldUnderscore = false
+    var noCode = false
+    var noItalic = false
+    val boldStyle = SpanStyle(fontWeight = FontWeight.SemiBold)
+    val italicStyle = SpanStyle(fontStyle = FontStyle.Italic)
+    val codeStyle = SpanStyle(
+        fontFamily = FontFamily.Monospace,
+        background = codeBg,
+        color = codeColor,
+    )
     while (index < text.length) {
+        val ch = text[index]
         when {
-            text.startsWith("**", index) -> {
+            !noBoldStar && ch == '*' && text.startsWith("**", index) -> {
                 val end = text.indexOf("**", index + 2)
                 if (end > index + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                    withStyle(boldStyle) {
                         append(text.substring(index + 2, end))
                     }
                     index = end + 2
                 } else {
+                    if (end < 0) noBoldStar = true
                     append("**")
                     index += 2
                 }
             }
 
-            text.startsWith("__", index) -> {
+            !noBoldUnderscore && ch == '_' && text.startsWith("__", index) -> {
                 val end = text.indexOf("__", index + 2)
                 if (end > index + 2) {
-                    withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                    withStyle(boldStyle) {
                         append(text.substring(index + 2, end))
                     }
                     index = end + 2
                 } else {
+                    if (end < 0) noBoldUnderscore = true
                     append("__")
                     index += 2
                 }
             }
 
-            text[index] == '`' -> {
+            !noCode && ch == '`' -> {
                 val end = text.indexOf('`', index + 1)
                 if (end > index + 1) {
-                    withStyle(
-                        SpanStyle(
-                            fontFamily = FontFamily.Monospace,
-                            background = codeBg,
-                            color = codeColor,
-                        ),
-                    ) {
+                    withStyle(codeStyle) {
                         append(text.substring(index + 1, end))
                     }
                     index = end + 1
                 } else {
+                    if (end < 0) noCode = true
                     append('`')
                     index += 1
                 }
             }
 
-            text[index] == '*' -> {
+            !noItalic && ch == '*' -> {
                 val end = text.indexOf('*', index + 1)
                 if (end > index + 1) {
-                    withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    withStyle(italicStyle) {
                         append(text.substring(index + 1, end))
                     }
                     index = end + 1
                 } else {
+                    if (end < 0) noItalic = true
                     append('*')
                     index += 1
                 }
             }
 
             else -> {
-                append(text[index])
+                val start = index
                 index += 1
+                while (index < text.length) {
+                    val next = text[index]
+                    if (next == '*' || next == '_' || next == '`') break
+                    index += 1
+                }
+                append(text, start, index)
             }
         }
     }

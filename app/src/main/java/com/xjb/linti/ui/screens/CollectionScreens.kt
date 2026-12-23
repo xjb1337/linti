@@ -244,7 +244,7 @@ fun FavoritesScreen(
                     }
                 }
             } else {
-                items(filtered, key = { "fav-${it.questionId}" }) { item ->
+                items(filtered, key = { "fav-${it.questionId}" }, contentType = { "favorite_item" }) { item ->
                     LintiCard(
                         shapeRadius = 15.dp,
                         onClick = {
@@ -363,7 +363,7 @@ fun NotesScreen(
                     }
                 }
             } else {
-                items(filtered, key = { "note-${it.questionId}" }) { item ->
+                items(filtered, key = { "note-${it.questionId}" }, contentType = { "note_item" }) { item ->
                     LintiCard(
                         shapeRadius = 15.dp,
                         onClick = {
@@ -725,7 +725,7 @@ fun SearchScreen(
                         title = if (query.isBlank() && !hasActiveFilter) "全部题目" else "匹配题目",
                     )
                 }
-                items(results, key = { "search-${it.id}" }) { question ->
+                items(results, key = { "search-${it.id}" }, contentType = { "search_result" }) { question ->
                     SearchResultRow(
                         question = question,
                         query = query,

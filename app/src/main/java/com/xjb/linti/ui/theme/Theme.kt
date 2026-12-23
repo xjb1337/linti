@@ -417,13 +417,15 @@ fun LintiTheme(
     val palette = remember(config, systemDark, dynamicPrimary) {
         resolveAppearancePalette(config, systemDark, dynamicPrimary)
     }
+    val appContext = context.applicationContext
+    val customFontStore = remember(appContext) { CustomFontStore(appContext) }
     val customFontKey = if (config.fontFamily == AppFontFamily.CUSTOM) config.customFontFileName else null
     var loadedCustomFont by remember(customFontKey) { mutableStateOf<FontFamily?>(null) }
-    LaunchedEffect(customFontKey, context) {
+    LaunchedEffect(customFontKey, customFontStore) {
         loadedCustomFont = if (customFontKey == null) {
             null
         } else {
-            CustomFontStore(context).loadCustomFontFamilyAsync(customFontKey)
+            customFontStore.loadCustomFontFamilyAsync(customFontKey)
         }
     }
     val typography = remember(config.fontFamily, loadedCustomFont) {
@@ -437,7 +439,7 @@ fun LintiTheme(
             baseDensity
         }
     }
-    val scheme = colorSchemeFor(palette, dark)
+    val scheme = remember(palette, dark) { colorSchemeFor(palette, dark) }
     DisposableEffect(config.appearanceMode, config.colorTheme, activePaper, dark) {
         val activity = context.findActivity() as? ComponentActivity
         if (activity != null) {

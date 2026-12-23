@@ -57,9 +57,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
 private const val MASTERED_EMPTY_MESSAGE = "本题库所有题目均已斩完，可在题库详情中恢复"
+
+internal data class NoteDraft(
+    val text: String,
+    val original: String,
+)
 
 /** 规范化排除法选项键：单/多选统一大写标签，判断题统一小写 true/false。 */
 fun normalizeEliminationKey(optionKey: String): String {
@@ -133,6 +140,9 @@ internal class QuizExamCoordinator(
     private val sequenceProgressMutex = Mutex()
     private val masteredMutex = Mutex()
     private val bookmarkMutex = Mutex()
+    private val mistakeReasonSeq = ConcurrentHashMap<Long, AtomicLong>()
+    private val masteredSeq = ConcurrentHashMap<Long, AtomicLong>()
+    private val noteDrafts = ConcurrentHashMap<Long, NoteDraft>()
     private var sessionTokenCounter = 0L
     private val notifiedCommitted = mutableSetOf<Long>()
     private var examPaperReviewVisible = false
@@ -199,6 +209,57 @@ internal class QuizExamCoordinator(
         return if (first >= 0) first else 0
     }
 
+    fun getNoteDraft(questionId: Long): NoteDraft? = noteDrafts[questionId]
+
+    fun updateNoteDraft(questionId: Long, text: String, original: String) {
+        noteDrafts[questionId] = NoteDraft(text = text, original = original)
+    }
+
+    fun clearNoteDraft(questionId: Long) {
+        noteDrafts.remove(questionId)
+    }
+
+    private suspend fun launchPracticeQuiz(
+        bankId: Long?,
+        bankName: String,
+        mode: PracticeMode,
+        questions: List<Question>,
+        masteredIds: Set<Long>,
+        bookmarkedIds: Set<Long> = emptySet(),
+        startIndex: Int = 0,
+        answers: Map<Long, String> = emptyMap(),
+        committedIds: Set<Long> = emptySet(),
+        answerViewedIds: Set<Long> = emptySet(),
+        roundStartedAt: Long = 0,
+        paperId: Long? = null,
+        isStandaloneQuestion: Boolean = false,
+        sequenceSourceIndexByQuestionId: Map<Long, Int> = emptyMap(),
+        preBuiltQuizQuestions: List<QuizQuestion>? = null,
+    ): List<QuizQuestion> {
+        val quizQuestions = preBuiltQuizQuestions ?: buildPracticeQuestions(questions)
+        startQuiz(
+            bankId = bankId,
+            bankName = bankName,
+            mode = mode,
+            questions = quizQuestions,
+            config = ExamConfig(passScore = 0.0),
+            bookmarkedIds = bookmarkedIds,
+            startIndex = startIndex,
+            answers = answers,
+            committedIds = committedIds,
+            answerViewedIds = answerViewedIds,
+            attemptStats = attemptStatsFor(quizQuestions),
+            roundStartedAt = roundStartedAt,
+            paperId = paperId,
+            isStandaloneQuestion = isStandaloneQuestion,
+            masteredIds = masteredIds,
+            sequenceSourceIndexByQuestionId = sequenceSourceIndexByQuestionId,
+            recentHistory = recentHistoryFor(quizQuestions),
+            mistakeReasons = mistakeReasonsFor(quizQuestions),
+        )
+        return quizQuestions
+    }
+
     suspend fun startSequenceQuiz(bankId: Long): QuizStartResult {
         val bank = repository.getBank(bankId)
             ?: return QuizStartResult(false, "题库不存在")
@@ -215,7 +276,6 @@ internal class QuizExamCoordinator(
         val savedIndex = progress?.currentIndex?.coerceIn(0, allQuestions.lastIndex) ?: 0
         val startIndex = sequenceResumeIndex(allQuestions, quizQuestions, savedIndex)
         val favoriteIds = repository.getFavoriteIdsForBank(bankId)
-        val config = ExamConfig(passScore = 0.0)
         val roundAttempts = repository.getSequenceRoundAttempts(bankId, roundStartedAt)
         val latest = SessionBackfill.latestPerQuestion(roundAttempts)
         val questionById = quizQuestions.associateBy { it.questionId }
@@ -227,30 +287,23 @@ internal class QuizExamCoordinator(
                 seed.answer
             }
         }
-        val prefilledCommitted = latest.keys
-        val attemptStats = attemptStatsFor(quizQuestions)
-        val recentHistory = recentHistoryFor(quizQuestions)
-        val mistakeReasons = mistakeReasonsFor(quizQuestions)
         val sourceIndexById = allQuestions.withIndex().associate { it.value.id to it.index }
-        startQuiz(
+        launchPracticeQuiz(
             bankId = bankId,
             bankName = bank.name,
             mode = PracticeMode.SEQUENCE,
-            questions = quizQuestions,
-            config = config,
+            questions = questions,
+            masteredIds = masteredIds,
             bookmarkedIds = favoriteIds,
             startIndex = startIndex,
             answers = prefilledAnswers,
-            committedIds = prefilledCommitted,
+            committedIds = latest.keys,
             answerViewedIds = latest.filterValues { it.answerViewed }.keys,
-            attemptStats = attemptStats,
             roundStartedAt = roundStartedAt,
-            masteredIds = masteredIds,
             sequenceSourceIndexByQuestionId = quizQuestions.associate { quizQuestion ->
                 quizQuestion.questionId to (sourceIndexById[quizQuestion.questionId] ?: 0)
             },
-            recentHistory = recentHistory,
-            mistakeReasons = mistakeReasons,
+            preBuiltQuizQuestions = quizQuestions,
         )
         val sourceIndex = quizQuestions.getOrNull(startIndex)?.let { quizQuestion ->
             sourceIndexById[quizQuestion.questionId]
@@ -277,19 +330,16 @@ internal class QuizExamCoordinator(
         val questions = filterMasteredQuestions(allQuestions, masteredIds)
         if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
         val quizQuestions = buildPracticeQuestions(questions)
-        startQuiz(
+        launchPracticeQuiz(
             bankId = paper.bankId,
             bankName = paper.name,
             mode = PracticeMode.PAPER,
-            questions = quizQuestions,
-            config = ExamConfig(passScore = 0.0),
+            questions = questions,
+            masteredIds = masteredIds,
             bookmarkedIds = repository.getFavoriteIdsForBank(paper.bankId),
             startIndex = resumeFrom?.resumeIndexIn(quizQuestions) ?: 0,
-            attemptStats = attemptStatsFor(quizQuestions),
             paperId = paperId,
-            masteredIds = masteredIds,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
+            preBuiltQuizQuestions = quizQuestions,
         )
         return QuizStartResult(true)
     }
@@ -311,17 +361,12 @@ internal class QuizExamCoordinator(
         } else {
             "全部错题"
         }
-        val quizQuestions = buildPracticeQuestions(questions)
-        startQuiz(
+        launchPracticeQuiz(
             bankId = bankId,
             bankName = name,
             mode = PracticeMode.WRONG,
-            questions = quizQuestions,
-            config = ExamConfig(passScore = 0.0),
-            attemptStats = attemptStatsFor(quizQuestions),
+            questions = questions,
             masteredIds = masteredIds,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -344,17 +389,12 @@ internal class QuizExamCoordinator(
         val questions = filterMasteredQuestions(allQuestions, masteredIds)
         if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
         val name = bankId?.let { repository.getBank(it)?.name } ?: "收藏练习"
-        val quizQuestions = buildPracticeQuestions(questions)
-        startQuiz(
+        launchPracticeQuiz(
             bankId = bankId,
             bankName = name,
             mode = PracticeMode.FAVORITE,
-            questions = quizQuestions,
-            config = ExamConfig(passScore = 0.0),
-            attemptStats = attemptStatsFor(quizQuestions),
+            questions = questions,
             masteredIds = masteredIds,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -393,18 +433,13 @@ internal class QuizExamCoordinator(
         )
         if (drawn.isEmpty()) return QuizStartResult(false, "该章节暂无可练题")
         val bankName = repository.getBank(bankId)?.name?.let { "$it · 章节突击" } ?: "章节突击"
-        val quizQuestions = buildPracticeQuestions(drawn)
-        startQuiz(
+        launchPracticeQuiz(
             bankId = bankId,
             bankName = bankName,
             mode = PracticeMode.TOPIC,
-            questions = quizQuestions,
-            config = ExamConfig(passScore = 0.0),
-            bookmarkedIds = repository.getFavoriteIdsForBank(bankId),
-            attemptStats = attemptStatsFor(quizQuestions),
+            questions = drawn,
             masteredIds = masteredIds,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
+            bookmarkedIds = repository.getFavoriteIdsForBank(bankId),
         )
         return QuizStartResult(true)
     }
@@ -433,17 +468,12 @@ internal class QuizExamCoordinator(
         }
         val bankId = bankIds.singleOrNull()
         val bankName = bankId?.let { repository.getBank(it)?.name } ?: "专项练习"
-        val quizQuestions = buildPracticeQuestions(drawn)
-        startQuiz(
+        launchPracticeQuiz(
             bankId = bankId,
             bankName = bankName,
             mode = PracticeMode.TOPIC,
-            questions = quizQuestions,
-            config = ExamConfig(passScore = 0.0),
-            attemptStats = attemptStatsFor(quizQuestions),
+            questions = drawn,
             masteredIds = masteredIds,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -472,17 +502,12 @@ internal class QuizExamCoordinator(
         }
         val bankId = bankIds.singleOrNull()
         val bankName = bankId?.let { repository.getBank(it)?.name } ?: "专项练习"
-        val quizQuestions = buildPracticeQuestions(drawn)
-        startQuiz(
+        launchPracticeQuiz(
             bankId = bankId,
             bankName = bankName,
             mode = PracticeMode.TOPIC,
-            questions = quizQuestions,
-            config = ExamConfig(passScore = 0.0),
-            attemptStats = attemptStatsFor(quizQuestions),
+            questions = drawn,
             masteredIds = masteredIds,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -515,17 +540,12 @@ internal class QuizExamCoordinator(
             type != null -> "薄弱练习 · ${type.label}题"
             else -> "专项练习"
         }
-        val quizQuestions = buildPracticeQuestions(drawn)
-        startQuiz(
+        launchPracticeQuiz(
             bankId = bankId,
             bankName = title,
             mode = PracticeMode.TOPIC,
-            questions = quizQuestions,
-            config = ExamConfig(passScore = 0.0),
-            attemptStats = attemptStatsFor(quizQuestions),
+            questions = drawn,
             masteredIds = masteredIds,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
         )
         return QuizStartResult(true)
     }
@@ -539,20 +559,14 @@ internal class QuizExamCoordinator(
         val masteredIds = repository.getMasteredQuestionIds()
         if (shouldSkipMastered() && question.id in masteredIds) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
         val bank = repository.getBank(question.bankId)
-        val quizQuestions = buildPracticeQuestions(listOf(question))
-        startQuiz(
+        launchPracticeQuiz(
             bankId = question.bankId,
             bankName = bank?.name ?: "单题练习",
             mode = mode,
-            questions = quizQuestions,
-            config = ExamConfig(passScore = 0.0),
-            bookmarkedIds = if (repository.isFavorite(questionId)) setOf(questionId) else emptySet(),
-            startIndex = 0,
-            attemptStats = attemptStatsFor(quizQuestions),
-            isStandaloneQuestion = true,
+            questions = listOf(question),
             masteredIds = masteredIds,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
+            bookmarkedIds = if (repository.isFavorite(questionId)) setOf(questionId) else emptySet(),
+            isStandaloneQuestion = true,
         )
         return QuizStartResult(true)
     }
@@ -572,18 +586,13 @@ internal class QuizExamCoordinator(
         val questions = GroupSelector.orderPreservingGroups(filterMasteredQuestions(allQuestions, masteredIds))
         if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
         val bankName = repository.getBank(bankId)?.name?.let { "$it · 筛选练习" } ?: "筛选练习"
-        val quizQuestions = buildPracticeQuestions(questions)
-        startQuiz(
+        launchPracticeQuiz(
             bankId = bankId,
             bankName = bankName,
             mode = PracticeMode.TOPIC,
-            questions = quizQuestions,
-            config = ExamConfig(passScore = 0.0),
-            bookmarkedIds = repository.getFavoriteIdsForBank(bankId),
-            attemptStats = attemptStatsFor(quizQuestions),
+            questions = questions,
             masteredIds = masteredIds,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
+            bookmarkedIds = repository.getFavoriteIdsForBank(bankId),
         )
         return QuizStartResult(true)
     }
@@ -1109,9 +1118,18 @@ internal class QuizExamCoordinator(
         val state = _quizState.value
         val bankId = state.bankId
         if (state.active && state.tracksSequencePosition && bankId != null) {
+            val indexToSave = state.sequenceSourceIndex()
+            val now = clock.nowMillis()
             scope.launch {
-                sequenceProgressMutex.withLock {
-                    repository.saveSequencePosition(bankId, state.sequenceSourceIndex(), clock.nowMillis())
+                try {
+                    sequenceProgressMutex.withLock {
+                        repository.saveSequencePosition(bankId, indexToSave, now)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w("QuizExamCoordinator", "leaveQuiz failed to save sequence position", e)
+                    onMessage("练习进度保存失败")
                 }
             }
         }
@@ -1189,18 +1207,15 @@ internal class QuizExamCoordinator(
         if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
         val quizQuestions = buildPracticeQuestions(questions)
         val favoriteIds = repository.getAllFavoriteIds()
-        startQuiz(
+        launchPracticeQuiz(
             bankId = descriptor.bankId,
             bankName = descriptor.bankName,
             mode = descriptor.mode,
-            questions = quizQuestions,
-            config = ExamConfig(passScore = 0.0),
+            questions = questions,
+            masteredIds = masteredIds,
             bookmarkedIds = favoriteIds,
             startIndex = descriptor.resumeIndexIn(quizQuestions),
-            attemptStats = attemptStatsFor(quizQuestions),
-            masteredIds = masteredIds,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
+            preBuiltQuizQuestions = quizQuestions,
         )
         return QuizStartResult(true)
     }
@@ -1283,8 +1298,15 @@ internal class QuizExamCoordinator(
             reviewZone = flashcardZone,
         )
         scope.launch {
-            sequenceProgressMutex.withLock {
-                repository.commitPracticeAnswer(commit)
+            try {
+                sequenceProgressMutex.withLock {
+                    repository.commitPracticeAnswer(commit)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("QuizExamCoordinator", "onCommitted failed to persist answer", e)
+                onMessage("作答记录保存失败")
             }
         }
     }
@@ -1341,6 +1363,7 @@ internal class QuizExamCoordinator(
         val token = current.sessionToken
         val previous = current.mistakeReasons[questionId]
         if (previous == reason) return
+        val seq = mistakeReasonSeq.getOrPut(questionId) { AtomicLong(0L) }.incrementAndGet()
         _quizState.update { state ->
             if (state.sessionToken != token) return@update state
             val updated = if (reason == null) {
@@ -1359,10 +1382,11 @@ internal class QuizExamCoordinator(
                 true
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("QuizExamCoordinator", "setMistakeReason failed", e)
                 false
             }
-            if (!saved) {
+            if (!saved && mistakeReasonSeq[questionId]?.get() == seq) {
                 _quizState.update { state ->
                     if (state.sessionToken != token) return@update state
                     val reverted = if (previous == null) {
@@ -1378,38 +1402,45 @@ internal class QuizExamCoordinator(
     }
 
     fun toggleCurrentMastered() {
+        val questionId = _quizState.value.currentQuestion?.questionId ?: return
+        toggleMastered(questionId)
+    }
+
+    fun toggleMastered(questionId: Long) {
         val current = _quizState.value
-        val question = current.currentQuestion ?: return
         if (current.mode == PracticeMode.EXAM || examIsBusy(current)) return
-        val wasMastered = question.questionId in current.masteredIds
+        val wasMastered = questionId in current.masteredIds
         val targetMastered = !wasMastered
         val token = current.sessionToken
+        val seq = masteredSeq.getOrPut(questionId) { AtomicLong(0L) }.incrementAndGet()
         _quizState.update { state ->
             if (state.sessionToken != token) return@update state
             state.copy(
-                masteredIds = if (targetMastered) state.masteredIds + question.questionId else state.masteredIds - question.questionId,
+                masteredIds = if (targetMastered) state.masteredIds + questionId else state.masteredIds - questionId,
             )
         }
         scope.launch {
             val saved = try {
                 masteredMutex.withLock {
                     if (targetMastered) {
-                        repository.markQuestionMastered(question.questionId, clock.nowMillis())
+                        repository.markQuestionMastered(questionId, clock.nowMillis())
                     } else {
-                        repository.unmarkQuestionMastered(question.questionId)
+                        repository.unmarkQuestionMastered(questionId)
                     }
                 }
                 true
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w("QuizExamCoordinator", "toggleMastered failed", e)
                 false
             }
+            if (masteredSeq[questionId]?.get() != seq) return@launch
             if (!saved) {
                 _quizState.update { state ->
                     if (state.sessionToken != token) return@update state
                     state.copy(
-                        masteredIds = if (wasMastered) state.masteredIds + question.questionId else state.masteredIds - question.questionId,
+                        masteredIds = if (wasMastered) state.masteredIds + questionId else state.masteredIds - questionId,
                     )
                 }
                 onMessage("操作失败，请重试")
@@ -1418,7 +1449,7 @@ internal class QuizExamCoordinator(
             val latest = _quizState.value
             if (latest.sessionToken == token) {
                 onMessage(if (targetMastered) "已斩题，后续刷题自动跳过" else "已恢复练习")
-                if (targetMastered && latest.currentQuestion?.questionId == question.questionId) {
+                if (targetMastered && latest.currentQuestion?.questionId == questionId) {
                     nextQuestion()
                 }
             }
@@ -1465,8 +1496,14 @@ internal class QuizExamCoordinator(
         val indexToSave = state.sequenceSourceIndex()
         val now = clock.nowMillis()
         scope.launch {
-            sequenceProgressMutex.withLock {
-                repository.saveSequencePosition(bankId, indexToSave, now)
+            try {
+                sequenceProgressMutex.withLock {
+                    repository.saveSequencePosition(bankId, indexToSave, now)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w("QuizExamCoordinator", "persistSequenceProgress failed", e)
             }
         }
     }

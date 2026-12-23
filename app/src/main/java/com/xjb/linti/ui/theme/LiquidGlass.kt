@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -69,17 +70,35 @@ private val IS_ROBOLECTRIC: Boolean by lazy {
 
 internal fun isRobolectricEnvironment(): Boolean = IS_ROBOLECTRIC
 
-private fun topSpecularBrush(isDark: Boolean): Brush = Brush.verticalGradient(
-    0f to Color.White.copy(alpha = if (isDark) 0.30f else 0.68f),
-    0.35f to Color.White.copy(alpha = if (isDark) 0.08f else 0.18f),
+private val TopSpecularBrushLight: Brush = Brush.verticalGradient(
+    0f to Color.White.copy(alpha = 0.68f),
+    0.35f to Color.White.copy(alpha = 0.18f),
     1f to Color.Transparent,
 )
 
-private fun secondarySpecularBrush(isDark: Boolean): Brush = Brush.verticalGradient(
-    0f to Color.White.copy(alpha = if (isDark) 0.16f else 0.32f),
-    0.22f to Color.White.copy(alpha = if (isDark) 0.04f else 0.08f),
+private val TopSpecularBrushDark: Brush = Brush.verticalGradient(
+    0f to Color.White.copy(alpha = 0.30f),
+    0.35f to Color.White.copy(alpha = 0.08f),
     1f to Color.Transparent,
 )
+
+private val SecondarySpecularBrushLight: Brush = Brush.verticalGradient(
+    0f to Color.White.copy(alpha = 0.32f),
+    0.22f to Color.White.copy(alpha = 0.08f),
+    1f to Color.Transparent,
+)
+
+private val SecondarySpecularBrushDark: Brush = Brush.verticalGradient(
+    0f to Color.White.copy(alpha = 0.16f),
+    0.22f to Color.White.copy(alpha = 0.04f),
+    1f to Color.Transparent,
+)
+
+private fun topSpecularBrush(isDark: Boolean): Brush =
+    if (isDark) TopSpecularBrushDark else TopSpecularBrushLight
+
+private fun secondarySpecularBrush(isDark: Boolean): Brush =
+    if (isDark) SecondarySpecularBrushDark else SecondarySpecularBrushLight
 
 private fun Modifier.specularBorder(shape: Shape, isDark: Boolean, double: Boolean): Modifier {
     val first = this.border(1.dp, topSpecularBrush(isDark), shape)
@@ -113,17 +132,17 @@ fun Modifier.lintiGlass(
             .border(0.75.dp, palette.line, shape)
 
         LiquidGlassLevel.STANDARD -> if (hazeUsable) {
-            clipped
-                .hazeChild(
-                    hazeState,
-                    HazeStyle(
-                        backgroundColor = palette.surface.copy(alpha = if (isDark) 0.62f else 0.74f),
-                        tints = listOf(HazeTint(palette.surface.copy(alpha = if (isDark) 0.06f else 0.08f))),
-                        blurRadius = 12.dp,
-                        noiseFactor = 0.03f,
-                        fallbackTint = HazeTint(palette.surface.copy(alpha = if (isDark) 0.86f else 0.90f)),
-                    ),
+            val style = remember(palette.surface, isDark) {
+                HazeStyle(
+                    backgroundColor = palette.surface.copy(alpha = if (isDark) 0.62f else 0.74f),
+                    tints = listOf(HazeTint(palette.surface.copy(alpha = if (isDark) 0.06f else 0.08f))),
+                    blurRadius = 12.dp,
+                    noiseFactor = 0.03f,
+                    fallbackTint = HazeTint(palette.surface.copy(alpha = if (isDark) 0.86f else 0.90f)),
                 )
+            }
+            clipped
+                .hazeChild(hazeState, style)
                 .specularBorder(shape, isDark, double = false)
         } else {
             clipped
@@ -133,16 +152,16 @@ fun Modifier.lintiGlass(
 
         LiquidGlassLevel.EXTREME -> {
             var glass = if (hazeUsable) {
-                clipped.hazeChild(
-                    hazeState,
+                val style = remember(palette.surface, isDark) {
                     HazeStyle(
                         backgroundColor = palette.surface.copy(alpha = if (isDark) 0.52f else 0.58f),
                         tints = listOf(HazeTint(palette.surface.copy(alpha = if (isDark) 0.05f else 0.08f))),
                         blurRadius = 18.dp,
                         noiseFactor = 0.04f,
                         fallbackTint = HazeTint(palette.surface.copy(alpha = if (isDark) 0.70f else 0.78f)),
-                    ),
-                )
+                    )
+                }
+                clipped.hazeChild(hazeState, style)
             } else {
                 clipped.background(palette.surface.copy(alpha = if (isDark) 0.70f else 0.78f), shape)
             }
@@ -171,28 +190,32 @@ fun Modifier.lintiTopBarGlass(
         hazeState != null &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         !isRobolectricEnvironment()
-    val barBase = lerp(palette.backgroundTop, palette.surface, if (isDark) 0.38f else 0.52f)
-    val topScrim = Brush.verticalGradient(
-        0f to palette.backgroundTop.copy(alpha = if (level == LiquidGlassLevel.EXTREME) 0.46f else 0.54f),
-        0.52f to barBase.copy(alpha = if (level == LiquidGlassLevel.EXTREME) 0.12f else 0.16f),
-        1f to Color.Transparent,
-    )
+    val barBase = remember(palette.backgroundTop, palette.surface, isDark) {
+        lerp(palette.backgroundTop, palette.surface, if (isDark) 0.38f else 0.52f)
+    }
+    val topScrim = remember(palette.backgroundTop, barBase, level) {
+        Brush.verticalGradient(
+            0f to palette.backgroundTop.copy(alpha = if (level == LiquidGlassLevel.EXTREME) 0.46f else 0.54f),
+            0.52f to barBase.copy(alpha = if (level == LiquidGlassLevel.EXTREME) 0.12f else 0.16f),
+            1f to Color.Transparent,
+        )
+    }
 
     return when (level) {
         LiquidGlassLevel.NONE -> this.background(barBase.copy(alpha = 0.98f))
 
         LiquidGlassLevel.STANDARD -> if (hazeUsable) {
+            val style = remember(barBase, isDark) {
+                HazeStyle(
+                    backgroundColor = barBase,
+                    tints = listOf(HazeTint(barBase.copy(alpha = if (isDark) 0.78f else 0.82f))),
+                    blurRadius = 18.dp,
+                    noiseFactor = 0f,
+                    fallbackTint = HazeTint(barBase.copy(alpha = if (isDark) 0.92f else 0.94f)),
+                )
+            }
             this
-                .hazeChild(
-                    state = hazeState,
-                    style = HazeStyle(
-                        backgroundColor = barBase,
-                        tints = listOf(HazeTint(barBase.copy(alpha = if (isDark) 0.78f else 0.82f))),
-                        blurRadius = 18.dp,
-                        noiseFactor = 0f,
-                        fallbackTint = HazeTint(barBase.copy(alpha = if (isDark) 0.92f else 0.94f)),
-                    ),
-                ) {
+                .hazeChild(state = hazeState, style = style) {
                     progressive = HazeProgressive.verticalGradient(
                         startIntensity = 1f,
                         endIntensity = 0.78f,
@@ -201,26 +224,27 @@ fun Modifier.lintiTopBarGlass(
                 }
                 .background(topScrim)
         } else {
-            this.background(
+            val fallbackBrush = remember(palette.backgroundTop, barBase, isDark) {
                 Brush.verticalGradient(
                     0f to palette.backgroundTop.copy(alpha = 0.97f),
                     1f to barBase.copy(alpha = if (isDark) 0.91f else 0.93f),
-                ),
-            )
+                )
+            }
+            this.background(fallbackBrush)
         }
 
         LiquidGlassLevel.EXTREME -> if (hazeUsable) {
+            val style = remember(barBase, isDark) {
+                HazeStyle(
+                    backgroundColor = barBase,
+                    tints = listOf(HazeTint(barBase.copy(alpha = if (isDark) 0.68f else 0.72f))),
+                    blurRadius = 22.dp,
+                    noiseFactor = 0.02f,
+                    fallbackTint = HazeTint(barBase.copy(alpha = if (isDark) 0.88f else 0.90f)),
+                )
+            }
             this
-                .hazeChild(
-                    state = hazeState,
-                    style = HazeStyle(
-                        backgroundColor = barBase,
-                        tints = listOf(HazeTint(barBase.copy(alpha = if (isDark) 0.68f else 0.72f))),
-                        blurRadius = 22.dp,
-                        noiseFactor = 0.02f,
-                        fallbackTint = HazeTint(barBase.copy(alpha = if (isDark) 0.88f else 0.90f)),
-                    ),
-                ) {
+                .hazeChild(state = hazeState, style = style) {
                     progressive = HazeProgressive.verticalGradient(
                         startIntensity = 1f,
                         endIntensity = 0.70f,
@@ -229,12 +253,13 @@ fun Modifier.lintiTopBarGlass(
                 }
                 .background(topScrim)
         } else {
-            this.background(
+            val fallbackBrush = remember(palette.backgroundTop, barBase, isDark) {
                 Brush.verticalGradient(
                     0f to palette.backgroundTop.copy(alpha = 0.95f),
                     1f to barBase.copy(alpha = if (isDark) 0.86f else 0.88f),
-                ),
-            )
+                )
+            }
+            this.background(fallbackBrush)
         }
     }
 }
@@ -269,11 +294,17 @@ private fun Modifier.agslEdgeRefraction(shape: Shape, isDark: Boolean): Modifier
             is Outline.Rounded -> outline.roundRect.topLeftCornerRadius.x
             else -> 0f
         }
+        val edgeStrokePx = 4.dp.toPx()
+        val rectInsetPx = 8.dp.toPx()
+        val rectStrokePx = 2.dp.toPx()
+        val genericStrokePx = 3.dp.toPx()
+        val roundedStroke = Stroke(width = edgeStrokePx)
+        val genericStroke = Stroke(width = genericStrokePx)
         val shaderAndBrush: Pair<RuntimeShader, ShaderBrush>? = try {
             val shader = RuntimeShader(EDGE_REFRACTION_AGSL)
             shader.setFloatUniform("uSize", floatArrayOf(size.width, size.height))
             shader.setFloatUniform("uRadius", cornerRadius)
-            shader.setFloatUniform("uEdge", 4.dp.toPx())
+            shader.setFloatUniform("uEdge", edgeStrokePx)
             shader.setFloatUniform("uWarmth", if (isDark) 0.65f else 0.45f)
             shader to ShaderBrush(shader)
         } catch (_: RuntimeException) {
@@ -294,24 +325,23 @@ private fun Modifier.agslEdgeRefraction(shape: Shape, isDark: Boolean): Modifier
                                 topLeft = Offset(roundRect.left, roundRect.top),
                                 size = Size(roundRect.width, roundRect.height),
                                 cornerRadius = roundRect.topLeftCornerRadius,
-                                style = Stroke(width = 4.dp.toPx()),
+                                style = roundedStroke,
                             )
                         }
                         is Outline.Rectangle -> {
                             val rect = outline.rect
-                            val inset = 8.dp.toPx()
                             drawLine(
                                 brush = brush,
-                                start = Offset(rect.left + inset, rect.bottom - 2.dp.toPx()),
-                                end = Offset(rect.right - inset, rect.bottom - 2.dp.toPx()),
-                                strokeWidth = 2.dp.toPx(),
+                                start = Offset(rect.left + rectInsetPx, rect.bottom - rectStrokePx),
+                                end = Offset(rect.right - rectInsetPx, rect.bottom - rectStrokePx),
+                                strokeWidth = rectStrokePx,
                                 cap = StrokeCap.Round,
                             )
                         }
                         is Outline.Generic -> drawPath(
                             path = outline.path,
                             brush = brush,
-                            style = Stroke(width = 3.dp.toPx()),
+                            style = genericStroke,
                         )
                     }
                 } catch (_: RuntimeException) {

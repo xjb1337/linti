@@ -1,7 +1,6 @@
 package com.xjb.linti.ui
 
 import android.app.Application
-import android.graphics.Bitmap
 import android.net.Uri
 import android.util.Log
 import java.io.IOException
@@ -11,15 +10,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.xjb.linti.data.AppContainer
+import com.xjb.linti.data.aigeneration.AiEndpointValidator
 import com.xjb.linti.data.explanation.AiExplanationException
 import com.xjb.linti.data.import.AiConnectionTestResult
 import com.xjb.linti.data.import.ConfirmImportResult
 import com.xjb.linti.data.import.DocumentKind
-import com.xjb.linti.data.import.PdfOcrMergeMode
-import com.xjb.linti.data.ocr.CropRect
-import com.xjb.linti.data.ocr.DeepSeekOcrClient
-import com.xjb.linti.data.ocr.OcrKeySource
-import com.xjb.linti.data.ocr.OcrRecognitionMode
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.PracticeSessionStore
@@ -88,8 +83,6 @@ class LintiViewModel(
     application: Application,
     private val container: AppContainer,
     private val clock: QuizClock = SystemQuizClock,
-    ocrClientFactory: () -> DeepSeekOcrClient? = container::createOcrClient,
-    ocrKeySourceOverride: OcrKeySource? = null,
     private val flashcardZone: ZoneId = ZoneId.systemDefault(),
     private val aiExplanationRepository: com.xjb.linti.data.explanation.AiExplanationRepository = container.aiExplanationRepository,
     val aiQuestionRepository: com.xjb.linti.data.aigeneration.AiQuestionRepository = container.aiQuestionRepository,
@@ -144,17 +137,16 @@ class LintiViewModel(
     private val lanWebCoordinator = LanWebCoordinator(
         application = application,
         controller = container.lanWebController,
+        scope = viewModelScope,
     )
 
     private val importOcr = ImportOcrCoordinator(
         application = application,
         container = container,
         scope = viewModelScope,
-        ocrClientFactory = ocrClientFactory,
-        ocrKeySourceOverride = ocrKeySourceOverride,
+        aiClientProvider = container::createAiClient,
         queryDisplayName = ::queryDisplayName,
         releaseQuestionImages = ::releaseQuestionImages,
-        onSettingsChanged = { _settings.value = it },
         onMessage = ::showMessage,
     )
 
@@ -218,9 +210,6 @@ class LintiViewModel(
     val importProgress: StateFlow<ImportProgressUiState> = importOcr.importProgress
     val importNavigation: Flow<ImportNavigationTarget> = importOcr.importNavigation
     val splitImportState: StateFlow<SplitImportUiState> = importOcr.splitImportState
-    val imageOcrState: StateFlow<ImageOcrUiState> = importOcr.imageOcrState
-    val imageOcrPreview: StateFlow<Bitmap?> = importOcr.imageOcrPreview
-    val pdfOcrState: StateFlow<PdfOcrUiState> = importOcr.pdfOcrState
 
     val quizState: StateFlow<QuizUiState> = quizExam.quizState
     val eliminatedOptions: StateFlow<Map<Long, Set<String>>> = quizExam.eliminatedOptions
@@ -356,14 +345,16 @@ class LintiViewModel(
     fun openInstallPermissionSettings() = updateCoordinator.openInstallPermissionSettings()
     fun onAppResumed() = updateCoordinator.onAppResumed()
 
-    // ===== 导题、分文件校对与 DeepSeek OCR =====
+    // ===== 导题、分文件校对与多模态 AI 导题 =====
 
     fun backgroundImport() = importOcr.backgroundImport()
     fun cancelActiveImport() = importOcr.cancelActiveImport()
     fun clearImportProgressError() = importOcr.clearImportProgressError()
-    fun openPendingPdf() = importOcr.openPendingPdf()
-    fun dismissPendingPdf() = importOcr.dismissPendingPdf()
     fun startImport(uri: Uri, kind: DocumentKind, method: ImportMethod) = importOcr.startImport(uri, kind, method)
+    fun startImageImport(uri: Uri, kind: DocumentKind, tempFileToDelete: java.io.File? = null) =
+        importOcr.startImageImport(uri, kind, tempFileToDelete)
+    fun startImageImportBatch(uris: List<Uri>, kind: DocumentKind, tempFileToDelete: java.io.File? = null) =
+        importOcr.startImageImportBatch(uris, kind, tempFileToDelete)
     fun startPasteImport(rawText: String, method: ImportMethod) = importOcr.startPasteImport(rawText, method)
     suspend fun openImportJobForReview(jobId: Long): Boolean = importOcr.openImportJobForReview(jobId)
     fun deleteImportJob(jobId: Long) = importOcr.deleteImportJob(jobId)
@@ -385,49 +376,10 @@ class LintiViewModel(
     suspend fun matchSplitFiles(): Boolean = importOcr.matchSplitFiles()
     suspend fun confirmImport(): ConfirmImportResult = importOcr.confirmImport()
     fun clearImport() = importOcr.clearImport()
-
-    fun ocrKeyState(): OcrKeySource = importOcr.ocrKeyState()
-    fun saveOcrApiKey(key: String) = importOcr.saveOcrApiKey(key)
-    fun clearOcrApiKey() = importOcr.clearOcrApiKey()
-    suspend fun prepareImageOcr(uri: Uri, kind: DocumentKind, method: ImportMethod = ImportMethod.LOCAL_ONLY): Boolean =
-        importOcr.prepareImageOcr(uri, kind, method)
-    suspend fun prepareImageOcrBatch(uris: List<Uri>, kind: DocumentKind, method: ImportMethod = ImportMethod.LOCAL_ONLY): Boolean =
-        importOcr.prepareImageOcrBatch(uris, kind, method)
-    suspend fun appendImageOcrPages(uris: List<Uri>, kind: DocumentKind): Boolean =
-        importOcr.appendImageOcrPages(uris, kind)
-    suspend fun replaceCurrentImageOcr(uri: Uri, kind: DocumentKind): Boolean =
-        importOcr.replaceCurrentImageOcr(uri, kind)
-    fun selectImageOcrPage(index: Int) = importOcr.selectImageOcrPage(index)
-    fun removeImageOcrPage(index: Int): Boolean = importOcr.removeImageOcrPage(index)
-    fun rotateCurrentImageOcr() = importOcr.rotateCurrentImageOcr()
-    fun updateCurrentImageOcrCrop(crop: CropFractions) = importOcr.updateCurrentImageOcrCrop(crop)
-    fun resetCurrentImageOcrCrop() = importOcr.resetCurrentImageOcrCrop()
-    fun setImageOcrImportMethod(method: ImportMethod) = importOcr.setImageOcrImportMethod(method)
-    fun setImageOcrRecognitionMode(mode: OcrRecognitionMode) = importOcr.setImageOcrRecognitionMode(mode)
-    fun backgroundImageOcr() = importOcr.backgroundImageOcr()
-    fun startImageOcr(billingConfirmed: Boolean = false) = importOcr.startImageOcr(billingConfirmed)
-    fun onImageOcrScreenLeft() = importOcr.onImageOcrScreenLeft()
-    suspend fun submitImageOcr(
-        rotationDegrees: Int,
-        previewCropRect: CropRect,
-        previewWidth: Float,
-        previewHeight: Float,
-        billingConfirmed: Boolean = false,
-    ): Boolean = importOcr.submitImageOcr(rotationDegrees, previewCropRect, previewWidth, previewHeight, billingConfirmed)
-    suspend fun submitImageOcrBatch(billingConfirmed: Boolean = false): Boolean =
-        importOcr.submitImageOcrBatch(billingConfirmed, navigateOnSuccess = false)
     fun clearMaterialFile() = importOcr.clearMaterialFile()
     suspend fun readMaterial(uri: Uri): MaterialFileResult = importOcr.readMaterial(uri)
     suspend fun recognizeMaterialPdf(): MaterialFileResult = importOcr.recognizeMaterialPdf()
     suspend fun importPdfFromUri(uri: Uri, method: ImportMethod): PdfImportDecision = importOcr.importPdfFromUri(uri, method)
-    fun setPdfOcrImportMethod(method: ImportMethod) = importOcr.setPdfOcrImportMethod(method)
-    fun setPdfOcrRecognitionMode(mode: OcrRecognitionMode) = importOcr.setPdfOcrRecognitionMode(mode)
-    fun backgroundPdfOcr() = importOcr.backgroundPdfOcr()
-    fun startPdfOcr(mode: PdfOcrMergeMode, billingConfirmed: Boolean = false) = importOcr.startPdfOcr(mode, billingConfirmed)
-    fun onPdfOcrScreenLeft() = importOcr.onPdfOcrScreenLeft()
-    suspend fun submitPdfOcr(mode: PdfOcrMergeMode, billingConfirmed: Boolean = false): Boolean =
-        importOcr.submitPdfOcr(mode, billingConfirmed)
-    fun cancelOcr() = importOcr.cancelOcr()
     fun onReviewScreenLeft() = importOcr.onReviewScreenLeft()
 
     // ===== 练题、模拟考试与历史记录 =====
@@ -523,6 +475,13 @@ class LintiViewModel(
     fun toggleCurrentFlag() = quizExam.toggleCurrentFlag()
     fun toggleCurrentBookmark() = quizExam.toggleCurrentBookmark()
     fun toggleCurrentMastered() = quizExam.toggleCurrentMastered()
+    fun toggleMastered(questionId: Long) = quizExam.toggleMastered(questionId)
+    fun getNoteDraft(questionId: Long): String? = quizExam.getNoteDraft(questionId)?.text
+    fun updateNoteDraft(questionId: Long, text: String) {
+        val existing = quizExam.getNoteDraft(questionId)
+        quizExam.updateNoteDraft(questionId, text, existing?.original ?: text)
+    }
+    fun clearNoteDraft(questionId: Long) = quizExam.clearNoteDraft(questionId)
     suspend fun findRelatedQuestionIds(questionId: Long, limit: Int = 15): List<Long> {
         val question = repository.getQuestion(questionId) ?: return emptyList()
         val excludeIds = if (container.quizPreferences.skipMasteredInPractice.value) {
@@ -722,7 +681,7 @@ class LintiViewModel(
         repository.getNote(questionId).orEmpty()
 
     suspend fun saveNote(questionId: Long, content: String): Boolean {
-        repository.saveNote(questionId, content, System.currentTimeMillis())
+        repository.saveNote(questionId, content, clock.nowMillis())
         showMessage(if (content.isBlank()) "笔记已删除" else "笔记已保存")
         return true
     }
@@ -837,21 +796,29 @@ class LintiViewModel(
         baseUrl: String,
         model: String,
     ): Boolean {
-        val normalizedBase = com.xjb.linti.data.explanation.normalizeOpenAiBaseUrl(baseUrl).trimEnd('/')
-        if (normalizedBase.isNotBlank()) {
-            val parsed = okhttp3.HttpUrl.Companion.run { normalizedBase.toHttpUrlOrNull() }
-            if (parsed == null || parsed.scheme != "https" || parsed.username.isNotEmpty() ||
-                parsed.password.isNotEmpty() || parsed.query != null || parsed.fragment != null
-            ) {
-                showMessage("接口地址无效：仅支持不含参数与凭据的 HTTPS 地址")
+        val normalizedBase = AiEndpointValidator.normalizeBaseUrl(baseUrl).trimEnd('/')
+        if (normalizedBase.isNotBlank() && AiEndpointValidator.parseValidHttpsUrl(normalizedBase) == null) {
+            showMessage("接口地址无效：仅支持不含参数与凭据的 HTTPS 地址")
+            return false
+        }
+        val trimmedKey = apiKey?.trim()
+        if (!trimmedKey.isNullOrEmpty()) {
+            AiEndpointValidator.validateApiKey(trimmedKey)?.let { errorMsg ->
+                showMessage(errorMsg)
                 return false
             }
         }
+        val trimmedModel = model.trim()
+        val effectiveKey = trimmedKey?.takeIf { it.isNotEmpty() } ?: container.settingsStore.apiKeyForRequest()
+        if (effectiveKey.length >= 8 && (trimmedModel.contains(effectiveKey) || normalizedBase.contains(effectiveKey))) {
+            showMessage("接口地址或模型名称不能包含 API Key")
+            return false
+        }
         container.settingsStore.saveAiConfiguration(
             provider = provider,
-            apiKey = apiKey,
+            apiKey = trimmedKey?.takeIf { it.isNotEmpty() },
             baseUrl = normalizedBase,
-            model = model.trim(),
+            model = trimmedModel,
         )
         _settings.value = container.settingsStore.snapshot()
         showMessage(
@@ -1256,6 +1223,11 @@ class LintiViewModel(
     fun setLanWebNotificationPermissionDenied(denied: Boolean) = lanWebCoordinator.setNotificationPermissionDenied(denied)
     fun dismissLanWebError() = lanWebCoordinator.dismissError()
     fun dismissLanWebIdleNotice() = lanWebCoordinator.dismissIdleNotice()
+
+    override fun onCleared() {
+        lanWebCoordinator.onCleared()
+        super.onCleared()
+    }
 
     private fun queryDisplayName(uri: Uri): String? {
         val resolver = getApplication<Application>().contentResolver

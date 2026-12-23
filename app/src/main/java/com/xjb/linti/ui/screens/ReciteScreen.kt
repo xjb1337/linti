@@ -205,7 +205,7 @@ fun ReciteScreen(
                     }
                 }
             } else {
-                items(questions, key = { "recite-${it.id}" }) { question ->
+                items(questions, key = { "recite-${it.id}" }, contentType = { "recite_card" }) { question ->
                     val cardShowAnswer = !hideAnswers || question.id in revealedIds
                     ReciteCard(
                         question = question,

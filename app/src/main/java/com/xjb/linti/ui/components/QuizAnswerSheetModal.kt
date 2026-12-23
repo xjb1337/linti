@@ -346,6 +346,7 @@ internal fun QuizAnswerSheetModalContent(
                 sections.forEachIndexed { sectionIndex, section ->
                     item(
                         key = "section-${section.displayType.name}",
+                        contentType = "answer_sheet_section",
                         span = { GridItemSpan(maxLineSpan) },
                     ) {
                         AnswerSheetSectionHeader(
@@ -353,7 +354,7 @@ internal fun QuizAnswerSheetModalContent(
                             isFirst = sectionIndex == 0,
                         )
                     }
-                    items(section.entries, key = { it.questionId }) { entry ->
+                    items(section.entries, key = { it.questionId }, contentType = { "answer_sheet_cell" }) { entry ->
                         ModalAnswerCell(
                             entry = entry,
                             showDot = if (isExam) entry.flagged else entry.marked,

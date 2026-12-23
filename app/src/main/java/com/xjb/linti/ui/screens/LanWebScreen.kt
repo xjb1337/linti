@@ -719,29 +719,42 @@ private fun QrCodeCanvas(
     matrix: QrMatrix,
     modifier: Modifier = Modifier,
 ) {
+    val pathCache = remember(matrix) {
+        object {
+            var width: Float = -1f
+            var height: Float = -1f
+            var path: androidx.compose.ui.graphics.Path? = null
+        }
+    }
     Canvas(modifier = modifier) {
         drawRect(color = Color.White)
-        val quietZone = 4
-        val totalModules = matrix.size + quietZone * 2
-        val moduleSize = size.minDimension / totalModules.toFloat()
-        val offsetX = (size.width - moduleSize * totalModules) / 2f
-        val offsetY = (size.height - moduleSize * totalModules) / 2f
-
-        for (y in 0 until matrix.size) {
-            for (x in 0 until matrix.size) {
-                if (matrix.get(x, y)) {
-                    val left = floor(offsetX + (quietZone + x) * moduleSize)
-                    val top = floor(offsetY + (quietZone + y) * moduleSize)
-                    val right = ceil(offsetX + (quietZone + x + 1) * moduleSize)
-                    val bottom = ceil(offsetY + (quietZone + y + 1) * moduleSize)
-                    drawRect(
-                        color = Color.Black,
-                        topLeft = Offset(left, top),
-                        size = Size(right - left, bottom - top),
-                    )
+        val cached = if (pathCache.width == size.width && pathCache.height == size.height && pathCache.path != null) {
+            pathCache.path!!
+        } else {
+            val quietZone = 4
+            val totalModules = matrix.size + quietZone * 2
+            val moduleSize = size.minDimension / totalModules.toFloat()
+            val offsetX = (size.width - moduleSize * totalModules) / 2f
+            val offsetY = (size.height - moduleSize * totalModules) / 2f
+            androidx.compose.ui.graphics.Path().apply {
+                for (y in 0 until matrix.size) {
+                    for (x in 0 until matrix.size) {
+                        if (matrix.get(x, y)) {
+                            val left = floor(offsetX + (quietZone + x) * moduleSize)
+                            val top = floor(offsetY + (quietZone + y) * moduleSize)
+                            val right = ceil(offsetX + (quietZone + x + 1) * moduleSize)
+                            val bottom = ceil(offsetY + (quietZone + y + 1) * moduleSize)
+                            addRect(androidx.compose.ui.geometry.Rect(left, top, right, bottom))
+                        }
+                    }
                 }
+            }.also {
+                pathCache.width = size.width
+                pathCache.height = size.height
+                pathCache.path = it
             }
         }
+        drawPath(path = cached, color = Color.Black)
     }
 }
 

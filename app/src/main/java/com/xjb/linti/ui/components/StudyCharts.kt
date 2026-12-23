@@ -215,7 +215,7 @@ fun DailyTrendBarChart(
         }
 
         if (points.isNotEmpty()) {
-            val today = LocalDate.now()
+            val today = remember(points) { LocalDate.now() }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -371,13 +371,14 @@ fun DailyGoalRing(
         label = "daily-goal-ring",
     )
     val arcColor = if (reached) palette.success else palette.primary
+    val strokePx = with(androidx.compose.ui.platform.LocalDensity.current) { strokeWidth.toPx() }
+    val ringStroke = remember(strokePx) { Stroke(width = strokePx, cap = StrokeCap.Round) }
 
     Box(
         modifier = modifier.size(size),
         contentAlignment = Alignment.Center,
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val strokePx = strokeWidth.toPx()
             val inset = strokePx / 2f
             val arcSize = Size(
                 (this.size.width - strokePx).coerceAtLeast(1f),
@@ -390,7 +391,7 @@ fun DailyGoalRing(
                 useCenter = false,
                 topLeft = Offset(inset, inset),
                 size = arcSize,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                style = ringStroke,
             )
             if (animatedProgress > 0f) {
                 drawArc(
@@ -400,7 +401,7 @@ fun DailyGoalRing(
                     useCenter = false,
                     topLeft = Offset(inset, inset),
                     size = arcSize,
-                    style = Stroke(width = strokePx, cap = StrokeCap.Round),
+                    style = ringStroke,
                 )
             }
         }
