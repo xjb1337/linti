@@ -50,12 +50,21 @@ class UpdateClientTest {
     }
 
     @Test
-    fun parseAllowedCertSha256NormalizesAndIgnoresInvalidEntries() {
+    fun parseAllowedCertSha256NormalizesValidAndRejectsInvalidEntries() {
         val valid = "a".repeat(64)
         val colonFormatted = valid.uppercase().chunked(2).joinToString(":")
-        val parsed = UpdateClient.parseAllowedCertSha256(" $colonFormatted , invalid-hex , ")
-        assertEquals(setOf(valid), parsed)
+        assertEquals(setOf(valid), UpdateClient.parseAllowedCertSha256(" $colonFormatted , "))
         assertTrue(UpdateClient.parseAllowedCertSha256("").isEmpty())
+        assertTrue(UpdateClient.parseAllowedCertSha256("   ").isEmpty())
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateClient.parseAllowedCertSha256("invalid-hex")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateClient.parseAllowedCertSha256(" $colonFormatted , invalid-hex , ")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            UpdateClient.parseAllowedCertSha256(" , , ")
+        }
     }
 
     @Test

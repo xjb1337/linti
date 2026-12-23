@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Linti" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <!-- Matches DefaultDarkPalette.background to avoid a light flash on dark-mode cold start. -->
+        <item name="android:windowBackground">#0B0E14</item>
+        <item name="android:colorAccent">@color/linti_primary</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

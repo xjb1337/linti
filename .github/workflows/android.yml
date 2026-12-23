@@ -34,14 +34,77 @@ jobs:
       - name: Check web JS syntax
         run: for f in app/src/main/assets/web/*.js; do node --check "$f" || exit 1; done
 
+      - name: Check web JS for forbidden DOM/eval APIs
+        run: |
+          node -e '
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const dir = "app/src/main/assets/web";
+          const forbidden = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval|new\s+Function)\b/;
+          function stripComments(src) {
+            let out = "", i = 0, n = src.length, state = "code", prevSig = "";
+            const regexPrev = new Set(["", "(", "[", "{", ",", ";", ":", "=", "!", "&", "|", "?", "+", "-", "*", "/", "%", "~", "^", "<", ">"]);
+            while (i < n) {
+              const ch = src[i], next = src[i + 1];
+              if (state === "code") {
+                if (ch === "/" && next === "/") { state = "line"; i += 2; continue; }
+                if (ch === "/" && next === "*") { state = "block"; i += 2; continue; }
+                if (ch === "\x27") { state = "single"; out += ch; i++; continue; }
+                if (ch === "\"") { state = "double"; out += ch; i++; continue; }
+                if (ch === "`") { state = "template"; out += ch; i++; continue; }
+                if (ch === "/" && regexPrev.has(prevSig)) { state = "regex"; out += ch; i++; continue; }
+                out += ch;
+                if (!/\s/.test(ch)) prevSig = ch;
+                i++;
+              } else if (state === "line") {
+                if (ch === "\n") { state = "code"; out += "\n"; }
+                i++;
+              } else if (state === "block") {
+                if (ch === "*" && next === "/") { state = "code"; i += 2; continue; }
+                if (ch === "\n") out += "\n";
+                i++;
+              } else if (state === "regex") {
+                out += ch;
+                if (ch === "\\") { out += src[i + 1] ?? ""; i += 2; continue; }
+                if (ch === "[") { state = "regexClass"; i++; continue; }
+                if (ch === "/") { state = "code"; prevSig = "/"; i++; continue; }
+                i++;
+              } else if (state === "regexClass") {
+                out += ch;
+                if (ch === "\\") { out += src[i + 1] ?? ""; i += 2; continue; }
+                if (ch === "]") { state = "regex"; }
+                i++;
+              } else {
+                out += ch;
+                if (ch === "\\") { out += src[i + 1] ?? ""; i += 2; continue; }
+                if ((state === "single" && ch === "\x27") || (state === "double" && ch === "\"") || (state === "template" && ch === "`")) {
+                  state = "code";
+                  prevSig = ch;
+                }
+                i++;
+              }
+            }
+            return out;
+          }
+          let failed = false;
+          for (const name of fs.readdirSync(dir).filter(f => f.endsWith(".js")).sort()) {
+            const file = path.join(dir, name);
+            const cleaned = stripComments(fs.readFileSync(file, "utf8"));
+            cleaned.split("\n").forEach((line, idx) => {
+              if (forbidden.test(line)) {
+                console.error(`${file}:${idx + 1}: forbidden API: ${line.trim()}`);
+                failed = true;
+              }
+            });
+          }
+          if (failed) process.exit(1);
+          '
+
       - name: Run web unit tests
         run: node --test tests/web/*.test.mjs
 
-      - name: Run debug unit tests and lint
-        run: ./gradlew testDebugUnitTest lintDebug --no-daemon --stacktrace
-
-      - name: Run release unit tests
-        run: ./gradlew testReleaseUnitTest --no-daemon --stacktrace
+      - name: Run unit tests, lint, and compile androidTest
+        run: ./gradlew testDebugUnitTest testReleaseUnitTest lintDebug compileDebugAndroidTestKotlin --no-daemon --stacktrace
 
   debug-apk:
     name: Debug APK (manual)

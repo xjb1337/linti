@@ -16,16 +16,28 @@ val releaseCertSha256 = (project.findProperty("releaseCertSha256") as String?)
     ?: System.getenv("RELEASE_CERT_SHA256")
     ?: ""
 
+abstract class RoomSchemaApkArgumentProvider : CommandLineArgumentProvider {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val schemaApk: RegularFileProperty
+
+    override fun asArguments(): Iterable<String> = listOf(
+        "-Dlinti.test.schemaApk=${schemaApk.get().asFile.absolutePath}",
+    )
+}
+
 // Robolectric 的资源 APK 不包含 unit-test assets，迁移测试将 schema 单独加载为测试资源包。
 val roomSchemasTestApk by tasks.registering(Zip::class) {
-    mustRunAfter("kspDebugKotlin", "kspReleaseKotlin")
-    from("$projectDir/schemas") { into("assets") }
+    dependsOn(tasks.matching { it.name == "kspDebugKotlin" })
+    mustRunAfter(tasks.matching { it.name == "kspReleaseKotlin" })
+    from(layout.projectDirectory.dir("schemas")) { into("assets") }
     destinationDirectory.set(layout.buildDirectory.dir("generated/roomTestAssets"))
     archiveFileName.set("room-schemas.apk")
 }
 tasks.withType<Test>().configureEach {
-    dependsOn(roomSchemasTestApk)
-    systemProperty("linti.test.schemaApk", roomSchemasTestApk.flatMap { it.archiveFile }.get().asFile.absolutePath)
+    val schemaArgProvider = objects.newInstance(RoomSchemaApkArgumentProvider::class.java)
+    schemaArgProvider.schemaApk.set(roomSchemasTestApk.flatMap { it.archiveFile })
+    jvmArgumentProviders.add(schemaArgProvider)
 }
 
 // Release 包不包含 Compose 测试 Activity。仅在 JVM 测试中使用 Debug 的资源 APK，
@@ -109,7 +121,6 @@ android {
     }
 
     sourceSets {
-        getByName("test").assets.srcDir("$projectDir/schemas")
         getByName("androidTest").assets.srcDir("$projectDir/schemas")
     }
 
@@ -162,8 +173,6 @@ dependencies {
     testImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("androidx.test:core-ktx:1.6.1")
     testImplementation("org.robolectric:robolectric:4.13")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.38.0")
-    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.38.0")
 
     androidTestImplementation("androidx.room:room-testing:2.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

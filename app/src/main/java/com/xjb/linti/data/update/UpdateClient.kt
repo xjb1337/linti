@@ -225,11 +225,25 @@ class UpdateClient(
         private const val MAX_APK_BYTES = 200L * 1024L * 1024L
         private const val PROGRESS_INTERVAL_NANOS = 180_000_000L
 
-        /** 解析逗号分隔的 SHA-256 签名指纹白名单；无效项被忽略。 */
-        fun parseAllowedCertSha256(raw: String): Set<String> = raw
-            .split(',')
-            .mapNotNull { token -> token.trim().takeIf { it.isNotEmpty() }?.let(UpdateProtocol::normalizeSha256) }
-            .toSet()
+        /**
+         * 解析逗号分隔的 SHA-256 签名指纹白名单。
+         * 空白字符串表示未配置白名单（仅用于本地/非固定签名开发构建）；
+         * 非空但包含无效指纹项时直接抛错，避免静默忽略导致 fail-open。
+         */
+        fun parseAllowedCertSha256(raw: String): Set<String> {
+            if (raw.isBlank()) return emptySet()
+            val tokens = raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) {
+                throw IllegalArgumentException("RELEASE_CERT_SHA256 不含有效的签名指纹")
+            }
+            val normalized = LinkedHashSet<String>(tokens.size)
+            for (token in tokens) {
+                val fingerprint = UpdateProtocol.normalizeSha256(token)
+                    ?: throw IllegalArgumentException("RELEASE_CERT_SHA256 包含无效的 SHA-256 指纹项（需为 64 位十六进制）")
+                normalized += fingerprint
+            }
+            return normalized
+        }
 
         fun readApkSignerSha256(context: Context, apkFile: File): Set<String> {
             val pm = context.packageManager
