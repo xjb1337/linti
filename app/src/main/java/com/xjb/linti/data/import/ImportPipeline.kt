@@ -158,10 +158,25 @@ class ImportPipeline(
         }
         val unmatchedWithImages = localWithImages.indices.filter { it !in used }
             .map { localWithImages[it] }.filter { it.images.isNotEmpty() }
-        val resolved = if (unmatchedWithImages.isEmpty()) matched else {
-            imageWarnings += "部分图片未能与 AI 结果可靠匹配，已保留本地原题供核对"
-            localWithImages.map { question ->
-                question.copy(needsReview = true, reviewReasons = (question.reviewReasons + "AI 结果与图片题无法可靠匹配，已保留本地原题").distinct())
+        val resolved = when {
+            unmatchedWithImages.isEmpty() -> matched
+            used.isEmpty() -> {
+                imageWarnings += "部分图片未能与 AI 结果可靠匹配，已保留本地原题供核对"
+                localWithImages.map { question ->
+                    question.copy(
+                        needsReview = true,
+                        reviewReasons = (question.reviewReasons + "AI 结果与图片题无法可靠匹配，已保留本地原题").distinct(),
+                    )
+                }
+            }
+            else -> {
+                imageWarnings += "部分图片题（${unmatchedWithImages.size} 道）未能与 AI 结果可靠匹配，已保留其余 AI 结果并追加本地图片原题供核对"
+                matched + unmatchedWithImages.map { question ->
+                    question.copy(
+                        needsReview = true,
+                        reviewReasons = (question.reviewReasons + "AI 结果与图片题无法可靠匹配，已保留本地原题").distinct(),
+                    )
+                }
             }
         }
         if (resolved.isEmpty() && aiWarnings.isEmpty()) {

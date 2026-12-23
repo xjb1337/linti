@@ -102,7 +102,7 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.findActivity
 import com.xjb.linti.ui.theme.LocalLintiPalette
-import com.xjb.linti.data.ocr.OcrSourcePageRenderer
+import com.xjb.linti.data.import.PdfPageRenderer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -234,7 +234,7 @@ fun ImportReviewScreen(
     DisposableEffect(Unit) {
         onDispose {
             if (context.findActivity()?.isChangingConfigurations != true) {
-                currentPdfPath?.let { OcrSourcePageRenderer.clearCache(it) }
+                currentPdfPath?.let { PdfPageRenderer.clearCache(it) }
                 viewModel.onReviewScreenLeft()
             }
         }
@@ -1279,12 +1279,12 @@ private fun OcrSourceViewer(
                         page?.let { pageNum ->
                             val decodeContext = LocalImageDecodeContext.current
                             val pageIdx = pageNum - 1
-                            val cached = remember(path, pageIdx) { OcrSourcePageRenderer.peek(path, pageIdx) }
+                            val cached = remember(path, pageIdx) { PdfPageRenderer.peek(path, pageIdx) }
                             var loading by remember(path, pageIdx) { mutableStateOf(cached == null) }
                             val bitmap by produceState<android.graphics.Bitmap?>(cached, path, pageIdx) {
                                 if (value == null) {
                                     value = withContext(decodeContext) {
-                                        OcrSourcePageRenderer.renderPage(path, pageIdx)
+                                        PdfPageRenderer.renderPage(path, pageIdx)
                                     }
                                 }
                                 loading = false

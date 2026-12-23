@@ -1,24 +1,22 @@
 package com.xjb.linti.ui
 
 import android.app.Application
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.util.Log
-import android.util.LruCache
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.xjb.linti.data.AppContainer
 import com.xjb.linti.data.db.ImportReviewSnapshot
+import com.xjb.linti.data.import.AiClient
 import com.xjb.linti.data.import.AiConfigurationException
 import com.xjb.linti.data.import.ConfirmImportResult
 import com.xjb.linti.data.import.ConfirmTarget
 import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.import.DraftValidator
-import com.xjb.linti.data.import.MergedPdfPage
-import com.xjb.linti.data.import.OcrDraftPostProcessor
-import com.xjb.linti.data.import.OpenAiCompatibleAiClient
-import com.xjb.linti.data.import.PdfOcrMergeMode
-import com.xjb.linti.data.import.PdfOcrMergeResult
-import com.xjb.linti.data.import.PdfOcrMerger
+import com.xjb.linti.data.import.ImageUploadCompressor
+import com.xjb.linti.data.import.MultimodalImageInput
+import com.xjb.linti.data.import.PdfLimits
 import com.xjb.linti.data.import.PdfOcrPlan
 import com.xjb.linti.data.import.PdfOcrPlanner
 import com.xjb.linti.data.import.PdfPageInspection
@@ -27,18 +25,6 @@ import com.xjb.linti.data.import.SplitDraftProblem
 import com.xjb.linti.data.import.SplitDraftResolver
 import com.xjb.linti.data.import.SplitFileMatcher
 import com.xjb.linti.data.import.SplitImportOutcome
-import com.xjb.linti.data.ocr.CropRect
-import com.xjb.linti.data.ocr.DeepSeekOcrClient
-import com.xjb.linti.data.ocr.ImageOcrBitmaps
-import com.xjb.linti.data.ocr.OcrException
-import com.xjb.linti.data.ocr.OcrFailureKind
-import com.xjb.linti.data.ocr.OcrKeyResolver
-import com.xjb.linti.data.ocr.OcrKeySource
-import com.xjb.linti.data.ocr.OcrLimits
-import com.xjb.linti.data.ocr.OcrPageData
-import com.xjb.linti.data.ocr.OcrRecognitionMode
-import com.xjb.linti.data.ocr.OcrUploadNaming
-import com.xjb.linti.data.prefs.SettingsSnapshot
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.ImportJob
@@ -52,10 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,24 +46,20 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
-/** 导题、分文件校对、未入库草稿持久化与 DeepSeek 在线 OCR 协调器。 */
+/** 导题、分文件校对、未入库草稿持久化与多模态 AI（图片/PDF）导入协调器。 */
 internal class ImportOcrCoordinator(
     private val application: Application,
     private val container: AppContainer,
     private val scope: CoroutineScope,
-    private val ocrClientFactory: () -> DeepSeekOcrClient?,
-    private val ocrKeySourceOverride: OcrKeySource?,
+    private val aiClientProvider: () -> AiClient? = container::createAiClient,
     private val queryDisplayName: (Uri) -> String?,
     private val releaseQuestionImages: (List<QuestionImage>) -> Unit,
-    private val onSettingsChanged: (SettingsSnapshot) -> Unit,
     private val onMessage: (String) -> Unit,
 ) {
     private val repository = container.repository
@@ -97,43 +76,17 @@ internal class ImportOcrCoordinator(
     private val _splitImportState = MutableStateFlow(SplitImportUiState())
     val splitImportState: StateFlow<SplitImportUiState> = _splitImportState.asStateFlow()
 
-    private val _imageOcrState = MutableStateFlow(ImageOcrUiState())
-    val imageOcrState: StateFlow<ImageOcrUiState> = _imageOcrState.asStateFlow()
-
-    private val _imageOcrPreview = MutableStateFlow<android.graphics.Bitmap?>(null)
-    val imageOcrPreview: StateFlow<android.graphics.Bitmap?> = _imageOcrPreview.asStateFlow()
-
-    private val _pdfOcrState = MutableStateFlow(PdfOcrUiState())
-    val pdfOcrState: StateFlow<PdfOcrUiState> = _pdfOcrState.asStateFlow()
-
-    private data class CachedImageOcr(
-        val text: String,
-        val purpose: String,
-        val uploadCopyPath: String,
-    )
-
-    private data class CachedPdfOcr(
-        val pages: List<OcrPageData>,
-        val purpose: String,
-        val scanPageIndices: List<Int>? = null,
-    )
-
     private var activeImportJob: Job? = null
     private val draftPersistMutex = Mutex()
+    private val confirmingGuard = AtomicBoolean(false)
     private val draftLocalIdTracker = DraftLocalIdTracker()
     private val _draftLocalIds = MutableStateFlow<List<Long>>(emptyList())
     internal val draftLocalIds: StateFlow<List<Long>> = _draftLocalIds.asStateFlow()
     private val splitMatchGeneration = AtomicLong()
-    private val ocrGeneration = AtomicLong()
-    private val imagePageIdSeq = AtomicLong()
-    private var ocrJob: Job? = null
-    private var pdfInspection: PdfPageInspection? = null
-    private val imagePreviewBitmaps = object : LruCache<Long, Bitmap>(MAX_PREVIEW_CACHE_KB) {
-        override fun sizeOf(key: Long, value: Bitmap): Int =
-            if (value.isRecycled) 1 else maxOf(1, value.allocationByteCount / 1024)
-    }
-    private val imageOcrCache = mutableMapOf<Long, CachedImageOcr>()
-    private var cachedPdfOcr: CachedPdfOcr? = null
+
+    private var materialPdf: File? = null
+    private var materialPdfName: String = ""
+    private var materialInspection: PdfPageInspection? = null
 
     private fun resetDraftLocalIds(count: Int) {
         _draftLocalIds.value = draftLocalIdTracker.reset(count)
@@ -143,10 +96,6 @@ internal class ImportOcrCoordinator(
         _draftLocalIds.value = draftLocalIdTracker.removeIndices(indices)
     }
 
-    private var materialPdf: File? = null
-    private var materialPdfName: String = ""
-    private var materialInspection: PdfPageInspection? = null
-
     fun backgroundImport() {
         _importProgress.update { state ->
             if (state.isImporting) state.copy(isBackgrounded = true) else state
@@ -154,11 +103,8 @@ internal class ImportOcrCoordinator(
     }
 
     fun cancelActiveImport() {
-        if (_importProgress.value.activeOcrSource != null) {
-            cancelOcr()
-            _importProgress.value = ImportProgressUiState()
-        }
         activeImportJob?.cancel()
+        _importProgress.value = ImportProgressUiState()
     }
 
     fun clearImportProgressError() {
@@ -166,19 +112,41 @@ internal class ImportOcrCoordinator(
     }
 
     fun startImport(uri: Uri, kind: DocumentKind, method: ImportMethod) {
-        if (activeImportJob?.isCompleted == false ||
-            _importProgress.value.awaitingPdfDecision ||
-            _importProgress.value.activeOcrSource != null
-        ) {
+        if (activeImportJob?.isCompleted == false) return
+        activeImportJob = scope.launch {
+            try {
+                when (kind) {
+                    DocumentKind.PDF -> importPdfFromUri(uri, method, navigateOnSuccess = true)
+                    DocumentKind.IMAGE, DocumentKind.CAMERA -> importImagesFromUris(listOf(uri), kind)
+                    else -> importFromUri(uri, kind, method, navigateOnSuccess = true)
+                }
+            } catch (cancelled: CancellationException) {
+                _importProgress.value = ImportProgressUiState()
+                throw cancelled
+            } finally {
+                if (activeImportJob === coroutineContext[Job]) {
+                    activeImportJob = null
+                }
+            }
+        }
+    }
+
+    fun startImageImport(uri: Uri, kind: DocumentKind, tempFileToDelete: File? = null) {
+        startImageImportBatch(listOf(uri), kind, tempFileToDelete)
+    }
+
+    fun startImageImportBatch(uris: List<Uri>, kind: DocumentKind, tempFileToDelete: File? = null) {
+        if (uris.isEmpty()) {
+            tempFileToDelete?.let { f -> scope.launch(Dispatchers.IO) { f.delete() } }
+            return
+        }
+        if (activeImportJob?.isCompleted == false) {
+            tempFileToDelete?.let { f -> scope.launch(Dispatchers.IO) { f.delete() } }
             return
         }
         activeImportJob = scope.launch {
             try {
-                if (kind == DocumentKind.PDF) {
-                    importPdfFromUri(uri, method, navigateOnSuccess = true)
-                } else {
-                    importFromUri(uri, kind, method, navigateOnSuccess = true)
-                }
+                importImagesFromUris(uris, kind, tempFileToDelete)
             } catch (cancelled: CancellationException) {
                 _importProgress.value = ImportProgressUiState()
                 throw cancelled
@@ -195,12 +163,7 @@ internal class ImportOcrCoordinator(
             onMessage("请先输入或粘贴题目内容")
             return
         }
-        if (activeImportJob?.isCompleted == false ||
-            _importProgress.value.awaitingPdfDecision ||
-            _importProgress.value.activeOcrSource != null
-        ) {
-            return
-        }
+        if (activeImportJob?.isCompleted == false) return
         activeImportJob = scope.launch {
             try {
                 importFromText(rawText, method, navigateOnSuccess = true)
@@ -210,6 +173,165 @@ internal class ImportOcrCoordinator(
             } finally {
                 if (activeImportJob === coroutineContext[Job]) {
                     activeImportJob = null
+                }
+            }
+        }
+    }
+
+    private suspend fun importImagesFromUris(
+        uris: List<Uri>,
+        kind: DocumentKind,
+        tempFileToDelete: File? = null,
+    ): Boolean {
+        val limited = uris.take(MAX_BATCH_IMAGES)
+        val extraWarning = if (uris.size > MAX_BATCH_IMAGES) {
+            listOf("单次最多识别 $MAX_BATCH_IMAGES 张图片，超出部分已忽略")
+        } else {
+            emptyList()
+        }
+        val firstName = runCatching { queryDisplayName(limited.first()) }.getOrNull()
+            ?: if (kind == DocumentKind.CAMERA) "拍照导题.jpg" else "图片导题.jpg"
+        val displayFileName = if (limited.size == 1) firstName else "$firstName 等 ${limited.size} 张"
+
+        _importProgress.value = ImportProgressUiState(
+            isImporting = true,
+            isBackgrounded = false,
+            fileName = displayFileName,
+            progressText = "正在校验 AI 配置…",
+            method = ImportMethod.AI_ONLY,
+            kind = kind,
+            activeOcrSource = OcrImportSource.IMAGE,
+        )
+
+        val client = try {
+            aiClientProvider()
+        } catch (e: AiConfigurationException) {
+            tempFileToDelete?.let { f -> withContext(Dispatchers.IO) { f.delete() } }
+            val msg = e.message ?: "AI 配置无效，请检查「我的 → AI 服务」"
+            _importProgress.value = ImportProgressUiState(error = msg)
+            onMessage(msg)
+            return false
+        }
+        if (client == null) {
+            tempFileToDelete?.let { f -> withContext(Dispatchers.IO) { f.delete() } }
+            val msg = "图片识图导题需要配置 AI 服务，请先在「我的 → AI 服务」填写支持视觉多模态的模型 API Key"
+            _importProgress.value = ImportProgressUiState(error = msg)
+            onMessage(msg)
+            return false
+        }
+
+        val previewFiles = mutableListOf<File>()
+        var keepPreviews = false
+        var builtState: ImportUiState? = null
+        var emptyReason: String? = null
+        var recognizedCount = 0
+        return try {
+            withContext(Dispatchers.IO) {
+                _importProgress.update { it.copy(progressText = "正在压缩并预处理图片（共 ${limited.size} 张）…") }
+                val inputs = mutableListOf<MultimodalImageInput>()
+                val warnings = extraWarning.toMutableList()
+                val dir = multimodalTempDir()
+                limited.forEachIndexed { idx, uri ->
+                    val rawTemp = copyUriToTempFile(
+                        uri = uri,
+                        prefix = "ai_raw_",
+                        extension = "tmp",
+                        emptyError = "所选图片为空",
+                        maxBytes = PdfLimits.MAX_IMAGE_FILE_BYTES,
+                    )
+                    try {
+                        val compressed = ImageUploadCompressor.compressToJpegFile(rawTemp, dir)
+                        previewFiles += compressed
+                        inputs += MultimodalImageInput(
+                            bytes = compressed.readBytes(),
+                            mimeType = "image/jpeg",
+                            pageNumber = idx + 1,
+                        )
+                    } finally {
+                        rawTemp.delete()
+                    }
+                }
+                val aiResult = client.parseImagesWithMultimodal(inputs) { progress ->
+                    _importProgress.update { it.copy(progressText = progress) }
+                }
+                warnings += aiResult.warnings
+                val drafts = aiResult.questions.map { draft ->
+                    val validation = DraftValidator.validate(draft)
+                    draft.copy(
+                        needsReview = true,
+                        reviewReasons = (validation.reasons + draft.reviewReasons).distinct(),
+                    )
+                }
+                recognizedCount = drafts.size
+                if (drafts.isEmpty()) {
+                    emptyReason = warnings.firstOrNull() ?: "未能从图片中识别出题目，请确保画面清晰后重试"
+                } else {
+                    val previewPaths = previewFiles.map { it.absolutePath }
+                    val job = ImportJob(
+                        fileName = displayFileName,
+                        mimeType = "image/jpeg",
+                        kind = kind.storageValue,
+                        method = ImportMethod.AI_ONLY,
+                        status = ImportStatus.REVIEW,
+                        recognizedCount = drafts.size,
+                        confirmedCount = 0,
+                        pendingCount = drafts.count { it.needsReview },
+                        failedCount = 0,
+                        createdAt = System.currentTimeMillis(),
+                        warnings = warnings.distinct(),
+                    )
+                    val reviewState = ImportUiState(
+                        fileName = displayFileName,
+                        method = ImportMethod.AI_ONLY,
+                        kind = kind,
+                        drafts = drafts,
+                        warnings = warnings.distinct(),
+                        failedCount = 0,
+                        targetBankId = null,
+                        newBankName = defaultImportBankName(firstName),
+                        ocrSource = OcrImportSource.IMAGE,
+                        requiresValidAnswers = false,
+                        sourcePages = aiResult.sourcePages,
+                        originalPreviewPath = previewPaths.firstOrNull(),
+                        originalPreviewPaths = previewPaths,
+                    )
+                    val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
+                    builtState = reviewState.copy(jobId = jobId)
+                    keepPreviews = true
+                }
+            }
+            if (emptyReason != null) {
+                _importProgress.value = ImportProgressUiState(error = emptyReason)
+                onMessage(emptyReason.orEmpty())
+                false
+            } else {
+                val wasBackgrounded = _importProgress.value.isBackgrounded
+                _importProgress.value = ImportProgressUiState()
+                if (!wasBackgrounded && builtState != null) {
+                    clearImport()
+                    val ready = requireNotNull(builtState)
+                    resetDraftLocalIds(ready.drafts.size)
+                    _importState.value = ready
+                    _importNavigation.trySend(ImportNavigationTarget.REVIEW)
+                } else if (wasBackgrounded) {
+                    onMessage("「$displayFileName」识别完成（共 $recognizedCount 题），可在「最近导入」中继续校对")
+                }
+                true
+            }
+        } catch (cancelled: CancellationException) {
+            _importProgress.value = ImportProgressUiState()
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "importImagesFromUris failed", error)
+            val message = error.message?.takeIf { it.isNotBlank() } ?: "图片识别失败，请重试"
+            _importProgress.value = ImportProgressUiState(error = message)
+            onMessage(message)
+            false
+        } finally {
+            withContext(Dispatchers.IO) {
+                tempFileToDelete?.delete()
+                if (!keepPreviews) {
+                    previewFiles.forEach { it.delete() }
                 }
             }
         }
@@ -287,7 +409,7 @@ internal class ImportOcrCoordinator(
             }
             if (emptyReason != null) {
                 _importProgress.value = ImportProgressUiState(error = emptyReason)
-                onMessage(emptyReason!!)
+                onMessage(emptyReason.orEmpty())
                 false
             } else {
                 val wasBackgrounded = _importProgress.value.isBackgrounded
@@ -318,18 +440,6 @@ internal class ImportOcrCoordinator(
 
     suspend fun questionStemsForBank(bankId: Long): List<String> =
         repository.questionStemsForBank(bankId)
-
-    fun openPendingPdf() {
-        if (!_importProgress.value.awaitingPdfDecision) return
-        _importProgress.value = ImportProgressUiState()
-        _importNavigation.trySend(ImportNavigationTarget.PDF_OCR)
-    }
-
-    fun dismissPendingPdf() {
-        if (!_importProgress.value.awaitingPdfDecision) return
-        onPdfOcrScreenLeft()
-        _importProgress.value = ImportProgressUiState()
-    }
 
     suspend fun openImportJobForReview(jobId: Long): Boolean {
         val snapshot = draftPersistMutex.withLock {
@@ -489,7 +599,7 @@ internal class ImportOcrCoordinator(
                     fileName = fileName,
                     mimeType = mimeType,
                     kind = run.extraction.kind.storageValue,
-                    method = method,
+                    method = run.method,
                     status = if (run.questions.isEmpty()) ImportStatus.FAILED else ImportStatus.REVIEW,
                     recognizedCount = run.recognizedCount,
                     confirmedCount = run.confirmedCount,
@@ -507,7 +617,7 @@ internal class ImportOcrCoordinator(
                 if (emptyReason == null) {
                     val reviewState = ImportUiState(
                         fileName = fileName,
-                        method = method,
+                        method = run.method,
                         kind = run.extraction.kind,
                         drafts = run.questions,
                         warnings = run.warnings,
@@ -523,7 +633,7 @@ internal class ImportOcrCoordinator(
             }
             if (emptyReason != null) {
                 _importProgress.value = ImportProgressUiState(error = emptyReason)
-                onMessage(emptyReason)
+                onMessage(emptyReason.orEmpty())
                 false
             } else {
                 val wasBackgrounded = _importProgress.value.isBackgrounded
@@ -549,8 +659,299 @@ internal class ImportOcrCoordinator(
             onMessage(message)
             false
         } finally {
-            // Room 事务提交后由草稿引用保护图片，取消和失败时可清理未引用图片。
             if (stagedImages.isNotEmpty()) releaseQuestionImages(stagedImages)
+        }
+    }
+
+    suspend fun importPdfFromUri(
+        uri: Uri,
+        method: ImportMethod,
+        navigateOnSuccess: Boolean = false,
+    ): PdfImportDecision {
+        val fileName = queryDisplayName(uri) ?: uri.lastPathSegment ?: "导入文件.pdf"
+        _importProgress.value = ImportProgressUiState(
+            isImporting = true,
+            isBackgrounded = false,
+            fileName = fileName,
+            progressText = "正在检查 PDF 页面与文字层…",
+            method = method,
+            kind = DocumentKind.PDF,
+        )
+        var tempPdf: File? = null
+        var keepTempPdf = false
+        return try {
+            val copied = withContext(Dispatchers.IO) { copyUriToPdfTemp(uri) }
+            tempPdf = copied
+            val inspection = withContext(Dispatchers.IO) { PdfPageInspector().inspectFile(copied) }
+            when (val plan = PdfOcrPlanner.plan(inspection)) {
+                is PdfOcrPlan.AllTextUsable -> {
+                    val ok = importPdfTextFromFile(copied, fileName, method, navigateOnSuccess)
+                    if (ok) PdfImportDecision.ProceedLocal else PdfImportDecision.Failed(_importProgress.value.error ?: "PDF 解析失败")
+                }
+                is PdfOcrPlan.Encrypted -> failPdf(plan.message)
+                is PdfOcrPlan.Empty -> failPdf(plan.message)
+                is PdfOcrPlan.TooManyPages -> failPdf("PDF 共 ${plan.pageCount} 页，超过上限（${PdfLimits.MAX_PAGES} 页），请拆分后重试")
+                is PdfOcrPlan.NeedsOcr, is PdfOcrPlan.LoadFailed -> {
+                    val scanPages = if (plan is PdfOcrPlan.NeedsOcr) plan.scanPages else null
+                    val usableText = if (plan is PdfOcrPlan.NeedsOcr && plan.usablePageCount > 0) {
+                        inspection.pages.filter { it.usable }.joinToString("\n\n") { it.text }
+                    } else {
+                        ""
+                    }
+                    val ok = importScannedOrMixedPdf(
+                        pdfFile = copied,
+                        fileName = fileName,
+                        scanPages = scanPages,
+                        usableText = usableText,
+                        method = method,
+                        navigateOnSuccess = navigateOnSuccess,
+                    )
+                    if (ok) {
+                        keepTempPdf = true
+                        PdfImportDecision.ProceedLocal
+                    } else {
+                        PdfImportDecision.Failed(_importProgress.value.error ?: "PDF 识别失败")
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            _importProgress.value = ImportProgressUiState()
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "importPdfFromUri failed", error)
+            failPdf(error.message?.takeIf { it.isNotBlank() } ?: "无法读取 PDF 文件")
+        } finally {
+            if (!keepTempPdf) {
+                withContext(Dispatchers.IO) { tempPdf?.delete() }
+            }
+        }
+    }
+
+    private fun failPdf(message: String): PdfImportDecision.Failed {
+        _importProgress.value = ImportProgressUiState(error = message)
+        onMessage(message)
+        return PdfImportDecision.Failed(message)
+    }
+
+    private suspend fun importPdfTextFromFile(
+        pdfFile: File,
+        fileName: String,
+        method: ImportMethod,
+        navigateOnSuccess: Boolean,
+    ): Boolean {
+        var builtState: ImportUiState? = null
+        var emptyReason: String? = null
+        var recognizedCount = 0
+        withContext(Dispatchers.IO) {
+            val run = pdfFile.inputStream().use { input ->
+                container.importPipeline.run(input, fileName, method, DocumentKind.PDF) { progress ->
+                    _importProgress.update { it.copy(progressText = progress) }
+                }
+            }
+            recognizedCount = run.questions.size
+            val job = ImportJob(
+                fileName = fileName,
+                mimeType = "application/pdf",
+                kind = DocumentKind.PDF.storageValue,
+                method = run.method,
+                status = if (run.questions.isEmpty()) ImportStatus.FAILED else ImportStatus.REVIEW,
+                recognizedCount = run.recognizedCount,
+                confirmedCount = run.confirmedCount,
+                pendingCount = run.pendingCount,
+                failedCount = run.failedCount,
+                createdAt = System.currentTimeMillis(),
+                warnings = run.warnings,
+            )
+            if (run.questions.isEmpty()) {
+                emptyReason = run.warnings.firstOrNull() ?: "未能从 PDF 文字层中识别出题目"
+                repository.insertImportJob(job)
+            } else {
+                val reviewState = ImportUiState(
+                    fileName = fileName,
+                    method = run.method,
+                    kind = DocumentKind.PDF,
+                    drafts = run.questions,
+                    warnings = run.warnings,
+                    failedCount = run.failedCount,
+                    targetBankId = null,
+                    newBankName = defaultImportBankName(fileName),
+                )
+                val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
+                builtState = reviewState.copy(jobId = jobId)
+            }
+        }
+        return if (emptyReason != null) {
+            _importProgress.value = ImportProgressUiState(error = emptyReason)
+            onMessage(emptyReason.orEmpty())
+            false
+        } else {
+            finishImportSuccess(builtState, fileName, recognizedCount, navigateOnSuccess)
+            true
+        }
+    }
+
+    private suspend fun importScannedOrMixedPdf(
+        pdfFile: File,
+        fileName: String,
+        scanPages: List<Int>?,
+        usableText: String,
+        method: ImportMethod,
+        navigateOnSuccess: Boolean,
+    ): Boolean {
+        val warnings = mutableListOf<String>()
+        val textLayerDrafts = if (usableText.isNotBlank()) {
+            withContext(Dispatchers.IO) {
+                val run = usableText.toByteArray(Charsets.UTF_8).inputStream().use { input ->
+                    container.importPipeline.run(input, fileName, method, DocumentKind.TXT) { progress ->
+                        _importProgress.update { it.copy(progressText = progress) }
+                    }
+                }
+                warnings += run.warnings
+                run.questions
+            }
+        } else {
+            emptyList()
+        }
+
+        val client = try {
+            aiClientProvider()
+        } catch (e: AiConfigurationException) {
+            val msg = e.message ?: "AI 配置无效"
+            if (textLayerDrafts.isNotEmpty()) {
+                warnings += "扫描页未识别（$msg），已保留文字层识别的 ${textLayerDrafts.size} 道题"
+                return commitPdfReview(pdfFile, fileName, textLayerDrafts, warnings, emptyMap(), method, navigateOnSuccess)
+            }
+            _importProgress.value = ImportProgressUiState(error = msg)
+            onMessage(msg)
+            return false
+        }
+
+        if (client == null) {
+            val msg = "当前 PDF 包含扫描页，请先在「我的 → AI 服务」配置支持视觉多模态的模型 API Key"
+            if (textLayerDrafts.isNotEmpty()) {
+                warnings += "扫描页未识别（未配置 AI 服务），已保留文字层识别的 ${textLayerDrafts.size} 道题"
+                return commitPdfReview(pdfFile, fileName, textLayerDrafts, warnings, emptyMap(), method, navigateOnSuccess)
+            }
+            _importProgress.value = ImportProgressUiState(error = msg)
+            onMessage(msg)
+            return false
+        }
+
+        _importProgress.update {
+            it.copy(
+                activeOcrSource = OcrImportSource.PDF,
+                progressText = if (scanPages != null) "正在使用 AI 多模态识别 ${scanPages.size} 页扫描内容…" else "正在使用 AI 多模态识别 PDF…",
+            )
+        }
+        val multimodalResult = try {
+            withContext(Dispatchers.IO) {
+                client.parsePdfWithMultimodal(
+                    pdfFile = pdfFile,
+                    scanPageIndices = scanPages,
+                    fileName = fileName,
+                ) { progress ->
+                    _importProgress.update { it.copy(progressText = progress) }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "parsePdfWithMultimodal failed", error)
+            val errMsg = error.message?.takeIf { it.isNotBlank() } ?: "PDF 多模态识别失败"
+            if (textLayerDrafts.isNotEmpty()) {
+                warnings += "扫描页 AI 识别失败（$errMsg），已保留文字层识别的 ${textLayerDrafts.size} 道题"
+                return commitPdfReview(pdfFile, fileName, textLayerDrafts, warnings, emptyMap(), method, navigateOnSuccess)
+            }
+            _importProgress.value = ImportProgressUiState(error = errMsg)
+            onMessage(errMsg)
+            return false
+        }
+
+        warnings += multimodalResult.warnings
+        val combinedDrafts = textLayerDrafts + multimodalResult.questions.map { draft ->
+            val validation = DraftValidator.validate(draft)
+            draft.copy(
+                needsReview = true,
+                reviewReasons = (validation.reasons + draft.reviewReasons).distinct(),
+            )
+        }
+        val shiftedSourcePages = multimodalResult.sourcePages.mapKeys { (idx, _) -> idx + textLayerDrafts.size }
+        if (combinedDrafts.isEmpty()) {
+            val emptyMsg = warnings.firstOrNull() ?: "未能从 PDF 中识别出题目"
+            _importProgress.value = ImportProgressUiState(error = emptyMsg)
+            onMessage(emptyMsg)
+            return false
+        }
+        return commitPdfReview(
+            pdfFile = pdfFile,
+            fileName = fileName,
+            drafts = combinedDrafts,
+            warnings = warnings.distinct(),
+            sourcePages = shiftedSourcePages,
+            method = ImportMethod.AI_ONLY,
+            navigateOnSuccess = navigateOnSuccess,
+        )
+    }
+
+    private suspend fun commitPdfReview(
+        pdfFile: File,
+        fileName: String,
+        drafts: List<DraftQuestion>,
+        warnings: List<String>,
+        sourcePages: Map<Int, Int>,
+        method: ImportMethod,
+        navigateOnSuccess: Boolean,
+    ): Boolean {
+        val builtState = withContext(Dispatchers.IO) {
+            val job = ImportJob(
+                fileName = fileName,
+                mimeType = "application/pdf",
+                kind = DocumentKind.PDF.storageValue,
+                method = method,
+                status = ImportStatus.REVIEW,
+                recognizedCount = drafts.size,
+                confirmedCount = drafts.count { !it.needsReview },
+                pendingCount = drafts.count { it.needsReview },
+                failedCount = 0,
+                createdAt = System.currentTimeMillis(),
+                warnings = warnings,
+            )
+            val reviewState = ImportUiState(
+                fileName = fileName,
+                method = method,
+                kind = DocumentKind.PDF,
+                drafts = drafts,
+                warnings = warnings,
+                failedCount = 0,
+                targetBankId = null,
+                newBankName = defaultImportBankName(fileName),
+                ocrSource = OcrImportSource.PDF,
+                requiresValidAnswers = false,
+                sourcePages = sourcePages,
+                pdfPreviewPath = pdfFile.absolutePath,
+            )
+            val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
+            reviewState.copy(jobId = jobId)
+        }
+        finishImportSuccess(builtState, fileName, drafts.size, navigateOnSuccess)
+        return true
+    }
+
+    private fun finishImportSuccess(
+        builtState: ImportUiState?,
+        fileName: String,
+        recognizedCount: Int,
+        navigateOnSuccess: Boolean,
+    ) {
+        val wasBackgrounded = _importProgress.value.isBackgrounded
+        _importProgress.value = ImportProgressUiState()
+        if (!wasBackgrounded && builtState != null) {
+            clearImport()
+            resetDraftLocalIds(builtState.drafts.size)
+            _importState.value = builtState
+            if (navigateOnSuccess) _importNavigation.trySend(ImportNavigationTarget.REVIEW)
+        } else if (wasBackgrounded) {
+            onMessage("「$fileName」导入完成（共 $recognizedCount 题），可在「最近导入」中继续校对")
         }
     }
 
@@ -828,7 +1229,7 @@ internal class ImportOcrCoordinator(
                 try {
                     resolver.openInputStream(questionUri)
                 } catch (e: Exception) {
-                    Log.w("ImportOcrCoordinator", "Failed to open question stream", e)
+                    Log.w(TAG, "Failed to open question stream", e)
                     null
                 }
             }
@@ -846,7 +1247,7 @@ internal class ImportOcrCoordinator(
                 try {
                     resolver.openInputStream(answerUri)
                 } catch (e: Exception) {
-                    Log.w("ImportOcrCoordinator", "Failed to open answer stream", e)
+                    Log.w(TAG, "Failed to open answer stream", e)
                     null
                 }
             }
@@ -941,55 +1342,62 @@ internal class ImportOcrCoordinator(
     }
 
     suspend fun confirmImport(): ConfirmImportResult {
-        val state = _importState.value
-        if (state.isConfirming || state.confirmedBankId != null) {
+        if (!confirmingGuard.compareAndSet(false, true)) {
             return ConfirmImportResult.Failure("该导入正在入库或已入库")
         }
-        val blocking = state.blockingDraftCount
-        if (blocking > 0) {
-            val message = "还有 $blocking 题待处理（待核对或缺少答案），全部解决后才能入库"
-            _importState.update { it.copy(error = message) }
-            return ConfirmImportResult.Failure(message)
-        }
-        _importState.update { it.copy(isConfirming = true, error = null) }
-        val result = try {
-            container.confirmImportUseCase.execute(
-                drafts = state.drafts,
-                target = ConfirmTarget(
-                    bankId = state.targetBankId,
-                    newBankName = state.newBankName,
-                    chapterId = state.targetChapterId,
-                ),
-                sourceFileName = state.fileName,
-                importJobId = state.jobId,
-                onlyValidAnswers = state.isSplitFile || state.requiresValidAnswers,
-            )
-        } catch (cancelled: CancellationException) {
-            _importState.update { it.copy(isConfirming = false) }
-            throw cancelled
-        } catch (error: Exception) {
-            Log.w(TAG, "confirmImport failed", error)
-            ConfirmImportResult.Failure("入库失败：${error.message ?: "请重试"}")
-        }
-        when (result) {
-            is ConfirmImportResult.Success -> {
-                deleteOcrPreviewFiles()
-                _importState.update {
-                    it.copy(
-                        isConfirming = false,
-                        confirmedBankId = result.value.bankId,
-                    )
-                }
-                onMessage("已入库 ${result.value.questionIds.size} 道题")
+        try {
+            val state = _importState.value
+            if (state.isConfirming || state.confirmedBankId != null) {
+                return ConfirmImportResult.Failure("该导入正在入库或已入库")
             }
-            is ConfirmImportResult.Failure -> {
-                _importState.update {
-                    it.copy(isConfirming = false, error = result.message)
-                }
-                onMessage(result.message)
+            val blocking = state.blockingDraftCount
+            if (blocking > 0) {
+                val message = "还有 $blocking 题待处理（待核对或缺少答案），全部解决后才能入库"
+                _importState.update { it.copy(error = message) }
+                return ConfirmImportResult.Failure(message)
             }
+            _importState.update { it.copy(isConfirming = true, error = null) }
+            val result = try {
+                container.confirmImportUseCase.execute(
+                    drafts = state.drafts,
+                    target = ConfirmTarget(
+                        bankId = state.targetBankId,
+                        newBankName = state.newBankName,
+                        chapterId = state.targetChapterId,
+                    ),
+                    sourceFileName = state.fileName,
+                    importJobId = state.jobId,
+                    onlyValidAnswers = state.isSplitFile || state.requiresValidAnswers,
+                )
+            } catch (cancelled: CancellationException) {
+                _importState.update { it.copy(isConfirming = false) }
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "confirmImport failed", error)
+                ConfirmImportResult.Failure("入库失败：${error.message ?: "请重试"}")
+            }
+            when (result) {
+                is ConfirmImportResult.Success -> {
+                    deletePreviewFilesAsync(state)
+                    _importState.update {
+                        it.copy(
+                            isConfirming = false,
+                            confirmedBankId = result.value.bankId,
+                        )
+                    }
+                    onMessage("已入库 ${result.value.questionIds.size} 道题")
+                }
+                is ConfirmImportResult.Failure -> {
+                    _importState.update {
+                        it.copy(isConfirming = false, error = result.message)
+                    }
+                    onMessage(result.message)
+                }
+            }
+            return result
+        } finally {
+            confirmingGuard.set(false)
         }
-        return result
     }
 
     fun clearImport() {
@@ -997,1262 +1405,125 @@ internal class ImportOcrCoordinator(
         if (state.jobId == null) {
             val images = state.drafts.flatMap { it.images }
             if (images.isNotEmpty()) releaseQuestionImages(images)
-            deleteOcrPreviewFiles()
+            deletePreviewFilesAsync(state)
         }
         resetDraftLocalIds(0)
         _importState.value = ImportUiState()
     }
 
-    fun ocrKeyState(): OcrKeySource {
-        ocrKeySourceOverride?.let { return it }
-        val snapshot = container.settingsStore.snapshot()
-        return OcrKeyResolver.resolve(
-            provider = snapshot.provider,
-            baseUrl = snapshot.baseUrl,
-            aiKeyPresent = snapshot.hasApiKey,
-            dedicatedKeyPresent = container.settingsStore.ocrApiKeyForRequest().isNotBlank(),
-        )
-    }
-
-    fun saveOcrApiKey(key: String) {
-        container.settingsStore.saveOcrApiKey(key)
-        onSettingsChanged(container.settingsStore.snapshot())
-        onMessage("DeepSeek OCR Key 已保存")
-    }
-
-    fun clearOcrApiKey() {
-        container.settingsStore.clearOcrApiKey()
-        onSettingsChanged(container.settingsStore.snapshot())
-        onMessage("DeepSeek OCR Key 已清除")
-    }
-
-    suspend fun prepareImageOcr(
-        uri: Uri,
-        kind: DocumentKind,
-        method: ImportMethod = ImportMethod.LOCAL_ONLY,
-    ): Boolean = prepareImageOcrBatch(listOf(uri), kind, method)
-
-    suspend fun prepareImageOcrBatch(
-        uris: List<Uri>,
-        kind: DocumentKind,
-        method: ImportMethod = ImportMethod.LOCAL_ONLY,
-    ): Boolean {
-        if (_imageOcrState.value.isRunning || uris.isEmpty()) return false
-        cancelOcrRequest()
-        val generation = ocrGeneration.get()
-        val limited = uris.take(MAX_BATCH_IMAGES)
-        if (uris.size > MAX_BATCH_IMAGES) {
-            onMessage("单次最多导入 $MAX_BATCH_IMAGES 张图片，已选取前 $MAX_BATCH_IMAGES 张")
-        }
-        val loaded = loadImagePages(limited, kind, generation)
-        if (ocrGeneration.get() != generation) {
-            loaded.forEach { cleanupLoadedPage(it) }
-            return false
-        }
-        if (loaded.isEmpty()) {
-            onMessage("无法读取所选图片，请更换图片后重试")
-            return false
-        }
-        if (loaded.size < limited.size) {
-            onMessage("已跳过 ${limited.size - loaded.size} 张无法读取的图片")
-        }
-        clearImageOcrResources()
-        loaded.forEach { page ->
-            page.preview?.let { imagePreviewBitmaps.put(page.item.id, it) }
-        }
-        _imageOcrPreview.value = loaded.first().preview
-        _imageOcrState.value = ImageOcrUiState(
-            pages = loaded.map { it.item },
-            selectedIndex = 0,
-            importMethod = method,
-            recognitionMode = OcrRecognitionMode.TEXT,
-        )
-        if (loaded.first().preview == null) {
-            loadPreviewAsync(loaded.first().item, generation)
-        }
-        return true
-    }
-
-    suspend fun appendImageOcrPages(
-        uris: List<Uri>,
-        kind: DocumentKind,
-    ): Boolean {
-        val current = _imageOcrState.value
-        if (current.isRunning || uris.isEmpty()) return false
-        val remaining = MAX_BATCH_IMAGES - current.pages.size
-        if (remaining <= 0) {
-            onMessage("单次最多添加 $MAX_BATCH_IMAGES 张图片")
-            return false
-        }
-        val limited = uris.take(remaining)
-        if (uris.size > remaining) {
-            onMessage("最多支持 $MAX_BATCH_IMAGES 张，已追加前 $remaining 张")
-        }
-        val generation = ocrGeneration.get()
-        val loaded = loadImagePages(limited, kind, generation)
-        if (ocrGeneration.get() != generation) {
-            loaded.forEach { cleanupLoadedPage(it) }
-            return false
-        }
-        if (loaded.isEmpty()) {
-            onMessage("无法读取所选图片，请更换图片后重试")
-            return false
-        }
-        loaded.forEach { page ->
-            page.preview?.let { imagePreviewBitmaps.put(page.item.id, it) }
-        }
-        val newIndex = current.pages.size
-        val updatedPages = current.pages + loaded.map { it.item }
-        _imageOcrPreview.value = loaded.first().preview
-        _imageOcrState.update {
-            it.copy(
-                pages = updatedPages,
-                selectedIndex = newIndex,
-                error = null,
-                canRetryAiOnly = false,
-                pendingBillingConfirm = false,
-            )
-        }
-        if (loaded.first().preview == null) {
-            loadPreviewAsync(loaded.first().item, generation)
-        }
-        return true
-    }
-
-    suspend fun replaceCurrentImageOcr(
-        uri: Uri,
-        kind: DocumentKind,
-    ): Boolean {
-        val current = _imageOcrState.value
-        if (current.isRunning) return false
-        if (current.pages.isEmpty()) {
-            return prepareImageOcrBatch(listOf(uri), kind, current.importMethod)
-        }
-        val generation = ocrGeneration.get()
-        val loaded = loadImagePages(listOf(uri), kind, generation).firstOrNull()
-        if (ocrGeneration.get() != generation) {
-            loaded?.let(::cleanupLoadedPage)
-            return false
-        }
-        if (loaded == null) {
-            onMessage("无法读取所选图片，请更换图片后重试")
-            return false
-        }
-        val index = current.selectedIndex.coerceIn(current.pages.indices)
-        val old = current.pages[index]
-        cleanupImagePage(old)
-        loaded.preview?.let { imagePreviewBitmaps.put(loaded.item.id, it) }
-        val updatedPages = current.pages.toMutableList().also { it[index] = loaded.item }
-        _imageOcrPreview.value = loaded.preview
-        _imageOcrState.update {
-            it.copy(
-                pages = updatedPages,
-                selectedIndex = index,
-                error = null,
-                canRetryAiOnly = false,
-                pendingBillingConfirm = false,
-            )
-        }
-        if (loaded.preview == null) {
-            loadPreviewAsync(loaded.item, generation)
-        }
-        return true
-    }
-
-    fun selectImageOcrPage(index: Int) {
-        val current = _imageOcrState.value
-        if (index !in current.pages.indices || index == current.selectedIndex) return
-        val target = current.pages[index]
-        _imageOcrState.update { it.copy(selectedIndex = index) }
-        val cachedBitmap = imagePreviewBitmaps.get(target.id)
-        if (cachedBitmap != null && !cachedBitmap.isRecycled) {
-            _imageOcrPreview.value = cachedBitmap
-        } else {
-            loadPreviewAsync(target, ocrGeneration.get())
-        }
-    }
-
-    private fun loadPreviewAsync(target: ImageOcrPageItem, generation: Long) {
-        scope.launch {
-            val decoded = withContext(Dispatchers.IO) {
-                try {
-                    ImageOcrBitmaps.decodeExifCorrectedPreview(target.sourcePath)
-                } catch (e: Exception) {
-                    Log.w("ImportOcrCoordinator", "Failed to decode OCR preview for ${target.id}", e)
-                    null
-                }
-            }
-            val stillValid = ocrGeneration.get() == generation &&
-                _imageOcrState.value.pages.any { it.id == target.id }
-            if (decoded != null) {
-                if (!stillValid) {
-                    decoded.recycle()
-                } else {
-                    imagePreviewBitmaps.put(target.id, decoded)
-                    if (_imageOcrState.value.currentPage?.id == target.id) {
-                        _imageOcrPreview.value = decoded
-                    }
-                }
-            } else if (stillValid && _imageOcrState.value.currentPage?.id == target.id) {
-                _imageOcrPreview.value = null
-            }
-        }
-    }
-
-    fun removeImageOcrPage(index: Int): Boolean {
-        val current = _imageOcrState.value
-        if (current.isRunning || index !in current.pages.indices) return false
-        val removed = current.pages[index]
-        val remaining = current.pages.toMutableList().also { it.removeAt(index) }
-        cleanupImagePage(removed)
-        if (remaining.isEmpty()) {
-            _imageOcrPreview.value = null
-            _imageOcrState.value = ImageOcrUiState()
-            return true
-        }
-        val nextIndex = index.coerceAtMost(remaining.lastIndex)
-        val nextPage = remaining[nextIndex]
-        val cachedNext = imagePreviewBitmaps.get(nextPage.id)?.takeIf { !it.isRecycled }
-        _imageOcrPreview.value = cachedNext
-        val allCached = remaining.all { page ->
-            val cached = imageOcrCache[page.id]
-            cached != null && cached.purpose == current.recognitionMode.purpose
-        }
-        _imageOcrState.update {
-            it.copy(
-                pages = remaining,
-                selectedIndex = nextIndex,
-                error = null,
-                canRetryAiOnly = allCached && it.canRetryAiOnly,
-            )
-        }
-        if (cachedNext == null) {
-            loadPreviewAsync(nextPage, ocrGeneration.get())
-        }
-        return false
-    }
-
-    fun rotateCurrentImageOcr() {
-        val current = _imageOcrState.value
-        if (current.isRunning) return
-        val page = current.currentPage ?: return
-        invalidatePageCache(page.id)
-        val updatedPage = page.copy(
-            rotationDegrees = (page.rotationDegrees + 90) % 360,
-            crop = CropFractions(),
-            hasCachedOcr = false,
-        )
-        val updatedPages = current.pages.toMutableList().also { it[current.selectedIndex] = updatedPage }
-        _imageOcrState.update { it.copy(pages = updatedPages, canRetryAiOnly = false) }
-    }
-
-    fun updateCurrentImageOcrCrop(crop: CropFractions) {
-        val current = _imageOcrState.value
-        if (current.isRunning) return
-        val page = current.currentPage ?: return
-        if (page.crop == crop) return
-        invalidatePageCache(page.id)
-        val updatedPage = page.copy(crop = crop, hasCachedOcr = false)
-        val updatedPages = current.pages.toMutableList().also { it[current.selectedIndex] = updatedPage }
-        _imageOcrState.update { it.copy(pages = updatedPages, canRetryAiOnly = false) }
-    }
-
-    fun resetCurrentImageOcrCrop() {
-        updateCurrentImageOcrCrop(CropFractions())
-    }
-
-    fun setImageOcrImportMethod(method: ImportMethod) {
-        if (_imageOcrState.value.isRunning) return
-        _imageOcrState.update { it.copy(importMethod = method, error = null) }
-    }
-
-    fun setImageOcrRecognitionMode(mode: OcrRecognitionMode) {
-        val current = _imageOcrState.value
-        if (current.isRunning || current.recognitionMode == mode) return
-        val updatedPages = current.pages.map { page ->
-            val cached = imageOcrCache[page.id]
-            if (cached != null && cached.purpose != mode.purpose) {
-                invalidatePageCache(page.id)
-                page.copy(hasCachedOcr = false)
-            } else {
-                page
-            }
-        }
-        _imageOcrState.update {
-            it.copy(
-                pages = updatedPages,
-                recognitionMode = mode,
-                error = null,
-                canRetryAiOnly = false,
-                pendingBillingConfirm = false,
-            )
-        }
-    }
-
-    fun setPdfOcrImportMethod(method: ImportMethod) {
-        if (_pdfOcrState.value.isRunning) return
-        _pdfOcrState.update { it.copy(importMethod = method, error = null) }
-    }
-
-    fun setPdfOcrRecognitionMode(mode: OcrRecognitionMode) {
-        val current = _pdfOcrState.value
-        if (current.isRunning || current.recognitionMode == mode) return
-        if (cachedPdfOcr != null && cachedPdfOcr?.purpose != mode.purpose) {
-            cachedPdfOcr = null
-        }
-        _pdfOcrState.update {
-            it.copy(
-                recognitionMode = mode,
-                hasCachedOcrText = cachedPdfOcr?.purpose == mode.purpose,
-                canRetryAiOnly = false,
-                error = null,
-                pendingBillingConfirm = false,
-            )
-        }
-    }
-
-    fun backgroundImageOcr() {
-        val state = _imageOcrState.value
-        if (!state.isRunning) return
-        _imageOcrState.update { it.copy(isBackgrounded = true) }
-        _importProgress.value = ImportProgressUiState(
-            isImporting = true,
-            isBackgrounded = true,
-            fileName = state.fileName.ifBlank { "图片识别" },
-            progressText = state.statusText.ifBlank { "图片识别中…" },
-            method = state.importMethod,
-            kind = state.kind ?: DocumentKind.IMAGE,
-            activeOcrSource = OcrImportSource.IMAGE,
-        )
-    }
-
-    fun backgroundPdfOcr() {
-        val state = _pdfOcrState.value
-        if (!state.isRunning) return
-        _pdfOcrState.update { it.copy(isBackgrounded = true) }
-        _importProgress.value = ImportProgressUiState(
-            isImporting = true,
-            isBackgrounded = true,
-            fileName = state.fileName.ifBlank { "PDF 识别" },
-            progressText = state.statusText.ifBlank { "PDF 识别中…" },
-            method = state.importMethod,
-            kind = DocumentKind.PDF,
-            activeOcrSource = OcrImportSource.PDF,
-        )
-    }
-
-    fun onImageOcrScreenLeft() {
-        invalidateOcrRequest()
-        clearImageOcrResources()
-        _imageOcrState.value = ImageOcrUiState()
-        _imageOcrPreview.value = null
-        if (_importProgress.value.activeOcrSource == OcrImportSource.IMAGE) {
-            _importProgress.value = ImportProgressUiState()
-        }
-    }
-
-    fun startImageOcr(billingConfirmed: Boolean = false) {
-        if (_imageOcrState.value.isRunning) return
-        scope.launch {
-            submitImageOcrBatch(billingConfirmed = billingConfirmed, navigateOnSuccess = true)
-        }
-    }
-
-    fun startPdfOcr(mode: PdfOcrMergeMode, billingConfirmed: Boolean = false) {
-        if (_pdfOcrState.value.isRunning) return
-        scope.launch {
-            submitPdfOcr(mode = mode, billingConfirmed = billingConfirmed, navigateOnSuccess = true)
-        }
-    }
-
-    suspend fun submitImageOcr(
-        rotationDegrees: Int,
-        previewCropRect: CropRect,
-        previewWidth: Float,
-        previewHeight: Float,
-        billingConfirmed: Boolean = false,
-    ): Boolean {
-        val state = _imageOcrState.value
-        val currentPage = state.currentPage ?: return false
-        val normalizedRotation = ((rotationDegrees % 360) + 360) % 360
-        val normalizedCrop = if (previewWidth > 0f && previewHeight > 0f) {
-            CropFractions(
-                left = (previewCropRect.left / previewWidth).coerceIn(0f, 1f),
-                top = (previewCropRect.top / previewHeight).coerceIn(0f, 1f),
-                right = (previewCropRect.right / previewWidth).coerceIn(0f, 1f),
-                bottom = (previewCropRect.bottom / previewHeight).coerceIn(0f, 1f),
-            )
-        } else {
-            CropFractions()
-        }
-        if (currentPage.rotationDegrees != normalizedRotation || currentPage.crop != normalizedCrop) {
-            invalidatePageCache(currentPage.id)
-            val updated = currentPage.copy(
-                rotationDegrees = normalizedRotation,
-                crop = normalizedCrop,
-                hasCachedOcr = false,
-            )
-            val updatedPages = state.pages.toMutableList().also { it[state.selectedIndex] = updated }
-            _imageOcrState.update { it.copy(pages = updatedPages, canRetryAiOnly = false) }
-        }
-        return submitImageOcrBatch(billingConfirmed = billingConfirmed, navigateOnSuccess = false)
-    }
-
-    suspend fun submitImageOcrBatch(
-        billingConfirmed: Boolean = false,
-        navigateOnSuccess: Boolean = false,
-    ): Boolean {
-        val state = _imageOcrState.value
-        if (state.isRunning || state.pages.isEmpty()) return false
-        val purpose = state.recognitionMode.purpose
-        val allPagesCached = state.pages.all { page ->
-            val cached = imageOcrCache[page.id]
-            cached != null && cached.purpose == purpose && File(cached.uploadCopyPath).exists()
-        }
-        if (!allPagesCached && state.pendingBillingConfirm && !billingConfirmed) return false
-        val client = if (allPagesCached) null else {
-            ocrClientFactory() ?: run {
-                _imageOcrState.update { it.copy(error = OCR_KEY_MISSING_MESSAGE) }
-                return false
-            }
-        }
-        val generation = ocrGeneration.get()
-        val pagesSnapshot = state.pages
-        val fileName = state.fileName.ifBlank { "图片" }
-        val kind = state.kind ?: DocumentKind.IMAGE
-        val importMethod = state.importMethod
-        val modeLabel = state.recognitionMode.label
-        val initialStatus = if (allPagesCached) {
-            "复用已识别的 OCR 文字，正在整理题目…"
-        } else {
-            "正在准备上传副本…"
-        }
-        _imageOcrState.update {
-            it.copy(
-                phase = OcrPhase.PREPARING,
-                statusText = initialStatus,
-                error = null,
-                pendingBillingConfirm = false,
-                isBackgrounded = false,
-            )
-        }
-        fun updateStatus(phase: OcrPhase? = null, status: String) {
-            if (ocrGeneration.get() != generation) return
-            _imageOcrState.update { current ->
-                current.copy(phase = phase ?: current.phase, statusText = status)
-            }
-            if (_imageOcrState.value.isBackgrounded) {
-                _importProgress.update { progress ->
-                    if (progress.activeOcrSource == OcrImportSource.IMAGE) {
-                        progress.copy(progressText = status)
-                    } else {
-                        progress
-                    }
-                }
-            }
-        }
-        val deferred = scope.async {
-            val cacheMutex = Mutex()
-            val inFlightUploadFiles = mutableSetOf<File>()
-            var ocrStageCompleted = allPagesCached
-            try {
-                val pageTexts = arrayOfNulls<String>(pagesSnapshot.size)
-                val uploadPaths = arrayOfNulls<String>(pagesSnapshot.size)
-                val uncachedItems = mutableListOf<Pair<Int, ImageOcrPageItem>>()
-                pagesSnapshot.forEachIndexed { index, page ->
-                    val existing = imageOcrCache[page.id]?.takeIf {
-                        it.purpose == purpose && File(it.uploadCopyPath).exists()
-                    }
-                    if (existing != null) {
-                        pageTexts[index] = existing.text
-                        uploadPaths[index] = existing.uploadCopyPath
-                    } else {
-                        uncachedItems += index to page
-                    }
-                }
-                if (uncachedItems.isNotEmpty()) {
-                    val semaphore = Semaphore(IMAGE_OCR_CONCURRENCY)
-                    val completedCount = AtomicInteger(pagesSnapshot.size - uncachedItems.size)
-                    val ocrClient = requireNotNull(client)
-                    updateStatus(
-                        OcrPhase.RUNNING,
-                        if (pagesSnapshot.size > 1) {
-                            "正在并发上传至 DeepSeek 识别（已完成 ${completedCount.get()}/${pagesSnapshot.size} 张）…"
-                        } else {
-                            "正在上传至 DeepSeek 识别…"
-                        },
-                    )
-                    coroutineScope {
-                        uncachedItems.map { (index, page) ->
-                            async {
-                                semaphore.withPermit {
-                                    if (ocrGeneration.get() != generation) return@withPermit
-                                    val pagePrefix = if (pagesSnapshot.size > 1) "（第 ${index + 1}/${pagesSnapshot.size} 张）" else ""
-                                    if (pagesSnapshot.size == 1) {
-                                        updateStatus(OcrPhase.PREPARING, "正在准备图片$pagePrefix…")
-                                    }
-                                    val uploadFile = withContext(Dispatchers.IO) {
-                                        ImageOcrBitmaps.prepareUploadCopy(
-                                            sourcePath = page.sourcePath,
-                                            rotationDegrees = page.rotationDegrees,
-                                            previewCropRect = CropRect(page.crop.left, page.crop.top, page.crop.right, page.crop.bottom),
-                                            previewWidth = 1f,
-                                            previewHeight = 1f,
-                                            outputDir = ocrTempDir(),
-                                        )
-                                    }
-                                    cacheMutex.withLock { inFlightUploadFiles += uploadFile }
-                                    try {
-                                        if (ocrGeneration.get() != generation) {
-                                            return@withPermit
-                                        }
-                                        if (pagesSnapshot.size == 1) {
-                                            updateStatus(OcrPhase.RUNNING, "正在上传至 DeepSeek 识别$pagePrefix…")
-                                        }
-                                        val success = ocrClient.recognizeFile(
-                                            file = uploadFile,
-                                            fileName = OcrUploadNaming.imageUploadFileName(page.fileName),
-                                            knownPageCount = 1,
-                                            purpose = purpose,
-                                        )
-                                        if (ocrGeneration.get() != generation) {
-                                            return@withPermit
-                                        }
-                                        if (success.pages.size != 1) {
-                                            throw OcrException(
-                                                OcrFailureKind.PAGE_MISMATCH,
-                                                "OCR 返回页数与图片不符（期望 1 页，实际 ${success.pages.size} 页），本次结果不可用",
-                                            )
-                                        }
-                                        val recognizedText = success.pages.single().text.trim()
-                                        cacheMutex.withLock {
-                                            inFlightUploadFiles -= uploadFile
-                                            imageOcrCache[page.id] = CachedImageOcr(
-                                                text = recognizedText,
-                                                purpose = purpose,
-                                                uploadCopyPath = uploadFile.absolutePath,
-                                            )
-                                        }
-                                        _imageOcrState.update { current ->
-                                            current.copy(
-                                                pages = current.pages.map { item ->
-                                                    if (item.id == page.id) item.copy(hasCachedOcr = true) else item
-                                                },
-                                            )
-                                        }
-                                        pageTexts[index] = recognizedText
-                                        uploadPaths[index] = uploadFile.absolutePath
-                                        val done = completedCount.incrementAndGet()
-                                        if (pagesSnapshot.size > 1) {
-                                            updateStatus(OcrPhase.RUNNING, "已完成 $done/${pagesSnapshot.size} 张图片识别…")
-                                        }
-                                    } finally {
-                                        val shouldDelete = cacheMutex.withLock { inFlightUploadFiles.remove(uploadFile) }
-                                        if (shouldDelete) uploadFile.delete()
-                                    }
-                                }
-                            }
-                        }.awaitAll()
-                    }
-                    if (ocrGeneration.get() != generation) {
-                        return@async false
-                    }
-                }
-                val orderedPageTexts = pageTexts.map { it.orEmpty() }
-                val orderedUploadPaths = uploadPaths.mapNotNull { it }
-                ocrStageCompleted = true
-                val extraWarnings = buildList {
-                    val countNote = if (pagesSnapshot.size > 1) "共 ${pagesSnapshot.size} 张图片，" else ""
-                    add("题目文字来自 DeepSeek 在线识别（$countNote$modeLabel），已上传至 DeepSeek 官方服务")
-                }
-                val importState = buildOcrImportState(
-                    source = OcrImportSource.IMAGE,
-                    kind = kind,
-                    fileName = fileName,
-                    pageTexts = orderedPageTexts,
-                    extraWarnings = extraWarnings,
-                    previewPath = orderedUploadPaths.firstOrNull(),
-                    previewPaths = orderedUploadPaths,
-                    pdfPath = null,
-                    sourcePagesAllFirst = pagesSnapshot.size == 1,
-                    importMethod = importMethod,
-                    onStatus = { status -> updateStatus(status = status) },
-                )
-                if (importState == null) {
-                    val hasAnyText = orderedPageTexts.any { it.isNotBlank() }
-                    val errorText = if (hasAnyText) {
-                        "OCR 已转写文字，但未识别出题目；可切换「AI 整理」重试（无需重新上传图片）"
-                    } else {
-                        "OCR 未识别到有效文字，本次结果不入库；请确认图片清晰度后重试"
-                    }
-                    handleImageOcrFailure(
-                        OcrException(OcrFailureKind.BAD_REQUEST, errorText),
-                        ocrStageCompleted = hasAnyText,
-                    )
-                    return@async false
-                }
-                val wasBackgrounded = _imageOcrState.value.isBackgrounded
-                // 识别预览副本已移交给待校对草稿，从 OCR 缓存剥离避免离开 OCR 页时被删
-                imageOcrCache.clear()
-                if (wasBackgrounded) {
-                    clearImageOcrResources()
-                    _imageOcrState.value = ImageOcrUiState()
-                    _imageOcrPreview.value = null
-                    onMessage("「$fileName」识别完成（共 ${importState.recognizedCount} 题），可在「最近导入」中继续校对")
-                    if (_importProgress.value.activeOcrSource == OcrImportSource.IMAGE) {
-                        _importProgress.value = ImportProgressUiState()
-                    }
-                } else {
-                    clearImport()
-                    resetDraftLocalIds(importState.drafts.size)
-                    _importState.value = importState
-                    _imageOcrState.update {
-                        it.copy(
-                            phase = null,
-                            statusText = "",
-                            error = null,
-                            canRetryAiOnly = false,
-                            isBackgrounded = false,
-                        )
-                    }
-                    if (navigateOnSuccess) {
-                        _importNavigation.trySend(ImportNavigationTarget.REVIEW)
-                    }
-                }
-                true
-            } catch (cancelled: CancellationException) {
-                inFlightUploadFiles.toList().forEach { it.delete() }
-                inFlightUploadFiles.clear()
-                throw cancelled
-            } catch (error: Exception) {
-                inFlightUploadFiles.toList().forEach { it.delete() }
-                inFlightUploadFiles.clear()
-                if (ocrGeneration.get() != generation) {
-                    return@async false
-                }
-                Log.w(TAG, "Image OCR failed", error)
-                handleImageOcrFailure(error, ocrStageCompleted = ocrStageCompleted)
-                false
-            }
-        }
-        ocrJob = deferred
-        return try {
-            deferred.await()
-        } catch (cancelled: CancellationException) {
-            if (ocrGeneration.get() == generation) throw cancelled
-            false
-        } finally {
-            if (ocrJob === deferred) ocrJob = null
-        }
-    }
-
-    private data class LoadedImagePage(
-        val item: ImageOcrPageItem,
-        val preview: Bitmap?,
-    )
-
-    private suspend fun loadImagePages(
-        uris: List<Uri>,
-        kind: DocumentKind,
-        generation: Long,
-    ): List<LoadedImagePage> = withContext(Dispatchers.IO) {
-        val result = mutableListOf<LoadedImagePage>()
-        for (uri in uris) {
-            if (ocrGeneration.get() != generation) break
-            var temp: File? = null
-            try {
-                val copied = copyUriToOcrTemp(uri)
-                temp = copied
-                // 仅对首批可见的第一张图立即解码预览位图，其余张仅做轻量尺寸校验并按需懒解码，避免 20 张同时常驻内存 OOM。
-                val preview = if (result.isEmpty()) {
-                    ImageOcrBitmaps.decodeExifCorrectedPreview(copied.absolutePath)
-                } else {
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(copied.absolutePath, bounds)
-                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
-                        error("图片无法解码，请重拍或更换图片")
-                    }
-                    null
-                }
-                if (ocrGeneration.get() != generation) {
-                    preview?.recycle()
-                    copied.delete()
-                    break
-                }
-                val item = ImageOcrPageItem(
-                    id = imagePageIdSeq.incrementAndGet(),
-                    sourcePath = copied.absolutePath,
-                    fileName = queryDisplayName(uri) ?: copied.name,
-                    kind = kind,
-                )
-                result += LoadedImagePage(item, preview)
-                temp = null
-            } catch (cancelled: CancellationException) {
-                temp?.delete()
-                throw cancelled
-            } catch (e: Exception) {
-                Log.w("ImportOcrCoordinator", "Failed to load OCR image from URI", e)
-                temp?.delete()
-            }
-        }
-        result
-    }
-
-    private fun cleanupLoadedPage(page: LoadedImagePage) {
-        page.preview?.takeIf { !it.isRecycled && it !== _imageOcrPreview.value }?.recycle()
-        File(page.item.sourcePath).delete()
-    }
-
-    private fun invalidatePageCache(pageId: Long) {
-        imageOcrCache.remove(pageId)?.let { cached ->
-            File(cached.uploadCopyPath).delete()
-        }
-    }
-
-    private fun cleanupImagePage(page: ImageOcrPageItem) {
-        invalidatePageCache(page.id)
-        imagePreviewBitmaps.remove(page.id)?.let { bmp ->
-            if (bmp !== _imageOcrPreview.value && !bmp.isRecycled) bmp.recycle()
-        }
-        File(page.sourcePath).delete()
-    }
-
-    private fun clearImageOcrResources() {
-        _imageOcrPreview.value = null
-        _imageOcrState.value.pages.forEach { page ->
-            File(page.sourcePath).delete()
-        }
-        imageOcrCache.values.forEach { cached ->
-            File(cached.uploadCopyPath).delete()
-        }
-        imageOcrCache.clear()
-        val cachedBitmaps = imagePreviewBitmaps.snapshot().values
-        imagePreviewBitmaps.evictAll()
-        cachedBitmaps.forEach { bmp ->
-            if (!bmp.isRecycled) bmp.recycle()
-        }
-    }
-
     fun clearMaterialFile() {
-        materialPdf?.delete()
+        val old = materialPdf
         materialPdf = null
+        materialPdfName = ""
         materialInspection = null
+        if (old != null) {
+            scope.launch(Dispatchers.IO) { old.delete() }
+        }
     }
 
     suspend fun readMaterial(uri: Uri): MaterialFileResult = withContext(Dispatchers.IO) {
         clearMaterialFile()
         try {
-            val name = queryDisplayName(uri) ?: uri.lastPathSegment.orEmpty()
+            val name = queryDisplayName(uri) ?: "材料"
             val kind = DocumentKind.fromFileName(name)
-            if (kind !in setOf(DocumentKind.PDF, DocumentKind.DOCX, DocumentKind.TXT, DocumentKind.XLSX, DocumentKind.CSV) ||
-                name.endsWith(".doc", true) || name.endsWith(".xls", true)
-            ) {
-                return@withContext MaterialFileResult.Failed("请选择 PDF、DOCX、TXT、XLSX 或 CSV 文件")
-            }
+                ?.takeIf { it in setOf(DocumentKind.PDF, DocumentKind.DOCX, DocumentKind.TXT, DocumentKind.XLSX, DocumentKind.CSV) }
+                ?: return@withContext MaterialFileResult.Failed("请选择 PDF、DOCX、TXT、XLSX 或 CSV 文件")
             if (kind == DocumentKind.PDF) {
-                var tempPdf: File? = null
-                try {
-                    val file = copyUriToPdfTemp(uri)
-                    tempPdf = file
-                    val inspection = PdfPageInspector().inspectFile(file)
-                    when (val plan = PdfOcrPlanner.plan(inspection)) {
-                        is PdfOcrPlan.AllTextUsable -> {
-                            file.delete()
-                            tempPdf = null
-                        }
-                        is PdfOcrPlan.NeedsOcr, is PdfOcrPlan.LoadFailed -> {
-                            materialPdf = file
-                            materialPdfName = name
-                            materialInspection = inspection.takeIf { plan is PdfOcrPlan.NeedsOcr }
-                            tempPdf = null
-                            return@withContext MaterialFileResult.NeedsOcr(inspection.scanPages.size, inspection.pageCount)
-                        }
-                        is PdfOcrPlan.Encrypted -> {
-                            return@withContext MaterialFileResult.Failed(plan.message)
-                        }
-                        is PdfOcrPlan.Empty -> {
-                            return@withContext MaterialFileResult.Failed(plan.message)
-                        }
-                        is PdfOcrPlan.TooManyPages -> {
-                            return@withContext MaterialFileResult.Failed("PDF 超过在线识别页数上限，请拆分文件")
-                        }
+                val file = copyUriToPdfTemp(uri)
+                val inspection = PdfPageInspector().inspectFile(file)
+                when (val plan = PdfOcrPlanner.plan(inspection)) {
+                    is PdfOcrPlan.AllTextUsable -> {
+                        val text = extractPdfAllText(file)
+                        file.delete()
+                        if (text.isBlank()) MaterialFileResult.Failed("文件未读取到文字")
+                        else MaterialFileResult.Text(text, name)
                     }
-                } finally {
-                    tempPdf?.delete()
+                    is PdfOcrPlan.NeedsOcr -> {
+                        materialPdf = file
+                        materialPdfName = name
+                        materialInspection = inspection
+                        MaterialFileResult.NeedsOcr(inspection.scanPages.size, inspection.pageCount)
+                    }
+                    is PdfOcrPlan.Encrypted -> {
+                        file.delete()
+                        MaterialFileResult.Failed(plan.message)
+                    }
+                    is PdfOcrPlan.LoadFailed -> {
+                        file.delete()
+                        MaterialFileResult.Failed(plan.message)
+                    }
+                    is PdfOcrPlan.Empty -> {
+                        file.delete()
+                        MaterialFileResult.Failed("PDF 没有可读取的页面")
+                    }
+                    is PdfOcrPlan.TooManyPages -> {
+                        file.delete()
+                        MaterialFileResult.Failed("PDF 超过页数上限，请拆分文件")
+                    }
                 }
+            } else {
+                val result = application.contentResolver.openInputStream(uri)?.use {
+                    container.extractorRegistry.extract(it, name, kind)
+                } ?: return@withContext MaterialFileResult.Failed("无法读取文件")
+                if (result.text.isBlank()) MaterialFileResult.Failed("文件未读取到文字")
+                else MaterialFileResult.Text(result.text, name)
             }
-            val input = application.contentResolver.openInputStream(uri)
-                ?: return@withContext MaterialFileResult.Failed("无法读取文件")
-            val result = input.use { container.extractorRegistry.extract(it, name, kind) }
-            if (result.text.isBlank()) MaterialFileResult.Failed("文件未读取到文字") else MaterialFileResult.Text(result.text, name)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("ImportOcrCoordinator", "Failed to read material file", e)
-            MaterialFileResult.Failed("无法读取文件，请检查文件格式")
+            Log.w(TAG, "readMaterial failed", e)
+            MaterialFileResult.Failed(e.message?.takeIf { it.isNotBlank() } ?: "无法读取文件，请检查文件格式")
         }
     }
 
     suspend fun recognizeMaterialPdf(): MaterialFileResult {
         val file = materialPdf ?: return MaterialFileResult.Failed("请重新选择文件")
-        val client = ocrClientFactory() ?: return MaterialFileResult.Failed("尚未配置 DeepSeek OCR Key", true)
-        var subsetFile: File? = null
+        val name = materialPdfName
+        val inspection = materialInspection
+        val client = try {
+            aiClientProvider()
+        } catch (e: AiConfigurationException) {
+            return MaterialFileResult.Failed(e.message ?: "AI 配置无效", needsSettings = true)
+        } ?: return MaterialFileResult.Failed("请先在「我的 → AI 服务」配置支持视觉多模态的模型 API Key", needsSettings = true)
+
         return try {
-            val inspection = materialInspection
-            val scanPages = inspection?.scanPages.orEmpty()
-            val canSubset = inspection != null && scanPages.isNotEmpty() && inspection.usablePageCount > 0
-            val text = if (canSubset) {
-                val extracted = withContext(Dispatchers.IO) {
-                    val temp = File.createTempFile("ocr_mat_scans_", ".pdf", ocrTempDir())
-                    subsetFile = temp
-                    runCatching {
-                        PdfOcrMerger.extractPagesPdf(file, scanPages, temp)
-                        temp.takeIf { it.length() in 1L..OcrLimits.MAX_FILE_BYTES }
-                    }.getOrNull()
-                }
-                if (extracted != null) {
-                    val result = client.recognizeFile(
-                        file = extracted,
-                        fileName = OcrUploadNaming.pdfUploadFileName(materialPdfName),
-                        knownPageCount = scanPages.size,
-                        allowPartialTruncation = true,
-                    )
-                    PdfOcrMerger.mergeSubset(inspection!!, scanPages, result.pages).joinedText
-                } else {
-                    subsetFile?.delete()
-                    subsetFile = null
-                    val result = client.recognizeFile(
-                        file = file,
-                        fileName = OcrUploadNaming.pdfUploadFileName(materialPdfName),
-                        knownPageCount = inspection!!.pageCount,
-                        allowPartialTruncation = true,
-                    )
-                    PdfOcrMerger.merge(inspection, result.pages, PdfOcrMergeMode.SCANS_ONLY).joinedText
-                }
-            } else {
-                val result = client.recognizeFile(
-                    file = file,
-                    fileName = OcrUploadNaming.pdfUploadFileName(materialPdfName),
-                    knownPageCount = inspection?.pageCount,
-                    allowPartialTruncation = true,
+            val scanPages = inspection?.scanPages?.takeIf { it.isNotEmpty() }
+            val result = withContext(Dispatchers.IO) {
+                client.extractTextFromPdfWithMultimodal(
+                    pdfFile = file,
+                    scanPageIndices = scanPages,
+                    fileName = name,
                 )
-                if (inspection == null) {
-                    result.pages.joinToString("\n") { it.text }
-                } else {
-                    PdfOcrMerger.merge(inspection, result.pages, PdfOcrMergeMode.SCANS_ONLY).joinedText
-                }
             }
-            if (text.isBlank()) {
+            val usablePrefix = if (inspection != null && inspection.usablePageCount > 0) {
+                inspection.pages.filter { it.usable }.joinToString("\n\n") { it.text }.trim()
+            } else {
+                ""
+            }
+            val combined = listOf(usablePrefix, result.text.trim()).filter { it.isNotBlank() }.joinToString("\n\n")
+            if (combined.isBlank()) {
                 MaterialFileResult.Failed("文件未识别到文字")
             } else {
-                val name = materialPdfName
+                result.warnings.forEach { onMessage(it) }
                 clearMaterialFile()
-                MaterialFileResult.Text(text, name)
+                MaterialFileResult.Text(combined, name)
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (e: OcrException) {
-            MaterialFileResult.Failed(e.message ?: "OCR 识别失败，请重试")
         } catch (e: Exception) {
-            Log.w("ImportOcrCoordinator", "Failed to recognize material PDF", e)
-            MaterialFileResult.Failed("OCR 识别失败，请检查网络后重试")
-        } finally {
-            subsetFile?.delete()
-        }
-    }
-
-    suspend fun importPdfFromUri(
-        uri: Uri,
-        method: ImportMethod,
-        navigateOnSuccess: Boolean = false,
-    ): PdfImportDecision {
-        invalidateOcrRequest()
-        val fileName = queryDisplayName(uri) ?: uri.lastPathSegment?.substringAfterLast('/') ?: "PDF 文件"
-        _importProgress.value = ImportProgressUiState(
-            isImporting = true,
-            isBackgrounded = false,
-            progressText = "正在检查 PDF 页面与文字层…",
-            fileName = fileName,
-            method = method,
-            kind = DocumentKind.PDF,
-        )
-        fun failPdf(message: String): PdfImportDecision.Failed {
-            _importProgress.value = ImportProgressUiState(error = message)
-            onMessage(message)
-            return PdfImportDecision.Failed(message)
-        }
-        var temp: File? = null
-        return try {
-            val inspection = withContext(Dispatchers.IO) {
-                val copied = copyUriToPdfTemp(uri)
-                temp = copied
-                PdfPageInspector().inspectFile(copied)
-            }
-            when (val plan = PdfOcrPlanner.plan(inspection)) {
-                is PdfOcrPlan.AllTextUsable -> {
-                    if (importFromUri(uri, DocumentKind.PDF, method, navigateOnSuccess)) {
-                        PdfImportDecision.ProceedLocal
-                    } else {
-                        PdfImportDecision.Failed(_importProgress.value.error ?: "PDF 解析失败，未能识别出题目")
-                    }
-                }
-                is PdfOcrPlan.NeedsOcr, is PdfOcrPlan.LoadFailed -> {
-                    val wasBackgrounded = _importProgress.value.isBackgrounded
-                    _pdfOcrState.value.sourcePath?.let { File(it).delete() }
-                    cachedPdfOcr = null
-                    pdfInspection = if (plan is PdfOcrPlan.NeedsOcr) inspection else null
-                    _pdfOcrState.value = PdfOcrUiState(
-                        sourcePath = requireNotNull(temp).absolutePath,
-                        fileName = fileName,
-                        pageCount = inspection.pageCount,
-                        usablePageCount = inspection.usablePageCount,
-                        scanPages = (plan as? PdfOcrPlan.NeedsOcr)?.scanPages.orEmpty(),
-                        loadErrorMessage = (plan as? PdfOcrPlan.LoadFailed)?.message,
-                        importMethod = method,
-                        recognitionMode = OcrRecognitionMode.TEXT,
-                    )
-                    temp = null
-                    if (navigateOnSuccess && wasBackgrounded) {
-                        _importProgress.value = ImportProgressUiState(fileName = fileName, awaitingPdfDecision = true)
-                        onMessage("PDF 待确认，返回首页可继续处理")
-                    } else {
-                        _importProgress.value = ImportProgressUiState()
-                        if (navigateOnSuccess) _importNavigation.trySend(ImportNavigationTarget.PDF_OCR)
-                    }
-                    PdfImportDecision.NeedsDecision
-                }
-                is PdfOcrPlan.TooManyPages -> {
-                    if (importFromUri(uri, DocumentKind.PDF, method, navigateOnSuccess)) {
-                        PdfImportDecision.ProceedLocal
-                    } else {
-                        failPdf(
-                            "PDF 超过 ${OcrLimits.MAX_PAGES} 页在线识别上限" +
-                                "（当前 ${plan.pageCount} 页），且未能提取到可用题目；请拆分后重试",
-                        )
-                    }
-                }
-                is PdfOcrPlan.Encrypted -> failPdf(plan.message)
-                is PdfOcrPlan.Empty -> failPdf(plan.message)
-            }
-        } catch (cancelled: CancellationException) {
-            _importProgress.value = ImportProgressUiState()
-            throw cancelled
-        } catch (_: OcrFileTooLargeException) {
-            failPdf("PDF 超过 ${OcrLimits.MAX_FILE_BYTES / (1024 * 1024)} MB 上限，请压缩或拆分后再试")
-        } catch (error: Exception) {
-            failPdf("无法读取所选 PDF：${error.message ?: "文件不可读"}")
-        } finally {
-            temp?.delete()
-        }
-    }
-
-    fun onPdfOcrScreenLeft() {
-        val source = _pdfOcrState.value.sourcePath
-        invalidateOcrRequest()
-        cachedPdfOcr = null
-        _pdfOcrState.value = PdfOcrUiState()
-        pdfInspection = null
-        source?.let { path -> File(path).delete() }
-        if (_importProgress.value.activeOcrSource == OcrImportSource.PDF) {
-            _importProgress.value = ImportProgressUiState()
-        }
-    }
-
-    suspend fun submitPdfOcr(
-        mode: PdfOcrMergeMode,
-        billingConfirmed: Boolean = false,
-        navigateOnSuccess: Boolean = false,
-    ): Boolean {
-        val state = _pdfOcrState.value
-        if (state.isRunning || state.sourcePath == null) return false
-        val purpose = state.recognitionMode.purpose
-        val inspection = pdfInspection
-        val effectiveMode = if (inspection == null) PdfOcrMergeMode.FULL_OCR else mode
-        // 仅扫描页缓存不能用于 FULL_OCR；整份缓存可同时复用于 SCANS_ONLY 和 FULL_OCR
-        val cached = cachedPdfOcr?.takeIf {
-            it.purpose == purpose && (effectiveMode == PdfOcrMergeMode.SCANS_ONLY || it.scanPageIndices == null)
-        }
-        if (cached == null && state.pendingBillingConfirm && !billingConfirmed) return false
-        val client = if (cached != null) null else {
-            ocrClientFactory() ?: run {
-                _pdfOcrState.update { it.copy(error = OCR_KEY_MISSING_MESSAGE) }
-                return false
-            }
-        }
-        val generation = ocrGeneration.get()
-        val sourcePath = state.sourcePath
-        val fileName = state.fileName.ifBlank { "scan.pdf" }
-        val importMethod = state.importMethod
-        val modeLabel = state.recognitionMode.label
-        val willTrySubset = effectiveMode == PdfOcrMergeMode.SCANS_ONLY &&
-            inspection != null && inspection.scanPages.isNotEmpty() && inspection.usablePageCount > 0
-        _pdfOcrState.update {
-            it.copy(
-                phase = OcrPhase.PREPARING,
-                statusText = when {
-                    cached != null -> "复用已识别的 OCR 文字，正在整理题目…"
-                    willTrySubset -> "正在拆分 ${inspection!!.scanPages.size} 个扫描页…"
-                    else -> "正在准备上传整份 PDF…"
-                },
-                error = null,
-                pendingBillingConfirm = false,
-                isBackgrounded = false,
-            )
-        }
-        fun updateStatus(phase: OcrPhase? = null, status: String) {
-            if (ocrGeneration.get() != generation) return
-            _pdfOcrState.update { current ->
-                current.copy(phase = phase ?: current.phase, statusText = status)
-            }
-            if (_pdfOcrState.value.isBackgrounded) {
-                _importProgress.update { progress ->
-                    if (progress.activeOcrSource == OcrImportSource.PDF) {
-                        progress.copy(progressText = status)
-                    } else {
-                        progress
-                    }
-                }
-            }
-        }
-        val file = File(sourcePath)
-        val deferred = scope.async {
-            var ocrStageCompleted = cached != null
-            var subsetTempFile: File? = null
-            try {
-                var usedScanPageIndices: List<Int>? = cached?.scanPageIndices
-                val uploadNotes = mutableListOf<String>()
-                val ocrPages = if (cached != null) {
-                    cached.pages
-                } else {
-                    val scanPages = inspection?.scanPages.orEmpty()
-                    val canSubset = effectiveMode == PdfOcrMergeMode.SCANS_ONLY &&
-                        inspection != null && scanPages.isNotEmpty() && inspection.usablePageCount > 0
-                    val extractedSubset = if (canSubset) {
-                        withContext(Dispatchers.IO) {
-                            val temp = File.createTempFile("ocr_pdf_scans_", ".pdf", ocrTempDir())
-                            subsetTempFile = temp
-                            try {
-                                PdfOcrMerger.extractPagesPdf(file, scanPages, temp)
-                                temp.takeIf { it.length() in 1L..OcrLimits.MAX_FILE_BYTES }
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Failed to extract scan pages subset PDF, falling back to full upload", e)
-                                temp.delete()
-                                subsetTempFile = null
-                                null
-                            }
-                        }
-                    } else {
-                        null
-                    }
-                    if (extractedSubset != null && inspection != null) {
-                        updateStatus(
-                            OcrPhase.RUNNING,
-                            "仅上传 ${scanPages.size} 个扫描页（共 ${inspection.pageCount} 页）至 DeepSeek 识别中…",
-                        )
-                        val success = requireNotNull(client).recognizeFile(
-                            file = extractedSubset,
-                            fileName = OcrUploadNaming.pdfUploadFileName(fileName),
-                            knownPageCount = scanPages.size,
-                            purpose = purpose,
-                            allowPartialTruncation = true,
-                        )
-                        if (ocrGeneration.get() != generation) return@async false
-                        usedScanPageIndices = scanPages
-                        cachedPdfOcr = CachedPdfOcr(
-                            pages = success.pages,
-                            purpose = purpose,
-                            scanPageIndices = scanPages,
-                        )
-                        _pdfOcrState.update { it.copy(hasCachedOcrText = true) }
-                        if (success.truncatedPageIndices.isNotEmpty()) {
-                            val originalLabels = success.truncatedPageIndices
-                                .mapNotNull { scanPages.getOrNull(it) }
-                                .joinToString("、") { "第 ${it + 1} 页" }
-                            uploadNotes += "$originalLabels 识别被截断，已保留其余已计费页结果"
-                        }
-                        success.pages
-                    } else {
-                        if (canSubset) {
-                            subsetTempFile?.delete()
-                            subsetTempFile = null
-                            uploadNotes += "扫描页拆分失败，已自动回退为整份 PDF 上传识别"
-                        }
-                        if (file.length() > OcrLimits.MAX_FILE_BYTES) {
-                            throw OcrException(
-                                OcrFailureKind.TOO_LARGE,
-                                "PDF 超过 ${OcrLimits.MAX_FILE_BYTES / (1024 * 1024)} MB 上限，请压缩或拆分后再试",
-                            )
-                        }
-                        if (inspection != null && inspection.pageCount > OcrLimits.MAX_PAGES) {
-                            throw OcrException(
-                                OcrFailureKind.TOO_MANY_PAGES,
-                                "PDF 超过 ${OcrLimits.MAX_PAGES} 页上限（当前 ${inspection.pageCount} 页），请拆分后再试",
-                            )
-                        }
-                        updateStatus(OcrPhase.RUNNING, "整份 PDF 上传至 DeepSeek 识别中…")
-                        val success = requireNotNull(client).recognizeFile(
-                            file = file,
-                            fileName = OcrUploadNaming.pdfUploadFileName(fileName),
-                            knownPageCount = inspection?.pageCount,
-                            purpose = purpose,
-                            allowPartialTruncation = true,
-                        )
-                        if (ocrGeneration.get() != generation) return@async false
-                        usedScanPageIndices = null
-                        cachedPdfOcr = CachedPdfOcr(
-                            pages = success.pages,
-                            purpose = purpose,
-                            scanPageIndices = null,
-                        )
-                        _pdfOcrState.update { it.copy(hasCachedOcrText = true) }
-                        success.warning?.let { uploadNotes += it }
-                        success.pages
-                    }
-                }
-                ocrStageCompleted = true
-                val activeScanPages = usedScanPageIndices
-                val merged = when {
-                    inspection != null && activeScanPages != null -> {
-                        PdfOcrMerger.mergeSubset(inspection, activeScanPages, ocrPages)
-                    }
-                    inspection != null -> {
-                        PdfOcrMerger.merge(inspection, ocrPages, effectiveMode)
-                    }
-                    else -> {
-                        val truncatedWarnings = ocrPages
-                            .filter { it.finishReason == DeepSeekOcrClient.FINISH_LENGTH }
-                            .map { "第 ${it.index + 1} 页识别被截断（达到输出上限），已保留其余页结果，请核对补录" }
-                        PdfOcrMergeResult(
-                            pages = ocrPages.map { page ->
-                                MergedPdfPage(index = page.index, text = page.text.trim(), fromOcr = true)
-                            },
-                            warnings = truncatedWarnings + "整份 PDF 已采用在线识别文字（本地未解析出文字层）",
-                        )
-                    }
-                }
-                val provenanceNote = if (activeScanPages != null) {
-                    "题目文字来自 DeepSeek 在线识别（$modeLabel），仅上传 ${activeScanPages.size} 个扫描页至 DeepSeek 官方服务"
-                } else {
-                    "题目文字来自 DeepSeek 在线识别（$modeLabel），整份 PDF 已上传至 DeepSeek 官方服务"
-                }
-                val importState = buildOcrImportState(
-                    source = OcrImportSource.PDF,
-                    kind = DocumentKind.PDF,
-                    fileName = fileName,
-                    pageTexts = merged.pages.map { it.text },
-                    extraWarnings = (merged.warnings + uploadNotes + provenanceNote).distinct(),
-                    previewPath = null,
-                    previewPaths = emptyList(),
-                    pdfPath = file.absolutePath,
-                    sourcePagesAllFirst = false,
-                    importMethod = importMethod,
-                    onStatus = { status -> updateStatus(status = status) },
-                )
-                if (importState == null) {
-                    val hasAnyText = merged.pages.any { it.text.isNotBlank() }
-                    val errorText = if (hasAnyText) {
-                        "OCR 已转写文字，但未识别出题目；可切换「AI 整理」重试（无需重新上传 PDF）"
-                    } else {
-                        "OCR 未识别到有效文字，本次结果不入库；请确认文件内容后重试"
-                    }
-                    handlePdfOcrFailure(
-                        OcrException(OcrFailureKind.BAD_REQUEST, errorText),
-                        ocrStageCompleted = hasAnyText,
-                    )
-                    return@async false
-                }
-                val wasBackgrounded = _pdfOcrState.value.isBackgrounded
-                cachedPdfOcr = null
-                pdfInspection = null
-                if (wasBackgrounded) {
-                    _pdfOcrState.value = PdfOcrUiState()
-                    onMessage("「$fileName」识别完成（共 ${importState.recognizedCount} 题），可在「最近导入」中继续校对")
-                    if (_importProgress.value.activeOcrSource == OcrImportSource.PDF) {
-                        _importProgress.value = ImportProgressUiState()
-                    }
-                } else {
-                    clearImport()
-                    resetDraftLocalIds(importState.drafts.size)
-                    _importState.value = importState
-                    _pdfOcrState.update {
-                        it.copy(
-                            sourcePath = null,
-                            phase = null,
-                            statusText = "",
-                            error = null,
-                            hasCachedOcrText = false,
-                            canRetryAiOnly = false,
-                            isBackgrounded = false,
-                        )
-                    }
-                    if (navigateOnSuccess) {
-                        _importNavigation.trySend(ImportNavigationTarget.REVIEW)
-                    }
-                }
-                true
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                if (ocrGeneration.get() != generation) {
-                    return@async false
-                }
-                Log.w(TAG, "PDF OCR failed", error)
-                handlePdfOcrFailure(error, ocrStageCompleted = ocrStageCompleted)
-                false
-            } finally {
-                subsetTempFile?.delete()
-            }
-        }
-        ocrJob = deferred
-        return try {
-            deferred.await()
-        } catch (cancelled: CancellationException) {
-            if (ocrGeneration.get() == generation) throw cancelled
-            false
-        } finally {
-            if (ocrJob === deferred) ocrJob = null
-        }
-    }
-
-    fun cancelOcr() {
-        val imageState = _imageOcrState.value
-        val pdfState = _pdfOcrState.value
-        if (!imageState.isRunning && !pdfState.isRunning) return
-        val imageRisk = imageState.phase == OcrPhase.RUNNING
-        val pdfRisk = pdfState.phase == OcrPhase.RUNNING
-        cancelOcrRequest()
-        _imageOcrState.update {
-            it.copy(
-                phase = if (imageRisk) OcrPhase.FAILED else null,
-                statusText = "",
-                pendingBillingConfirm = imageRisk,
-                isBackgrounded = false,
-                error = if (imageRisk) OCR_CANCELLED_BILLING_MESSAGE else null,
-            )
-        }
-        _pdfOcrState.update {
-            it.copy(
-                phase = if (pdfRisk) OcrPhase.FAILED else null,
-                statusText = "",
-                pendingBillingConfirm = pdfRisk,
-                isBackgrounded = false,
-                error = if (pdfRisk) OCR_CANCELLED_BILLING_MESSAGE else null,
-            )
-        }
-        if (_importProgress.value.activeOcrSource != null) {
-            _importProgress.value = ImportProgressUiState()
+            Log.w(TAG, "recognizeMaterialPdf failed", e)
+            MaterialFileResult.Failed(e.message?.takeIf { it.isNotBlank() } ?: "PDF 多模态文字提取失败，请重试")
         }
     }
 
     fun onReviewScreenLeft() {
         val state = _importState.value
         if (state.confirmedBankId != null) {
-            deleteOcrPreviewFiles()
+            deletePreviewFilesAsync(state)
             resetDraftLocalIds(0)
             _importState.value = ImportUiState()
         } else if (state.jobId != null && state.drafts.isNotEmpty()) {
             if (state.isManualEntry && !state.hasManualEntryContent()) {
-                // 手动录入尚未填写任何内容，直接退出时经 draftPersistMutex 串行清理空白草稿，避免竞态与污染待校对列表。
                 deleteImportJob(state.jobId)
             } else {
                 schedulePersistReviewDraft()
@@ -2264,238 +1535,45 @@ internal class ImportOcrCoordinator(
         }
     }
 
-    private fun deleteOcrPreviewFiles() {
-        val state = _importState.value
-        state.originalPreviewPath?.let { path -> File(path).delete() }
-        state.originalPreviewPaths.forEach { path -> File(path).delete() }
-        state.pdfPreviewPath?.let { path -> File(path).delete() }
-    }
-
-    private fun cancelOcrRequest() {
-        ocrGeneration.incrementAndGet()
-        ocrJob?.cancel()
-        ocrJob = null
-    }
-
-    private fun invalidateOcrRequest() {
-        cancelOcrRequest()
-        _imageOcrPreview.value = null
-        pdfInspection = null
-    }
-
-    private suspend fun buildOcrImportState(
-        source: OcrImportSource,
-        kind: DocumentKind,
-        fileName: String,
-        pageTexts: List<String>,
-        extraWarnings: List<String>,
-        previewPath: String?,
-        previewPaths: List<String> = listOfNotNull(previewPath),
-        pdfPath: String?,
-        sourcePagesAllFirst: Boolean,
-        importMethod: ImportMethod = ImportMethod.LOCAL_ONLY,
-        onStatus: (String) -> Unit = {},
-    ): ImportUiState? {
-        val joined = pageTexts.joinToString("\n")
-        val parse = container.parser.parse(joined)
-        var usedAi = false
-        val aiExtraWarnings = mutableListOf<String>()
-        val resolvedDrafts: List<DraftQuestion>
-        val sourcePages: Map<Int, Int>
-
-        val allowAutoAiFallback = container.settingsStore.snapshot().callAiOnlyWhenLocalFails
-        val shouldTryAi = importMethod == ImportMethod.AI_ONLY ||
-            (allowAutoAiFallback && parse.questions.isEmpty() && joined.isNotBlank())
-
-        if (shouldTryAi) {
-            if (joined.length > OpenAiCompatibleAiClient.MAX_INPUT_CHARS) {
-                aiExtraWarnings += "OCR 文字超过 AI 单次处理上限（${OpenAiCompatibleAiClient.MAX_INPUT_CHARS} 字），超出部分未送入识别，建议拆分文档后分批导入"
-            }
-            val aiClient = try {
-                container.createAiClient()
-            } catch (e: AiConfigurationException) {
-                if (importMethod == ImportMethod.AI_ONLY) {
-                    throw OcrException(OcrFailureKind.BAD_REQUEST, e.message ?: "AI 配置无效")
-                }
-                null
-            }
-            if (aiClient != null) {
-                onStatus("OCR 文字提取完成，正在调用 AI 整理题目…")
-                val aiResult = try {
-                    aiClient.parseQuestionsDetailed(joined, onStatus)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    throw OcrException(
-                        OcrFailureKind.SERVER,
-                        "OCR 已识别文字，但 AI 整理题目失败：${e.message ?: "未知错误"}（可直接重试 AI，不重复上传）",
-                    )
-                }
-                val aiDrafts = aiResult.questions
-                if (aiDrafts.isEmpty()) return null
-                usedAi = true
-                if (importMethod != ImportMethod.AI_ONLY) {
-                    aiExtraWarnings += "本地规则未能切分 OCR 文字，已按设置自动调用 AI 整理题目"
-                }
-                aiExtraWarnings += aiResult.warnings
-                aiExtraWarnings += "以下题目由 OCR 转写后经 AI 整理，入库前请逐条核对"
-                resolvedDrafts = aiDrafts.map { draft ->
-                    val validation = DraftValidator.validate(draft)
-                    draft.copy(
-                        needsReview = true,
-                        reviewReasons = (validation.reasons + draft.reviewReasons).distinct(),
-                    )
-                }
-                sourcePages = if (sourcePagesAllFirst) {
-                    aiDrafts.indices.associateWith { 1 }
-                } else {
-                    aiDrafts.mapIndexedNotNull { index, draft ->
-                        OcrDraftPostProcessor.locatePage(pageTexts, draft)?.let { page -> index to page }
-                    }.toMap()
-                }
-            } else {
-                if (parse.questions.isEmpty()) {
-                    if (importMethod == ImportMethod.AI_ONLY && joined.isNotBlank()) {
-                        throw OcrException(
-                            OcrFailureKind.NO_KEY,
-                            "OCR 已转写文字，但尚未配置 AI Key 且本地未能切分题目；请先在「我的 → AI 服务」配置 Key 后直接重试（不重复上传）",
-                        )
-                    }
-                    return null
-                }
-                if (importMethod == ImportMethod.AI_ONLY) {
-                    aiExtraWarnings += "未配置 AI 服务，已改用本地规则解析识别文字"
-                }
-                val post = OcrDraftPostProcessor.process(parse, pageTexts, extraWarnings)
-                resolvedDrafts = post.drafts
-                aiExtraWarnings += post.warnings
-                sourcePages = if (sourcePagesAllFirst) {
-                    post.drafts.indices.associateWith { 1 }
-                } else {
-                    post.sourcePages
-                }
-            }
-        } else {
-            if (parse.questions.isEmpty()) return null
-            val post = OcrDraftPostProcessor.process(parse, pageTexts, extraWarnings)
-            resolvedDrafts = post.drafts
-            aiExtraWarnings += post.warnings
-            sourcePages = if (sourcePagesAllFirst) {
-                post.drafts.indices.associateWith { 1 }
-            } else {
-                post.sourcePages
-            }
-        }
-
-        val effectiveMethod = if (usedAi) ImportMethod.AI_ONLY else ImportMethod.LOCAL_ONLY
-        val allWarnings = (
-            if (usedAi) (extraWarnings + aiExtraWarnings) else (parse.warnings + aiExtraWarnings)
-            ).distinct()
-        val job = ImportJob(
-            fileName = fileName,
-            mimeType = null,
-            kind = kind.storageValue,
-            method = effectiveMethod,
-            status = ImportStatus.REVIEW,
-            recognizedCount = resolvedDrafts.size,
-            confirmedCount = resolvedDrafts.count { !it.needsReview },
-            pendingCount = resolvedDrafts.count { it.needsReview },
-            failedCount = 0,
-            createdAt = System.currentTimeMillis(),
-            warnings = allWarnings,
-        )
-        val built = ImportUiState(
-            fileName = fileName,
-            method = effectiveMethod,
-            kind = kind,
-            drafts = resolvedDrafts,
-            warnings = allWarnings,
-            failedCount = 0,
-            targetBankId = null,
-            newBankName = defaultImportBankName(fileName),
-            ocrSource = source,
-            requiresValidAnswers = true,
-            sourcePages = sourcePages,
-            originalPreviewPath = previewPath ?: previewPaths.firstOrNull(),
-            originalPreviewPaths = previewPaths.ifEmpty { listOfNotNull(previewPath) },
-            pdfPreviewPath = pdfPath,
-        )
-        val jobId = repository.insertImportReview(job, built.toReviewSnapshot())
-        return built.copy(jobId = jobId)
-    }
-
-    private fun handleImageOcrFailure(error: Throwable, ocrStageCompleted: Boolean = false) {
-        val failure = toOcrFailure(error)
-        val wasBackgrounded = _imageOcrState.value.isBackgrounded
-        _imageOcrState.update {
-            it.copy(
-                phase = OcrPhase.FAILED,
-                statusText = "",
-                error = failure.message,
-                pendingBillingConfirm = !ocrStageCompleted && failure.kind in OCR_BILLING_RISK_KINDS,
-                canRetryAiOnly = ocrStageCompleted,
-                isBackgrounded = false,
-            )
-        }
-        if (wasBackgrounded && _importProgress.value.activeOcrSource == OcrImportSource.IMAGE) {
-            _importProgress.value = ImportProgressUiState(error = failure.message)
-            onMessage(failure.message ?: "图片识别失败")
+    private fun deletePreviewFilesAsync(state: ImportUiState) {
+        val paths = buildList {
+            state.originalPreviewPath?.let(::add)
+            addAll(state.originalPreviewPaths)
+            state.pdfPreviewPath?.let(::add)
+        }.distinct()
+        if (paths.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            paths.forEach { path -> File(path).delete() }
         }
     }
 
-    private fun handlePdfOcrFailure(error: Throwable, ocrStageCompleted: Boolean = false) {
-        val failure = toOcrFailure(error)
-        val wasBackgrounded = _pdfOcrState.value.isBackgrounded
-        _pdfOcrState.update {
-            it.copy(
-                phase = OcrPhase.FAILED,
-                statusText = "",
-                error = failure.message,
-                pendingBillingConfirm = !ocrStageCompleted && failure.kind in OCR_BILLING_RISK_KINDS,
-                canRetryAiOnly = ocrStageCompleted,
-                isBackgrounded = false,
-            )
+    private fun extractPdfAllText(file: File): String = runCatching {
+        PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+            PDFTextStripper().getText(doc)
         }
-        if (wasBackgrounded && _importProgress.value.activeOcrSource == OcrImportSource.PDF) {
-            _importProgress.value = ImportProgressUiState(error = failure.message)
-            onMessage(failure.message ?: "PDF 识别失败")
-        }
-    }
+    }.getOrDefault("")
 
-    private fun toOcrFailure(error: Throwable): OcrException = when (error) {
-        is OcrException -> error
-        is IllegalStateException, is IllegalArgumentException ->
-            OcrException(OcrFailureKind.BAD_REQUEST, error.message ?: "文件无法处理")
-        else -> OcrException(
-            OcrFailureKind.NETWORK,
-            "OCR 请求失败：${error.message ?: "未知错误"}，请检查网络后重试",
-        )
-    }
-
-    private fun ocrTempDir(): File =
-        File(application.cacheDir, "ocr_import").apply { mkdirs() }
-
-    private class OcrFileTooLargeException : Exception("文件超过大小上限")
+    private fun multimodalTempDir(): File =
+        File(application.cacheDir, "ai_import").apply { mkdirs() }
 
     private fun copyUriToPdfTemp(uri: Uri): File =
-        copyUriToTempFile(uri, prefix = "ocr_pdf_", extension = "pdf", emptyError = "所选 PDF 为空")
-
-    private fun copyUriToOcrTemp(uri: Uri): File {
-        val displayName = queryDisplayName(uri)
-        val extension = displayName?.substringAfterLast('.', "")?.lowercase()?.takeIf {
-            it.matches(Regex("[a-z0-9]{1,8}"))
-        } ?: "jpg"
-        return copyUriToTempFile(uri, prefix = "ocr_img_", extension = extension, emptyError = "所选图片为空")
-    }
+        copyUriToTempFile(
+            uri = uri,
+            prefix = "ai_pdf_",
+            extension = "pdf",
+            emptyError = "所选 PDF 为空",
+            maxBytes = PdfLimits.MAX_FILE_BYTES,
+        )
 
     private fun copyUriToTempFile(
         uri: Uri,
         prefix: String,
         extension: String,
         emptyError: String,
+        maxBytes: Long,
     ): File {
         val resolver = application.contentResolver
-        val file = File.createTempFile(prefix, ".$extension", ocrTempDir())
+        val file = File.createTempFile(prefix, ".$extension", multimodalTempDir())
         try {
             val stream = resolver.openInputStream(uri) ?: error("无法打开所选文件")
             stream.use { input ->
@@ -2506,7 +1584,7 @@ internal class ImportOcrCoordinator(
                         val read = input.read(buffer)
                         if (read == -1) break
                         total += read
-                        if (total > OcrLimits.MAX_FILE_BYTES) throw OcrFileTooLargeException()
+                        if (total > maxBytes) throw IllegalArgumentException("文件超过大小上限")
                         output.write(buffer, 0, read)
                     }
                 }
@@ -2521,8 +1599,6 @@ internal class ImportOcrCoordinator(
 
     private companion object {
         const val MAX_BATCH_IMAGES = 20
-        const val IMAGE_OCR_CONCURRENCY = 3
-        const val MAX_PREVIEW_CACHE_KB = 32 * 1024
         const val PASTE_IMPORT_LABEL = "文本粘贴导入"
         const val PASTE_IMPORT_FILE_NAME = "paste_import.txt"
         const val TAG = "ImportOcrCoordinator"
@@ -2531,7 +1607,6 @@ internal class ImportOcrCoordinator(
 
 /**
  * 按导入来源文件名/标签生成默认的新题库名：去掉目录与扩展名，保留可读的原始名称。
- * 例如「病理学 第1-3章.pdf」→「病理学 第1-3章」；没有可用名称时回退为「导入题库」。
  */
 internal fun defaultImportBankName(sourceName: String): String {
     val leaf = sourceName.substringAfterLast('/').substringAfterLast('\\').trim()
@@ -2583,7 +1658,6 @@ internal fun adaptDraftToType(draft: DraftQuestion, targetType: QuestionType): D
 
 /**
  * 在不修改 domain `DraftQuestion` 结构的前提下，为校对草稿维护一一对应的稳定本地 ID。
- * 文本编辑、题型转换、单题/批量确认都不会改变 ID；仅在整批加载时重置，在删除时按保留索引重排。
  */
 internal class DraftLocalIdTracker {
     private val seq = AtomicLong(0L)

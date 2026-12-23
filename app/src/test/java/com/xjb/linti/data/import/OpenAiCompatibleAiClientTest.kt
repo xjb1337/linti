@@ -9,6 +9,7 @@ import okhttp3.tls.HeldCertificate
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -246,5 +247,75 @@ class OpenAiCompatibleAiClientTest {
         )
         val result = client.parseQuestionsDetailed(oversized)
         assertTrue(result.warnings.any { it.contains("超过 AI 单次处理上限") && it.contains("截断") })
+    }
+
+    @Test fun parseImagesWithMultimodalSendsImageUrlBlocks() = runBlocking {
+        val json = """{"questions":[{"sourceNumber":"1","type":"SINGLE","stem":"图中题干","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A"}]}"""
+        val payload = JSONObject().put(
+            "choices",
+            org.json.JSONArray().put(JSONObject().put("message", JSONObject().put("content", json))),
+        ).toString()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(payload))
+
+        val client = OpenAiCompatibleAiClient(
+            server.url("/v1").toString(),
+            "sk-test-key",
+            "gpt-4o-mini",
+            testHttpClient(),
+            maxRetriesPerChunk = 0,
+        )
+        val result = client.parseImagesWithMultimodal(
+            listOf(MultimodalImageInput(byteArrayOf(1, 2, 3), "image/jpeg", pageNumber = 1)),
+        )
+        assertEquals(1, result.questions.size)
+        assertEquals("图中题干", result.questions.single().stem)
+        assertEquals(mapOf(0 to 1), result.sourcePages)
+
+        val requestBody = server.takeRequest().body.readUtf8()
+        assertTrue(requestBody.contains("\"type\":\"image_url\""))
+        assertTrue(requestBody.contains("data:image/jpeg;base64,"))
+    }
+
+    @Test fun unsupportedFileBlockDetectionMatchesHttp400And422Keywords() {
+        assertTrue(OpenAiCompatibleAiClient.isUnsupportedFileBlockError(400, """{"error":{"message":"Invalid content type: file"}}"""))
+        assertTrue(OpenAiCompatibleAiClient.isUnsupportedFileBlockError(422, """{"error":{"message":"application/pdf is not supported"}}"""))
+        assertFalse(OpenAiCompatibleAiClient.isUnsupportedFileBlockError(401, """{"error":{"message":"file unauthorized"}}"""))
+        assertFalse(OpenAiCompatibleAiClient.isUnsupportedFileBlockError(500, """{"error":{"message":"unsupported"}}"""))
+    }
+
+    @Test fun nativePdfBlockUsesOpenAiFileSchema() {
+        val block = OpenAiCompatibleAiClient.buildNativePdfContentBlock("exam.pdf", byteArrayOf(0x25, 0x50, 0x44, 0x46))
+        assertEquals("file", block.getString("type"))
+        val fileObj = block.getJSONObject("file")
+        assertEquals("exam.pdf", fileObj.getString("filename"))
+        assertTrue(fileObj.getString("file_data").startsWith("data:application/pdf;base64,"))
+    }
+
+    @Test fun parseQuestionsPropagatesGroupMetadataAcrossChunks() = runBlocking {
+        val chunk1Json = """{"questions":[{"sourceNumber":"1","type":"SINGLE","stem":"子题1","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A","groupKey":"g1","groupType":"SHARED_STEM","sharedStem":"共享病例材料"}]}"""
+        val chunk2Json = """{"questions":[{"sourceNumber":"2","type":"SINGLE","stem":"子题2","options":[{"label":"A","text":"丙"},{"label":"B","text":"丁"}],"answer":"B","groupKey":"g1"}]}"""
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("message", JSONObject().put("content", chunk1Json)))).toString(),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                JSONObject().put("choices", org.json.JSONArray().put(JSONObject().put("message", JSONObject().put("content", chunk2Json)))).toString(),
+            ),
+        )
+        val longText = "1. " + "甲".repeat(OpenAiCompatibleAiClient.MAX_CHUNK_CHARS) + "\n2. 乙题"
+        val client = OpenAiCompatibleAiClient(
+            server.url("/v1").toString(),
+            "sk-test-key",
+            "gpt-4o-mini",
+            testHttpClient(),
+            maxRetriesPerChunk = 0,
+        )
+        val result = client.parseQuestionsDetailed(longText)
+        assertEquals(2, result.questions.size)
+        assertEquals("g1", result.questions[1].draftGroupKey)
+        assertEquals("共享病例材料", result.questions[1].sharedStem)
+        assertEquals(1, result.questions[1].groupOrder)
     }
 }

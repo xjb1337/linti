@@ -51,11 +51,9 @@ class ImportBatchCoordinatorTest {
             application = app,
             container = container,
             scope = scope,
-            ocrClientFactory = { null },
-            ocrKeySourceOverride = null,
+            aiClientProvider = { null },
             queryDisplayName = { null },
             releaseQuestionImages = {},
-            onSettingsChanged = {},
             onMessage = { messages += it },
         )
     }

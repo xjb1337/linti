@@ -1,9 +1,9 @@
 package com.xjb.linti.data.import
 
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import com.tom_roush.pdfbox.text.PDFTextStripper
-import com.xjb.linti.data.ocr.OcrLimits
 import java.io.File
 
 /** 单页文字检查结果。index 为 0 起页序；usable=false 时 reason 给出原因。 */
@@ -45,10 +45,10 @@ class PdfBoxFilePageTextSource(
     private val stripper = PDFTextStripper()
 
     init {
-        if (file.length() > OcrLimits.MAX_FILE_BYTES) {
+        if (file.length() > PdfLimits.MAX_FILE_BYTES) {
             throw IllegalArgumentException("PDF 超过大小上限")
         }
-        document = PDDocument.load(file)
+        document = PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
     }
 
     override val pageCount: Int get() = document.numberOfPages
@@ -120,8 +120,8 @@ class PdfPageInspector {
     }
 
     private fun inspectSource(source: PdfPageTextSource): PdfPageInspection = source.use { pages ->
-        // 页数超上限：逐页提取前拦截（官方 OCR 也拒绝超 1000 页的文件）
-        if (pages.pageCount > OcrLimits.MAX_PAGES) {
+        // 页数超上限：逐页提取前拦截
+        if (pages.pageCount > PdfLimits.MAX_PAGES) {
             return PdfPageInspection(
                 pageCount = pages.pageCount,
                 pages = emptyList(),

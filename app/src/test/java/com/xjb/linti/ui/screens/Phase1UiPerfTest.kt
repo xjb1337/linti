@@ -84,24 +84,4 @@ class Phase1UiPerfTest {
             node.assertDoesNotExist()
         }
     }
-
-    @Test
-    fun ocrSettingsWarningMatchesPlaintextFallbackState() {
-        val expectWarning = fixture.viewModel.plaintextFallbackState.value
-        compose.setContent {
-            if (rendering) {
-                LintiTheme(appearanceMode = AppearanceMode.LIGHT) {
-                    Surface(Modifier.fillMaxSize()) {
-                        OcrSettingsScreen(fixture.viewModel, onBack = {})
-                    }
-                }
-            }
-        }
-        val node = compose.onNodeWithTag("plaintext-fallback-warning")
-        if (expectWarning) {
-            node.assertIsDisplayed()
-        } else {
-            node.assertDoesNotExist()
-        }
-    }
 }

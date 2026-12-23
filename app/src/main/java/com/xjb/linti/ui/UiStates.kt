@@ -4,8 +4,6 @@ import com.xjb.linti.data.explanation.AiExplanationError
 import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.import.SplitDraftProblem
 import com.xjb.linti.data.lanweb.LanAddressOption
-import com.xjb.linti.data.ocr.OcrFailureKind
-import com.xjb.linti.data.ocr.OcrRecognitionMode
 import com.xjb.linti.data.db.ExamDraftSnapshot
 import com.xjb.linti.data.update.UpdateRelease
 import com.xjb.linti.domain.AnswerState
@@ -34,42 +32,10 @@ import com.xjb.linti.domain.WeakChapterMetric
 import com.xjb.linti.domain.WeakTagStat
 import com.xjb.linti.domain.recentExamAccuracyPoints
 
-/** OCR 未配置 Key 时的统一提示（不发请求，引导设置）。 */
-internal const val OCR_KEY_MISSING_MESSAGE =
-    "尚未配置 DeepSeek Key，请先在「我的 → AI 服务」中填写并保存 API Key"
-
-/** 上传/识别阶段被取消后的提示：重试按钮会要求先确认可能重复计费。 */
-internal const val OCR_CANCELLED_BILLING_MESSAGE =
-    "已取消识别；请求可能已送达服务端并继续识别计费，重试前请确认"
-
-/** OCR 失败后重试前需提示「可能重复计费」的类型：超时/断线（官方：客户端断开不终止识别）。 */
-internal val OCR_BILLING_RISK_KINDS = setOf(
-    OcrFailureKind.TIMEOUT,
-    OcrFailureKind.UPLOAD_TIMEOUT,
-    OcrFailureKind.NETWORK,
-)
-
 data class AiConnectionTestUiState(
     val isTesting: Boolean = false,
     val isSuccess: Boolean? = null,
     val message: String? = null,
-)
-
-data class CropFractions(
-    val left: Float = 0f,
-    val top: Float = 0f,
-    val right: Float = 1f,
-    val bottom: Float = 1f,
-)
-
-data class ImageOcrPageItem(
-    val id: Long,
-    val sourcePath: String,
-    val fileName: String,
-    val kind: DocumentKind,
-    val rotationDegrees: Int = 0,
-    val crop: CropFractions = CropFractions(),
-    val hasCachedOcr: Boolean = false,
 )
 
 data class ImportProgressUiState(
@@ -86,8 +52,6 @@ data class ImportProgressUiState(
 
 enum class ImportNavigationTarget {
     REVIEW,
-    PDF_OCR,
-    IMAGE_OCR,
 }
 
 data class ImportUiState(
@@ -110,7 +74,7 @@ data class ImportUiState(
     val answerFileName: String = "",
     // 分文件匹配绑定到草稿的问题（索引 → 问题）；解决后由 VM 移除。
     val splitProblems: Map<Int, SplitDraftProblem> = emptyMap(),
-    // OCR 导入（DeepSeek 在线识别）专属：来源、严格保存门槛与原文对照信息
+    // 多模态 AI 导题（图片/扫描 PDF）来源、严格保存门槛与原文对照信息
     val ocrSource: OcrImportSource? = null,
     val requiresValidAnswers: Boolean = false,
     val sourcePages: Map<Int, Int> = emptyMap(),
@@ -123,7 +87,6 @@ data class ImportUiState(
     val pendingCount: Int get() = drafts.count { it.needsReview }
     val confirmedCount: Int get() = drafts.count { !it.needsReview }
 
-    // 与分文件导入相同的保存门槛：OCR 识别结果存在待核对或缺答案草稿时不允许入库
     val blockingDraftCount: Int
         get() = if (isSplitFile || requiresValidAnswers) drafts.count { it.needsReview || it.answer.isBlank() } else 0
     val saveBlocked: Boolean get() = blockingDraftCount > 0
@@ -156,67 +119,12 @@ data class SplitImportUiState(
     val canMatch: Boolean get() = question.isSelected && answer.isSelected && !isMatching
 }
 
-enum class OcrPhase(val label: String) {
-    PREPARING("正在准备"),
-    RUNNING("正在上传并识别"),
-    FAILED("识别失败"),
-}
-
 enum class OcrImportSource(val label: String) {
-    IMAGE("DeepSeek 图片识别"),
-    PDF("DeepSeek 在线识别"),
+    IMAGE("AI 图片识别"),
+    PDF("AI PDF 识别"),
 }
 
-data class ImageOcrUiState(
-    val pages: List<ImageOcrPageItem> = emptyList(),
-    val selectedIndex: Int = 0,
-    val importMethod: ImportMethod = ImportMethod.LOCAL_ONLY,
-    val recognitionMode: OcrRecognitionMode = OcrRecognitionMode.TEXT,
-    val phase: OcrPhase? = null,
-    val statusText: String = "",
-    val error: String? = null,
-    // 上次失败是否属于超时/断线：重试前需确认可能重复计费
-    val pendingBillingConfirm: Boolean = false,
-    // 所有图片均已拿到 OCR 原文（AI 整理或本地解析失败时支持直接重试解析而不重复扣 OCR 费）
-    val canRetryAiOnly: Boolean = false,
-    val isBackgrounded: Boolean = false,
-) {
-    val currentPage: ImageOcrPageItem? get() = pages.getOrNull(selectedIndex)
-    val sourcePath: String? get() = currentPage?.sourcePath
-    val fileName: String get() = when {
-        pages.isEmpty() -> ""
-        pages.size == 1 -> pages.single().fileName
-        else -> "${pages.first().fileName} 等 ${pages.size} 张"
-    }
-    val kind: DocumentKind? get() = currentPage?.kind
-    val isRunning: Boolean get() = phase == OcrPhase.PREPARING || phase == OcrPhase.RUNNING
-    val hasSource: Boolean get() = pages.isNotEmpty()
-    val cachedPageCount: Int get() = pages.count { it.hasCachedOcr }
-}
-
-data class PdfOcrUiState(
-    val sourcePath: String? = null,
-    val fileName: String = "",
-    val pageCount: Int = 0,
-    val usablePageCount: Int = 0,
-    val scanPages: List<Int> = emptyList(),
-    // 本地解析失败（损坏）时的提示；此时仅提供「整份在线识别」尝试入口（页数未知）
-    val loadErrorMessage: String? = null,
-    val importMethod: ImportMethod = ImportMethod.LOCAL_ONLY,
-    val recognitionMode: OcrRecognitionMode = OcrRecognitionMode.TEXT,
-    val phase: OcrPhase? = null,
-    val statusText: String = "",
-    val error: String? = null,
-    val pendingBillingConfirm: Boolean = false,
-    val hasCachedOcrText: Boolean = false,
-    val canRetryAiOnly: Boolean = false,
-    val isBackgrounded: Boolean = false,
-) {
-    val isRunning: Boolean get() = phase == OcrPhase.PREPARING || phase == OcrPhase.RUNNING
-    val hasEntry: Boolean get() = scanPages.isNotEmpty() || loadErrorMessage != null
-}
-
-/** PDF 导入分流结果：全文字层直接走本地；否则引导到扫描页确认页。 */
+/** PDF 导入分流结果。 */
 sealed interface PdfImportDecision {
     data object ProceedLocal : PdfImportDecision
     data object NeedsDecision : PdfImportDecision

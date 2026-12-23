@@ -52,8 +52,35 @@ object CsvReader {
     }
 
     private fun detectDelimiter(text: String): Char {
-        val firstLine = text.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()
         val candidates = listOf(',', '\t', ';')
-        return candidates.maxByOrNull { firstLine.count { char -> char == it } } ?: ','
+        val counts = IntArray(candidates.size)
+        var inQuotes = false
+        var startedLine = false
+        var i = 0
+        while (i < text.length) {
+            val ch = text[i]
+            if (!startedLine && (ch == '\r' || ch == '\n')) {
+                i++
+                continue
+            }
+            startedLine = true
+            if (ch == '"') {
+                if (inQuotes && i + 1 < text.length && text[i + 1] == '"') {
+                    i += 2
+                    continue
+                }
+                inQuotes = !inQuotes
+            } else if (!inQuotes) {
+                if (ch == '\r' || ch == '\n') break
+                val idx = candidates.indexOf(ch)
+                if (idx >= 0) counts[idx]++
+            }
+            i++
+        }
+        var bestIdx = 0
+        for (idx in 1 until candidates.size) {
+            if (counts[idx] > counts[bestIdx]) bestIdx = idx
+        }
+        return candidates[bestIdx]
     }
 }

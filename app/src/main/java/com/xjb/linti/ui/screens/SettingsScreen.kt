@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.QueryStats
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.TaskAlt
@@ -29,7 +28,6 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Devices
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.TaskAlt
@@ -51,7 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.BuildConfig
-import com.xjb.linti.data.ocr.OcrKeyResolver
+import com.xjb.linti.data.aigeneration.AiEndpointValidator
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.SettingsSnapshot
 import com.xjb.linti.domain.AppearanceConfig
@@ -205,15 +203,6 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                                 subtitle = formatAiServiceSubtitle(settings),
                                 onClick = { onNavigate(Routes.SettingsAi) },
                             )
-                            if (settings.hasOcrApiKey) {
-                                ThinDivider()
-                                LintiMenuRow(
-                                    icon = if (filledIcons) Icons.Filled.PhotoCamera else Icons.Outlined.PhotoCamera,
-                                    title = "OCR 独立密钥（旧版）",
-                                    subtitle = settings.ocrApiKeyHint,
-                                    onClick = { onNavigate(Routes.SettingsOcr) },
-                                )
-                            }
                         }
                     }
                 }
@@ -317,10 +306,10 @@ internal fun formatAiServiceSubtitle(settings: SettingsSnapshot): String {
     if (!settings.hasApiKey) return "未配置"
     val model = settings.model.trim()
     val isOfficialDeepSeek = settings.provider == AiProvider.DEEPSEEK &&
-        OcrKeyResolver.isOfficialDeepSeekBaseUrl(settings.baseUrl)
+        AiEndpointValidator.isOfficialDeepSeekBaseUrl(settings.baseUrl)
     return if (isOfficialDeepSeek) {
         val activeModel = model.ifBlank { "deepseek-flash" }
-        "DeepSeek · $activeModel + OCR"
+        "DeepSeek · $activeModel"
     } else {
         val activeModel = model.ifBlank { "gpt-4o-mini" }
         "${settings.provider.label} · $activeModel"

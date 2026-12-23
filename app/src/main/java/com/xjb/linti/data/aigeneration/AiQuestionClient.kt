@@ -10,7 +10,6 @@ import com.xjb.linti.data.explanation.putDeepSeekThinking
 import com.xjb.linti.data.explanation.redactSecret
 import com.xjb.linti.data.net.SharedHttp
 import com.xjb.linti.data.net.readBodyTextBounded
-import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionGroupType
@@ -18,7 +17,6 @@ import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -80,11 +78,12 @@ class OpenAiQuestionClient(
 
     override suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields> = withContext(Dispatchers.IO) {
         require(type in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE) && count in 1..10)
-        val url = config.endpoint.toHttpUrlOrNull()
-        if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null)
-            throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
+        val url = AiEndpointValidator.parseValidHttpsEndpoint(config.endpoint)
+            ?: throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
         if (config.apiKey.isBlank()) throw AiExplanationException(AiExplanationError.NOT_CONFIGURED)
-        if (config.apiKey.any { it.code !in 33..126 }) throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
+        if (!AiEndpointValidator.isValidApiKeyFormat(config.apiKey)) {
+            throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
+        }
         val input = JSONObject().put("type", type.name).put("count", count)
         when (source) {
             is AiQuestionSource.Topic -> { require(source.text.isNotBlank()); input.put("topic", source.text.trim()) }
@@ -98,7 +97,7 @@ class OpenAiQuestionClient(
             }
         }
         val body = JSONObject().put("model", config.model).apply {
-            if (OcrKeyResolver.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
+            if (AiEndpointValidator.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
                 putDeepSeekThinking(this, config.reasoningEffort)
                 put("response_format", JSONObject().put("type", "json_object"))
                 put("max_tokens", config.reasoningEffort.generationMaxTokens)
@@ -120,6 +119,10 @@ class OpenAiQuestionClient(
             try {
                 val rawContent = extractChoiceContent(responseBody)
                 val content = stripJsonFenceIfNeeded(rawContent)
+                StrictJson.check(content)
+                val tokener = org.json.JSONTokener(content)
+                val root = tokener.nextValue()
+                if (root !is JSONObject || tokener.nextClean() != '\u0000') throw IllegalArgumentException()
                 fun redact(value: String) = redactSecret(value, config.apiKey)
                 AiDraftCodec.parseResponse(content, count).map { fields ->
                     fields.copy(type = redact(fields.type), stem = redact(fields.stem),
@@ -160,11 +163,12 @@ class OpenAiQuestionClient(
                 "单次预估题数不能超过 $MAX_ESTIMATED_QUESTIONS_WITH_XPAIR 题（当前 $estimate 题）"
             }
         }
-        val url = config.endpoint.toHttpUrlOrNull()
-        if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null)
-            throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
+        val url = AiEndpointValidator.parseValidHttpsEndpoint(config.endpoint)
+            ?: throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
         if (config.apiKey.isBlank()) throw AiExplanationException(AiExplanationError.NOT_CONFIGURED)
-        if (config.apiKey.any { it.code !in 33..126 }) throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
+        if (!AiEndpointValidator.isValidApiKeyFormat(config.apiKey)) {
+            throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
+        }
         val countsJson = JSONObject().apply {
             QuestionType.entries.forEach { type ->
                 val n = active[type] ?: 0
@@ -187,7 +191,7 @@ class OpenAiQuestionClient(
         }
         val systemPrompt = if (xPairGroupCount > 0) MIXED_WITH_XPAIR_SYSTEM_PROMPT else MIXED_SYSTEM_PROMPT
         val body = JSONObject().put("model", config.model).apply {
-            if (OcrKeyResolver.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
+            if (AiEndpointValidator.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
                 putDeepSeekThinking(this, config.reasoningEffort)
                 put("response_format", JSONObject().put("type", "json_object"))
                 put("max_tokens", config.reasoningEffort.generationMaxTokens)
@@ -246,18 +250,19 @@ class OpenAiQuestionClient(
                 "单次预估题数不能超过 $MAX_ESTIMATED_QUESTIONS_WITH_XPAIR 题（当前 $estimate 题）"
             }
         }
-        val url = config.endpoint.toHttpUrlOrNull()
-        if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() || url.query != null || url.fragment != null)
-            throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
+        val url = AiEndpointValidator.parseValidHttpsEndpoint(config.endpoint)
+            ?: throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
         if (config.apiKey.isBlank()) throw AiExplanationException(AiExplanationError.NOT_CONFIGURED)
-        if (config.apiKey.any { it.code !in 33..126 } || batch.text.contains(config.apiKey)) throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
+        if (!AiEndpointValidator.isValidApiKeyFormat(config.apiKey) || batch.text.contains(config.apiKey)) {
+            throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
+        }
         val counts = JSONObject().apply { active.forEach { (type, count) -> put(type.name, count) } }
         val input = JSONObject().put("material", batch.text).put("counts", counts).apply {
             if (xPairGroupCount > 0) put("xPairGroupCount", xPairGroupCount)
         }
         val systemPrompt = if (xPairGroupCount > 0) MATERIAL_WITH_XPAIR_PROMPT else MATERIAL_PROMPT
         val body = JSONObject().put("model", config.model).apply {
-            if (OcrKeyResolver.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
+            if (AiEndpointValidator.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
                 putDeepSeekThinking(this, config.reasoningEffort)
                 put("max_tokens", config.reasoningEffort.generationMaxTokens)
                 put("response_format", JSONObject().put("type", "json_object"))
@@ -307,12 +312,18 @@ class OpenAiQuestionClient(
     ): List<AiDraftFields> {
         val rawItems = flattenQuestionsFromRoot(root)
         val totalRequestedNormal = requestedCounts.values.sum()
-        if (strictUpperBound) {
-            if (rawItems.isEmpty() || rawItems.size > totalRequestedNormal) throw IllegalArgumentException()
+        if (strictUpperBound && rawItems.isEmpty()) {
+            throw IllegalArgumentException()
         } else if (xPairGroupCount > 0 && rawItems.isEmpty()) {
             throw IllegalArgumentException()
         }
-        val propagatedItems = propagateSharedGroupFields(rawItems)
+        // Preserve billed items when model returns slightly more than requested instead of discarding all.
+        val boundedRawItems = if (strictUpperBound && rawItems.size > totalRequestedNormal) {
+            rawItems.take(totalRequestedNormal)
+        } else {
+            rawItems
+        }
+        val propagatedItems = propagateSharedGroupFields(boundedRawItems)
         val remaining = requestedCounts.toMutableMap()
         val seenGroupOrder = linkedMapOf<String, Int>()
         val result = mutableListOf<AiDraftFields>()
@@ -553,15 +564,8 @@ class OpenAiQuestionClient(
     companion object {
         const val MAX_ESTIMATED_QUESTIONS_WITH_XPAIR = 25
 
-        internal fun stripJsonFenceIfNeeded(raw: String): String {
-            val trimmed = raw.trim()
-            if (!trimmed.startsWith("```")) return raw
-            val firstNewline = trimmed.indexOf('\n')
-            if (firstNewline <= 0) return raw
-            val closing = trimmed.lastIndexOf("```")
-            if (closing <= firstNewline) return raw
-            return trimmed.substring(firstNewline + 1, closing).trim()
-        }
+        internal fun stripJsonFenceIfNeeded(raw: String): String =
+            AiEndpointValidator.stripJsonFenceIfNeeded(raw)
 
         const val MATERIAL_PROMPT = "你是中文出题助手。只依据用户提供的材料和各题型数量出题，不使用材料以外的题库内容。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构为 {\"questions\":[{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\",\"sourceExcerpt\":\"材料中的连续原文片段\"}]}。按 counts 指定的题型和数量出题；每题的 sourceExcerpt 必须逐字摘自本批材料。单选和多选有 2–8 个 A–H 选项，答案为选项标签，单选一个、多选至少两个；判断题答案为 true 或 false。填空题用连续下划线表示每个空，acceptedAnswers 按空的顺序列出每空标准答案及可接受同义写法。问答题在 answer 中提供参考答案要点。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。每题须提供非空题干和解析。单选和多选的正确答案应在各选项位置中随机均匀分布。"
         const val MATERIAL_WITH_XPAIR_PROMPT = "你是中文出题助手。只依据用户提供的材料、counts 中各普通题型数量和 xPairGroupCount 指定的 X 型配对题组数出题，不使用材料以外的题库内容。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构为 {\"questions\":[...]}。普通题项字段：{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\",\"sourceExcerpt\":\"材料中的连续原文片段\"}。X 型配对题按组展开写入同一 questions 数组：生成 xPairGroupCount 个 SHARED_OPTIONS 组，每组使用唯一 draftGroupKey（如 \"xpair-1\"、\"xpair-2\"），包含 5 个共用备选选项 sharedOptions（标签 A–E）、可选 sharedStem，以及 2–3 道 type 为 \"MULTI\" 的子题（groupOrder 依次为 1、2、3；options 为空数组 []；groupType 为 \"SHARED_OPTIONS\"；每道子题 answer 为 2–4 个正确选项字母如 \"AC\" 或 \"BDE\"；每道子题均须提供非空 stem、explanation 和逐字摘自材料的 sourceExcerpt）。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。单选和多选的正确答案应在各选项位置中随机均匀分布。"

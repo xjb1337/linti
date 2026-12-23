@@ -1,19 +1,18 @@
 package com.xjb.linti.data.explanation
 
+import com.xjb.linti.data.aigeneration.AiEndpointValidator
+import com.xjb.linti.data.aigeneration.StreamingSecretRedactor
 import com.xjb.linti.data.net.SharedHttp
 import com.xjb.linti.data.net.awaitResponse
 import com.xjb.linti.data.net.readBodyTextBounded
-import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.data.prefs.SettingsStore
-import com.xjb.linti.data.ocr.OcrKeyResolver
 import com.xjb.linti.domain.Question
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -51,7 +50,7 @@ private const val MAX_ERROR_SUMMARY_CHARS = 120
 private const val MAX_SSE_BYTES = 8 * 1024 * 1024
 
 internal fun redactSecret(text: String, secret: String): String =
-    if (secret.isEmpty()) text else text.replace(secret, "[已隐藏]")
+    AiEndpointValidator.redactSecret(text, secret)
 
 internal fun extractServerErrorSummary(
     bodyText: String,
@@ -128,8 +127,9 @@ internal suspend fun <T> executeWithRetry(
             )
         }
         if (isRetryableStatus(response.code) && attempt < maxRetries) {
+            val retryAfterMs = AiEndpointValidator.parseRetryAfterMs(response.header("Retry-After"))
             response.close()
-            val delayMs = retryDelayMs * (1L shl attempt)
+            val delayMs = retryAfterMs ?: (retryDelayMs * (1L shl attempt))
             if (delayMs > 0L) delay(delayMs)
             attempt++
             continue
@@ -152,16 +152,7 @@ internal suspend fun <T> executeWithRetry(
 
 // 普通类避免默认 toString 把密钥写入日志。
 /** 规范化 OpenAI 兼容 Base URL：若用户粘贴了完整 /chat/completions 端点则自动还原为 Base URL。 */
-fun normalizeOpenAiBaseUrl(raw: String): String {
-    val trimmed = raw.trim()
-    val withoutTrailingSlash = trimmed.trimEnd('/')
-    val suffix = "/chat/completions"
-    return if (withoutTrailingSlash.endsWith(suffix, ignoreCase = true)) {
-        withoutTrailingSlash.dropLast(suffix.length).trimEnd('/')
-    } else {
-        trimmed
-    }
-}
+fun normalizeOpenAiBaseUrl(raw: String): String = AiEndpointValidator.normalizeBaseUrl(raw)
 
 class AiExplanationConfig(
     val baseUrl: String,
@@ -175,23 +166,21 @@ class AiExplanationConfig(
 
 fun explanationConfig(settings: SettingsStore): AiExplanationConfig {
     val snapshot = settings.snapshot()
-    val key = settings.apiKeyForRequest()
-    // 只填 Key 即可用：空地址兜底官方 DeepSeek，模型默认 deepseek-flash
-    val configuredBase = normalizeOpenAiBaseUrl(snapshot.baseUrl).ifBlank { OcrKeyResolver.OFFICIAL_BASE_URL }
-    val base = configuredBase.trimEnd('/')
+    val key = settings.apiKeyForRequest().trim()
+    // 只填 Key 即可用：空地址兜底官方 DeepSeek，模型默认 deepseek-flash（保留原始尾部斜杠供官方地址严格校验）
+    val configuredBase = AiEndpointValidator.normalizeBaseUrl(snapshot.baseUrl)
+        .ifBlank { AiEndpointValidator.OFFICIAL_BASE_URL }
     if (key.isBlank()) throw AiExplanationException(AiExplanationError.NOT_CONFIGURED)
-    if (!base.startsWith("https://", ignoreCase = true)) throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
-    val url = base.toHttpUrlOrNull()
-    if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() ||
-        url.query != null || url.fragment != null || key.any { it.code !in 33..126 }) {
+    if (!configuredBase.startsWith("https://", ignoreCase = true)) {
+        throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
+    }
+    if (AiEndpointValidator.parseValidHttpsUrl(configuredBase) == null || !AiEndpointValidator.isValidApiKeyFormat(key)) {
         throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
     }
     val model = snapshot.model.trim().ifBlank {
-        if (OcrKeyResolver.isOfficialDeepSeekBaseUrl(configuredBase)) "deepseek-flash"
-        else if (snapshot.provider == AiProvider.DEEPSEEK) "deepseek-flash"
-        else "gpt-4o-mini"
+        AiEndpointValidator.defaultModel(snapshot.provider, configuredBase)
     }
-    if (model == key || (key.length >= 8 && (model.contains(key) || base.contains(key)))) {
+    if (model == key || (key.length >= 8 && (model.contains(key) || configuredBase.contains(key)))) {
         throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
     }
     return AiExplanationConfig(configuredBase, key, model, snapshot.provider.name, snapshot.aiExplanationReasoningEffort)
@@ -348,15 +337,16 @@ class OpenAiExplanationClient(
         config: AiExplanationConfig,
         onDelta: ((String) -> Unit)? = null,
     ): String {
-        val url = config.endpoint.toHttpUrlOrNull()
-        if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() ||
-            url.query != null || url.fragment != null) throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
+        val url = AiEndpointValidator.parseValidHttpsEndpoint(config.endpoint)
+            ?: throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
         if (config.apiKey.isBlank()) throw AiExplanationException(AiExplanationError.NOT_CONFIGURED)
-        if (config.apiKey.any { it.code !in 33..126 }) throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
+        if (!AiEndpointValidator.isValidApiKeyFormat(config.apiKey)) {
+            throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
+        }
         val body = JSONObject()
             .put("model", config.model)
             .apply {
-                if (OcrKeyResolver.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
+                if (AiEndpointValidator.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
                     putDeepSeekThinking(this, config.reasoningEffort)
                     put("max_tokens", config.reasoningEffort.explanationMaxTokens)
                 } else if (config.reasoningEffort == AiExplanationReasoningEffort.NONE) {
@@ -395,8 +385,14 @@ class OpenAiExplanationClient(
     private fun parseStandardContent(responseBody: String, apiKey: String): String {
         val content = try {
             val root = JSONObject(responseBody)
-            val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-            redactSecret((message?.opt("content") as? String).orEmpty(), apiKey).trim()
+            val firstChoice = root.optJSONArray("choices")?.optJSONObject(0)
+            val message = firstChoice?.optJSONObject("message")
+            val text = redactSecret((message?.opt("content") as? String).orEmpty(), apiKey).trim()
+            if (text.isNotBlank() && firstChoice?.optString("finish_reason") == "length") {
+                "$text$TRUNCATION_WARNING_SUFFIX"
+            } else {
+                text
+            }
         } catch (_: Exception) {
             throw AiExplanationException(AiExplanationError.RESPONSE)
         }
@@ -415,10 +411,17 @@ class OpenAiExplanationClient(
         onDelta: (String) -> Unit,
     ): String {
         val total = StringBuilder()
+        val redactor = StreamingSecretRedactor(apiKey, onDelta)
+        val truncated = BooleanArray(1)
         for (line in rawBody.lineSequence()) {
             currentCoroutineContext().ensureActive()
-            if (!consumeSseLine(line, apiKey, total, onDelta)) break
+            if (!consumeSseLine(line, apiKey, total, redactor, truncated)) break
         }
+        if (truncated[0] && total.isNotBlank()) {
+            total.append(TRUNCATION_WARNING_SUFFIX)
+            redactor.accept(TRUNCATION_WARNING_SUFFIX)
+        }
+        redactor.flush()
         val content = redactSecret(total.toString(), apiKey).trim()
         if (content.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
         return content
@@ -431,29 +434,37 @@ class OpenAiExplanationClient(
     ): String {
         val body = response.body ?: throw AiExplanationException(AiExplanationError.RESPONSE)
         val total = StringBuilder()
-        var bytesReadApprox = 0
+        val redactor = StreamingSecretRedactor(apiKey, onDelta)
+        val truncated = BooleanArray(1)
+        var bytesRead = 0
         BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val line = reader.readLine() ?: break
-                bytesReadApprox += line.length + 1
-                if (bytesReadApprox > MAX_SSE_BYTES) {
+                bytesRead += line.toByteArray(Charsets.UTF_8).size + 1
+                if (bytesRead > MAX_SSE_BYTES) {
                     throw IOException("响应体积超过上限")
                 }
-                if (!consumeSseLine(line, apiKey, total, onDelta)) break
+                if (!consumeSseLine(line, apiKey, total, redactor, truncated)) break
             }
         }
+        if (truncated[0] && total.isNotBlank()) {
+            total.append(TRUNCATION_WARNING_SUFFIX)
+            redactor.accept(TRUNCATION_WARNING_SUFFIX)
+        }
+        redactor.flush()
         val content = redactSecret(total.toString(), apiKey).trim()
         if (content.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
         return content
     }
 
-    /** 返回 false 表示遇到 `[DONE]` 终止符。 */
+    /** 返回 false 表示遇到 `[DONE]` 终止符。单条损坏 JSON 行直接跳过，不中断整个流式响应。 */
     private fun consumeSseLine(
         rawLine: String,
         apiKey: String,
         total: StringBuilder,
-        onDelta: (String) -> Unit,
+        redactor: StreamingSecretRedactor,
+        truncated: BooleanArray,
     ): Boolean {
         val line = rawLine.trim()
         if (line.isEmpty() || line.startsWith(":") || line.startsWith("event:") || line.startsWith("id:") || line.startsWith("retry:")) {
@@ -465,7 +476,8 @@ class OpenAiExplanationClient(
         val root = try {
             JSONObject(payload)
         } catch (_: Exception) {
-            throw AiExplanationException(AiExplanationError.RESPONSE)
+            // Skip a single malformed SSE event line rather than discarding the entire stream.
+            return true
         }
         root.optJSONObject("error")?.let {
             val summary = extractServerErrorSummary(payload, apiKey)
@@ -475,17 +487,21 @@ class OpenAiExplanationClient(
             )
         }
         val choice = root.optJSONArray("choices")?.optJSONObject(0)
+        if (choice?.optString("finish_reason") == "length") {
+            truncated[0] = true
+        }
         // 仅读取 content 字段，绝不把 reasoning_content 暴露给用户
         val delta = (choice?.optJSONObject("delta")?.opt("content") as? String)
             ?: (choice?.optJSONObject("message")?.opt("content") as? String)
         if (!delta.isNullOrEmpty()) {
             total.append(delta)
-            onDelta(redactSecret(delta, apiKey))
+            redactor.accept(delta)
         }
         return true
     }
 
     private companion object {
+        const val TRUNCATION_WARNING_SUFFIX = "\n\n> 提示：AI 输出达到长度上限被截断，可降低思考强度或追问继续补充。"
         const val SYSTEM_PROMPT = "请依据给定的标准答案解释本题，不要更改答案。说明正确答案为什么成立；有选项时说明其他选项为什么不对，没有选项时解释关键知识点。使用中文作答，控制在 3–6 句，可以使用选项内容。\n\n输出请使用如下 Markdown 结构：\n### 考点定位\n简要指出考查知识点。\n### 逐项分析\n有选项时逐条使用 `- **A**：...` 格式说明；无选项时概述得分要点。\n### 速记口诀\n给出简短易记的口诀或总结。"
         const val FOLLOW_UP_SYSTEM_PROMPT = "你是刷题解析助手。请依据给定的题目、标准答案与已有解析，围绕学生的追问直接作答，不要更改标准答案。使用简洁清晰的中文回答，可用短列表或记忆口诀帮助理解。"
     }

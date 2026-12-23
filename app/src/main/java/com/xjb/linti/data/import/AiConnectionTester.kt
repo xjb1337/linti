@@ -1,13 +1,11 @@
 package com.xjb.linti.data.import
 
-import com.xjb.linti.data.explanation.normalizeOpenAiBaseUrl
+import com.xjb.linti.data.aigeneration.AiEndpointValidator
 import com.xjb.linti.data.net.SharedHttp
 import com.xjb.linti.data.net.executeCancellable
 import com.xjb.linti.data.net.readBodyTextBounded
-import com.xjb.linti.data.ocr.OcrKeyResolver
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -39,23 +37,18 @@ class AiConnectionTester(
         baseUrl: String = "",
     ): AiConnectionTestResult = withContext(Dispatchers.IO) {
         val trimmedKey = apiKey.trim()
-        if (trimmedKey.isBlank()) {
-            return@withContext AiConnectionTestResult.Failure("请先输入或保存 API Key")
+        AiEndpointValidator.validateApiKey(trimmedKey)?.let { msg ->
+            val failureMsg = if (trimmedKey.isBlank()) "请先输入或保存 API Key" else msg
+            return@withContext AiConnectionTestResult.Failure(failureMsg)
         }
-        if (trimmedKey.any { it.code !in 33..126 }) {
-            return@withContext AiConnectionTestResult.Failure("API Key 包含非法字符，请检查是否有多余空格或换行")
-        }
-        val configuredBase = normalizeOpenAiBaseUrl(baseUrl).ifBlank { OcrKeyResolver.OFFICIAL_BASE_URL }.trimEnd('/')
-        val url = configuredBase.toHttpUrlOrNull()
-        if (url == null || url.scheme != "https" || url.username.isNotEmpty() || url.password.isNotEmpty() ||
-            url.query != null || url.fragment != null
-        ) {
+        val configuredBase = AiEndpointValidator.resolveBaseUrl(baseUrl)
+        if (AiEndpointValidator.parseValidHttpsUrl(configuredBase) == null) {
             return@withContext AiConnectionTestResult.Failure("AI 地址无效，必须为标准 HTTPS 地址")
         }
 
-        val isOfficial = OcrKeyResolver.isOfficialDeepSeekBaseUrl(configuredBase)
+        val isOfficial = AiEndpointValidator.isOfficialDeepSeekBaseUrl(configuredBase)
         val endpoint = if (isOfficial) {
-            "${OcrKeyResolver.OFFICIAL_BASE_URL}/user/balance"
+            "${AiEndpointValidator.OFFICIAL_BASE_URL}/user/balance"
         } else {
             "$configuredBase/models"
         }
@@ -67,23 +60,28 @@ class AiConnectionTester(
 
         try {
             client.executeCancellable(request) { response ->
-                val body = response.readBodyTextBounded()
                 if (response.isRedirect) {
                     return@executeCancellable AiConnectionTestResult.Failure("接口返回重定向（HTTP ${response.code}），已中止")
                 }
                 when (response.code) {
-                    200 -> if (isOfficial) parseBalanceSuccess(body) else AiConnectionTestResult.Success("连接成功，Key 可用")
+                    200 -> if (isOfficial) {
+                        val body = response.readBodyTextBounded(MAX_ERROR_BODY_BYTES)
+                        parseBalanceSuccess(body)
+                    } else {
+                        AiConnectionTestResult.Success("连接成功，Key 可用")
+                    }
                     401, 403 -> AiConnectionTestResult.Failure("认证失败（HTTP ${response.code}），API Key 无效或未授权")
                     402 -> AiConnectionTestResult.Failure("账户余额不足（HTTP 402），请充值后再试")
                     429 -> AiConnectionTestResult.Failure("请求过于频繁（HTTP 429），Key 已通过校验，请稍后再试")
                     in 500..599 -> AiConnectionTestResult.Failure("服务端繁忙或异常（HTTP ${response.code}），请稍后重试")
                     else -> {
+                        val body = runCatching { response.readBodyTextBounded(MAX_ERROR_BODY_BYTES) }.getOrDefault("")
                         val serverMsg = runCatching { JSONObject(body) }.getOrNull()
                             ?.optJSONObject("error")
                             ?.optString("message")
                             ?.trim()
                             ?.takeIf { it.isNotEmpty() }
-                            ?.replace(trimmedKey, "[已隐藏]")
+                            ?.let { AiEndpointValidator.redactSecret(it, trimmedKey) }
                             ?.take(80)
                         AiConnectionTestResult.Failure(
                             "连接失败（HTTP ${response.code}）" + (serverMsg?.let { "：$it" } ?: ""),
@@ -128,6 +126,8 @@ class AiConnectionTester(
     }
 
     companion object {
+        private const val MAX_ERROR_BODY_BYTES = 64 * 1024
+
         fun defaultHttpClient(): OkHttpClient = SharedHttp.base.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)

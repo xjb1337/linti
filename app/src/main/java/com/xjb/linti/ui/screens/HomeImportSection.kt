@@ -353,19 +353,11 @@ internal fun ImportProgressStatusBlock(
 ) {
     val palette = LocalLintiPalette.current
     if (importProgress.isImporting) {
-        val activeOcrSource = importProgress.activeOcrSource
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(palette.primaryPale)
-                .let { mod ->
-                    if (activeOcrSource != null) {
-                        mod.clickable { onOpenOcrSource(activeOcrSource) }
-                    } else {
-                        mod
-                    }
-                }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),

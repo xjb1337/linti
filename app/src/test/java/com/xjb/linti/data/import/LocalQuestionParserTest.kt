@@ -6,6 +6,8 @@ import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.displayType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -562,6 +564,47 @@ class LocalQuestionParserTest {
         assertEquals("A", result.questions.first().answer)
         assertEquals("B", result.questions.last().answer)
         assertTrue(result.questions.all { !it.needsReview })
+    }
+
+    @Test
+    fun `does not back-attach earlier section questions to later section group headers`() {
+        val text = """
+            一、单选题
+            1. 第一节独立题目？
+            A. 甲
+            B. 乙
+            答案：A
+
+            二、共用题干题
+            （1-2题共用题干）某患者持续发热三天。
+            1. 第二节子题一？
+            A. 丙
+            B. 丁
+            答案：A
+            2. 第二节子题二？
+            A. 戊
+            B. 己
+            答案：B
+        """.trimIndent()
+
+        val result = parser.parse(text)
+        assertEquals(3, result.questions.size)
+        assertNull(result.questions[0].draftGroupKey)
+        assertNotNull(result.questions[1].draftGroupKey)
+        assertEquals(result.questions[1].draftGroupKey, result.questions[2].draftGroupKey)
+    }
+
+    @Test
+    fun `extractEndAnswerBlock handles more than 500 trailing answers without truncating`() {
+        val count = 600
+        val sb = StringBuilder()
+        sb.appendLine("参考答案")
+        for (i in 1..count) {
+            sb.appendLine("$i. A")
+        }
+        val extracted = parser.extractEndAnswerBlock(sb.toString())
+        assertEquals(count, extracted.answersByNumber.size)
+        assertEquals("A", extracted.answersByNumber[count])
     }
 
     private fun resource(path: String): String =

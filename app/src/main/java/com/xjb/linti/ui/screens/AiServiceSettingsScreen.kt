@@ -39,7 +39,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.xjb.linti.data.ocr.OcrKeyResolver
+import com.xjb.linti.data.aigeneration.AiEndpointValidator
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.ui.LintiViewModel
@@ -114,7 +114,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                LintiPageHeader(title = "AI 服务", subtitle = "出题 · 解析 · 导题 · OCR 识图", onBack = handleBack)
+                LintiPageHeader(title = "AI 服务", subtitle = "出题 · 解析 · 导题 · 识图", onBack = handleBack)
             }
             if (plaintextFallback) {
                 item(key = "plaintext-fallback-warning") {
@@ -166,7 +166,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                         onClick = {
                                             provider = entry
                                             if (entry == AiProvider.DEEPSEEK && baseUrl.isNotBlank() &&
-                                                !OcrKeyResolver.isOfficialDeepSeekBaseUrl(baseUrl)
+                                                !AiEndpointValidator.isOfficialDeepSeekBaseUrl(baseUrl)
                                             ) {
                                                 baseUrl = ""
                                                 model = ""
@@ -237,7 +237,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                 placeholder = {
                                     Text(
                                         if (provider == AiProvider.DEEPSEEK) {
-                                            OcrKeyResolver.OFFICIAL_BASE_URL
+                                            AiEndpointValidator.OFFICIAL_BASE_URL
                                         } else {
                                             "https://api.openai.com/v1"
                                         },
@@ -279,19 +279,19 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                 shape = RoundedCornerShape(12.dp),
                             )
                             Text(
-                                text = "支持 OpenAI /v1/chat/completions 兼容服务（仅 HTTPS）；粘贴完整 /chat/completions 地址会自动识别。自定义接口的 Key 不会发送给 DeepSeek OCR。",
+                                text = "支持 OpenAI /v1/chat/completions 兼容服务（仅 HTTPS）；粘贴完整 /chat/completions 地址会自动识别。拍照与扫描 PDF 将直接调用此模型，如需识图请选用支持多模态的模型（如 gpt-4o、gemini-2.5-flash、qwen-vl 等）。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalLintiPalette.current.textSecondary,
                             )
                         } else {
                             Text(
-                                text = "通用密钥：支持 deepseek-flash 导题/出题/解析与官方 OCR 识图；如需使用其他平台可切换「OpenAI 兼容」",
+                                text = "通用密钥：支持 deepseek-flash 导题/出题/解析；拍照与扫描 PDF 识图需配置支持视觉多模态的模型",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalLintiPalette.current.textSecondary,
                             )
                         }
                         if (hasSavedCustomEndpoint) {
-                            val activeBase = settings.baseUrl.ifBlank { OcrKeyResolver.OFFICIAL_BASE_URL }
+                            val activeBase = settings.baseUrl.ifBlank { AiEndpointValidator.OFFICIAL_BASE_URL }
                             val activeModel = settings.model.ifBlank { "默认模型" }
                             WarningNote("当前使用自定义配置（${settings.provider.label} · $activeBase · $activeModel），可一键恢复默认 DeepSeek。")
                             OutlinedActionButton(
@@ -304,24 +304,6 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                     model = ""
                                 },
                             )
-                        }
-                        if (settings.hasOcrApiKey) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    text = "独立 OCR Key：${settings.ocrApiKeyHint}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = LocalLintiPalette.current.textSecondary,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedActionButton(
-                                    text = "清除",
-                                    onClick = viewModel::clearOcrApiKey,
-                                )
-                            }
                         }
                         connectionTest.message?.let { resultMsg ->
                             if (connectionTest.isSuccess == false) {

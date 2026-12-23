@@ -19,11 +19,11 @@ class UiPureLogicTest {
     fun formatAiServiceSubtitleCoversAllProvidersAndUrls() {
         assertEquals("未配置", formatAiServiceSubtitle(SettingsSnapshot(hasApiKey = false)))
         assertEquals(
-            "DeepSeek · deepseek-flash + OCR",
+            "DeepSeek · deepseek-flash",
             formatAiServiceSubtitle(SettingsSnapshot(provider = AiProvider.DEEPSEEK, hasApiKey = true)),
         )
         assertEquals(
-            "DeepSeek · deepseek-chat + OCR",
+            "DeepSeek · deepseek-chat",
             formatAiServiceSubtitle(
                 SettingsSnapshot(
                     provider = AiProvider.DEEPSEEK,

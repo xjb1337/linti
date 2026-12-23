@@ -252,15 +252,11 @@ class LocalQuestionParser : QuestionParser {
         starts: List<QuestionStart>,
     ): ExtractedGroups {
         if (lines.isEmpty() || starts.isEmpty()) return ExtractedGroups(emptySet(), emptyMap())
-        val rangeRegex = Regex(
-            """[（(]?\s*第?\s*(\d+)\s*[-~～—至到]\s*(\d+)\s*题\s*共用(题干|备选答案)(?:\s*[,，、;；:：/·]\s*([^）)】\]]+))?\s*[）)]?""",
-        )
-        val xPairHeaderRegex = Regex(
-            """(?:[【\[]\s*(?:[XxＸｘ]\s*型\s*配对题?|多选\s*配伍题?|多选\s*配对题?)\s*[】\]]|(?:^|\s)(?:[XxＸｘ]\s*型\s*配对题?|多选\s*配伍题?|多选\s*配对题?))(?:\s*[（(]?\s*第?\s*(\d+)\s*[-~～—至到]\s*(\d+)\s*题\s*[）)]?)?""",
-        )
-        val xPairQualifier = Regex("""[XxＸｘ]\s*型|配对|多选""")
-        val xPairQualifierPrefix = Regex("""^\s*[（(\[【]?\s*(?:[XxＸｘ]\s*型|配对|多选)""")
-        val materialMarker = Regex("""材料如下[:：]\s*(.*)""")
+        val rangeRegex = GROUP_RANGE_REGEX
+        val xPairHeaderRegex = X_PAIR_HEADER_REGEX
+        val xPairQualifier = X_PAIR_QUALIFIER_REGEX
+        val xPairQualifierPrefix = X_PAIR_QUALIFIER_PREFIX_REGEX
+        val materialMarker = MATERIAL_MARKER_REGEX
         val startLineIndices = starts.map { it.originalIndex }.toSet()
         val headerLineIndices = mutableSetOf<Int>()
         val specs = mutableListOf<GroupSpec>()
@@ -454,15 +450,24 @@ class LocalQuestionParser : QuestionParser {
 
         if (specs.isEmpty()) return ExtractedGroups(headerLineIndices, emptyMap())
         val sortedSpecs = specs.sortedBy { it.headerStartLine }
+        // Track section ordinals per line so a group header in one section never captures questions in another section.
+        val sectionByLine = mutableMapOf<Int, Int>()
+        var currentSection = 0
+        lines.forEach { indexedLine ->
+            parseSectionOrdinal(indexedLine.text.trim())?.let { currentSection = it }
+            sectionByLine[indexedLine.originalIndex] = currentSection
+        }
         val groupByStartIndex = mutableMapOf<Int, GroupSpec>()
         starts.forEachIndexed { startIdx, start ->
             val num = start.numberKey ?: return@forEachIndexed
-            // 取位于本题之前且距离最近的匹配题组头，防止同一文档重复题号跨组误挂
-            val matched = sortedSpecs
-                .lastOrNull { spec ->
-                    spec.headerStartLine < start.originalIndex && num in spec.range
-                }
-                ?: sortedSpecs.firstOrNull { num in it.range }
+            val startSection = sectionByLine[start.originalIndex] ?: 0
+            // 仅匹配位于本题之前、同章节且距离最近的题组头，禁止向后反向挂载或跨章节误挂
+            val matched = sortedSpecs.lastOrNull { spec ->
+                val specSection = sectionByLine[spec.headerStartLine] ?: 0
+                specSection == startSection &&
+                    spec.headerStartLine < start.originalIndex &&
+                    num in spec.range
+            }
             if (matched != null) {
                 groupByStartIndex[startIdx] = matched
             }
@@ -797,7 +802,7 @@ class LocalQuestionParser : QuestionParser {
             val lookaheadIndices = mutableListOf<Int>()
             var activeAnswerSection = currentBodySection
             var cursor = index + 1
-            while (cursor < lines.size && lookahead.size < 500) {
+            while (cursor < lines.size && lookahead.size < 5_000) {
                 if (lines[cursor].isBlank()) {
                     var peek = cursor + 1
                     while (peek < lines.size && lines[peek].isBlank()) peek++
@@ -1110,14 +1115,14 @@ class LocalQuestionParser : QuestionParser {
 
     private fun collapseWhitespace(text: String): String =
         text.replace('\u00A0', ' ')
-            .replace(Regex("[\\t ]+"), " ")
-            .replace(Regex("\\s*\\n\\s*"), " ")
+            .replace(HORIZONTAL_SPACE_REGEX, " ")
+            .replace(NEWLINE_WITH_SPACE_REGEX, " ")
             .trim()
 
     private fun collapseExplanation(text: String): String =
         text.replace('\u00A0', ' ')
-            .replace(Regex("[\\t ]+"), " ")
-            .replace(Regex("\\n{3,}"), "\n\n")
+            .replace(HORIZONTAL_SPACE_REGEX, " ")
+            .replace(MULTI_BLANK_LINE_REGEX, "\n\n")
             .trim()
 
     private fun confidenceFor(reasons: List<String>, answerMissing: Boolean): Double = when {
@@ -1128,6 +1133,20 @@ class LocalQuestionParser : QuestionParser {
     }
 
     private companion object {
+        val HORIZONTAL_SPACE_REGEX = Regex("[\\t ]+")
+        val NEWLINE_WITH_SPACE_REGEX = Regex("\\s*\\n\\s*")
+        val MULTI_BLANK_LINE_REGEX = Regex("\\n{3,}")
+
+        val GROUP_RANGE_REGEX = Regex(
+            """[（(]?\s*第?\s*(\d+)\s*[-~～—至到]\s*(\d+)\s*题\s*共用(题干|备选答案)(?:\s*[,，、;；:：/·]\s*([^）)】\]]+))?\s*[）)]?""",
+        )
+        val X_PAIR_HEADER_REGEX = Regex(
+            """(?:[【\[]\s*(?:[XxＸｘ]\s*型\s*配对题?|多选\s*配伍题?|多选\s*配对题?)\s*[】\]]|(?:^|\s)(?:[XxＸｘ]\s*型\s*配对题?|多选\s*配伍题?|多选\s*配对题?))(?:\s*[（(]?\s*第?\s*(\d+)\s*[-~～—至到]\s*(\d+)\s*题\s*[）)]?)?""",
+        )
+        val X_PAIR_QUALIFIER_REGEX = Regex("""[XxＸｘ]\s*型|配对|多选""")
+        val X_PAIR_QUALIFIER_PREFIX_REGEX = Regex("""^\s*[（(\[【]?\s*(?:[XxＸｘ]\s*型|配对|多选)""")
+        val MATERIAL_MARKER_REGEX = Regex("""材料如下[:：]\s*(.*)""")
+
         val QUESTION_START = Regex(
             """^\s*(?:第\s*(\d+)\s*题\s*[：:.、]?|（\s*(\d+)\s*）\s*|\(\s*(\d+)\s*\)\s*|(\d+)\s*[.、)）]\s*)(.*)$""",
         )
@@ -1153,7 +1172,7 @@ class LocalQuestionParser : QuestionParser {
         )
 
         val ANSWER_MARKER = Regex(
-            """(?:【\s*答案\s*】|(?:参考|正确|标准)?答案\s*[:：]|(?:参考|正确|标准)?答案\s+(?=(?:[A-Ha-hＡ-Ｈａ-ｈ]{1,8}|正确|错误|对|错|√|×|[TtFf]|true|false)(?:\s|$|[。；;，,])))""",
+            """(?:【\s*(?:参考|正确|标准)?答案\s*】|(?:参考|正确|标准)?答案\s*[:：]|(?:参考|正确|标准)?答案\s+(?=(?:[A-Ha-hＡ-Ｈａ-ｈ]{1,8}|正确|错误|对|错|√|×|[TtFf]|true|false)(?:\s|$|[。；;，,])))""",
             RegexOption.IGNORE_CASE,
         )
 

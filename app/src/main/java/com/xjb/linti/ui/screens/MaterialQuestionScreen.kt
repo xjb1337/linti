@@ -163,17 +163,17 @@ internal fun MaterialQuestionScreen(
     )
     val failedFile = fileError
     if (failedFile?.needsSettings == true) LintiConfirmationSheet(
-        "尚未配置 OCR", failedFile.message, "前往设置",
+        "尚未配置 AI 服务", failedFile.message, "前往设置",
         onConfirm = onSettings, onDismiss = { fileError = null },
     )
     if (ocrConfirm != null) LintiConfirmationSheet(
-        "在线识别扫描 PDF？",
-        "整份 PDF 将上传至 DeepSeek 官方服务。识别按页计费，取消不一定停止计费；文字页保留本地提取结果。", "同意并识别",
+        "使用 AI 识别扫描 PDF？",
+        "扫描页将发送至当前配置的 AI 模型提取文字（需支持视觉多模态）；已有文字层页面保留本地提取结果。请求可能产生 Token 费用。", "同意并识别",
         onDismiss = { ocrConfirm = null; viewModel.clearMaterialFile() }, onConfirm = {
             ocrConfirm = null
             viewModel.launchTask {
                 loading = true
-                loadingText = "正在上传扫描 PDF 至 DeepSeek 在线识别…"
+                loadingText = "正在使用 AI 多模态提取扫描 PDF 文字…"
                 try { accept(viewModel.recognizeMaterialPdf()) } finally { loading = false; loadingText = "" }
             }
         },

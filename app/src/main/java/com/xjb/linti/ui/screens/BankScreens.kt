@@ -154,17 +154,14 @@ fun BanksScreen(
 
     fun canStartImport(): Boolean {
         val progress = viewModel.importProgress.value
-        if (progress.awaitingPdfDecision) viewModel.showMessage("请先处理待确认的 PDF")
-        return !progress.isImporting && !progress.awaitingPdfDecision
+        return !progress.isImporting
     }
 
     LaunchedEffect(viewModel) {
         viewModel.importNavigation.collect { target ->
             showImportSheet = false
-            when (target) {
-                ImportNavigationTarget.REVIEW -> onReview()
-                ImportNavigationTarget.PDF_OCR -> onPdfOcr()
-                ImportNavigationTarget.IMAGE_OCR -> onImageOcr()
+            if (target == ImportNavigationTarget.REVIEW) {
+                onReview()
             }
         }
     }
@@ -180,12 +177,21 @@ fun BanksScreen(
     fun handleUri(uri: Uri, kind: DocumentKind) {
         if (!canStartImport()) return
         showImportSheet = false
+        val needsKey = kind in setOf(DocumentKind.IMAGE, DocumentKind.CAMERA) ||
+            (method == ImportMethod.AI_ONLY && kind != DocumentKind.PDF)
+        if (needsKey && !settings.hasApiKey) {
+            viewModel.showMessage(
+                if (kind in setOf(DocumentKind.IMAGE, DocumentKind.CAMERA)) {
+                    "请先在「AI 服务」中填写支持识图的模型 API Key"
+                } else {
+                    "请先在「AI 服务」中填写 API Key"
+                },
+            )
+            onOpenAiSettings()
+            return
+        }
         when (kind) {
-            DocumentKind.IMAGE, DocumentKind.CAMERA -> {
-                viewModel.launchTask {
-                    if (viewModel.prepareImageOcr(uri, kind, method)) onImageOcr()
-                }
-            }
+            DocumentKind.IMAGE, DocumentKind.CAMERA -> viewModel.startImageImport(uri, kind)
             else -> viewModel.startImport(uri, kind, method)
         }
     }
@@ -202,8 +208,11 @@ fun BanksScreen(
     ) { uris ->
         if (uris.isNotEmpty() && canStartImport()) {
             showImportSheet = false
-            viewModel.launchTask {
-                if (viewModel.prepareImageOcrBatch(uris, DocumentKind.IMAGE, method)) onImageOcr()
+            if (!settings.hasApiKey) {
+                viewModel.showMessage("请先在「AI 服务」中填写支持识图的模型 API Key")
+                onOpenAiSettings()
+            } else {
+                viewModel.startImageImportBatch(uris, DocumentKind.IMAGE)
             }
         }
     }
@@ -221,16 +230,18 @@ fun BanksScreen(
         cameraPath = null
         if (photo != null) {
             val appContext = context.applicationContext
-            viewModel.launchTask {
-                try {
-                    if (success && canStartImport()) {
-                        showImportSheet = false
-                        val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", photo)
-                        if (viewModel.prepareImageOcr(uri, DocumentKind.CAMERA, method)) onImageOcr()
-                    }
-                } finally {
-                    photo.delete()
+            if (success && canStartImport()) {
+                showImportSheet = false
+                if (!settings.hasApiKey) {
+                    viewModel.launchTask { photo.delete() }
+                    viewModel.showMessage("请先在「AI 服务」中填写支持识图的模型 API Key")
+                    onOpenAiSettings()
+                } else {
+                    val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.fileprovider", photo)
+                    viewModel.startImageImport(uri, DocumentKind.CAMERA, tempFileToDelete = photo)
                 }
+            } else {
+                viewModel.launchTask { photo.delete() }
             }
         }
     }
@@ -340,50 +351,11 @@ fun BanksScreen(
                     placeholder = "搜索题库名称或备注",
                 )
             }
-            if (importProgress.awaitingPdfDecision) {
-                item(key = "banks-pending-pdf") {
-                    LintiCard(
-                        containerColor = palette.primaryPale,
-                        borderColor = palette.primary.copy(alpha = 0.25f),
-                        shapeRadius = 16.dp,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("PDF 待确认", style = MaterialTheme.typography.titleSmall)
-                                Text(
-                                    text = importProgress.fileName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            TextButton(onClick = viewModel::dismissPendingPdf) {
-                                Text("放弃", color = palette.textSecondary)
-                            }
-                            PrimaryActionButton(
-                                text = "继续",
-                                onClick = viewModel::openPendingPdf,
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                            )
-                        }
-                    }
-                }
-            }
             if (importProgress.isImporting && importProgress.isBackgrounded) {
                 item(key = "banks-import-progress") {
                     ImportProgressStatusBlock(
                         importProgress = importProgress,
-                        onOpenOcrSource = { source ->
-                            when (source) {
-                                OcrImportSource.IMAGE -> onImageOcr()
-                                OcrImportSource.PDF -> onPdfOcr()
-                            }
-                        },
+                        onOpenOcrSource = {},
                         onCancelActiveImport = viewModel::cancelActiveImport,
                         onOpenAiSettings = onOpenAiSettings,
                         onClearImportError = viewModel::clearImportProgressError,
@@ -573,19 +545,16 @@ fun BanksScreen(
                     },
                     onOpenDocumentKind = ::openDocument,
                     onOpenImages = {
-                        if (canStartImport()) imageLauncher.launch(arrayOf("image/*"))
+                        if (canStartImport()) {
+                            showImportSheet = false
+                            imageLauncher.launch(arrayOf("image/*"))
+                        }
                     },
                     onOpenAiSettings = {
                         showImportSheet = false
                         onOpenAiSettings()
                     },
-                    onOpenOcrSource = { source ->
-                        showImportSheet = false
-                        when (source) {
-                            OcrImportSource.IMAGE -> onImageOcr()
-                            OcrImportSource.PDF -> onPdfOcr()
-                        }
-                    },
+                    onOpenOcrSource = {},
                     onCancelActiveImport = viewModel::cancelActiveImport,
                     onClearImportError = viewModel::clearImportProgressError,
                 )

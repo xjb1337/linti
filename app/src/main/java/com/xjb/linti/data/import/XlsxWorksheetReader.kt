@@ -33,7 +33,7 @@ object XlsxWorksheetReader {
                 name == "xl/sharedStrings.xml" ||
                     name == WORKBOOK_ENTRY ||
                     name == WORKBOOK_RELS_ENTRY ||
-                    name.matches(Regex("""xl/worksheets/sheet\d+\.xml"""))
+                    (name.startsWith("xl/worksheets/") && name.endsWith(".xml"))
             }
         }.getOrElse { error ->
             return SheetRows(rows = emptyList(), error = "XLSX 读取失败：${error.message ?: "文件可能已损坏"}")

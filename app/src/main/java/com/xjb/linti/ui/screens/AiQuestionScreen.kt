@@ -312,8 +312,10 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                         try {
                             repository.update(targetEditing.id, fields)
                             editing = null
-                        } catch (_: IllegalArgumentException) {
-                            viewModel.showMessage("保存失败")
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            viewModel.showMessage(e.message?.takeIf { it.isNotBlank() } ?: "保存失败")
                         }
                     }
                 })
@@ -325,8 +327,10 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                     viewModel.launchTask {
                         try {
                             repository.approve(draft.id)
-                        } catch (_: IllegalArgumentException) {
-                            viewModel.showMessage("请先修正草稿问题")
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            viewModel.showMessage(e.message?.takeIf { it.isNotBlank() } ?: "请先修正草稿问题")
                         }
                     }
                 },
@@ -348,7 +352,9 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                             if (skippedGroupCount > 0) {
                                 viewModel.showMessage("已跳过 $skippedGroupCount 个含问题的配对组，其余题目已入库")
                             }
-                        } catch (e: IllegalArgumentException) {
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
                             viewModel.showMessage(e.message?.takeIf { it.isNotBlank() } ?: "通过失败，请重试")
                         }
                     }
@@ -358,8 +364,10 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                     viewModel.launchTask {
                         try {
                             repository.approveGroup(targetBankId, groupKey)
-                        } catch (_: IllegalArgumentException) {
-                            viewModel.showMessage("请先修正同组草稿问题")
+                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            viewModel.showMessage(e.message?.takeIf { it.isNotBlank() } ?: "请先修正同组草稿问题")
                         }
                     }
                 },

@@ -1,5 +1,6 @@
 package com.xjb.linti.data.import
 
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import java.io.InputStream
@@ -16,7 +17,7 @@ interface PdfTextExtractor {
 class PdfBoxTextExtractor : PdfTextExtractor {
     override fun extract(input: InputStream): PdfTextResult {
         return runCatching {
-            PDDocument.load(input).use { document ->
+            PDDocument.load(input, MemoryUsageSetting.setupTempFileOnly()).use { document ->
                 PdfTextResult(PDFTextStripper().getText(document))
             }
         }.getOrElse { error ->
@@ -39,7 +40,7 @@ class PdfDocumentExtractor(
                 kind = DocumentKind.PDF,
                 warnings = listOfNotNull(
                     result.warning,
-                    "未能提取 PDF 文本层，可改用图片 OCR 或 TXT",
+                    "未能提取 PDF 文本层，请配置支持识图的 AI 模型或改用 TXT",
                 ).distinct(),
             )
         }

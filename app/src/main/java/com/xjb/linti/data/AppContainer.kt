@@ -27,10 +27,8 @@ import com.xjb.linti.data.explanation.AiExplanationRepository
 import com.xjb.linti.data.explanation.OpenAiExplanationClient
 import com.xjb.linti.data.lanweb.LanWebController
 import com.xjb.linti.data.prefs.AiProvider
+import com.xjb.linti.data.aigeneration.AiEndpointValidator
 import com.xjb.linti.data.prefs.CustomFontStore
-import com.xjb.linti.data.ocr.DeepSeekOcrClient
-import com.xjb.linti.data.ocr.OcrKeyResolver
-import com.xjb.linti.data.ocr.OcrKeySource
 import com.xjb.linti.data.prefs.QuizPreferences
 import com.xjb.linti.data.prefs.PracticeSessionStore
 import com.xjb.linti.data.prefs.PrefsPracticeSessionStore
@@ -137,6 +135,7 @@ class AppContainer(
             var removed = 0
             children.forEach { child ->
                 if (child.isDirectory &&
+                    !child.name.startsWith("restore-rollback-") &&
                     (child.name.startsWith("backup-stage-") || child.name.startsWith("bank-share-stage-")) &&
                     nowMillis - child.lastModified() > maxAgeMillis
                 ) {
@@ -149,41 +148,24 @@ class AppContainer(
 
     fun createAiClient(): AiClient? {
         val snapshot = settingsStore.snapshot()
-        val apiKey = settingsStore.apiKeyForRequest()
+        val apiKey = settingsStore.apiKeyForRequest().trim()
         if (apiKey.isBlank()) return null
-        val baseUrl = com.xjb.linti.data.explanation.normalizeOpenAiBaseUrl(snapshot.baseUrl).ifBlank { com.xjb.linti.data.ocr.OcrKeyResolver.OFFICIAL_BASE_URL }
-        val defaultModel = when {
-            com.xjb.linti.data.ocr.OcrKeyResolver.isOfficialDeepSeekBaseUrl(baseUrl) -> "deepseek-flash"
-            snapshot.provider == AiProvider.DEEPSEEK -> "deepseek-flash"
-            else -> "gpt-4o-mini"
+        if (AiEndpointValidator.validateApiKey(apiKey) != null) {
+            throw com.xjb.linti.data.import.AiConfigurationException("API Key 包含非法字符，请检查是否有多余空格或换行")
+        }
+        val baseUrl = AiEndpointValidator.resolveBaseUrl(snapshot.baseUrl)
+        if (AiEndpointValidator.parseValidHttpsUrl(baseUrl) == null) {
+            throw com.xjb.linti.data.import.AiConfigurationException("AI Base URL 无效，必须为标准 HTTPS 地址")
+        }
+        val defaultModel = AiEndpointValidator.defaultModel(snapshot.provider, baseUrl)
+        val model = snapshot.model.trim().ifBlank { defaultModel }
+        if (model == apiKey || (apiKey.length >= 8 && (model.contains(apiKey) || baseUrl.contains(apiKey)))) {
+            throw com.xjb.linti.data.import.AiConfigurationException("AI 配置无效，请检查接口地址与模型名称")
         }
         return OpenAiCompatibleAiClient(
             baseUrl = baseUrl,
             apiKey = apiKey,
-            model = snapshot.model.ifBlank { defaultModel },
+            model = model,
         )
-    }
-
-    /**
-     * DeepSeek OCR 独立 client 工厂：端点硬编码为官方地址，不吃自定义 Base URL。
-     * 仅当 AI 配置明确指向官方 DeepSeek 时才复用 AI Key，
-     * 否则必须使用独立配置的 DeepSeek OCR Key——第三方 Key 绝不发给 DeepSeek。
-     * 无可用 Key 返回 null（调用方引导设置，不发请求）。
-     */
-    fun createOcrClient(): DeepSeekOcrClient? {
-        val snapshot = settingsStore.snapshot()
-        val dedicatedKey = settingsStore.ocrApiKeyForRequest()
-        return when (
-            OcrKeyResolver.resolve(
-                provider = snapshot.provider,
-                baseUrl = snapshot.baseUrl,
-                aiKeyPresent = snapshot.hasApiKey,
-                dedicatedKeyPresent = dedicatedKey.isNotBlank(),
-            )
-        ) {
-            OcrKeySource.Dedicated -> DeepSeekOcrClient(dedicatedKey)
-            OcrKeySource.ReuseAi -> DeepSeekOcrClient(settingsStore.apiKeyForRequest())
-            OcrKeySource.None -> null
-        }
     }
 }

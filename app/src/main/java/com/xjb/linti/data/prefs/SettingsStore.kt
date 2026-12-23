@@ -32,8 +32,6 @@ data class SettingsSnapshot(
     val baseUrl: String = "",
     val model: String = "",
     val callAiOnlyWhenLocalFails: Boolean = true,
-    val hasOcrApiKey: Boolean = false,
-    val ocrApiKeyHint: String = "",
     val aiExplanationReasoningEffort: AiExplanationReasoningEffort = AiExplanationReasoningEffort.HIGH,
 )
 
@@ -54,9 +52,6 @@ interface SettingsStore {
     fun setAiExplanationReasoningEffort(effort: AiExplanationReasoningEffort)
     fun setCallAiOnlyWhenLocalFails(enabled: Boolean)
     fun apiKeyForRequest(): String
-    fun saveOcrApiKey(key: String)
-    fun clearOcrApiKey()
-    fun ocrApiKeyForRequest(): String
 }
 
 private val DefaultFalseFallbackState: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
@@ -67,6 +62,7 @@ class SecureSettingsStore(
 ) : SettingsStore {
     private val appContext = context.applicationContext
     private val _isUsingPlaintextFallback = MutableStateFlow(false)
+    private val _plaintextFallbackState: StateFlow<Boolean> = _isUsingPlaintextFallback.asStateFlow()
     private val prefsHolder: Pair<SharedPreferences, Boolean> by lazy { createPreferences() }
     private val prefs: SharedPreferences get() = prefsHolder.first
 
@@ -75,13 +71,13 @@ class SecureSettingsStore(
 
     override val plaintextFallbackState: StateFlow<Boolean>
         get() {
-            _isUsingPlaintextFallback.value = prefsHolder.second
-            return _isUsingPlaintextFallback.asStateFlow()
+            // Ensure lazy prefs initialization has run so StateFlow reflects actual fallback status
+            prefsHolder
+            return _plaintextFallbackState
         }
 
     override fun snapshot(): SettingsSnapshot {
         val key = prefs.getString(KEY_API_KEY, "").orEmpty()
-        val ocrKey = prefs.getString(KEY_OCR_API_KEY, "").orEmpty()
         return SettingsSnapshot(
             provider = runCatching {
                 AiProvider.valueOf(prefs.getString(KEY_PROVIDER, AiProvider.DEEPSEEK.name).orEmpty())
@@ -91,8 +87,6 @@ class SecureSettingsStore(
             baseUrl = prefs.getString(KEY_BASE_URL, "").orEmpty(),
             model = prefs.getString(KEY_MODEL, "").orEmpty(),
             callAiOnlyWhenLocalFails = prefs.getBoolean(KEY_AI_ONLY_ON_FAILURE, true),
-            hasOcrApiKey = ocrKey.isNotBlank(),
-            ocrApiKeyHint = if (ocrKey.length >= 4) "已保存（末尾 ${ocrKey.takeLast(4)}）" else if (ocrKey.isNotBlank()) "已保存" else "",
             aiExplanationReasoningEffort = runCatching {
                 AiExplanationReasoningEffort.valueOf(
                     prefs.getString(KEY_AI_EXPLANATION_REASONING_EFFORT, AiExplanationReasoningEffort.HIGH.name).orEmpty(),
@@ -111,15 +105,24 @@ class SecureSettingsStore(
             .putString(KEY_PROVIDER, provider.name)
             .putString(KEY_BASE_URL, baseUrl.trim())
             .putString(KEY_MODEL, model.trim())
+            .remove(LEGACY_KEY_OCR_API_KEY)
+            .remove(LEGACY_KEY_PLAIN_OCR_API_KEY)
         if (!apiKey.isNullOrBlank()) {
             editor.putString(KEY_API_KEY, apiKey.trim())
         }
         editor.apply()
+        clearFallbackKey(KEY_API_KEY)
+        clearLegacyOcrFallbackKeys()
     }
 
     override fun clearApiKey() {
-        prefs.edit().remove(KEY_API_KEY).apply()
+        prefs.edit()
+            .remove(KEY_API_KEY)
+            .remove(LEGACY_KEY_OCR_API_KEY)
+            .remove(LEGACY_KEY_PLAIN_OCR_API_KEY)
+            .apply()
         clearFallbackKey(KEY_API_KEY)
+        clearLegacyOcrFallbackKeys()
     }
 
     override fun setAiExplanationReasoningEffort(effort: AiExplanationReasoningEffort) {
@@ -133,22 +136,21 @@ class SecureSettingsStore(
     override fun apiKeyForRequest(): String =
         prefs.getString(KEY_API_KEY, "").orEmpty()
 
-    override fun saveOcrApiKey(key: String) {
-        prefs.edit().putString(KEY_OCR_API_KEY, key.trim()).apply()
-    }
-
-    override fun clearOcrApiKey() {
-        prefs.edit().remove(KEY_OCR_API_KEY).apply()
-        clearFallbackKey(KEY_OCR_API_KEY)
-    }
-
-    override fun ocrApiKeyForRequest(): String =
-        prefs.getString(KEY_OCR_API_KEY, "").orEmpty()
-
     private fun clearFallbackKey(key: String) {
         val fallback = appContext.getSharedPreferences(FALLBACK_FILE_NAME, Context.MODE_PRIVATE)
         if (fallback !== prefs && fallback.contains(key)) {
             fallback.edit().remove(key).apply()
+        }
+    }
+
+    private fun clearLegacyOcrFallbackKeys() {
+        val fallback = appContext.getSharedPreferences(FALLBACK_FILE_NAME, Context.MODE_PRIVATE)
+        val hasLegacy = fallback.contains(LEGACY_KEY_OCR_API_KEY) || fallback.contains(LEGACY_KEY_PLAIN_OCR_API_KEY)
+        if (hasLegacy) {
+            fallback.edit()
+                .remove(LEGACY_KEY_OCR_API_KEY)
+                .remove(LEGACY_KEY_PLAIN_OCR_API_KEY)
+                .apply()
         }
     }
 
@@ -169,11 +171,38 @@ class SecureSettingsStore(
         }
         return encrypted.getOrNull()?.let { pref ->
             _isUsingPlaintextFallback.value = false
+            // Clean legacy OCR keys from encrypted prefs and any stale plaintext keys from fallback.
+            if (pref.contains(LEGACY_KEY_OCR_API_KEY) || pref.contains(LEGACY_KEY_PLAIN_OCR_API_KEY)) {
+                pref.edit()
+                    .remove(LEGACY_KEY_OCR_API_KEY)
+                    .remove(LEGACY_KEY_PLAIN_OCR_API_KEY)
+                    .apply()
+            }
+            val fallback = appContext.getSharedPreferences(FALLBACK_FILE_NAME, Context.MODE_PRIVATE)
+            if (fallback !== pref && (
+                    fallback.contains(KEY_API_KEY) ||
+                        fallback.contains(LEGACY_KEY_OCR_API_KEY) ||
+                        fallback.contains(LEGACY_KEY_PLAIN_OCR_API_KEY)
+                    )
+            ) {
+                fallback.edit()
+                    .remove(KEY_API_KEY)
+                    .remove(LEGACY_KEY_OCR_API_KEY)
+                    .remove(LEGACY_KEY_PLAIN_OCR_API_KEY)
+                    .apply()
+            }
             pref to false
         } ?: run {
             // Keeps the app usable on devices with a broken keystore. Keys never leave the sandbox.
             _isUsingPlaintextFallback.value = true
-            appContext.getSharedPreferences(FALLBACK_FILE_NAME, Context.MODE_PRIVATE) to true
+            val fallback = appContext.getSharedPreferences(FALLBACK_FILE_NAME, Context.MODE_PRIVATE)
+            if (fallback.contains(LEGACY_KEY_OCR_API_KEY) || fallback.contains(LEGACY_KEY_PLAIN_OCR_API_KEY)) {
+                fallback.edit()
+                    .remove(LEGACY_KEY_OCR_API_KEY)
+                    .remove(LEGACY_KEY_PLAIN_OCR_API_KEY)
+                    .apply()
+            }
+            fallback to true
         }
     }
 
@@ -186,6 +215,7 @@ class SecureSettingsStore(
         private const val KEY_MODEL = "ai_model"
         private const val KEY_AI_EXPLANATION_REASONING_EFFORT = "ai_explanation_reasoning_effort"
         private const val KEY_AI_ONLY_ON_FAILURE = "ai_only_on_failure"
-        private const val KEY_OCR_API_KEY = "deepseek_ocr_api_key"
+        private const val LEGACY_KEY_OCR_API_KEY = "deepseek_ocr_api_key"
+        private const val LEGACY_KEY_PLAIN_OCR_API_KEY = "ocr_api_key"
     }
 }

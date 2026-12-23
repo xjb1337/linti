@@ -165,22 +165,27 @@ class AiQuestionClientTest {
         assertEquals("返回数量不足", result[4].generationProblem)
     }
 
-    @Test fun mixedCountsRejectsMoreQuestionsThanRequested() = runBlocking {
+    @Test fun mixedCountsTruncatesMoreQuestionsThanRequestedPreservingBilledItems() = runBlocking {
         val tooMany = """{"questions":[
             {"type":"SINGLE","stem":"一","options":[{"label":"A","text":"甲"}],"answer":"A","explanation":"解析"},
             {"type":"SINGLE","stem":"二","options":[{"label":"A","text":"甲"}],"answer":"A","explanation":"解析"},
             {"type":"SINGLE","stem":"三","options":[{"label":"A","text":"甲"}],"answer":"A","explanation":"解析"}]}"""
         server.enqueue(MockResponse().setBody(response(tooMany)))
 
-        val reason = failure {
-            client.generate(
-                AiQuestionSource.Topic("虚构主题"),
-                mapOf(QuestionType.SINGLE to 1, QuestionType.FILL to 1),
-                explanationConfig(settings),
-            )
-        }
+        val result = client.generate(
+            AiQuestionSource.Topic("虚构主题"),
+            mapOf(QuestionType.SINGLE to 1, QuestionType.FILL to 1),
+            explanationConfig(settings),
+        )
 
-        assertEquals(AiExplanationError.RESPONSE, reason)
+        // Truncated rawItems to total requested (2), keeping 1 valid SINGLE, 1 mismatched SINGLE, and 1 missing FILL placeholder.
+        assertEquals(3, result.size)
+        assertEquals("一", result[0].stem)
+        assertEquals("", result[0].generationProblem)
+        assertEquals("二", result[1].stem)
+        assertEquals("题型或数量不符合要求", result[1].generationProblem)
+        assertEquals(QuestionType.FILL.name, result[2].type)
+        assertEquals("返回数量不足", result[2].generationProblem)
     }
 
     @Test fun xPairGenerationSupportsFlatGroupedShapesPropagationRedactionAndLimits() = runBlocking {
