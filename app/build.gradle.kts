@@ -48,6 +48,10 @@ afterEvaluate {
         val debugTestConfig = layout.buildDirectory.dir("intermediates/unit_test_config_directory/debugUnitTest/generateDebugUnitTestConfig/out")
         classpath = files(debugTestConfig) + classpath
     }
+    // 防止并行执行 kspDebugKotlin 与 kspReleaseKotlin 时同时覆写导出的 Room schema JSON。
+    tasks.matching { it.name == "kspReleaseKotlin" }.configureEach {
+        mustRunAfter(tasks.matching { it.name == "kspDebugKotlin" })
+    }
 }
 
 android {
