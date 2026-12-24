@@ -118,6 +118,7 @@ private fun QuizModeTab(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
     val isDark = palette.background.luminance() < 0.25f
@@ -134,11 +135,11 @@ private fun QuizModeTab(
         label = "quiz-mode-fg",
     )
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(CircleShape)
             .background(bg)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 15.dp, vertical = 6.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -147,6 +148,8 @@ private fun QuizModeTab(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = fg,
             maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -189,16 +192,16 @@ internal fun QuizHeader(
         modifier = Modifier
             .fillMaxWidth()
             .height(54.dp)
-            .padding(start = 14.dp, end = 6.dp),
+            .padding(start = 8.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton(
             onClick = onBack,
-            modifier = Modifier.size(48.dp),
+            modifier = Modifier.size(width = 40.dp, height = 48.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(38.dp)
+                    .size(36.dp)
                     .clip(CircleShape)
                     .background(palette.surface),
                 contentAlignment = Alignment.Center,
@@ -206,7 +209,7 @@ internal fun QuizHeader(
                 Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = palette.textPrimary, modifier = Modifier.size(19.dp))
             }
         }
-        Spacer(Modifier.width(6.dp))
+        Spacer(Modifier.width(4.dp))
         Box(
             modifier = Modifier.weight(1f),
             contentAlignment = Alignment.CenterStart,
@@ -224,11 +227,13 @@ internal fun QuizHeader(
                         label = "答题",
                         selected = !quiz.reciting,
                         onClick = { onSetReciting(false) },
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     QuizModeTab(
                         label = "背题",
                         selected = quiz.reciting,
                         onClick = { onSetReciting(true) },
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                 }
             } else {
@@ -255,7 +260,7 @@ internal fun QuizHeader(
         }
         IconButton(
             onClick = onToggleScratchpad,
-            modifier = Modifier.size(48.dp).testTag("quiz-scratchpad-toggle"),
+            modifier = Modifier.size(width = 40.dp, height = 48.dp).testTag("quiz-scratchpad-toggle"),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Draw,
@@ -263,14 +268,20 @@ internal fun QuizHeader(
                 tint = if (scratchpadOpen) palette.primary else palette.textSecondary,
             )
         }
-        IconButton(onClick = onToggleBookmark) {
+        IconButton(
+            onClick = onToggleBookmark,
+            modifier = Modifier.size(width = 40.dp, height = 48.dp),
+        ) {
             Icon(
                 imageVector = if (quiz.currentBookmarked || filledIcons) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                 contentDescription = if (quiz.currentBookmarked) "取消收藏" else "收藏",
                 tint = if (quiz.currentBookmarked) palette.primary else palette.textSecondary,
             )
         }
-        IconButton(onClick = onOpenNote) {
+        IconButton(
+            onClick = onOpenNote,
+            modifier = Modifier.size(width = 40.dp, height = 48.dp),
+        ) {
             Box(contentAlignment = Alignment.TopEnd) {
                 Icon(
                     imageVector = if (filledIcons) Icons.Filled.EditNote else Icons.Outlined.EditNote,
@@ -289,7 +300,10 @@ internal fun QuizHeader(
                 }
             }
         }
-        IconButton(onClick = onOpenSettings) {
+        IconButton(
+            onClick = onOpenSettings,
+            modifier = Modifier.size(width = 40.dp, height = 48.dp),
+        ) {
             Icon(
                 imageVector = if (filledIcons) Icons.Filled.MoreHoriz else Icons.Outlined.MoreHoriz,
                 contentDescription = "更多设置",

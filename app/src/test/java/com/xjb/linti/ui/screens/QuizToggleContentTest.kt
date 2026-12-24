@@ -130,4 +130,25 @@ class QuizToggleContentTest {
         compose.onNodeWithText("背题").performClick()
         assertTrue(fixture.viewModel.quizState.value.reciting)
     }
+
+    @Test fun modeTabsStayWideAndUnclippedAt360dp() = runBlocking {
+        fixture.startPractice()
+        showQuiz()
+        compose.waitForIdle()
+        val backRight = compose.onNodeWithContentDescription("返回").getUnclippedBoundsInRoot().right
+        val scratchpadLeft = compose.onNodeWithTag("quiz-scratchpad-toggle").getUnclippedBoundsInRoot().left
+        val availableWidth = scratchpadLeft - backRight
+        assertTrue("header left too little width for mode tabs at 360dp: $availableWidth", availableWidth.value >= 140f)
+        val answerTab = compose.onNodeWithText("答题").getUnclippedBoundsInRoot()
+        val reciteTab = compose.onNodeWithText("背题").getUnclippedBoundsInRoot()
+        assertTrue("答题 and 背题 tabs overlap: answer=$answerTab recite=$reciteTab", answerTab.right <= reciteTab.left)
+        assertTrue("背题 tab overflows into scratchpad button: tab=$reciteTab scratchpadLeft=$scratchpadLeft", reciteTab.right <= scratchpadLeft)
+        assertTrue("答题 tab wrapped vertically: $answerTab", (answerTab.bottom - answerTab.top).value <= 36f)
+        assertTrue("背题 tab wrapped vertically: $reciteTab", (reciteTab.bottom - reciteTab.top).value <= 36f)
+        compose.onNodeWithText("背题").performClick()
+        compose.waitForIdle()
+        val selectedReciteTab = compose.onNodeWithText("背题").getUnclippedBoundsInRoot()
+        assertTrue("selected 背题 tab overflows: tab=$selectedReciteTab scratchpadLeft=$scratchpadLeft", selectedReciteTab.right <= scratchpadLeft)
+        assertTrue("selected 背题 tab wrapped vertically: $selectedReciteTab", (selectedReciteTab.bottom - selectedReciteTab.top).value <= 36f)
+    }
 }
