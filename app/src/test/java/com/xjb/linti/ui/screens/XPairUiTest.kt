@@ -99,16 +99,20 @@ class XPairUiTest {
             assertEquals(2, groups)
             assertEquals(0, counts.values.sum())
         }
-        compose.onNodeWithText("预计 6 / 25 题").assertExists()
+        compose.onNodeWithText("预计 6 题").assertExists()
         compose.onNodeWithText("生成 2 组配对").performScrollTo().assertIsEnabled()
 
-        // Reach cap: 10 normal + 5 groups * 3 = 25 -> cannot increment xPairGroups further
+        // 10 normal + 5 groups * 3 = 25 -> auto-batches into 2 batches and remains incrementable
         compose.runOnIdle {
             counts = QuestionType.entries.associateWith { if (it == QuestionType.SINGLE) 10 else 0 }
             groups = 5
         }
+        compose.onNodeWithTag("ai-xpair-plus").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("预计 25 题 · 2 批").assertExists()
+
+        // Anti-typo cap: 50 groups -> cannot increment xPairGroups further
+        compose.runOnIdle { groups = AI_QUESTION_MAX_XPAIR_GROUPS }
         compose.onNodeWithTag("ai-xpair-plus").performScrollTo().assertIsNotEnabled()
-        compose.onNodeWithText("预计 25 / 25 题").assertExists()
     }
 
     @Test
