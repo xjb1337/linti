@@ -51,8 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -62,13 +60,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xjb.linti.data.aigeneration.AiDraftFields
 import com.xjb.linti.data.aigeneration.AiDraftValidator
+import com.xjb.linti.data.aigeneration.AiGenerationProgress
+import com.xjb.linti.data.aigeneration.AiQuestionBatchPlanner
 import com.xjb.linti.data.aigeneration.AiQuestionDraft
 import com.xjb.linti.data.aigeneration.AiQuestionTarget
 import com.xjb.linti.data.aigeneration.OpenAiQuestionClient
+import com.xjb.linti.data.aigeneration.PartialGenerationException
 import com.xjb.linti.data.aigeneration.isSharedOptions
 import com.xjb.linti.data.explanation.AiExplanationError
 import com.xjb.linti.data.explanation.AiExplanationException
@@ -78,8 +80,10 @@ import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.ui.LintiViewModel
+import com.xjb.linti.ui.components.EditableNumberStepper
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiChoiceSheet
+import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
@@ -109,6 +113,9 @@ internal class AiQuestionUiStateHolder : ViewModel() {
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
+    private val _progress = MutableStateFlow<AiGenerationProgress?>(null)
+    val progress: StateFlow<AiGenerationProgress?> = _progress.asStateFlow()
+
     private val _error = MutableStateFlow<AiExplanationError?>(null)
     val error: StateFlow<AiExplanationError?> = _error.asStateFlow()
 
@@ -121,10 +128,15 @@ internal class AiQuestionUiStateHolder : ViewModel() {
     fun tryBeginGeneration(): Boolean {
         if (_loading.value) return false
         _loading.value = true
+        _progress.value = null
         _error.value = null
         _errorDetail.value = null
         _pendingCompletion.value = null
         return true
+    }
+
+    fun onProgress(next: AiGenerationProgress) {
+        _progress.value = next
     }
 
     fun onSuccess(target: AiQuestionTarget, bankId: Long) {
@@ -132,6 +144,18 @@ internal class AiQuestionUiStateHolder : ViewModel() {
             createdBankId = if (target is AiQuestionTarget.New) bankId else null,
             createdBankName = if (target is AiQuestionTarget.New) target.name.trim() else "",
             openReview = true,
+        )
+    }
+
+    fun onPartialSuccess(target: AiQuestionTarget, partial: PartialGenerationException, detail: String) {
+        val reason = (partial.underlying as? AiExplanationException)?.reason
+        _error.value = reason
+        _errorDetail.value = "已保存 ${partial.savedCount} 题（完成 ${partial.completedBatches}/${partial.totalBatches} 批），后续批次失败：$detail"
+        _pendingCompletion.value = GenerationCompletion(
+            createdBankId = if (target is AiQuestionTarget.New) partial.bankId else null,
+            createdBankName = if (target is AiQuestionTarget.New) target.name.trim() else "",
+            openReview = true,
+            message = "已保存 ${partial.savedCount} 题（${partial.completedBatches}/${partial.totalBatches} 批），后续失败：$detail",
         )
     }
 
@@ -145,6 +169,7 @@ internal class AiQuestionUiStateHolder : ViewModel() {
 
     fun onFinished() {
         _loading.value = false
+        _progress.value = null
     }
 
     fun consumeCompletion() {
@@ -152,9 +177,9 @@ internal class AiQuestionUiStateHolder : ViewModel() {
     }
 }
 
-internal const val AI_QUESTION_MAX_PER_TYPE = 10
-internal const val AI_QUESTION_MAX_TOTAL = 20
-internal const val AI_QUESTION_MAX_XPAIR_GROUPS = 5
+internal const val AI_QUESTION_MAX_PER_TYPE = AiQuestionBatchPlanner.MAX_TOTAL_NORMAL
+internal const val AI_QUESTION_MAX_TOTAL = AiQuestionBatchPlanner.MAX_TOTAL_NORMAL
+internal const val AI_QUESTION_MAX_XPAIR_GROUPS = AiQuestionBatchPlanner.MAX_TOTAL_XPAIR_GROUPS
 internal const val AI_QUESTION_MAX_ESTIMATED_TOTAL = OpenAiQuestionClient.MAX_ESTIMATED_QUESTIONS_WITH_XPAIR
 
 internal fun defaultAiQuestionCounts(): Map<QuestionType, Int> =
@@ -251,9 +276,11 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     var counts by rememberSaveable(stateSaver = AiCountsSaver) { mutableStateOf(defaultAiQuestionCounts()) }
     var xPairGroups by rememberSaveable { mutableIntStateOf(0) }
     val loading by uiHolder.loading.collectAsStateWithLifecycle()
+    val progress by uiHolder.progress.collectAsStateWithLifecycle()
     val error by uiHolder.error.collectAsStateWithLifecycle()
     val errorDetail by uiHolder.errorDetail.collectAsStateWithLifecycle()
     val pendingCompletion by uiHolder.pendingCompletion.collectAsStateWithLifecycle()
+    var confirmLargeBatch by remember { mutableStateOf(false) }
     val materialState = viewModel.materialQuestionState
     val defaultName = defaultAiBankName(topic, materialState.material.value, materialState.fileName.value, materialMode, fallbackName)
     val requestedName = editedName?.takeIf { it.isNotBlank() } ?: defaultName
@@ -261,6 +288,47 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     fun destination(): AiQuestionTarget = (selectedBankId ?: newBankId)?.let { AiQuestionTarget.Existing(it) } ?: AiQuestionTarget.New(requestedName)
     fun rememberCreated(target: AiQuestionTarget, id: Long) {
         if (target is AiQuestionTarget.New) { newBankId = id; createdName = target.name.trim() }
+    }
+    fun startGeneration() {
+        if (uiHolder.tryBeginGeneration()) {
+            val target = destination()
+            viewModel.launchTask {
+                try {
+                    val id = repository.generate(
+                        target = target,
+                        topic = if (topicMode) topic else null,
+                        referenceIds = if (topicMode) emptyList() else selected.toList(),
+                        counts = counts,
+                        xPairGroupCount = xPairGroups,
+                        onProgress = { uiHolder.onProgress(it) },
+                    )
+                    uiHolder.onSuccess(target, id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: PartialGenerationException) {
+                    val underlying = e.underlying
+                    val detail = when (underlying) {
+                        is AiExplanationException -> underlying.detailMessage?.takeIf { it.isNotBlank() } ?: aiErrorDetail(underlying.reason)
+                        else -> underlying.message ?: "未知错误"
+                    }
+                    uiHolder.onPartialSuccess(target, e, detail)
+                } catch (e: AiExplanationException) {
+                    uiHolder.onFailure(
+                        reason = e.reason,
+                        detail = e.detailMessage?.takeIf { it.isNotBlank() } ?: aiErrorDetail(e.reason),
+                        openSettings = e.reason == AiExplanationError.NOT_CONFIGURED,
+                        message = if (e.reason == AiExplanationError.NOT_CONFIGURED) e.reason.message else null,
+                    )
+                } catch (e: Exception) {
+                    uiHolder.onFailure(
+                        reason = null,
+                        detail = "生成失败：${e.message ?: "未知错误，请重试"}",
+                    )
+                } finally {
+                    uiHolder.onFinished()
+                }
+            }
+        }
     }
     LaunchedEffect(pendingCompletion) {
         val event = pendingCompletion ?: return@LaunchedEffect
@@ -275,6 +343,23 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     }
     val goBack = { if (editing != null) editing = null else if (review) review = false else if (materialMode) materialMode = false else onBack() }
     BackHandler { goBack() }
+
+    if (confirmLargeBatch) {
+        val plannedBatches = remember(counts, xPairGroups) {
+            runCatching { AiQuestionBatchPlanner.plan(counts, xPairGroups).size }.getOrDefault(0)
+        }
+        val summary = remember(counts, xPairGroups) { formatQuestionCountsSummary(counts, xPairGroups) }
+        LintiConfirmationSheet(
+            title = "分批生成确认",
+            message = "本次（$summary）将自动分 $plannedBatches 批调用 AI，预计消耗较多 token。若中途某批失败，前面已生成的草稿会自动保留。",
+            confirmLabel = "开始生成",
+            onDismiss = { confirmLargeBatch = false },
+            onConfirm = {
+                confirmLargeBatch = false
+                startGeneration()
+            },
+        )
+    }
 
     val destinationCard: @Composable () -> Unit = {
         AiDestinationContent(
@@ -394,29 +479,26 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                 questions = questions,
                 loading = loading || materialState.loading.value,
                 error = error,
+                progress = progress,
                 onTopicMode = { topicMode = it },
                 onTopic = { topic = it },
                 onSelected = { selected = it },
                 onCount = { type, value ->
                     val currentTotal = counts.values.sum()
                     val currentValue = counts[type] ?: 0
-                    val cap = if (xPairGroups > 0) {
-                        AI_QUESTION_MAX_ESTIMATED_TOTAL - xPairGroups * 3
-                    } else {
-                        AI_QUESTION_MAX_TOTAL
-                    }
-                    val maxAllowed = minOf(AI_QUESTION_MAX_PER_TYPE, (cap - (currentTotal - currentValue)).coerceAtLeast(0))
+                    val maxAllowed = (AI_QUESTION_MAX_TOTAL - (currentTotal - currentValue)).coerceAtLeast(0)
                     counts = counts + (type to value.coerceIn(0, maxAllowed))
+                },
+                onCountClamped = { _, clamped ->
+                    viewModel.showMessage("常规题型合计最多 $AI_QUESTION_MAX_TOTAL 题，已调整为 $clamped")
                 },
                 onApplyCounts = { preset -> counts = preset },
                 xPairGroups = xPairGroups,
                 onXPairGroups = { next ->
-                    val normalTotal = counts.values.sum()
-                    val maxGroups = minOf(
-                        AI_QUESTION_MAX_XPAIR_GROUPS,
-                        ((AI_QUESTION_MAX_ESTIMATED_TOTAL - normalTotal) / 3).coerceAtLeast(0),
-                    )
-                    xPairGroups = next.coerceIn(0, maxGroups)
+                    xPairGroups = next.coerceIn(0, AI_QUESTION_MAX_XPAIR_GROUPS)
+                },
+                onXPairClamped = { _, clamped ->
+                    viewModel.showMessage("X 型配对最多 $AI_QUESTION_MAX_XPAIR_GROUPS 组，已调整为 $clamped")
                 },
                 onApplyPreset = { presetCounts, presetGroups ->
                     counts = presetCounts
@@ -424,36 +506,10 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                 },
                 onSettings = onSettings,
                 onGenerate = {
-                    if (uiHolder.tryBeginGeneration()) {
-                        val target = destination()
-                        viewModel.launchTask {
-                            try {
-                                val id = repository.generate(
-                                    target = target,
-                                    topic = if (topicMode) topic else null,
-                                    referenceIds = if (topicMode) emptyList() else selected.toList(),
-                                    counts = counts,
-                                    xPairGroupCount = xPairGroups,
-                                )
-                                uiHolder.onSuccess(target, id)
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: AiExplanationException) {
-                                uiHolder.onFailure(
-                                    reason = e.reason,
-                                    detail = e.detailMessage?.takeIf { it.isNotBlank() } ?: aiErrorDetail(e.reason),
-                                    openSettings = e.reason == AiExplanationError.NOT_CONFIGURED,
-                                    message = if (e.reason == AiExplanationError.NOT_CONFIGURED) e.reason.message else null,
-                                )
-                            } catch (e: Exception) {
-                                uiHolder.onFailure(
-                                    reason = null,
-                                    detail = "生成失败：${e.message ?: "未知错误，请重试"}",
-                                )
-                            } finally {
-                                uiHolder.onFinished()
-                            }
-                        }
+                    if (AiQuestionBatchPlanner.requiresConfirmation(counts, xPairGroups)) {
+                        confirmLargeBatch = true
+                    } else {
+                        startGeneration()
                     }
                 },
                 onMaterial = { materialMode = true },
@@ -561,6 +617,7 @@ internal fun AiQuestionCountsGrid(
     maxTotal: Int,
     loading: Boolean,
     onCount: (QuestionType, Int) -> Unit,
+    onClamped: ((requested: Int, clamped: Int) -> Unit)? = null,
 ) {
     val totalCount = counts.values.sum()
     val rows = remember { QuestionType.entries.chunked(2) }
@@ -572,13 +629,14 @@ internal fun AiQuestionCountsGrid(
             ) {
                 rowTypes.forEach { type ->
                     val value = counts[type] ?: 0
+                    val remainingForType = minOf(maxPerType, (maxTotal - (totalCount - value)).coerceAtLeast(0))
                     AiQuestionCountCell(
                         type = type,
                         count = value,
-                        canDecrement = !loading && value > 0,
-                        canIncrement = !loading && value < maxPerType && totalCount < maxTotal,
-                        onDecrement = { onCount(type, value - 1) },
-                        onIncrement = { onCount(type, value + 1) },
+                        maxAllowed = remainingForType,
+                        enabled = !loading,
+                        onCount = { onCount(type, it) },
+                        onClamped = onClamped,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -594,10 +652,10 @@ internal fun AiQuestionCountsGrid(
 private fun AiQuestionCountCell(
     type: QuestionType,
     count: Int,
-    canDecrement: Boolean,
-    canIncrement: Boolean,
-    onDecrement: () -> Unit,
-    onIncrement: () -> Unit,
+    maxAllowed: Int,
+    enabled: Boolean,
+    onCount: (Int) -> Unit,
+    onClamped: ((requested: Int, clamped: Int) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
@@ -618,75 +676,24 @@ private fun AiQuestionCountCell(
             maxLines = 1,
             modifier = Modifier.weight(1f),
         )
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            AiStepperButton(
-                enabled = canDecrement,
-                onClick = onDecrement,
-                description = "减少${type.label}",
-                tag = "ai-count-minus-${type.name}",
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Remove,
-                    contentDescription = null,
-                    tint = if (canDecrement) palette.textPrimary else palette.textTertiary,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            Text(
-                text = "$count",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (active) palette.primary else palette.textTertiary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .widthIn(min = 22.dp)
-                    .testTag("ai-count-value-${type.name}"),
-            )
-            AiStepperButton(
-                enabled = canIncrement,
-                onClick = onIncrement,
-                description = "增加${type.label}",
-                tag = "ai-count-plus-${type.name}",
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = null,
-                    tint = if (canIncrement) palette.primary else palette.textTertiary,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AiStepperButton(
-    enabled: Boolean,
-    onClick: () -> Unit,
-    description: String,
-    tag: String,
-    content: @Composable () -> Unit,
-) {
-    val palette = LocalLintiPalette.current
-    val haptic = LocalHapticFeedback.current
-    val shape = RoundedCornerShape(9.dp)
-    Box(
-        modifier = Modifier
-            .size(28.dp)
-            .clip(shape)
-            .background(if (enabled) palette.surface else palette.surface.copy(alpha = 0.4f))
-            .clickable(enabled = enabled, role = Role.Button) {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onClick()
-            }
-            .semantics { contentDescription = description }
-            .testTag(tag),
-        contentAlignment = Alignment.Center,
-    ) {
-        content()
+        EditableNumberStepper(
+            value = count,
+            min = 0,
+            max = maxAllowed,
+            enabled = enabled,
+            active = active,
+            activeColor = palette.primary,
+            onValueChange = onCount,
+            onClamped = onClamped,
+            decrementDescription = "减少${type.label}",
+            incrementDescription = "增加${type.label}",
+            minusTag = "ai-count-minus-${type.name}",
+            valueTag = "ai-count-value-${type.name}",
+            plusTag = "ai-count-plus-${type.name}",
+            buttonSize = 26.dp,
+            minValueWidth = 26.dp,
+            maxValueWidth = 42.dp,
+        )
     }
 }
 
@@ -724,17 +731,13 @@ internal fun AiPresetPill(
 @Composable
 private fun AiXPairGroupStepper(
     groupCount: Int,
-    normalCount: Int,
     loading: Boolean,
     onGroupCount: (Int) -> Unit,
+    onClamped: ((requested: Int, clamped: Int) -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val (xPairFg, xPairBg) = xPairColors(palette)
     val active = groupCount > 0
-    val canDecrement = !loading && groupCount > 0
-    val canIncrement = !loading &&
-        groupCount < AI_QUESTION_MAX_XPAIR_GROUPS &&
-        normalCount + (groupCount + 1) * 3 <= AI_QUESTION_MAX_ESTIMATED_TOTAL
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -752,53 +755,30 @@ private fun AiXPairGroupStepper(
                 maxLines = 1,
             )
             Text(
-                text = "每组含 2~3 道多选小题",
+                text = "每组含 2~3 道多选小题，自动分批生成",
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textTertiary,
                 maxLines = 1,
             )
         }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            AiStepperButton(
-                enabled = canDecrement,
-                onClick = { onGroupCount(groupCount - 1) },
-                description = "减少X型配对组数",
-                tag = "ai-xpair-minus",
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Remove,
-                    contentDescription = null,
-                    tint = if (canDecrement) palette.textPrimary else palette.textTertiary,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-            Text(
-                text = "$groupCount",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (active) xPairFg else palette.textTertiary,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .widthIn(min = 22.dp)
-                    .testTag("ai-xpair-value"),
-            )
-            AiStepperButton(
-                enabled = canIncrement,
-                onClick = { onGroupCount(groupCount + 1) },
-                description = "增加X型配对组数",
-                tag = "ai-xpair-plus",
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Add,
-                    contentDescription = null,
-                    tint = if (canIncrement) xPairFg else palette.textTertiary,
-                    modifier = Modifier.size(14.dp),
-                )
-            }
-        }
+        EditableNumberStepper(
+            value = groupCount,
+            min = 0,
+            max = AI_QUESTION_MAX_XPAIR_GROUPS,
+            enabled = !loading,
+            active = active,
+            activeColor = xPairFg,
+            onValueChange = onGroupCount,
+            onClamped = onClamped,
+            decrementDescription = "减少X型配对组数",
+            incrementDescription = "增加X型配对组数",
+            minusTag = "ai-xpair-minus",
+            valueTag = "ai-xpair-value",
+            plusTag = "ai-xpair-plus",
+            buttonSize = 26.dp,
+            minValueWidth = 26.dp,
+            maxValueWidth = 42.dp,
+        )
     }
 }
 
@@ -827,17 +807,20 @@ internal fun AiQuestionFormContent(
     xPairGroups: Int = 0,
     onXPairGroups: (Int) -> Unit = {},
     onApplyPreset: ((Map<QuestionType, Int>, Int) -> Unit)? = null,
+    progress: AiGenerationProgress? = null,
+    onCountClamped: ((requested: Int, clamped: Int) -> Unit)? = null,
+    onXPairClamped: ((requested: Int, clamped: Int) -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
+    val focusManager = LocalFocusManager.current
     var search by remember { mutableStateOf("") }
     var elapsedSeconds by remember { mutableIntStateOf(0) }
     val normalCount = counts.values.sum()
     val estimatedTotal = normalCount + xPairGroups * 3
     val hasSelection = normalCount > 0 || xPairGroups > 0
-    val withinLimit = if (xPairGroups > 0) {
-        estimatedTotal <= AI_QUESTION_MAX_ESTIMATED_TOTAL
-    } else {
-        normalCount <= AI_QUESTION_MAX_TOTAL
+    val withinLimit = normalCount <= AI_QUESTION_MAX_TOTAL && xPairGroups <= AI_QUESTION_MAX_XPAIR_GROUPS
+    val batchCount = remember(counts, xPairGroups) {
+        if (hasSelection && withinLimit) runCatching { AiQuestionBatchPlanner.plan(counts, xPairGroups).size }.getOrDefault(0) else 0
     }
     val countsSummary = remember(counts, xPairGroups) { formatQuestionCountsSummary(counts, xPairGroups) }
 
@@ -988,10 +971,11 @@ internal fun AiQuestionFormContent(
                                 color = palette.textPrimary,
                             )
                             StatusPill(
-                                text = if (xPairGroups > 0) {
-                                    "预计 $estimatedTotal / $AI_QUESTION_MAX_ESTIMATED_TOTAL 题"
-                                } else {
-                                    "共 $normalCount / $AI_QUESTION_MAX_TOTAL 题"
+                                text = when {
+                                    xPairGroups > 0 && batchCount > 1 -> "预计 $estimatedTotal 题 · $batchCount 批"
+                                    xPairGroups > 0 -> "预计 $estimatedTotal 题"
+                                    batchCount > 1 -> "共 $normalCount 题 · $batchCount 批"
+                                    else -> "共 $normalCount 题"
                                 },
                                 color = if (hasSelection && withinLimit) palette.primary else palette.warning,
                                 background = if (hasSelection && withinLimit) palette.primaryPale else palette.warningSoft,
@@ -1021,23 +1005,19 @@ internal fun AiQuestionFormContent(
                                 )
                             }
                         }
-                        val effectiveMaxTotal = if (xPairGroups > 0) {
-                            (AI_QUESTION_MAX_ESTIMATED_TOTAL - xPairGroups * 3).coerceAtLeast(0)
-                        } else {
-                            AI_QUESTION_MAX_TOTAL
-                        }
                         AiQuestionCountsGrid(
                             counts = counts,
                             maxPerType = AI_QUESTION_MAX_PER_TYPE,
-                            maxTotal = effectiveMaxTotal,
+                            maxTotal = AI_QUESTION_MAX_TOTAL,
                             loading = loading,
                             onCount = onCount,
+                            onClamped = onCountClamped,
                         )
                         AiXPairGroupStepper(
                             groupCount = xPairGroups,
-                            normalCount = normalCount,
                             loading = loading,
                             onGroupCount = onXPairGroups,
+                            onClamped = onXPairClamped,
                         )
                 }
             }
@@ -1047,16 +1027,21 @@ internal fun AiQuestionFormContent(
                 if (topicMode) topic.isNotBlank() else selected.size in 1..5
             PrimaryActionButton(
                 text = when {
+                    loading && progress != null && progress.totalBatches > 1 ->
+                        "生成中（${progress.currentBatch}/${progress.totalBatches} 批）…"
                     loading -> "生成中…"
                     !hasSelection -> "请选择至少 1 题"
-                    !withinLimit -> "超出上限（≤$AI_QUESTION_MAX_ESTIMATED_TOTAL 题）"
+                    !withinLimit -> "超出上限（常规 ≤$AI_QUESTION_MAX_TOTAL 题 / 配对 ≤$AI_QUESTION_MAX_XPAIR_GROUPS 组）"
                     xPairGroups > 0 && normalCount == 0 -> "生成 $xPairGroups 组配对"
                     xPairGroups > 0 -> "生成 $normalCount 题 + $xPairGroups 组配对"
                     else -> "生成 $normalCount 题"
                 },
                 icon = if (loading) null else Icons.Outlined.AutoAwesome,
                 enabled = canSubmit,
-                onClick = onGenerate,
+                onClick = {
+                    focusManager.clearFocus()
+                    onGenerate()
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("ai-generate"),
@@ -1073,12 +1058,20 @@ internal fun AiQuestionFormContent(
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "正在生成（$countsSummary）· ${elapsedSeconds}s…",
+                                text = if (progress != null && progress.totalBatches > 1) {
+                                    "正在生成第 ${progress.currentBatch} / ${progress.totalBatches} 批 · 已保存 ${progress.savedCount} 题 · ${elapsedSeconds}s…"
+                                } else {
+                                    "正在生成（$countsSummary）· ${elapsedSeconds}s…"
+                                },
                                 style = MaterialTheme.typography.titleSmall,
                                 color = palette.primary,
                             )
                             Text(
-                                text = "思考强度较高时约需 10–30 秒，请勿关闭页面",
+                                text = if (progress != null && progress.totalBatches > 1) {
+                                    "分批生成中，已完成的草稿会实时保存，请勿关闭页面"
+                                } else {
+                                    "思考强度较高时约需 10–30 秒，请勿关闭页面"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.textSecondary,
                             )

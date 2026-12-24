@@ -137,7 +137,17 @@ internal fun MaterialQuestionScreen(
         fileError = fileError?.message,
         error = generationError,
         onMaterial = { material = it; state.fileName.value = ""; batches = emptyList(); config = null },
-        onCount = { type, value -> counts = counts + (type to value); batches = emptyList(); config = null },
+        onCount = { type, value ->
+            val currentTotal = counts.values.sum()
+            val currentValue = counts[type] ?: 0
+            val maxAllowed = (AI_QUESTION_MAX_TOTAL - (currentTotal - currentValue)).coerceAtLeast(0)
+            counts = counts + (type to value.coerceIn(0, maxAllowed))
+            batches = emptyList()
+            config = null
+        },
+        onCountClamped = { _, clamped ->
+            viewModel.showMessage("常规题型合计最多 $AI_QUESTION_MAX_TOTAL 题，已调整为 $clamped")
+        },
         onPick = { launcher.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv", "application/csv")) },
         onOtherBasis = onOtherBasis,
         onSettings = onSettings,
@@ -212,6 +222,7 @@ internal fun MaterialQuestionFormContent(
     loadingText: String = "",
     onOpenReview: (() -> Unit)? = null,
     destinationSlot: (@Composable () -> Unit)? = null,
+    onCountClamped: ((requested: Int, clamped: Int) -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val total = counts.values.sum()
@@ -275,17 +286,18 @@ internal fun MaterialQuestionFormContent(
                         ) {
                             Text("题型与数量", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                             StatusPill(
-                                text = "共 $total / 50 题",
+                                text = "共 $total 题",
                                 color = if (total > 0) palette.primary else palette.warning,
                                 background = if (total > 0) palette.primaryPale else palette.warningSoft,
                             )
                         }
                         AiQuestionCountsGrid(
                             counts = counts,
-                            maxPerType = 20,
-                            maxTotal = 50,
+                            maxPerType = AI_QUESTION_MAX_PER_TYPE,
+                            maxTotal = AI_QUESTION_MAX_TOTAL,
                             loading = loading,
                             onCount = onCount,
+                            onClamped = onCountClamped,
                         )
                     }
                 }

@@ -406,4 +406,96 @@ class AiQuestionRepositoryTest {
         assertTrue(reloaded[0].problems.isEmpty())
         assertTrue(reloaded[1].problems.any { it.contains("不在共用选项中") })
     }
+
+    @Test fun multiBatchGenerationReusesNewBankSendsAvoidStemsAndReportsProgress() = runBlocking {
+        val seenCounts = mutableListOf<Int>()
+        val seenAvoid = mutableListOf<List<String>>()
+        val progressLog = mutableListOf<AiGenerationProgress>()
+        val batchClient = object : AiQuestionClient {
+            override suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields> =
+                error("should use avoidStems overload")
+
+            override suspend fun generate(
+                source: AiQuestionSource,
+                type: QuestionType,
+                count: Int,
+                config: AiExplanationConfig,
+                avoidStems: List<String>,
+            ): List<AiDraftFields> {
+                val batchNo = seenCounts.size + 1
+                seenCounts += count
+                seenAvoid += avoidStems
+                return (1..count).map { idx ->
+                    AiDraftFields(
+                        type = type.name,
+                        stem = "批次${batchNo}题${idx}",
+                        options = listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙")),
+                        answer = "A",
+                        explanation = "解析",
+                        expectedType = type.name,
+                    )
+                }
+            }
+        }
+        ai = AiQuestionRepository(db, settings, batchClient, Random(7)) { 999L }
+        val targetBankId = ai.generate(
+            target = AiQuestionTarget.New("大批量测试库"),
+            topic = "综合考点",
+            referenceIds = emptyList(),
+            counts = mapOf(QuestionType.SINGLE to 25),
+            onProgress = { progressLog += it },
+        )
+        assertEquals(listOf(10, 10, 5), seenCounts)
+        assertTrue(seenAvoid[0].isEmpty())
+        assertTrue(seenAvoid[1].contains("批次1题1"))
+        assertTrue(seenAvoid[2].contains("批次2题10"))
+        assertEquals(listOf(1, 2, 3), progressLog.map { it.currentBatch })
+        assertEquals(listOf(0, 10, 20), progressLog.map { it.savedCount })
+        assertEquals(25, db.aiQuestionDraftDao().getByBank(targetBankId).size)
+        assertEquals(1, db.questionBankDao().getAll().count { it.name == "大批量测试库" })
+    }
+
+    @Test fun partialFailurePreservesAlreadySavedBatches() = runBlocking {
+        var call = 0
+        val flakyClient = object : AiQuestionClient {
+            override suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields> =
+                error("should use avoidStems overload")
+
+            override suspend fun generate(
+                source: AiQuestionSource,
+                type: QuestionType,
+                count: Int,
+                config: AiExplanationConfig,
+                avoidStems: List<String>,
+            ): List<AiDraftFields> {
+                call++
+                if (call == 2) throw AiExplanationException(AiExplanationError.TIMEOUT)
+                return (1..count).map { idx ->
+                    AiDraftFields(
+                        type = type.name,
+                        stem = "首批题${idx}",
+                        options = listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙")),
+                        answer = "A",
+                        explanation = "解析",
+                        expectedType = type.name,
+                    )
+                }
+            }
+        }
+        ai = AiQuestionRepository(db, settings, flakyClient, Random(7)) { 999L }
+        val error = runCatching {
+            ai.generate(
+                target = AiQuestionTarget.New("部分成功库"),
+                topic = "综合考点",
+                referenceIds = emptyList(),
+                counts = mapOf(QuestionType.SINGLE to 25),
+            )
+        }.exceptionOrNull()
+        assertTrue(error is PartialGenerationException)
+        val partial = error as PartialGenerationException
+        assertEquals(1, partial.completedBatches)
+        assertEquals(3, partial.totalBatches)
+        assertEquals(10, partial.savedCount)
+        assertEquals(10, db.aiQuestionDraftDao().getByBank(partial.bankId).size)
+    }
 }

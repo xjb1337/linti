@@ -20,11 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Add
-import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.TaskAlt
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -50,6 +46,8 @@ import com.xjb.linti.domain.MultiSelectRule
 import com.xjb.linti.domain.QuestionDisplayType
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
+import androidx.compose.ui.platform.LocalFocusManager
+import com.xjb.linti.ui.components.EditableNumberStepper
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
@@ -275,6 +273,9 @@ fun ExamSetupScreen(
                                 min = 5,
                                 max = 240,
                                 step = 5,
+                                onClamped = { _, clamped ->
+                                    viewModel.showMessage("考试时长需在 5～240 分钟内，已调整为 $clamped 分钟")
+                                },
                                 onChange = {
                                     config = currentConfig.copy(durationMinutes = it)
                                 },
@@ -387,6 +388,7 @@ fun ExamSetupScreen(
         Surface(color = LocalLintiPalette.current.surface, shadowElevation = 8.dp) {
             Column {
                 ThinDivider()
+                val focusManager = LocalFocusManager.current
                 PrimaryActionButton(
                     text = if (starting) "正在组卷…" else "开始考试",
                     modifier = Modifier
@@ -395,6 +397,7 @@ fun ExamSetupScreen(
                     enabled = !starting && formConfig != null && (availableQuestionCount ?: 0) > 0 && !invalidPassScore,
                     icon = Icons.Outlined.TaskAlt,
                     onClick = {
+                        focusManager.clearFocus()
                         val configToStart = formConfig
                         val scoreToStart = enteredPassScore
                         if (configToStart != null && scoreToStart != null && !invalidPassScore) viewModel.launchTask {
@@ -505,42 +508,24 @@ private fun Counter(
     max: Int,
     step: Int,
     modifier: Modifier = Modifier,
+    onClamped: ((requested: Int, clamped: Int) -> Unit)? = null,
     onChange: (Int) -> Unit,
 ) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(LocalLintiPalette.current.background)
-            .border(1.dp, LocalLintiPalette.current.line, RoundedCornerShape(10.dp))
-            .padding(horizontal = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        IconButton(
-            onClick = { onChange((value - step).coerceIn(min, max)) },
-            enabled = value > min,
-        ) {
-            Icon(
-                Icons.Outlined.Remove,
-                contentDescription = "减少",
-                modifier = Modifier.size(16.dp),
-            )
-        }
-        Text(
-            text = "$value$suffix",
-            style = MaterialTheme.typography.labelMedium,
-            color = LocalLintiPalette.current.textPrimary,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.width(50.dp),
-        )
-        IconButton(
-            onClick = { onChange((value + step).coerceAtMost(max)) },
-            enabled = value < max,
-        ) {
-            Icon(
-                Icons.Outlined.Add,
-                contentDescription = "增加",
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
+    EditableNumberStepper(
+        value = value,
+        min = min,
+        max = max,
+        step = step,
+        suffix = suffix,
+        active = true,
+        onValueChange = onChange,
+        onClamped = onClamped,
+        decrementDescription = "减少",
+        incrementDescription = "增加",
+        buttonSize = 30.dp,
+        minValueWidth = 34.dp,
+        maxValueWidth = 46.dp,
+        framed = true,
+        modifier = modifier,
+    )
 }

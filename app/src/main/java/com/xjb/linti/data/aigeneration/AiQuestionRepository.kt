@@ -27,6 +27,24 @@ sealed interface AiQuestionTarget {
     data class New(val name: String) : AiQuestionTarget
 }
 
+data class AiGenerationProgress(
+    val currentBatch: Int,
+    val totalBatches: Int,
+    val savedCount: Int,
+    val targetCount: Int,
+)
+
+class PartialGenerationException(
+    val bankId: Long,
+    val completedBatches: Int,
+    val totalBatches: Int,
+    val savedCount: Int,
+    val underlying: Throwable,
+) : Exception(
+    "已保存 $savedCount 题（完成 $completedBatches/$totalBatches 批），后续批次失败",
+    underlying,
+)
+
 class AiQuestionRepository(private val database: LintiDatabase, private val settings: SettingsStore,
     private val client: AiQuestionClient, private val random: Random = Random.Default,
     private val now: () -> Long = System::currentTimeMillis) {
@@ -39,20 +57,10 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
         referenceIds: List<Long>,
         counts: Map<QuestionType, Int>,
         xPairGroupCount: Int = 0,
+        onProgress: ((AiGenerationProgress) -> Unit)? = null,
     ): Long {
-        val active = counts.filterValues { it > 0 }
-        val total = active.values.sum()
-        require(xPairGroupCount >= 0) { "X 型配对组数不能为负数" }
-        require(active.isNotEmpty() || xPairGroupCount > 0) { "请至少选择一种题型或 X 型配对组数" }
-        require(active.values.all { it in 1..10 }) { "每种题型单次最多 10 题" }
-        if (xPairGroupCount == 0) {
-            require(total in 1..20) { "单次出题总数须在 1–20 题之间" }
-        } else {
-            val estimate = total + xPairGroupCount * 3
-            require(estimate <= OpenAiQuestionClient.MAX_ESTIMATED_QUESTIONS_WITH_XPAIR) {
-                "单次预估题数不能超过 ${OpenAiQuestionClient.MAX_ESTIMATED_QUESTIONS_WITH_XPAIR} 题（当前 $estimate 题）"
-            }
-        }
+        val batches = AiQuestionBatchPlanner.plan(counts, xPairGroupCount)
+        val targetDisplayCount = AiQuestionBatchPlanner.estimatedTotal(counts.filterValues { it > 0 }, xPairGroupCount)
         require((!topic.isNullOrBlank()) xor referenceIds.isNotEmpty())
         require(referenceIds.size <= 5 && referenceIds.distinct().size == referenceIds.size)
         if (target is AiQuestionTarget.Existing) require(database.questionBankDao().getById(target.bankId) != null)
@@ -63,21 +71,63 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
             AiQuestionSource.References(referenceIds.map { selected.getValue(it).toDomain() })
         }
         val config = explanationConfig(settings)
-        val fields = if (xPairGroupCount > 0) {
-            val mixedFields = client.generate(source, active, xPairGroupCount, config)
-            if (mixedFields.isEmpty()) throw AiExplanationException(AiExplanationError.RESPONSE)
-            mixedFields
-        } else if (active.size == 1 && active.keys.single() in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE)) {
-            val (onlyType, onlyCount) = active.entries.single()
-            val singleFields = client.generate(source, onlyType, onlyCount, config)
-            if (singleFields.size != onlyCount) throw AiExplanationException(AiExplanationError.RESPONSE)
-            singleFields.map { it.copy(expectedType = onlyType.name) }
-        } else {
-            val mixedFields = client.generate(source, active, config)
-            if (mixedFields.isEmpty()) throw AiExplanationException(AiExplanationError.RESPONSE)
-            mixedFields
+        var currentTarget: AiQuestionTarget = target
+        var savedBankId: Long? = null
+        var savedCount = 0
+        var completedBatches = 0
+        val avoidStems = mutableListOf<String>()
+
+        for (batch in batches) {
+            onProgress?.invoke(
+                AiGenerationProgress(
+                    currentBatch = batch.index,
+                    totalBatches = batches.size,
+                    savedCount = savedCount,
+                    targetCount = targetDisplayCount,
+                ),
+            )
+            val stemsForPrompt = if (avoidStems.isEmpty()) emptyList() else AiQuestionBatchPlanner.summarizeAvoidStems(avoidStems)
+            val fields = try {
+                val active = batch.counts.filterValues { it > 0 }
+                if (batch.xPairGroups > 0) {
+                    val mixedFields = client.generate(source, active, batch.xPairGroups, config, stemsForPrompt)
+                    if (mixedFields.isEmpty()) throw AiExplanationException(AiExplanationError.RESPONSE)
+                    mixedFields
+                } else if (active.size == 1 && active.keys.single() in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE)) {
+                    val (onlyType, onlyCount) = active.entries.single()
+                    val singleFields = client.generate(source, onlyType, onlyCount, config, stemsForPrompt)
+                    if (singleFields.size != onlyCount) throw AiExplanationException(AiExplanationError.RESPONSE)
+                    singleFields.map { it.copy(expectedType = onlyType.name) }
+                } else {
+                    val mixedFields = client.generate(source, active, 0, config, stemsForPrompt)
+                    if (mixedFields.isEmpty()) throw AiExplanationException(AiExplanationError.RESPONSE)
+                    mixedFields
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (savedBankId != null && completedBatches > 0) {
+                    throw PartialGenerationException(
+                        bankId = savedBankId,
+                        completedBatches = completedBatches,
+                        totalBatches = batches.size,
+                        savedCount = savedCount,
+                        underlying = e,
+                    )
+                }
+                throw e
+            }
+            val bankId = saveDrafts(currentTarget, fields)
+            savedBankId = bankId
+            currentTarget = AiQuestionTarget.Existing(bankId)
+            savedCount += fields.size
+            completedBatches += 1
+            fields.forEach { field ->
+                field.sharedStem?.takeIf { it.isNotBlank() }?.let(avoidStems::add)
+                field.stem.takeIf { it.isNotBlank() }?.let(avoidStems::add)
+            }
         }
-        return saveDrafts(target, fields)
+        return requireNotNull(savedBankId)
     }
 
     fun materialConfig() = explanationConfig(settings)

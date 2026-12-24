@@ -33,6 +33,13 @@ sealed interface AiQuestionSource {
 
 interface AiQuestionClient {
     suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields>
+    suspend fun generate(
+        source: AiQuestionSource,
+        type: QuestionType,
+        count: Int,
+        config: AiExplanationConfig,
+        avoidStems: List<String>,
+    ): List<AiDraftFields> = generate(source, type, count, config)
     suspend fun generate(source: AiQuestionSource, counts: Map<QuestionType, Int>, config: AiExplanationConfig): List<AiDraftFields> {
         val active = counts.filterValues { it > 0 }
         require(active.isNotEmpty())
@@ -47,6 +54,13 @@ interface AiQuestionClient {
         if (xPairGroupCount <= 0) return generate(source, counts, config)
         throw UnsupportedOperationException("当前客户端不支持 X 型配对出题")
     }
+    suspend fun generate(
+        source: AiQuestionSource,
+        counts: Map<QuestionType, Int>,
+        xPairGroupCount: Int,
+        config: AiExplanationConfig,
+        avoidStems: List<String>,
+    ): List<AiDraftFields> = generate(source, counts, xPairGroupCount, config)
     suspend fun generateMaterial(batch: MaterialBatch, config: AiExplanationConfig): List<AiDraftFields> =
         throw UnsupportedOperationException()
     suspend fun generateMaterial(batch: MaterialBatch, xPairGroupCount: Int, config: AiExplanationConfig): List<AiDraftFields> {
@@ -76,7 +90,16 @@ class OpenAiQuestionClient(
         return (message?.opt("content") as? String) ?: throw AiExplanationException(AiExplanationError.RESPONSE)
     }
 
-    override suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields> = withContext(Dispatchers.IO) {
+    override suspend fun generate(source: AiQuestionSource, type: QuestionType, count: Int, config: AiExplanationConfig): List<AiDraftFields> =
+        generate(source, type, count, config, emptyList())
+
+    override suspend fun generate(
+        source: AiQuestionSource,
+        type: QuestionType,
+        count: Int,
+        config: AiExplanationConfig,
+        avoidStems: List<String>,
+    ): List<AiDraftFields> = withContext(Dispatchers.IO) {
         require(type in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE) && count in 1..10)
         val url = AiEndpointValidator.parseValidHttpsEndpoint(config.endpoint)
             ?: throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
@@ -85,6 +108,7 @@ class OpenAiQuestionClient(
             throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
         }
         val input = JSONObject().put("type", type.name).put("count", count)
+        attachAvoidStems(input, avoidStems)
         when (source) {
             is AiQuestionSource.Topic -> { require(source.text.isNotBlank()); input.put("topic", source.text.trim()) }
             is AiQuestionSource.References -> {
@@ -136,13 +160,21 @@ class OpenAiQuestionClient(
     }
 
     override suspend fun generate(source: AiQuestionSource, counts: Map<QuestionType, Int>, config: AiExplanationConfig): List<AiDraftFields> =
-        generate(source, counts, xPairGroupCount = 0, config = config)
+        generate(source, counts, xPairGroupCount = 0, config = config, avoidStems = emptyList())
 
     override suspend fun generate(
         source: AiQuestionSource,
         counts: Map<QuestionType, Int>,
         xPairGroupCount: Int,
         config: AiExplanationConfig,
+    ): List<AiDraftFields> = generate(source, counts, xPairGroupCount, config, emptyList())
+
+    override suspend fun generate(
+        source: AiQuestionSource,
+        counts: Map<QuestionType, Int>,
+        xPairGroupCount: Int,
+        config: AiExplanationConfig,
+        avoidStems: List<String>,
     ): List<AiDraftFields> = withContext(Dispatchers.IO) {
         val active = counts.filterValues { it > 0 }
         val total = active.values.sum()
@@ -154,7 +186,7 @@ class OpenAiQuestionClient(
             if (active.size == 1) {
                 val (onlyType, onlyCount) = active.entries.single()
                 if (onlyType in listOf(QuestionType.SINGLE, QuestionType.MULTI, QuestionType.JUDGE)) {
-                    return@withContext generate(source, onlyType, onlyCount, config)
+                    return@withContext generate(source, onlyType, onlyCount, config, avoidStems)
                 }
             }
         } else {
@@ -178,6 +210,7 @@ class OpenAiQuestionClient(
         val input = JSONObject().put("counts", countsJson).apply {
             if (xPairGroupCount > 0) put("xPairGroupCount", xPairGroupCount)
         }
+        attachAvoidStems(input, avoidStems)
         when (source) {
             is AiQuestionSource.Topic -> { require(source.text.isNotBlank()); input.put("topic", source.text.trim()) }
             is AiQuestionSource.References -> {
@@ -230,6 +263,13 @@ class OpenAiQuestionClient(
             } catch (e: AiExplanationException) { throw e }
             catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
             catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
+        }
+    }
+
+    private fun attachAvoidStems(input: JSONObject, avoidStems: List<String>) {
+        val cleaned = AiQuestionBatchPlanner.summarizeAvoidStems(avoidStems)
+        if (cleaned.isNotEmpty()) {
+            input.put("avoidStems", JSONArray(cleaned))
         }
     }
 
@@ -569,8 +609,8 @@ class OpenAiQuestionClient(
 
         const val MATERIAL_PROMPT = "你是中文出题助手。只依据用户提供的材料和各题型数量出题，不使用材料以外的题库内容。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构为 {\"questions\":[{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\",\"sourceExcerpt\":\"材料中的连续原文片段\"}]}。按 counts 指定的题型和数量出题；每题的 sourceExcerpt 必须逐字摘自本批材料。单选和多选有 2–8 个 A–H 选项，答案为选项标签，单选一个、多选至少两个；判断题答案为 true 或 false。填空题用连续下划线表示每个空，acceptedAnswers 按空的顺序列出每空标准答案及可接受同义写法。问答题在 answer 中提供参考答案要点。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。每题须提供非空题干和解析。单选和多选的正确答案应在各选项位置中随机均匀分布。"
         const val MATERIAL_WITH_XPAIR_PROMPT = "你是中文出题助手。只依据用户提供的材料、counts 中各普通题型数量和 xPairGroupCount 指定的 X 型配对题组数出题，不使用材料以外的题库内容。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构为 {\"questions\":[...]}。普通题项字段：{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\",\"sourceExcerpt\":\"材料中的连续原文片段\"}。X 型配对题按组展开写入同一 questions 数组：生成 xPairGroupCount 个 SHARED_OPTIONS 组，每组使用唯一 draftGroupKey（如 \"xpair-1\"、\"xpair-2\"），包含 5 个共用备选选项 sharedOptions（标签 A–E）、可选 sharedStem，以及 2–3 道 type 为 \"MULTI\" 的子题（groupOrder 依次为 1、2、3；options 为空数组 []；groupType 为 \"SHARED_OPTIONS\"；每道子题 answer 为 2–4 个正确选项字母如 \"AC\" 或 \"BDE\"；每道子题均须提供非空 stem、explanation 和逐字摘自材料的 sourceExcerpt）。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。单选和多选的正确答案应在各选项位置中随机均匀分布。"
-        const val MIXED_SYSTEM_PROMPT = "你是中文出题助手。根据用户给出的主题或参照题，严格按 counts 指定的各题型和数量生成新题，不要照抄参照题。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构必须为 {\"questions\":[{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\"}]}。单选和多选提供 2–8 个标签唯一的 A–H 选项，单选答案为单个选项标签，多选答案为至少两个选项标签的字符串，且正确答案应在各选项位置中随机均匀分布，不要集中在同一位置；判断题 options 为空数组，answer 只能是 true 或 false 字符串；填空题用连续下划线（如 ____）表示每个空，options 为空数组，acceptedAnswers 按空的顺序列出每空标准答案及可接受同义写法；问答题 options 为空数组，在 answer 中提供清晰参考要点。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。每题均须提供非空题干和解析。"
-        const val MIXED_WITH_XPAIR_SYSTEM_PROMPT = "你是中文出题助手。根据用户给出的主题或参照题，严格按 counts 中各普通题型数量和 xPairGroupCount 指定的 X 型配对题组数生成新题，不要照抄参照题。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构必须为 {\"questions\":[...]}。普通题项字段：{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\"}。X 型配对题按组展开写入同一 questions 数组：生成 xPairGroupCount 个 SHARED_OPTIONS 组，每组使用唯一 draftGroupKey（如 \"xpair-1\"、\"xpair-2\"），包含 5 个共用备选选项 sharedOptions（标签 A–E，内容非空）、可选 sharedStem，以及 2–3 道 type 为 \"MULTI\" 的子题（groupType 为 \"SHARED_OPTIONS\"，groupOrder 依次为 1、2、3，options 为空数组 []，每道子题 answer 为 2–4 个正确选项标签字符串如 \"AC\" 或 \"BDE\"，须提供非空 stem 和 explanation，正确答案应在 A–E 中均匀分布）。单选和多选提供 2–8 个标签唯一的 A–H 选项，判断题 options 为空数组且 answer 只能是 true 或 false，填空题用连续下划线表示每个空且 acceptedAnswers 按空列出答案及同义写法，问答题在 answer 中提供参考要点。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。"
-        const val SYSTEM_PROMPT = "你是中文出题助手。根据用户给出的主题或参照题，生成指定题型和数量的新题，不要照抄参照题。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构必须为 {\"questions\":[{\"type\":\"SINGLE|MULTI|JUDGE\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案\",\"explanation\":\"解析\"}]}。type 必须等于指定题型；单选和多选提供 2–8 个标签唯一的 A–H 选项，单选答案为一个标签，多选答案为至少两个标签的字符串；判断题 options 为空数组，answer 只能是 true 或 false 字符串。单选和多选的正确答案应在各选项位置中随机均匀分布，不要集中在同一位置。每题均须提供非空题干、答案和解析。"
+        const val MIXED_SYSTEM_PROMPT = "你是中文出题助手。根据用户给出的主题或参照题，严格按 counts 指定的各题型和数量生成新题，不要照抄参照题；若输入含 avoidStems，请避开这些已生成题目的考点与表述，不要重复出题。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构必须为 {\"questions\":[{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\"}]}。单选和多选提供 2–8 个标签唯一的 A–H 选项，单选答案为单个选项标签，多选答案为至少两个选项标签的字符串，且正确答案应在各选项位置中随机均匀分布，不要集中在同一位置；判断题 options 为空数组，answer 只能是 true 或 false 字符串；填空题用连续下划线（如 ____）表示每个空，options 为空数组，acceptedAnswers 按空的顺序列出每空标准答案及可接受同义写法；问答题 options 为空数组，在 answer 中提供清晰参考要点。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。每题均须提供非空题干和解析。"
+        const val MIXED_WITH_XPAIR_SYSTEM_PROMPT = "你是中文出题助手。根据用户给出的主题或参照题，严格按 counts 中各普通题型数量和 xPairGroupCount 指定的 X 型配对题组数生成新题，不要照抄参照题；若输入含 avoidStems，请避开这些已生成题目的考点与表述，不要重复出题。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构必须为 {\"questions\":[...]}。普通题项字段：{\"type\":\"SINGLE|MULTI|JUDGE|FILL|ESSAY\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案或问答参考要点\",\"acceptedAnswers\":[[\"标准答案\",\"同义写法\"]],\"explanation\":\"解析\"}。X 型配对题按组展开写入同一 questions 数组：生成 xPairGroupCount 个 SHARED_OPTIONS 组，每组使用唯一 draftGroupKey（如 \"xpair-1\"、\"xpair-2\"），包含 5 个共用备选选项 sharedOptions（标签 A–E，内容非空）、可选 sharedStem，以及 2–3 道 type 为 \"MULTI\" 的子题（groupType 为 \"SHARED_OPTIONS\"，groupOrder 依次为 1、2、3，options 为空数组 []，每道子题 answer 为 2–4 个正确选项标签字符串如 \"AC\" 或 \"BDE\"，须提供非空 stem 和 explanation，正确答案应在 A–E 中均匀分布）。单选和多选提供 2–8 个标签唯一的 A–H 选项，判断题 options 为空数组且 answer 只能是 true 或 false，填空题用连续下划线表示每个空且 acceptedAnswers 按空列出答案及同义写法，问答题在 answer 中提供参考要点。非选择题 options 为空数组，非填空题 acceptedAnswers 为空数组。"
+        const val SYSTEM_PROMPT = "你是中文出题助手。根据用户给出的主题或参照题，生成指定题型和数量的新题，不要照抄参照题；若输入含 avoidStems，请避开这些已生成题目的考点与表述，不要重复出题。只返回一个 JSON 对象，不要使用 Markdown 或附加文字。结构必须为 {\"questions\":[{\"type\":\"SINGLE|MULTI|JUDGE\",\"stem\":\"题干\",\"options\":[{\"label\":\"A\",\"text\":\"选项内容\"}],\"answer\":\"答案\",\"explanation\":\"解析\"}]}。type 必须等于指定题型；单选和多选提供 2–8 个标签唯一的 A–H 选项，单选答案为一个标签，多选答案为至少两个标签的字符串；判断题 options 为空数组，answer 只能是 true 或 false 字符串。单选和多选的正确答案应在各选项位置中随机均匀分布，不要集中在同一位置。每题均须提供非空题干、答案和解析。"
     }
 }

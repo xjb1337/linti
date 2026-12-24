@@ -20,7 +20,10 @@ class MaterialChunksTest {
         counts.forEach { (type, count) -> assertEquals(count, batches.sumOf { it.counts[type] ?: 0 }) }
         assertTrue(batches.maxOf { it.counts.values.sum() } - batches.minOf { it.counts.values.sum() } <= 1)
         assertTrue(runCatching { MaterialChunks.plan("甲", mapOf(QuestionType.SINGLE to 0)) }.isFailure)
-        assertTrue(runCatching { MaterialChunks.plan("甲", mapOf(QuestionType.SINGLE to 21)) }.isFailure)
+        val split = MaterialChunks.plan("甲", mapOf(QuestionType.SINGLE to 21))
+        assertEquals(3, split.size)
+        assertEquals(listOf(10, 10, 1), split.map { it.counts[QuestionType.SINGLE] })
+        assertTrue(runCatching { MaterialChunks.plan("甲", mapOf(QuestionType.SINGLE to 201)) }.isFailure)
     }
 
     @Test fun mergesChunksWhenThereAreFewerQuestionsThanChunks() {

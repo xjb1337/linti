@@ -28,8 +28,11 @@ object MaterialChunks {
         return chunks
     }
 
+    const val MAX_QUESTIONS_PER_BATCH = AiQuestionBatchPlanner.MAX_NORMAL_PER_BATCH
+    const val MAX_TOTAL_QUESTIONS = AiQuestionBatchPlanner.MAX_TOTAL_NORMAL
+
     fun plan(text: String, counts: Map<QuestionType, Int>, maxChars: Int = MAX_CHARS): List<MaterialBatch> {
-        require(counts.values.all { it in 0..20 } && counts.values.sum() in 1..50)
+        require(counts.values.all { it >= 0 } && counts.values.sum() in 1..MAX_TOTAL_QUESTIONS)
         val total = counts.values.sum()
         var effectiveMaxChars = maxChars
         var chunks = split(text, effectiveMaxChars)
@@ -50,8 +53,15 @@ object MaterialChunks {
             }
             offset = (offset + count) % chunks.size
         }
-        return chunks.mapIndexedNotNull { index, chunk ->
-            allocations[index].takeIf { it.isNotEmpty() }?.let { MaterialBatch(index + 1, chunk, it.toMap()) }
+        val batches = mutableListOf<MaterialBatch>()
+        chunks.forEachIndexed { index, chunk ->
+            val allocation = allocations[index]
+            if (allocation.isEmpty()) return@forEachIndexed
+            val subBatches = AiQuestionBatchPlanner.plan(allocation)
+            subBatches.forEach { sub ->
+                batches += MaterialBatch(batches.size + 1, chunk, sub.counts)
+            }
         }
+        return batches
     }
 }
