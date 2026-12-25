@@ -72,7 +72,6 @@ fun LintiCollapsingPage(
     val palette = LocalLintiPalette.current
     val glassLevel = LocalLiquidGlassLevel.current
     val rootHazeActive = LocalRootHazeActive.current
-    val rootHazeState = LocalHazeState.current
     val isDark = palette.background.luminance() < 0.25f
     val topInset = LocalEdgeToEdgeTopPadding.current
     val density = LocalDensity.current
@@ -101,7 +100,8 @@ fun LintiCollapsingPage(
         !isRobolectricEnvironment() &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val activePageHaze = pageHazeEnabled && (collapsed || preCollapseVeilFactor < 1f)
-    val topBarHazeState = if (rootHazeActive) rootHazeState else pageHazeState
+    // rootHazeState 挂在祖先 Scaffold 上，内部节点严禁作为其 hazeChild，避免 GraphicsLayer 自引用循环闪退
+    val topBarHazeState = if (rootHazeActive) null else pageHazeState
     val hairlineAlpha = when {
         glassLevel == LiquidGlassLevel.NONE -> 0.65f
         isDark -> 0.36f

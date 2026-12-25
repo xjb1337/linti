@@ -271,6 +271,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             bottom = innerPadding.calculateBottomPadding(),
         )
         CompositionLocalProvider(
+            LocalHazeState provides null,
             LocalEdgeToEdgeTopPadding provides topInset,
             LocalUnconsumedTopInset provides topInset,
             LocalAiExplanationSettings provides { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
