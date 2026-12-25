@@ -18,15 +18,35 @@ object AnswerNormalizer {
             .joinToString("")
     }
 
-    fun normalizeJudge(raw: String?): String? {
+    val JUDGE_FALSE_ALIASES: Set<String> = setOf(
+        "错误", "错", "×", "x", "f", "false", "否", "不正确", "非正确", "不对", "不准确", "有误", "不完全正确",
+    )
+    val JUDGE_TRUE_ALIASES: Set<String> = setOf(
+        "正确", "对", "√", "t", "true", "是",
+    )
+
+    private fun normalizeJudgeToken(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        val value = Normalizer.normalize(raw, Normalizer.Form.NFKC)
+        return Normalizer.normalize(raw, Normalizer.Form.NFKC)
             .trim()
             .lowercase(Locale.ROOT)
             .trim('。', '.', '！', '!', '；', ';', ' ')
+    }
+
+    fun normalizeJudgeExact(raw: String?): String? {
+        val value = normalizeJudgeToken(raw) ?: return null
+        return when (value) {
+            in JUDGE_FALSE_ALIASES -> "false"
+            in JUDGE_TRUE_ALIASES -> "true"
+            else -> null
+        }
+    }
+
+    fun normalizeJudge(raw: String?): String? {
+        val value = normalizeJudgeToken(raw) ?: return null
         return when {
-            value in setOf("错误", "错", "×", "x", "f", "false", "否", "不正确", "非正确", "不对", "不准确", "有误") -> "false"
-            value in setOf("正确", "对", "√", "t", "true", "是") -> "true"
+            value in JUDGE_FALSE_ALIASES -> "false"
+            value in JUDGE_TRUE_ALIASES -> "true"
             value.contains("不正确") || value.contains("非正确") || value.contains("不完全正确") ||
                 value.contains("不准确") || value.contains("错误") || value.contains("不对") ||
                 value.contains("有误") -> "false"

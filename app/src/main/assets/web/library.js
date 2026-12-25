@@ -68,6 +68,7 @@ const browseState = {
   page: 1,
   pageSize: DEFAULT_PAGE_SIZE,
   loading: false,
+  pendingRefresh: false,
   error: '',
   items: [],
   total: 0,
@@ -88,6 +89,7 @@ const wrongState = {
   type: '',
   q: '',
   loading: false,
+  pendingRefresh: false,
   error: '',
   items: [],
   total: 0,
@@ -107,6 +109,7 @@ const collectionsState = {
   page: 1,
   pageSize: DEFAULT_PAGE_SIZE,
   loading: false,
+  pendingRefresh: false,
   error: '',
   items: [],
   total: 0,
@@ -486,6 +489,11 @@ async function fetchBrowse(ctx, root) {
   } finally {
     if (seq === browseState.reqSeq) {
       browseState.loading = false;
+      if (browseState.pendingRefresh && ctx.state.route === 'bank') {
+        browseState.pendingRefresh = false;
+        fetchBrowse(ctx, root);
+        return;
+      }
       if (ctx.state.route === 'bank') {
         paintBankBrowse(root, ctx);
       }
@@ -930,6 +938,11 @@ async function fetchWrong(ctx, root) {
   } finally {
     if (seq === wrongState.reqSeq) {
       wrongState.loading = false;
+      if (wrongState.pendingRefresh && ctx.state.route === 'wrong') {
+        wrongState.pendingRefresh = false;
+        fetchWrong(ctx, root);
+        return;
+      }
       if (ctx.state.route === 'wrong') {
         paintWrongBook(root, ctx);
       }
@@ -1421,6 +1434,11 @@ async function fetchCollections(ctx, root) {
   } finally {
     if (seq === collectionsState.reqSeq) {
       collectionsState.loading = false;
+      if (collectionsState.pendingRefresh && ctx.state.route === 'collections') {
+        collectionsState.pendingRefresh = false;
+        fetchCollections(ctx, root);
+        return;
+      }
       if (ctx.state.route === 'collections') {
         paintCollections(root, ctx);
       }
@@ -1821,29 +1839,72 @@ export function renderCollections(root, ctx) {
   }
 }
 
+function clearLibrarySubState(target, kind) {
+  target.reqSeq += 1;
+  target.loading = false;
+  target.pendingRefresh = false;
+  target.error = '';
+  target.loadedKey = '';
+  target.items = [];
+  target.total = 0;
+  target.matchedIds = [];
+  target.expandedIds.clear();
+  if (kind === 'browse') {
+    target.noteDrafts.clear();
+    target.savingNoteIds.clear();
+  } else if (kind === 'wrong') {
+    target.selectedIds.clear();
+  } else if (kind === 'collections') {
+    target.selectedMasteredIds.clear();
+    target.noteDrafts.clear();
+    target.savingNoteIds.clear();
+  }
+}
+
+/**
+ * Invalidate cached library query keys without discarding currently rendered items,
+ * expanded cards, drafts, or selections (used by SSE live sync refresh).
+ * @param {'bank' | 'wrong' | 'collections' | null} [route]
+ */
+export function invalidateLibraryCache(route = null) {
+  const targets = [];
+  if (!route || route === 'bank') targets.push(browseState);
+  if (!route || route === 'wrong') targets.push(wrongState);
+  if (!route || route === 'collections') targets.push(collectionsState);
+  for (const target of targets) {
+    target.loadedKey = '';
+    if (target.loading) {
+      target.pendingRefresh = true;
+    }
+  }
+}
+
+/**
+ * Return whether the given library route is scoped to the currently active bank.
+ * @param {string} route
+ * @returns {boolean}
+ */
+export function isLibraryRouteBankScoped(route) {
+  if (route === 'bank') return browseState.scope === 'current';
+  if (route === 'wrong') return wrongState.scope === 'current';
+  if (route === 'collections') return collectionsState.scope === 'current';
+  return false;
+}
+
+/**
+ * Clear cached items/selections only for library tabs currently scoped to the active bank.
+ */
+export function resetLibraryCacheForBankChange() {
+  if (browseState.scope === 'current') clearLibrarySubState(browseState, 'browse');
+  if (wrongState.scope === 'current') clearLibrarySubState(wrongState, 'wrong');
+  if (collectionsState.scope === 'current') clearLibrarySubState(collectionsState, 'collections');
+}
+
 /**
  * Reset cached library queries (e.g. on logout or explicit full refresh).
  */
 export function resetLibraryCache() {
-  browseState.loadedKey = '';
-  browseState.items = [];
-  browseState.total = 0;
-  browseState.matchedIds = [];
-  browseState.expandedIds.clear();
-  browseState.noteDrafts.clear();
-
-  wrongState.loadedKey = '';
-  wrongState.items = [];
-  wrongState.total = 0;
-  wrongState.matchedIds = [];
-  wrongState.expandedIds.clear();
-  wrongState.selectedIds.clear();
-
-  collectionsState.loadedKey = '';
-  collectionsState.items = [];
-  collectionsState.total = 0;
-  collectionsState.matchedIds = [];
-  collectionsState.expandedIds.clear();
-  collectionsState.selectedMasteredIds.clear();
-  collectionsState.noteDrafts.clear();
+  clearLibrarySubState(browseState, 'browse');
+  clearLibrarySubState(wrongState, 'wrong');
+  clearLibrarySubState(collectionsState, 'collections');
 }

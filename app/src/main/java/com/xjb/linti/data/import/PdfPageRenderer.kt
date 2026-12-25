@@ -121,6 +121,33 @@ object PdfPageRenderer {
         }
     }
 
+    /** 批量渲染指定 0 起页序为 JPEG：整个批次复用同一个 ParcelFileDescriptor 与 PdfRenderer 句柄。 */
+    fun renderPagesToJpegBatch(
+        file: File,
+        pageIndices: List<Int>,
+        maxSide: Int = PdfLimits.UPLOAD_MAX_DIMENSION_PX,
+        quality: Int = PdfLimits.UPLOAD_JPEG_QUALITY,
+        maxBytes: Int = PdfLimits.MAX_UPLOAD_IMAGE_BYTES,
+    ): List<Pair<Int, ByteArray>> {
+        if (pageIndices.isEmpty() || !file.exists()) return emptyList()
+        return runCatching {
+            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
+                PdfRenderer(descriptor).use { renderer ->
+                    buildList {
+                        pageIndices.forEach { pageIndex ->
+                            val bitmap = renderPageFromRenderer(renderer, pageIndex, maxSide) ?: return@forEach
+                            try {
+                                add(pageIndex to compressBitmapToJpeg(bitmap, quality, maxBytes))
+                            } finally {
+                                if (!bitmap.isRecycled) bitmap.recycle()
+                            }
+                        }
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     fun clearCache(path: String? = null) {
         cache.clear(path)
     }
@@ -129,20 +156,28 @@ object PdfPageRenderer {
         if (!file.exists()) return null
         ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
             PdfRenderer(descriptor).use { renderer ->
-                if (pageIndex !in 0 until renderer.pageCount) return null
-                renderer.openPage(pageIndex).use { page ->
-                    val maxPageSide = maxOf(page.width, page.height).coerceAtLeast(1)
-                    val scale = targetMaxSide.toFloat() / maxPageSide
-                    val width = (page.width * scale).toInt().coerceAtLeast(1)
-                    val height = (page.height * scale).toInt().coerceAtLeast(1)
-                    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-                    bitmap.eraseColor(Color.WHITE)
-                    page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    bitmap
-                }
+                renderPageFromRenderer(renderer, pageIndex, targetMaxSide)
             }
         }
     }.getOrNull()
+
+    private fun renderPageFromRenderer(
+        renderer: PdfRenderer,
+        pageIndex: Int,
+        targetMaxSide: Int,
+    ): Bitmap? {
+        if (pageIndex !in 0 until renderer.pageCount) return null
+        return renderer.openPage(pageIndex).use { page ->
+            val maxPageSide = maxOf(page.width, page.height).coerceAtLeast(1)
+            val scale = targetMaxSide.toFloat() / maxPageSide
+            val width = (page.width * scale).toInt().coerceAtLeast(1)
+            val height = (page.height * scale).toInt().coerceAtLeast(1)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.WHITE)
+            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+            bitmap
+        }
+    }
 
     internal fun compressBitmapToJpeg(
         bitmap: Bitmap,

@@ -9,6 +9,7 @@ import com.xjb.linti.ui.normalizeEliminationKey
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -17,85 +18,83 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.LocalFireDepartment
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import com.xjb.linti.domain.MistakeReason
-import com.xjb.linti.domain.QuestionGroupType
-import com.xjb.linti.domain.displayType
-import com.xjb.linti.domain.isXPairMatch
-import com.xjb.linti.ui.theme.LintiMotion
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.AnswerNormalizer
+import com.xjb.linti.domain.MistakeReason
 import com.xjb.linti.domain.PracticeMode
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuizQuestion
+import com.xjb.linti.domain.displayType
+import com.xjb.linti.domain.isXPairMatch
 import com.xjb.linti.ui.LintiViewModel
-import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.QuizUiState
 import com.xjb.linti.ui.components.AiExplanationSection
+import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.formatScore
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.produceState
-import com.xjb.linti.ui.QuizUiState
+import com.xjb.linti.ui.theme.LintiMotion
 
 internal data class QuizPageSlice(
     val mode: PracticeMode,
@@ -113,6 +112,7 @@ internal data class QuizPageSlice(
     val groupMembersWithIndex: List<Pair<Int, QuizQuestion>>,
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun QuizQuestionPage(
     question: QuizQuestion,
@@ -156,6 +156,16 @@ internal fun QuizQuestionPage(
     }
     val isXPair = question.isXPairMatch
     val (xPairFg, xPairBg) = xPairColors(palette)
+    val streakPulse = remember { Animatable(1f) }
+    LaunchedEffect(consecutiveCorrect) {
+        if (consecutiveCorrect >= 3) {
+            streakPulse.snapTo(0.88f)
+            streakPulse.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
+            )
+        }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -173,88 +183,103 @@ internal fun QuizQuestionPage(
                 onJumpToIndex = { targetIndex -> viewModel.goToQuestion(targetIndex) },
             )
         }
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            StatusPill(
-                text = if (isXPair) question.displayType.shortLabel else question.type.label,
-                color = if (isXPair) xPairFg else palette.primary,
-                background = if (isXPair) xPairBg else palette.primaryPale,
-            )
-            if (!isXPair && question.groupType == QuestionGroupType.SHARED_OPTIONS && question.sharedStem.isNullOrBlank()) {
-                StatusPill(
-                    text = if (groupPosition != null) "共用备选答案 $groupPosition" else "共用备选答案",
-                    color = palette.primary,
-                    background = palette.primaryPale,
-                )
-            }
-            if (question.origin == com.xjb.linti.domain.QuestionOrigin.AI_GENERATED) {
-                StatusPill("AI 出题", color = palette.aiAccent, background = palette.aiSoft)
-            }
-            if (pageState.mode == PracticeMode.EXAM) {
-                StatusPill(
-                    text = "${formatScore(question.points)} 分",
-                    color = palette.warning,
-                    background = palette.warningSoft,
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            AnimatedVisibility(
-                visible = consecutiveCorrect >= 3,
-                enter = fadeIn(tween(LintiMotion.QuickMillis)) + scaleIn(
-                    initialScale = 0.85f,
-                    animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
-                ),
-                exit = fadeOut(tween(LintiMotion.QuickMillis)) + scaleOut(targetScale = 0.9f),
+            FlowRow(
+                modifier = Modifier.align(Alignment.CenterVertically),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(palette.successSoft)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                        .testTag("quiz-streak-pill"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Icon(
-                        Icons.Outlined.LocalFireDepartment,
-                        contentDescription = null,
-                        tint = palette.success,
-                        modifier = Modifier.size(13.dp),
+                StatusPill(
+                    text = if (isXPair) question.displayType.shortLabel else question.type.label,
+                    color = if (isXPair) xPairFg else palette.primary,
+                    background = if (isXPair) xPairBg else palette.primaryPale,
+                )
+                if (!isXPair && question.groupType == QuestionGroupType.SHARED_OPTIONS && question.sharedStem.isNullOrBlank()) {
+                    StatusPill(
+                        text = if (groupPosition != null) "共用备选答案 $groupPosition" else "共用备选答案",
+                        color = palette.primary,
+                        background = palette.primaryPale,
                     )
-                    Text(
-                        text = "连对 ×$consecutiveCorrect",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.success,
-                        maxLines = 1,
+                }
+                if (question.origin == com.xjb.linti.domain.QuestionOrigin.AI_GENERATED) {
+                    StatusPill("AI 出题", color = palette.aiAccent, background = palette.aiSoft)
+                }
+                if (pageState.mode == PracticeMode.EXAM) {
+                    StatusPill(
+                        text = "${formatScore(question.points)} 分",
+                        color = palette.warning,
+                        background = palette.warningSoft,
                     )
                 }
             }
-            Text(
-                text = "$pageNumber / $totalQuestions",
-                style = MaterialTheme.typography.labelMedium,
-                color = palette.textSecondary,
-                maxLines = 1,
-            )
-            RecentHistoryDots(pageState.recentHistory)
-            if (pageState.mode != PracticeMode.EXAM) {
-                val mastered = pageState.mastered
-                TextButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        viewModel.toggleMastered(question.questionId)
-                    },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("quiz-mastered-toggle"),
+            Row(
+                modifier = Modifier.align(Alignment.CenterVertically),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                AnimatedVisibility(
+                    visible = consecutiveCorrect >= 3,
+                    enter = fadeIn(tween(LintiMotion.QuickMillis)) + scaleIn(
+                        initialScale = 0.85f,
+                        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+                    ),
+                    exit = fadeOut(tween(LintiMotion.QuickMillis)) + scaleOut(targetScale = 0.9f),
                 ) {
-                    Text(
-                        text = if (mastered) "已斩" else "斩题",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (mastered) palette.warning else palette.textSecondary,
-                        maxLines = 1,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .graphicsLayer {
+                                scaleX = streakPulse.value
+                                scaleY = streakPulse.value
+                            }
+                            .clip(CircleShape)
+                            .background(palette.successSoft)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                            .testTag("quiz-streak-pill"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.LocalFireDepartment,
+                            contentDescription = null,
+                            tint = palette.success,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = "连对 ×$consecutiveCorrect",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.success,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Text(
+                    text = "$pageNumber / $totalQuestions",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                )
+                RecentHistoryDots(pageState.recentHistory)
+                if (pageState.mode != PracticeMode.EXAM) {
+                    val mastered = pageState.mastered
+                    TextButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            viewModel.toggleMastered(question.questionId)
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("quiz-mastered-toggle"),
+                    ) {
+                        Text(
+                            text = if (mastered) "已斩" else "斩题",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (mastered) palette.warning else palette.textSecondary,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -361,15 +386,25 @@ internal fun QuizQuestionPage(
                     reciting = pageState.recitingActive,
                     fontScale = fontScale,
                     onAnswer = { viewModel.setFillAnswer(question.questionId, it) },
-                    onReveal = { viewModel.revealEssay(question.questionId) },
-                    onAssess = { viewModel.assessEssay(question.questionId, it) },
+                    onReveal = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.revealEssay(question.questionId)
+                    },
+                    onAssess = { isCorrect ->
+                        haptic.performHapticFeedback(
+                            if (isCorrect) HapticFeedbackType.TextHandleMove else HapticFeedbackType.LongPress,
+                        )
+                        viewModel.assessEssay(question.questionId, isCorrect)
+                    },
                     onInputFocusChanged = onInputFocusChanged,
                 )
             }
         }
         AnimatedVisibility(
             visible = feedbackVisible,
-            enter = fadeIn(tween(LintiMotion.TransitionMillis)) + expandVertically(tween(LintiMotion.TransitionMillis)),
+            enter = fadeIn(tween(LintiMotion.TransitionMillis)) + expandVertically(
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow),
+            ),
             exit = ExitTransition.None,
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -384,6 +419,7 @@ internal fun QuizQuestionPage(
                     reciting = pageState.recitingActive,
                     mistakeReason = pageState.mistakeReason,
                     onSelectMistakeReason = { reason ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         viewModel.setMistakeReason(question.questionId, reason)
                     },
                     showRelatedQuizButton = pageState.mode != PracticeMode.EXAM && isCurrentPage,
@@ -426,6 +462,7 @@ internal fun XPairGroupHeader(
     onJumpToIndex: (Int) -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val haptic = LocalHapticFeedback.current
     val (xPairFg, xPairBg) = xPairColors(palette)
     val members = groupMembers.ifEmpty {
         val fallbackIdx = quiz.questions.indexOfFirst { it.questionId == currentQuestion.questionId }.coerceAtLeast(0)
@@ -443,12 +480,14 @@ internal fun XPairGroupHeader(
             .clip(RoundedCornerShape(14.dp))
             .background(xPairBg.copy(alpha = if (palette.background.luminance() < 0.25f) 0.72f else 0.8f))
             .border(1.dp, xPairFg.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("quiz-xpair-header"),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -472,7 +511,7 @@ internal fun XPairGroupHeader(
         if (members.size > 1) {
             Row(
                 modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val revealCorrectness = quiz.mode != PracticeMode.EXAM || quiz.config.showAnswerAfterAnswer
@@ -486,59 +525,79 @@ internal fun XPairGroupHeader(
                         isCurrent -> xPairFg
                         else -> Color.Transparent
                     }
-                    Row(
+                    Box(
                         modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                             .clip(CircleShape)
-                            .background(if (isCurrent) xPairFg else palette.surface.copy(alpha = 0.9f))
-                            .border(
-                                width = 1.dp,
-                                color = if (isCurrent) xPairFg else xPairFg.copy(alpha = 0.25f),
-                                shape = CircleShape,
-                            )
-                            .clickable { onJumpToIndex(sessionIndex) }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onJumpToIndex(sessionIndex)
+                            }
                             .testTag("quiz-xpair-sibling-${idx + 1}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        if (dotColor != Color.Transparent && !isCurrent) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor),
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (isCurrent) xPairFg else palette.surface.copy(alpha = 0.9f))
+                                .border(
+                                    width = 1.dp,
+                                    color = if (isCurrent) xPairFg else xPairFg.copy(alpha = 0.25f),
+                                    shape = CircleShape,
+                                )
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (dotColor != Color.Transparent && !isCurrent) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(dotColor),
+                                )
+                            }
+                            Text(
+                                text = "${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isCurrent) palette.onPrimary else palette.textPrimary,
+                                maxLines = 1,
                             )
                         }
-                        Text(
-                            text = "${idx + 1}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isCurrent) palette.onPrimary else palette.textPrimary,
-                            maxLines = 1,
-                        )
                     }
                 }
             }
         }
         if (sharedStem != null) {
-            Text(
-                text = if (stemExpanded) "收起共用说明" else "展开共用说明",
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Medium,
-                color = xPairFg,
+            Box(
                 modifier = Modifier
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable { stemExpanded = !stemExpanded }
-                    .padding(vertical = 2.dp)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        stemExpanded = !stemExpanded
+                    }
+                    .padding(horizontal = 4.dp)
                     .testTag("quiz-xpair-stem-toggle"),
-            )
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = if (stemExpanded) "收起共用说明" else "展开共用说明",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Medium,
+                    color = xPairFg,
+                )
+            }
             AnimatedVisibility(visible = stemExpanded) {
                 SelectionContainer {
                     Text(
                         text = sharedStem,
                         style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale),
                         color = palette.textPrimary,
-                        modifier = Modifier.testTag("quiz-xpair-shared-stem"),
+                        modifier = Modifier
+                            .padding(bottom = 6.dp)
+                            .testTag("quiz-xpair-shared-stem"),
                     )
                 }
             }
@@ -667,6 +726,7 @@ private fun RecentHistoryDots(history: List<Boolean>) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
 private fun AnswerFeedback(
@@ -715,15 +775,15 @@ private fun AnswerFeedback(
         shapeRadius = 20.dp,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            // 顶部清晰语义判分条，正文回归高对比纯净阅读底色
-            Row(
+            // 顶部清晰语义判分条，窄屏/大字号自动换行不挤压标题
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(12.dp))
                     .background(headerBg)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 if (showAnswerSummary || outcome != QuestionOutcome.UNANSWERED) {
                     Text(
@@ -735,14 +795,18 @@ private fun AnswerFeedback(
                         style = scaledTextStyle(MaterialTheme.typography.titleMedium, fontScale),
                         fontWeight = FontWeight.Bold,
                         color = accent,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .padding(end = 8.dp),
                     )
                 }
                 Text(
                     text = "本人作答 ${stats.total} 次 · 正确率 ${formatPercent(stats.accuracy)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary,
-                    maxLines = 1,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.align(Alignment.CenterVertically),
                 )
             }
             if (outcome == QuestionOutcome.WRONG) {
@@ -755,10 +819,10 @@ private fun AnswerFeedback(
                 ) {
                     MistakeReason.entries.forEach { reason ->
                         val selected = mistakeReason == reason
-                        FilterChip(
+                        LintiFilterChip(
                             selected = selected,
                             onClick = { onSelectMistakeReason(if (selected) null else reason) },
-                            label = { Text(reason.label, maxLines = 1) },
+                            label = reason.label,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("quiz-mistake-reason-${reason.name.lowercase()}"),
@@ -813,7 +877,10 @@ private fun AnswerFeedback(
                         color = palette.textSecondary,
                         modifier = Modifier.weight(1f),
                     )
-                    TextButton(onClick = onOpenNote) {
+                    TextButton(
+                        onClick = onOpenNote,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text(if (notePreview.isBlank()) "添加" else "编辑")
                     }
                 }
@@ -845,13 +912,40 @@ private fun RoundCompleteCard(
     onBackToBank: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val haptic = LocalHapticFeedback.current
     val accuracy = if (total == 0) 0.0 else correct.toDouble() / total
+    val badgeColor = when {
+        total == 0 -> palette.heroSecondary
+        accuracy >= 0.8 -> palette.heroSuccess
+        accuracy >= 0.6 -> palette.heroWarning
+        else -> palette.heroError
+    }
+    val entryScale = remember { Animatable(0.94f) }
+    val entryAlpha = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        entryAlpha.animateTo(1f, tween(LintiMotion.QuickMillis, easing = LintiMotion.EaseOut))
+    }
+    LaunchedEffect(Unit) {
+        entryScale.animateTo(
+            targetValue = 1f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
+        )
+    }
     LintiCard(
+        modifier = Modifier.graphicsLayer {
+            scaleX = entryScale.value
+            scaleY = entryScale.value
+            alpha = entryAlpha.value
+        },
         containerColor = palette.heroContainer,
         shapeRadius = 22.dp,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(
                         text = "本轮完成",
@@ -867,8 +961,8 @@ private fun RoundCompleteCard(
                 }
                 StatusPill(
                     text = formatPercent(accuracy),
-                    color = palette.success,
-                    background = palette.success.copy(alpha = 0.16f),
+                    color = badgeColor,
+                    background = badgeColor.copy(alpha = 0.18f),
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

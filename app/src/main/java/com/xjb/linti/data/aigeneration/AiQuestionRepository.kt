@@ -45,9 +45,14 @@ class PartialGenerationException(
     underlying,
 )
 
-class AiQuestionRepository(private val database: LintiDatabase, private val settings: SettingsStore,
-    private val client: AiQuestionClient, private val random: Random = Random.Default,
-    private val now: () -> Long = System::currentTimeMillis) {
+class AiQuestionRepository(
+    private val database: LintiDatabase,
+    private val settings: SettingsStore,
+    private val client: AiQuestionClient,
+    private val random: Random = Random.Default,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val onDataChanged: (String) -> Unit = {},
+) {
     private val drafts = database.aiQuestionDraftDao()
     fun observe(bankId: Long) = drafts.observeByBank(bankId).map { list -> list.map { it.toDraft() } }
 
@@ -134,7 +139,7 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
 
     fun serviceHost(config: com.xjb.linti.data.explanation.AiExplanationConfig = materialConfig()): String = config.endpoint.let { endpoint ->
         val host = okhttp3.HttpUrl.Companion.run { endpoint.toHttpUrlOrNull()?.host } ?: throw AiExplanationException(AiExplanationError.HTTPS_REQUIRED)
-        if (host.contains(config.apiKey, ignoreCase = true)) throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
+        if (config.apiKey.length >= 8 && host.contains(config.apiKey, ignoreCase = true)) throw AiExplanationException(AiExplanationError.INVALID_CONFIGURATION)
         host
     }
 
@@ -165,8 +170,9 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
 
     private suspend fun saveDrafts(target: AiQuestionTarget, fields: List<AiDraftFields>): Long {
         currentCoroutineContext().ensureActive()
-        return database.withTransaction {
-            val bankId = when (target) {
+        val createdNewBank = target is AiQuestionTarget.New
+        val bankId = database.withTransaction {
+            val resolvedBankId = when (target) {
                 is AiQuestionTarget.Existing -> target.bankId.also { require(database.questionBankDao().getById(it) != null) }
                 is AiQuestionTarget.New -> {
                     val name = target.name.trim()
@@ -178,11 +184,15 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
             drafts.insertAll(fields.map { result ->
                 // SHARED_OPTIONS 草稿须保持同组选项标签一致，避免单题独立乱序清空 answer。
                 val field = if (result.isSharedOptions) result else AiDraftOptionShuffler.shuffleIfSafe(result, random)
-                AiQuestionDraftEntity(bankId = bankId, payload = AiDraftCodec.encode(field),
+                AiQuestionDraftEntity(bankId = resolvedBankId, payload = AiDraftCodec.encode(field),
                     problemsJson = JsonCodec.encodeStrings(AiDraftValidator.validate(field)), createdAt = now())
             })
-            bankId
+            resolvedBankId
         }
+        if (createdNewBank) {
+            onDataChanged("banks")
+        }
+        return bankId
     }
 
     suspend fun update(id: Long, fields: AiDraftFields) = database.withTransaction {
@@ -195,13 +205,15 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
                 problemsJson = JsonCodec.encodeStrings(AiDraftValidator.validate(fields)),
             ),
         )
-        // 编辑 B/X 型配对子题共用选项时，同步更新同 bankId + draftGroupKey 的兄弟草稿并重新校验
-        if (fields.isSharedOptions && normalizedKey != null && previous.sharedOptions != fields.sharedOptions) {
+        // 编辑 B/X 型配对子题共用选项或共享题干时，同步更新同 bankId + draftGroupKey 的兄弟草稿并重新校验
+        val sharedChanged = previous.sharedOptions != fields.sharedOptions || previous.sharedStem != fields.sharedStem
+        if (fields.isSharedOptions && normalizedKey != null && sharedChanged) {
             drafts.getByBank(draft.bankId).forEach { sibling ->
                 if (sibling.id == draft.id) return@forEach
                 val siblingFields = AiDraftCodec.decode(sibling.payload)
                 if (siblingFields.isSharedOptions && siblingFields.draftGroupKey?.trim() == normalizedKey) {
                     val synced = siblingFields.copy(
+                        sharedStem = fields.sharedStem,
                         sharedOptions = fields.sharedOptions,
                         invalidOptions = false,
                     )
@@ -218,20 +230,30 @@ class AiQuestionRepository(private val database: LintiDatabase, private val sett
     suspend fun discard(id: Long) = drafts.delete(id)
     suspend fun approve(id: Long) = approveAll(listOf(id))
 
-    suspend fun approveGroup(bankId: Long, draftGroupKey: String) = database.withTransaction {
-        val normalizedKey = draftGroupKey.trim()
-        require(normalizedKey.isNotEmpty())
-        val matchingIds = drafts.getByBank(bankId)
-            .filter { entity ->
-                val decoded = AiDraftCodec.decode(entity.payload)
-                decoded.isSharedOptions && decoded.draftGroupKey?.trim() == normalizedKey
-            }
-            .map { it.id }
-        require(matchingIds.isNotEmpty()) { "未找到对应的配对草稿组" }
-        approveAll(matchingIds)
+    suspend fun approveGroup(bankId: Long, draftGroupKey: String) {
+        database.withTransaction {
+            val normalizedKey = draftGroupKey.trim()
+            require(normalizedKey.isNotEmpty())
+            val matchingIds = drafts.getByBank(bankId)
+                .filter { entity ->
+                    val decoded = AiDraftCodec.decode(entity.payload)
+                    decoded.isSharedOptions && decoded.draftGroupKey?.trim() == normalizedKey
+                }
+                .map { it.id }
+            require(matchingIds.isNotEmpty()) { "未找到对应的配对草稿组" }
+            approveAllLocked(matchingIds)
+        }
+        onDataChanged("questions")
     }
 
-    suspend fun approveAll(ids: List<Long>) = database.withTransaction {
+    suspend fun approveAll(ids: List<Long>) {
+        database.withTransaction {
+            approveAllLocked(ids)
+        }
+        onDataChanged("questions")
+    }
+
+    private suspend fun approveAllLocked(ids: List<Long>) {
         require(ids.isNotEmpty() && ids.distinct().size == ids.size)
         val records = ids.map { requireNotNull(drafts.get(it)) }
         val values = records.map { it to AiDraftCodec.decode(it.payload) }

@@ -63,12 +63,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -116,7 +117,7 @@ fun LintiPageHeader(
                         IconButton(
                             onClick = onBack,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(palette.surface),
                         ) {
@@ -253,7 +254,10 @@ fun LintiCard(
     }
     Surface(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(shape)
             .then(clickModifier),
         color = containerColor,
@@ -359,7 +363,12 @@ fun PrimaryActionButton(
     Button(
         onClick = onClick,
         interactionSource = interaction,
-        modifier = modifier.scale(scale).heightIn(min = 50.dp),
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .heightIn(min = 50.dp),
         enabled = enabled,
         shape = CircleShape,
         elevation = ButtonDefaults.buttonElevation(
@@ -410,7 +419,12 @@ fun OutlinedActionButton(
     OutlinedButton(
         onClick = onClick,
         interactionSource = interaction,
-        modifier = modifier.scale(scale).heightIn(min = 50.dp),
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .heightIn(min = 50.dp),
         enabled = enabled,
         shape = CircleShape,
         border = BorderStroke(LintiBorders.hairline, if (enabled) palette.line.copy(alpha = 0.7f) else palette.line.copy(alpha = 0.35f)),
@@ -460,7 +474,10 @@ fun FeatureTile(
     )
     Column(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(RoundedCornerShape(14.dp))
             .clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
             .semantics(mergeDescendants = true) {
@@ -694,7 +711,9 @@ fun LintiPulseSkeleton(
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(cornerRadius))
-            .background(palette.surfaceHigh.copy(alpha = alpha)),
+            .drawBehind {
+                drawRect(color = palette.surfaceHigh, alpha = alpha)
+            },
     )
 }
 
@@ -774,7 +793,10 @@ fun LintiMenuRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(RoundedCornerShape(12.dp))
             .clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
             .padding(vertical = 11.dp, horizontal = 2.dp),
@@ -826,11 +848,13 @@ fun LintiFilterChip(
     label: String,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    leadingIcon: ImageVector? = null,
 ) {
     val palette = LocalLintiPalette.current
     val isDark = palette.background.luminance() < 0.25f
     val selectedBg = if (isDark) palette.primarySoft else palette.heroContainer
     val selectedFg = if (isDark) palette.primary else palette.onHeroContainer
+    val resolvedIcon = leadingIcon ?: if (selected) Icons.Outlined.Check else null
     FilterChip(
         selected = selected,
         onClick = onClick,
@@ -838,8 +862,8 @@ fun LintiFilterChip(
         modifier = modifier.heightIn(min = 44.dp),
         shape = CircleShape,
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge) },
-        leadingIcon = if (selected) {
-            { Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
+        leadingIcon = if (resolvedIcon != null) {
+            { Icon(resolvedIcon, contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
         } else null,
         border = FilterChipDefaults.filterChipBorder(
             enabled = enabled,

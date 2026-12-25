@@ -155,6 +155,11 @@ object XlsxWorksheetReader {
                     "s" -> childValue(cell, "v")?.toIntOrNull()
                         ?.let(sharedStrings::getOrNull)
                         .orEmpty()
+                    "b" -> when (childValue(cell, "v")?.trim()) {
+                        "1" -> "TRUE"
+                        "0" -> "FALSE"
+                        else -> childValue(cell, "v").orEmpty()
+                    }
                     "inlineStr" -> collectAllText(cell)
                     else -> childValue(cell, "v") ?: collectAllText(cell)
                 }

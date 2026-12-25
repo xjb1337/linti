@@ -432,7 +432,7 @@ object StudyStatsCalculator {
                     gradedAttempts.count { it.isCorrect }.toDouble() / gradedAttempts.size
                 }
                 val unansweredRatio = (total - answered).toDouble() / total
-                val sampleWeight = minOf(1.0, attemptCount / 3.0)
+                val sampleWeight = minOf(1.0, gradedAttempts.size / 3.0)
                 val weakScore = ((1.0 - accuracy) * 0.65 + unansweredRatio * 0.35) * sampleWeight
                 WeakChapterMetric(
                     chapterId = chapter.id,

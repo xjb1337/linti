@@ -1,5 +1,9 @@
 package com.xjb.linti.ui
 
+import com.xjb.linti.data.aigeneration.AiGenerationProgress
+import com.xjb.linti.data.aigeneration.AiQuestionTarget
+import com.xjb.linti.data.aigeneration.MaterialBatch
+import com.xjb.linti.data.explanation.AiExplanationConfig
 import com.xjb.linti.data.explanation.AiExplanationError
 import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.import.SplitDraftProblem
@@ -36,6 +40,49 @@ data class AiConnectionTestUiState(
     val isTesting: Boolean = false,
     val isSuccess: Boolean? = null,
     val message: String? = null,
+)
+
+data class AiQuestionGenerationCompletion(
+    val id: Long,
+    val createdBankId: Long? = null,
+    val createdBankName: String = "",
+    val openReview: Boolean = false,
+    val openSettings: Boolean = false,
+    val message: String? = null,
+)
+
+data class AiQuestionGenerationUiState(
+    val loading: Boolean = false,
+    val progress: AiGenerationProgress? = null,
+    val error: AiExplanationError? = null,
+    val errorDetail: String? = null,
+    val createdBankId: Long? = null,
+    val createdBankName: String = "",
+    val pendingCompletion: AiQuestionGenerationCompletion? = null,
+)
+
+data class MaterialBatchStatus(
+    val batch: MaterialBatch,
+    val state: String = "待发送",
+    val error: AiExplanationError? = null,
+)
+
+data class MaterialGenerationUiState(
+    val material: String = "",
+    val fileName: String = "",
+    val counts: Map<QuestionType, Int> = QuestionType.entries.associateWith { if (it == QuestionType.SINGLE) 5 else 0 },
+    val loading: Boolean = false,
+    val loadingText: String = "",
+    val fileError: MaterialFileResult.Failed? = null,
+    val ocrConfirm: MaterialFileResult.NeedsOcr? = null,
+    val confirmVisible: Boolean = false,
+    val host: String = "",
+    val batches: List<MaterialBatchStatus> = emptyList(),
+    val config: AiExplanationConfig? = null,
+    val generationError: AiExplanationError? = null,
+    val activeTarget: AiQuestionTarget? = null,
+    val createdBankId: Long? = null,
+    val createdBankName: String = "",
 )
 
 data class ImportProgressUiState(
@@ -174,7 +221,7 @@ data class QuizUiState(
 
     val answeredCount: Int
         get() = answers.count { (questionId, value) ->
-            val question = questions.firstOrNull { it.questionId == questionId }
+            val question = questionById[questionId]
             value.isNotBlank() && question != null &&
                 (question.type != QuestionType.ESSAY || EssayAnswer.isAssessed(value))
         }
@@ -342,5 +389,6 @@ internal data class QuestionEditSessionState(
     val addingImage: Boolean = false,
     val saving: Boolean = false,
     val saved: Boolean = false,
+    val savedEventToken: Long = 0L,
 )
 

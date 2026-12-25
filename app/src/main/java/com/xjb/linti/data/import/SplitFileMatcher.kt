@@ -245,19 +245,9 @@ object SplitFileMatcher {
         return AnswerNormalizer.normalizeLetters(compact)
     }
 
-    // 判断答案只接受现有明确别名（与 AnswerNormalizer.normalizeJudge 的精确别名一致）。
-    internal fun strictJudge(raw: String): String? {
-        if (raw.isBlank()) return null
-        val value = Normalizer.normalize(raw, Normalizer.Form.NFKC)
-            .trim()
-            .lowercase()
-            .trim('。', '.', '！', '!', '；', ';', ' ')
-        return when {
-            value in setOf("错误", "错", "×", "x", "f", "false", "否", "不正确") -> "false"
-            value in setOf("正确", "对", "√", "t", "true", "是") -> "true"
-            else -> null
-        }
-    }
+    // 判断答案只接受现有明确别名（与 AnswerNormalizer.normalizeJudgeExact 一致）。
+    internal fun strictJudge(raw: String): String? =
+        AnswerNormalizer.normalizeJudgeExact(raw)
 
     private fun summarizeNumbers(numbers: List<Int>): String {
         val shown = numbers.take(12).joinToString("、")

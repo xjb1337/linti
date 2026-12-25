@@ -167,7 +167,7 @@ class DocxDocumentExtractor : DocumentExtractor {
         }
 
         return if (paragraphs.isEmpty()) {
-            ExtractionResult("", DocumentKind.DOCX, listOf("DOCX 未提取到文本，可改用 TXT 或图片 OCR"))
+            ExtractionResult("", DocumentKind.DOCX, listOf("DOCX 未提取到文本，可改用 TXT 或 AI 多模态识别"))
         } else {
             ExtractionResult(paragraphs.joinToString("\n"), DocumentKind.DOCX, embeddedImages = pictures)
         }

@@ -58,6 +58,7 @@ import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
@@ -134,14 +135,20 @@ internal class QuizExamCoordinator(
     private val examSubmissions = ExamSubmissionCoordinator(scope)
     private val examNavigation = ExamNavigationEvent()
     private var examCountdownJob: Job? = null
+    private var autoSubmitRetryJob: Job? = null
     private var examDraftRevision = 0L
     private var leavingExamToken: Long? = null
     private val examDraftWrites = Channel<PendingExamDraftWrite>(Channel.CONFLATED)
     private val sequenceProgressMutex = Mutex()
     private val masteredMutex = Mutex()
     private val bookmarkMutex = Mutex()
+    private val startExamGuard = AtomicBoolean(false)
     private val mistakeReasonSeq = ConcurrentHashMap<Long, AtomicLong>()
     private val masteredSeq = ConcurrentHashMap<Long, AtomicLong>()
+    private val bookmarkSeq = ConcurrentHashMap<Long, AtomicLong>()
+    private val examHistorySeq = AtomicLong(0L)
+    private val examHistoryDetailSeq = AtomicLong(0L)
+    private val examPaperReviewSeq = AtomicLong(0L)
     private val noteDrafts = ConcurrentHashMap<Long, NoteDraft>()
     private var sessionTokenCounter = 0L
     private val notifiedCommitted = mutableSetOf<Long>()
@@ -637,61 +644,68 @@ internal class QuizExamCoordinator(
     }
 
     suspend fun startExam(bankId: Long, config: ExamConfig): QuizStartResult {
-        val bank = repository.getBank(bankId)
-            ?: return QuizStartResult(false, "题库不存在")
-        if (repository.hasExamDraft(bankId)) {
-            return QuizStartResult(false, "请先继续或放弃本场考试")
+        if (!startExamGuard.compareAndSet(false, true)) {
+            return QuizStartResult(false, "正在创建考试，请稍候")
         }
-        val allQuestions = repository.getQuestions(bankId)
-        if (allQuestions.isEmpty()) return QuizStartResult(false, "题库中没有可抽取的题目")
-        val masteredIds = repository.getMasteredQuestionIds()
-        val questions = filterMasteredQuestions(allQuestions, masteredIds)
-        if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
-        val wrongIds = repository.getWrongRows()
-            .filter { it.wrongItem.bankId == bankId }
-            .map { it.wrongItem.questionId }
-            .toSet()
-        val answeredIds = repository.getAnsweredQuestionIds(bankId)
-        val built: ExamBuildResult = examBuilder.build(
-            config = config,
-            questions = questions,
-            wrongQuestionIds = wrongIds,
-            answeredQuestionIds = answeredIds,
-        )
-        if (built.error != null) return QuizStartResult(false, built.error)
-        if (built.questions.isEmpty()) return QuizStartResult(false, "没有可开始的题目")
-        val startedAt = clock.nowMillis()
-        val draftId = UUID.randomUUID().toString()
-        val bookmarks = repository.getFavoriteIdsForBank(bankId)
-        repository.createExamDraft(
-            ExamDraftSnapshot(
-                draftId = draftId,
+        return try {
+            val bank = repository.getBank(bankId)
+                ?: return QuizStartResult(false, "题库不存在")
+            if (repository.hasExamDraft(bankId)) {
+                return QuizStartResult(false, "请先继续或放弃本场考试")
+            }
+            val allQuestions = repository.getQuestions(bankId)
+            if (allQuestions.isEmpty()) return QuizStartResult(false, "题库中没有可抽取的题目")
+            val masteredIds = repository.getMasteredQuestionIds()
+            val questions = filterMasteredQuestions(allQuestions, masteredIds)
+            if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
+            val wrongIds = repository.getWrongRows()
+                .filter { it.wrongItem.bankId == bankId }
+                .map { it.wrongItem.questionId }
+                .toSet()
+            val answeredIds = repository.getAnsweredQuestionIds(bankId)
+            val built: ExamBuildResult = examBuilder.build(
+                config = config,
+                questions = questions,
+                wrongQuestionIds = wrongIds,
+                answeredQuestionIds = answeredIds,
+            )
+            if (built.error != null) return QuizStartResult(false, built.error)
+            if (built.questions.isEmpty()) return QuizStartResult(false, "没有可开始的题目")
+            val startedAt = clock.nowMillis()
+            val draftId = UUID.randomUUID().toString()
+            val bookmarks = repository.getFavoriteIdsForBank(bankId)
+            repository.createExamDraft(
+                ExamDraftSnapshot(
+                    draftId = draftId,
+                    bankId = bankId,
+                    bankName = bank.name,
+                    config = config,
+                    questions = built.questions,
+                    answers = emptyMap(),
+                    committedIds = emptySet(),
+                    flaggedIds = emptySet(),
+                    bookmarkedIds = bookmarks.intersect(built.questions.map { it.questionId }.toSet()),
+                    currentIndex = 0,
+                    startedAt = startedAt,
+                    revision = 0,
+                ),
+            )
+            startQuiz(
                 bankId = bankId,
                 bankName = bank.name,
-                config = config,
+                mode = PracticeMode.EXAM,
                 questions = built.questions,
-                answers = emptyMap(),
-                committedIds = emptySet(),
-                flaggedIds = emptySet(),
-                bookmarkedIds = bookmarks.intersect(built.questions.map { it.questionId }.toSet()),
-                currentIndex = 0,
+                config = config,
+                bookmarkedIds = bookmarks,
+                startIndex = 0,
                 startedAt = startedAt,
-                revision = 0,
-            ),
-        )
-        startQuiz(
-            bankId = bankId,
-            bankName = bank.name,
-            mode = PracticeMode.EXAM,
-            questions = built.questions,
-            config = config,
-            bookmarkedIds = bookmarks,
-            startIndex = 0,
-            startedAt = startedAt,
-            examDraftId = draftId,
-            masteredIds = masteredIds,
-        )
-        return QuizStartResult(true, warnings = built.warnings)
+                examDraftId = draftId,
+                masteredIds = masteredIds,
+            )
+            QuizStartResult(true, warnings = built.warnings)
+        } finally {
+            startExamGuard.set(false)
+        }
     }
 
     suspend fun resumeExam(bankId: Long): QuizStartResult {
@@ -762,6 +776,8 @@ internal class QuizExamCoordinator(
     ) {
         examCountdownJob?.cancel()
         examCountdownJob = null
+        autoSubmitRetryJob?.cancel()
+        autoSubmitRetryJob = null
         examNavigation.clear()
         examDraftRevision = draftRevision
         notifiedCommitted.clear()
@@ -875,6 +891,8 @@ internal class QuizExamCoordinator(
         leavingExamToken = token
         examCountdownJob?.cancel()
         examCountdownJob = null
+        autoSubmitRetryJob?.cancel()
+        autoSubmitRetryJob = null
         var left = false
         try {
             if (!repository.saveExamDraft(snapshot)) error("考试进度已不存在")
@@ -914,7 +932,7 @@ internal class QuizExamCoordinator(
 
     fun needsConfirm(questionId: Long): Boolean {
         val state = _quizState.value
-        val question = state.questions.firstOrNull { it.questionId == questionId } ?: return false
+        val question = state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId } ?: return false
         return QuizSession.needsConfirm(question.type, state.mode, state.config)
     }
 
@@ -1115,6 +1133,8 @@ internal class QuizExamCoordinator(
     fun leaveQuiz() {
         examCountdownJob?.cancel()
         examCountdownJob = null
+        autoSubmitRetryJob?.cancel()
+        autoSubmitRetryJob = null
         val state = _quizState.value
         val bankId = state.bankId
         if (state.active && state.tracksSequencePosition && bankId != null) {
@@ -1163,11 +1183,33 @@ internal class QuizExamCoordinator(
     }
 
     fun clearIfBank(bankId: Long) {
-        if (_quizState.value.bankId == bankId) {
+        val currentQuiz = _quizState.value
+        if (currentQuiz.bankId == bankId) {
             examCountdownJob?.cancel()
             examCountdownJob = null
+            autoSubmitRetryJob?.cancel()
+            autoSubmitRetryJob = null
+            examNavigation.clear()
+            currentQuiz.questions.forEach { noteDrafts.remove(it.questionId) }
             _eliminatedOptions.value = emptyMap()
             _quizState.value = QuizUiState()
+        }
+        if (_lastResult.value?.bankId == bankId) {
+            _lastResult.value = null
+        }
+        val detail = _examHistoryDetail.value.detail
+        if (detail?.bankId == bankId) {
+            examHistoryDetailSeq.incrementAndGet()
+            _examHistoryDetail.value = ExamHistoryDetailState()
+        }
+        val reviewSessionId = _examPaperReview.value.sessionId
+        if (reviewSessionId != 0L) {
+            val matchesHistory = _examHistory.value.entries.any { it.sessionId == reviewSessionId && it.bankId == bankId }
+            val matchesDetail = detail?.sessionId == reviewSessionId && detail.bankId == bankId
+            if (matchesHistory || matchesDetail || detail == null) {
+                examPaperReviewSeq.incrementAndGet()
+                _examPaperReview.value = ExamPaperReviewState()
+            }
         }
         clearLastPracticeIfBank(bankId)
     }
@@ -1271,6 +1313,7 @@ internal class QuizExamCoordinator(
         ).outcome == QuestionOutcome.CORRECT
         val effectiveCorrect = isCorrect && question.questionId !in state.answerViewedIds
         _quizState.update { current ->
+            if (current.sessionToken != state.sessionToken) return@update current
             val stats = current.attemptStats[question.questionId] ?: AttemptStats()
             val updatedHistory = (current.recentHistory[question.questionId].orEmpty() + effectiveCorrect).takeLast(5)
             current.copy(
@@ -1331,6 +1374,19 @@ internal class QuizExamCoordinator(
         if (examIsBusy(current)) return
         val questionId = current.currentQuestion?.questionId ?: return
         val token = current.sessionToken
+        val wasBookmarked = questionId in current.bookmarkedIds
+        val targetBookmarked = !wasBookmarked
+        val seq = bookmarkSeq.getOrPut(questionId) { AtomicLong(0L) }.incrementAndGet()
+        _quizState.update { state ->
+            if (state.sessionToken != token || examIsBusy(state)) return@update state
+            state.copy(
+                bookmarkedIds = if (targetBookmarked) {
+                    state.bookmarkedIds + questionId
+                } else {
+                    state.bookmarkedIds - questionId
+                },
+            )
+        }
         scope.launch {
             val isFavorite = try {
                 bookmarkMutex.withLock {
@@ -1340,9 +1396,22 @@ internal class QuizExamCoordinator(
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("QuizExamCoordinator", "toggleCurrentBookmark failed", error)
-                onMessage("收藏操作失败，请重试")
+                if (bookmarkSeq[questionId]?.get() == seq) {
+                    _quizState.update { state ->
+                        if (state.sessionToken != token) return@update state
+                        state.copy(
+                            bookmarkedIds = if (wasBookmarked) {
+                                state.bookmarkedIds + questionId
+                            } else {
+                                state.bookmarkedIds - questionId
+                            },
+                        )
+                    }
+                    onMessage("收藏操作失败，请重试")
+                }
                 return@launch
             }
+            if (bookmarkSeq[questionId]?.get() != seq) return@launch
             _quizState.update { state ->
                 if (state.sessionToken != token || examIsBusy(state)) return@update state
                 state.copy(
@@ -1509,30 +1578,40 @@ internal class QuizExamCoordinator(
     }
 
     fun submitQuiz(sessionToken: Long, autoSubmitted: Boolean = false) {
-        val state = _quizState.value
-        if (!state.active || state.sessionToken != sessionToken ||
-            state.mode != PracticeMode.EXAM || state.questions.isEmpty() || leavingExamToken == sessionToken
+        submitQuizInternal(sessionToken, autoSubmitted, retryAttempt = 0)
+    }
+
+    private fun submitQuizInternal(sessionToken: Long, autoSubmitted: Boolean, retryAttempt: Int) {
+        val initial = _quizState.value
+        if (!initial.active || initial.sessionToken != sessionToken ||
+            initial.mode != PracticeMode.EXAM || initial.questions.isEmpty() || leavingExamToken == sessionToken
         ) return
-        val draftId = state.examDraftId ?: run {
+        val initialDraftId = initial.examDraftId ?: run {
             onMessage("交卷失败：考试进度不存在")
             return
         }
 
+        autoSubmitRetryJob?.cancel()
+        autoSubmitRetryJob = null
         _submittingExamToken.value = sessionToken
         examSubmissions.submit(sessionToken) { markCommitted ->
             val current = _quizState.value
-            if (!current.active || current.sessionToken != sessionToken) return@submit
+            if (!current.active || current.sessionToken != sessionToken ||
+                current.mode != PracticeMode.EXAM || current.questions.isEmpty() || leavingExamToken == sessionToken
+            ) return@submit
+            val draftId = current.examDraftId ?: initialDraftId
+            var submittedAutomatically = autoSubmitted
             try {
                 val now = clock.nowMillis()
-                val expired = QuizCountdown.state(state.startedAt, state.config.durationMinutes, now).expired
-                val submittedAutomatically = autoSubmitted || expired
-                val elapsedMillis = (now - state.startedAt).coerceAtLeast(0L)
-                val durationMillis = if (state.config.durationMinutes > 0) {
-                    elapsedMillis.coerceAtMost(state.config.durationMinutes.toLong() * 60_000L)
+                val expired = QuizCountdown.state(current.startedAt, current.config.durationMinutes, now).expired
+                submittedAutomatically = autoSubmitted || expired
+                val elapsedMillis = (now - current.startedAt).coerceAtLeast(0L)
+                val durationMillis = if (current.config.durationMinutes > 0) {
+                    elapsedMillis.coerceAtMost(current.config.durationMinutes.toLong() * 60_000L)
                 } else elapsedMillis
-                val grading = Grader.grade(state.questions, state.answers, state.config)
-                val records = state.questions.mapNotNull { question ->
-                    val answer = state.answers[question.questionId]?.takeIf {
+                val grading = Grader.grade(current.questions, current.answers, current.config)
+                val records = current.questions.mapNotNull { question ->
+                    val answer = current.answers[question.questionId]?.takeIf {
                         it.isNotBlank() && (question.type != QuestionType.ESSAY || EssayAnswer.isAssessed(it))
                     } ?: return@mapNotNull null
                     ExamRecord(
@@ -1545,15 +1624,15 @@ internal class QuizExamCoordinator(
                 withContext(NonCancellable) {
                     val sessionId = repository.submitExamSession(
                         SessionSnapshot(
-                            bankId = state.bankId,
-                            bankName = state.bankName,
-                            mode = state.mode,
-                            config = state.config,
-                            questions = state.questions,
-                            answers = state.answers,
-                            flaggedIds = state.flaggedIds,
-                            bookmarkedIds = state.bookmarkedIds,
-                            startedAt = state.startedAt,
+                            bankId = current.bankId,
+                            bankName = current.bankName,
+                            mode = current.mode,
+                            config = current.config,
+                            questions = current.questions,
+                            answers = current.answers,
+                            flaggedIds = current.flaggedIds,
+                            bookmarkedIds = current.bookmarkedIds,
+                            startedAt = current.startedAt,
                             endedAt = now,
                             grading = grading,
                         ),
@@ -1566,29 +1645,52 @@ internal class QuizExamCoordinator(
                         _lastResult.value = ResultUiState(
                             sessionId = sessionId,
                             grading = grading,
-                            bankId = state.bankId,
-                            bankName = state.bankName,
-                            mode = state.mode,
+                            bankId = current.bankId,
+                            bankName = current.bankName,
+                            mode = current.mode,
                             durationSeconds = durationMillis / 1000,
-                            config = state.config,
-                            questions = state.questions,
-                            answers = state.answers,
+                            config = current.config,
+                            questions = current.questions,
+                            answers = current.answers,
                             autoSubmitted = submittedAutomatically,
                         )
                         _quizState.update { it.copy(active = false, autoSubmitted = submittedAutomatically) }
                         examNavigation.publish(sessionToken)
                         examCountdownJob?.cancel()
                         examCountdownJob = null
+                        autoSubmitRetryJob?.cancel()
+                        autoSubmitRetryJob = null
                     }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (_quizState.value.sessionToken == sessionToken) {
-                    onMessage("交卷失败：${error.message ?: "未知错误"}")
+                val latest = _quizState.value
+                if (latest.sessionToken == sessionToken && latest.active) {
+                    val detail = error.message?.takeIf { it.isNotBlank() } ?: "未知错误"
+                    if (submittedAutomatically && retryAttempt < MAX_AUTO_SUBMIT_RETRIES) {
+                        onMessage("自动交卷失败，正在重试（${retryAttempt + 1}/$MAX_AUTO_SUBMIT_RETRIES）：$detail")
+                        scheduleAutoSubmitRetry(sessionToken, retryAttempt + 1)
+                    } else if (submittedAutomatically) {
+                        onMessage("自动交卷失败，请手动点击交卷重试：$detail")
+                    } else {
+                        onMessage("交卷失败：$detail")
+                    }
                 }
             }
         }.invokeOnCompletion { _submittingExamToken.compareAndSet(sessionToken, null) }
+    }
+
+    private fun scheduleAutoSubmitRetry(sessionToken: Long, nextAttempt: Int) {
+        autoSubmitRetryJob?.cancel()
+        val backoffMs = (AUTO_SUBMIT_INITIAL_BACKOFF_MS shl (nextAttempt - 1).coerceAtMost(3))
+            .coerceAtMost(AUTO_SUBMIT_MAX_BACKOFF_MS)
+        autoSubmitRetryJob = scope.launch {
+            delay(backoffMs)
+            val state = _quizState.value
+            if (!state.active || state.sessionToken != sessionToken || leavingExamToken == sessionToken) return@launch
+            submitQuizInternal(sessionToken, autoSubmitted = true, retryAttempt = nextAttempt)
+        }
     }
 
     fun clearLastResult() {
@@ -1597,27 +1699,41 @@ internal class QuizExamCoordinator(
 
     fun refreshExamHistory() {
         if (_examHistory.value.loading) return
+        val seq = examHistorySeq.incrementAndGet()
         _examHistory.update { it.copy(loading = true, failed = false) }
         scope.launch {
             try {
                 val entries = repository.getExamHistory()
-                _examHistory.value = ExamHistoryState(entries = entries)
+                if (examHistorySeq.get() == seq) {
+                    _examHistory.value = ExamHistoryState(entries = entries)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("QuizExamCoordinator", "getExamHistory failed", error)
-                _examHistory.update { state -> state.copy(loading = false, failed = true) }
+                if (examHistorySeq.get() == seq) {
+                    _examHistory.update { state -> state.copy(loading = false, failed = true) }
+                }
             }
         }
     }
 
     fun deleteExamHistory(sessionId: Long) {
+        val seq = examHistorySeq.incrementAndGet()
         scope.launch {
             try {
                 repository.deleteExamHistory(sessionId)
-                _examHistory.value = ExamHistoryState(entries = repository.getExamHistory())
+                val entries = repository.getExamHistory()
+                if (examHistorySeq.get() == seq) {
+                    _examHistory.value = ExamHistoryState(entries = entries)
+                }
                 if (_examHistoryDetail.value.sessionId == sessionId) {
+                    examHistoryDetailSeq.incrementAndGet()
                     _examHistoryDetail.value = ExamHistoryDetailState()
+                }
+                if (_examPaperReview.value.sessionId == sessionId) {
+                    examPaperReviewSeq.incrementAndGet()
+                    _examPaperReview.value = ExamPaperReviewState()
                 }
                 onMessage("已删除该条模考记录")
             } catch (cancelled: CancellationException) {
@@ -1630,11 +1746,18 @@ internal class QuizExamCoordinator(
     }
 
     fun clearExamHistory() {
+        val seq = examHistorySeq.incrementAndGet()
         scope.launch {
             try {
                 repository.clearExamHistory()
-                _examHistory.value = ExamHistoryState(entries = repository.getExamHistory())
+                val entries = repository.getExamHistory()
+                if (examHistorySeq.get() == seq) {
+                    _examHistory.value = ExamHistoryState(entries = entries)
+                }
+                examHistoryDetailSeq.incrementAndGet()
                 _examHistoryDetail.value = ExamHistoryDetailState()
+                examPaperReviewSeq.incrementAndGet()
+                _examPaperReview.value = ExamPaperReviewState()
                 onMessage("已清空模考历史")
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1648,6 +1771,7 @@ internal class QuizExamCoordinator(
     fun loadExamHistoryDetail(sessionId: Long) {
         val current = _examHistoryDetail.value
         if (current.sessionId == sessionId && current.loading) return
+        val seq = examHistoryDetailSeq.incrementAndGet()
         _examHistoryDetail.value = ExamHistoryDetailState(
             sessionId = sessionId,
             loading = true,
@@ -1662,7 +1786,7 @@ internal class QuizExamCoordinator(
                 Log.w("QuizExamCoordinator", "getExamHistoryDetail failed: sessionId=$sessionId", error)
                 ExamHistoryDetailState(sessionId = sessionId, failed = true)
             }
-            if (_examHistoryDetail.value.sessionId == sessionId) {
+            if (examHistoryDetailSeq.get() == seq && _examHistoryDetail.value.sessionId == sessionId) {
                 _examHistoryDetail.value = state
             }
         }
@@ -1671,6 +1795,7 @@ internal class QuizExamCoordinator(
     fun loadExamPaperReview(sessionId: Long) {
         val current = _examPaperReview.value
         if (current.sessionId == sessionId && current.loading) return
+        val seq = examPaperReviewSeq.incrementAndGet()
         _examPaperReview.value = ExamPaperReviewState(
             sessionId = sessionId,
             loading = true,
@@ -1685,10 +1810,16 @@ internal class QuizExamCoordinator(
                 Log.w("QuizExamCoordinator", "getExamPaperReview failed: sessionId=$sessionId", error)
                 ExamPaperReviewState(sessionId = sessionId, failed = true)
             }
-            if (_examPaperReview.value.sessionId == sessionId) {
+            if (examPaperReviewSeq.get() == seq && _examPaperReview.value.sessionId == sessionId) {
                 _examPaperReview.value = state
             }
         }
+    }
+
+    private companion object {
+        const val MAX_AUTO_SUBMIT_RETRIES = 4
+        const val AUTO_SUBMIT_INITIAL_BACKOFF_MS = 2_000L
+        const val AUTO_SUBMIT_MAX_BACKOFF_MS = 15_000L
     }
 
     fun outcomeFor(questionId: Long): QuestionOutcome {

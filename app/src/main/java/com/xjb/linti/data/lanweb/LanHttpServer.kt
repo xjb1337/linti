@@ -629,7 +629,15 @@ class LanHttpServer(
             .append(sanitizeHeaderValue(response.reason))
             .append("\r\n")
 
-        val reserved = setOf("connection", "keep-alive", "content-length", "x-content-type-options", "x-frame-options")
+        val reserved = setOf(
+            "connection",
+            "keep-alive",
+            "content-length",
+            "x-content-type-options",
+            "x-frame-options",
+            "content-security-policy",
+            "referrer-policy",
+        )
         for ((k, v) in response.headers) {
             if (k.lowercase(Locale.ROOT) in reserved) continue
             sb.append(sanitizeHeaderValue(k))
@@ -640,6 +648,8 @@ class LanHttpServer(
         sb.append("Content-Length: ").append(response.body.size).append("\r\n")
         sb.append("X-Content-Type-Options: nosniff\r\n")
         sb.append("X-Frame-Options: DENY\r\n")
+        sb.append("Referrer-Policy: ").append(DEFAULT_REFERRER_POLICY).append("\r\n")
+        sb.append("Content-Security-Policy: ").append(DEFAULT_CSP).append("\r\n")
         if (keepAlive) {
             sb.append("Connection: keep-alive\r\n")
             sb.append("Keep-Alive: timeout=").append(KEEP_ALIVE_IDLE_TIMEOUT_MS / 1000)
@@ -658,7 +668,14 @@ class LanHttpServer(
     private fun writeSseHeaders(output: OutputStream, response: HttpResponse) {
         val sb = StringBuilder(256)
         sb.append("HTTP/1.1 200 OK\r\n")
-        val reserved = setOf("connection", "content-length", "x-content-type-options", "x-frame-options")
+        val reserved = setOf(
+            "connection",
+            "content-length",
+            "x-content-type-options",
+            "x-frame-options",
+            "content-security-policy",
+            "referrer-policy",
+        )
         for ((k, v) in response.headers) {
             if (k.lowercase(Locale.ROOT) in reserved) continue
             sb.append(sanitizeHeaderValue(k))
@@ -668,6 +685,8 @@ class LanHttpServer(
         }
         sb.append("X-Content-Type-Options: nosniff\r\n")
         sb.append("X-Frame-Options: DENY\r\n")
+        sb.append("Referrer-Policy: ").append(DEFAULT_REFERRER_POLICY).append("\r\n")
+        sb.append("Content-Security-Policy: ").append(DEFAULT_CSP).append("\r\n")
         sb.append("Connection: close\r\n\r\n")
         output.write(sb.toString().toByteArray(Charsets.ISO_8859_1))
         output.flush()
@@ -692,6 +711,9 @@ class LanHttpServer(
         private const val MAX_CONCURRENT_CONNECTIONS_PER_IP = 12
         const val MAX_CONCURRENT_AI_REQUESTS = 4
         const val MAX_CONCURRENT_SSE_CONNECTIONS = 4
+        private const val DEFAULT_REFERRER_POLICY = "no-referrer"
+        private const val DEFAULT_CSP =
+            "default-src 'self'; script-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'"
         private val AI_SLOW_PATH_REGEX = Regex("^/api/questions/\\d+/(?:ai-explanation/generate|ai-followup)$")
         private val SINGLETON_HEADERS = setOf("content-length", "host", "origin", "referer")
         private val PASSIVE_PROBE_PATHS = setOf("/api/auth/status", "/favicon.ico", "/api/events")

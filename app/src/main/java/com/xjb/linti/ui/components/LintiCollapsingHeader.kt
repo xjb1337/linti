@@ -53,6 +53,7 @@ import com.xjb.linti.ui.theme.LocalHazeState
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalLiquidGlassLevel
+import com.xjb.linti.ui.theme.LocalRootHazeActive
 import com.xjb.linti.ui.theme.LocalUnconsumedTopInset
 import com.xjb.linti.ui.theme.isRobolectricEnvironment
 import com.xjb.linti.ui.theme.lintiTopBarGlass
@@ -70,6 +71,8 @@ fun LintiCollapsingPage(
 ) {
     val palette = LocalLintiPalette.current
     val glassLevel = LocalLiquidGlassLevel.current
+    val rootHazeActive = LocalRootHazeActive.current
+    val rootHazeState = LocalHazeState.current
     val isDark = palette.background.luminance() < 0.25f
     val topInset = LocalEdgeToEdgeTopPadding.current
     val density = LocalDensity.current
@@ -93,10 +96,12 @@ fun LintiCollapsingPage(
         )
     }
     val pageHazeState = remember { HazeState() }
-    val pageHazeEnabled = glassLevel != LiquidGlassLevel.NONE &&
+    val pageHazeEnabled = !rootHazeActive &&
+        glassLevel != LiquidGlassLevel.NONE &&
         !isRobolectricEnvironment() &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val activePageHaze = pageHazeEnabled && (collapsed || preCollapseVeilFactor < 1f)
+    val topBarHazeState = if (rootHazeActive) rootHazeState else pageHazeState
     val hairlineAlpha = when {
         glassLevel == LiquidGlassLevel.NONE -> 0.65f
         isDark -> 0.36f
@@ -130,7 +135,7 @@ fun LintiCollapsingPage(
                     .background(veilBrush),
             )
         }
-        CompositionLocalProvider(LocalHazeState provides pageHazeState) {
+        CompositionLocalProvider(LocalHazeState provides topBarHazeState) {
             AnimatedVisibility(
                 visible = collapsed,
                 enter = fadeIn(tween(LintiMotion.TransitionMillis)),
@@ -190,7 +195,7 @@ internal fun LintiCompactHeader(
                 IconButton(
                     onClick = onBack,
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
                         .background(palette.surfaceContainer.copy(alpha = 0.8f)),
                 ) {

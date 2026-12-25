@@ -211,4 +211,60 @@ class AiFollowUpCoordinatorTest {
         assertFalse(cancelledState.messages[1].isStreaming)
         assertEquals("已收到部分", cancelledState.messages[1].content)
     }
+
+    @Test
+    fun cancelBeforeFirstChunkTrimsTrailingUserAndPreventsUserUser() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val capturedHistories = mutableListOf<List<AiFollowUpTurn>>()
+        var callCount = 0
+        val coordinator = AiFollowUpCoordinator.createStreaming(scope = this) { _, _, history, _, _ ->
+            callCount++
+            capturedHistories += history
+            if (callCount == 1) {
+                gate.await()
+                Result.success("迟到回复")
+            } else {
+                Result.success("新回复")
+            }
+        }
+
+        coordinator.sendFollowUp(30L, "会被取消的问题", null)
+        testScheduler.runCurrent()
+        coordinator.cancel(30L)
+        val afterCancel = coordinator.stateFor(30L)
+        assertFalse(afterCancel.loading)
+        assertTrue(afterCancel.messages.isEmpty())
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(coordinator.stateFor(30L).messages.isEmpty())
+
+        coordinator.sendFollowUp(30L, "新的问题", null)
+        advanceUntilIdle()
+        assertEquals(emptyList<AiFollowUpTurn>(), capturedHistories.last())
+        assertEquals(2, coordinator.stateFor(30L).messages.size)
+        assertEquals("新的问题", coordinator.stateFor(30L).messages[0].content)
+        assertEquals("新回复", coordinator.stateFor(30L).messages[1].content)
+    }
+
+    @Test
+    fun lateFailureAfterCancelDoesNotOverwriteStateOrOpenSettings() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        var openSettingsCount = 0
+        val coordinator = AiFollowUpCoordinator(scope = this) { _, _, _, _ ->
+            gate.await()
+            Result.failure(AiExplanationException(AiExplanationError.NOT_CONFIGURED))
+        }
+
+        coordinator.sendFollowUp(31L, "取消后才失败", null) { openSettingsCount++ }
+        testScheduler.runCurrent()
+        coordinator.cancel(31L)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        val state = coordinator.stateFor(31L)
+        assertFalse(state.loading)
+        assertNull(state.error)
+        assertEquals(0, openSettingsCount)
+    }
 }

@@ -28,33 +28,47 @@ object MaterialChunks {
         return chunks
     }
 
+    const val MAX_EFFECTIVE_CHARS = 12_000
     const val MAX_QUESTIONS_PER_BATCH = AiQuestionBatchPlanner.MAX_NORMAL_PER_BATCH
     const val MAX_TOTAL_QUESTIONS = AiQuestionBatchPlanner.MAX_TOTAL_NORMAL
 
     fun plan(text: String, counts: Map<QuestionType, Int>, maxChars: Int = MAX_CHARS): List<MaterialBatch> {
         require(counts.values.all { it >= 0 } && counts.values.sum() in 1..MAX_TOTAL_QUESTIONS)
         val total = counts.values.sum()
+        val maxEffectiveChars = maxOf(maxChars, MAX_EFFECTIVE_CHARS)
+        val mergeCap = minOf(text.length, maxEffectiveChars)
         var effectiveMaxChars = maxChars
         var chunks = split(text, effectiveMaxChars)
         require(chunks.isNotEmpty())
-        // 题数比块少时不能丢 tail：把相邻块合并成不大于题目总数的批，
-        // 保证每一段材料都会进入某个 batch。
-        while (chunks.size > total && effectiveMaxChars < text.length) {
-            effectiveMaxChars = minOf(text.length, effectiveMaxChars * 2)
+        // 题数比块少时在上限内合并相邻块；超过上限则均匀抽样，防止将超大文档压成单次无界请求。
+        while (chunks.size > total && effectiveMaxChars < mergeCap) {
+            effectiveMaxChars = minOf(mergeCap, effectiveMaxChars * 2)
             chunks = split(text, effectiveMaxChars)
         }
-        val allocations = chunks.map { mutableMapOf<QuestionType, Int>() }
+        val selectedChunks = if (chunks.size > total) {
+            if (total == 1) {
+                listOf(chunks.first())
+            } else {
+                List(total) { slot ->
+                    val idx = ((slot.toLong() * (chunks.size - 1)) / (total - 1)).toInt()
+                    chunks[idx]
+                }
+            }
+        } else {
+            chunks
+        }
+        val allocations = selectedChunks.map { mutableMapOf<QuestionType, Int>() }
         var offset = 0
         QuestionType.entries.forEach { type ->
             val count = counts[type] ?: 0
             repeat(count) { index ->
-                val slot = (offset + index) % chunks.size
+                val slot = (offset + index) % selectedChunks.size
                 allocations[slot][type] = (allocations[slot][type] ?: 0) + 1
             }
-            offset = (offset + count) % chunks.size
+            offset = (offset + count) % selectedChunks.size
         }
         val batches = mutableListOf<MaterialBatch>()
-        chunks.forEachIndexed { index, chunk ->
+        selectedChunks.forEachIndexed { index, chunk ->
             val allocation = allocations[index]
             if (allocation.isEmpty()) return@forEachIndexed
             val subBatches = AiQuestionBatchPlanner.plan(allocation)

@@ -1122,34 +1122,55 @@ export function createInitialState() {
     },
 
     // Exam Hub / Result / Paper Review state
-    exam: {
-      tab: 'setup', // 'setup' | 'history'
-      loading: false,
-      error: '',
-      starting: false,
-      discarding: false,
-      bankId: null,
-      setup: null,
-      draftSummary: null,
-      formConfig: null,
-      activePreset: null, // 'quick' | 'standard' | 'full' | null
-      historyLoading: false,
-      historyError: '',
-      history: [],
-      accuracyPoints: [],
-      historyDetail: null,
-      historyDetailLoading: false,
-      currentResult: null,
-      reviewSessionId: null,
-      reviewLoading: false,
-      reviewError: '',
-      review: null,
-      reviewFilter: 'all', // 'all' | 'wrong' | 'unanswered' | 'flagged'
-    },
+    exam: createInitialExamState(),
+
+    // Stats state
+    stats: createInitialStatsState(),
+
+    // Sync stream degraded state (e.g. 503 SSE_CAPACITY_FULL)
+    syncDegraded: false,
+    syncStatusMessage: '',
 
     // Overlays
     shortcutsOpen: false,
     lightboxImage: null, // { url, fileName }
+  };
+}
+
+export function createInitialStatsState() {
+  return {
+    scope: 'bank',
+    data: null,
+    loading: false,
+    error: null,
+    loadedBankKey: null,
+  };
+}
+
+export function createInitialExamState() {
+  return {
+    tab: 'setup', // 'setup' | 'history'
+    loading: false,
+    error: '',
+    starting: false,
+    discarding: false,
+    bankId: null,
+    setup: null,
+    draftSummary: null,
+    formConfig: null,
+    activePreset: null, // 'quick' | 'standard' | 'full' | null
+    historyLoading: false,
+    historyError: '',
+    history: [],
+    accuracyPoints: [],
+    historyDetail: null,
+    historyDetailLoading: false,
+    currentResult: null,
+    reviewSessionId: null,
+    reviewLoading: false,
+    reviewError: '',
+    review: null,
+    reviewFilter: 'all', // 'all' | 'wrong' | 'unanswered' | 'flagged'
   };
 }
 
@@ -1327,6 +1348,7 @@ export function shouldRefreshForSyncTopic(route, quizMode, topic) {
   if (t === 'init') {
     out.summary = true;
     out.workbench = r === 'study';
+    out.library = r === 'bank' || r === 'wrong' || r === 'collections';
     out.examHub = r === 'exam';
     return out;
   }

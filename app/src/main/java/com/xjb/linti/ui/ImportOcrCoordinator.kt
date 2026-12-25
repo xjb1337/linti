@@ -38,7 +38,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,6 +79,7 @@ internal class ImportOcrCoordinator(
     val splitImportState: StateFlow<SplitImportUiState> = _splitImportState.asStateFlow()
 
     private var activeImportJob: Job? = null
+    private val importGuard = AtomicBoolean(false)
     private val draftPersistMutex = Mutex()
     private val confirmingGuard = AtomicBoolean(false)
     private val draftLocalIdTracker = DraftLocalIdTracker()
@@ -84,9 +87,13 @@ internal class ImportOcrCoordinator(
     internal val draftLocalIds: StateFlow<List<Long>> = _draftLocalIds.asStateFlow()
     private val splitMatchGeneration = AtomicLong()
 
-    private var materialPdf: File? = null
-    private var materialPdfName: String = ""
-    private var materialInspection: PdfPageInspection? = null
+    private val materialPdfMutex = Mutex()
+    private val materialPdfGeneration = AtomicLong()
+    private var materialPdfActiveReaders = 0
+    private val pendingDeleteMaterialFiles = mutableListOf<File>()
+    @Volatile private var materialPdf: File? = null
+    @Volatile private var materialPdfName: String = ""
+    @Volatile private var materialInspection: PdfPageInspection? = null
 
     private fun resetDraftLocalIds(count: Int) {
         _draftLocalIds.value = draftLocalIdTracker.reset(count)
@@ -94,6 +101,23 @@ internal class ImportOcrCoordinator(
 
     private fun removeDraftLocalIds(indices: Set<Int>) {
         _draftLocalIds.value = draftLocalIdTracker.removeIndices(indices)
+    }
+
+    private suspend fun <T> runSingleFlightImport(
+        onBusy: () -> T,
+        block: suspend () -> T,
+    ): T {
+        if (!importGuard.compareAndSet(false, true)) return onBusy()
+        val callerJob = currentCoroutineContext()[Job]
+        activeImportJob = callerJob
+        return try {
+            block()
+        } finally {
+            if (activeImportJob === callerJob) {
+                activeImportJob = null
+            }
+            importGuard.set(false)
+        }
     }
 
     fun backgroundImport() {
@@ -112,13 +136,13 @@ internal class ImportOcrCoordinator(
     }
 
     fun startImport(uri: Uri, kind: DocumentKind, method: ImportMethod) {
-        if (activeImportJob?.isCompleted == false) return
+        if (!importGuard.compareAndSet(false, true)) return
         activeImportJob = scope.launch {
             try {
                 when (kind) {
-                    DocumentKind.PDF -> importPdfFromUri(uri, method, navigateOnSuccess = true)
+                    DocumentKind.PDF -> importPdfFromUriInternal(uri, method, navigateOnSuccess = true)
                     DocumentKind.IMAGE, DocumentKind.CAMERA -> importImagesFromUris(listOf(uri), kind)
-                    else -> importFromUri(uri, kind, method, navigateOnSuccess = true)
+                    else -> importFromUriInternal(uri, kind, method, navigateOnSuccess = true)
                 }
             } catch (cancelled: CancellationException) {
                 _importProgress.value = ImportProgressUiState()
@@ -127,6 +151,7 @@ internal class ImportOcrCoordinator(
                 if (activeImportJob === coroutineContext[Job]) {
                     activeImportJob = null
                 }
+                importGuard.set(false)
             }
         }
     }
@@ -140,7 +165,7 @@ internal class ImportOcrCoordinator(
             tempFileToDelete?.let { f -> scope.launch(Dispatchers.IO) { f.delete() } }
             return
         }
-        if (activeImportJob?.isCompleted == false) {
+        if (!importGuard.compareAndSet(false, true)) {
             tempFileToDelete?.let { f -> scope.launch(Dispatchers.IO) { f.delete() } }
             return
         }
@@ -154,6 +179,7 @@ internal class ImportOcrCoordinator(
                 if (activeImportJob === coroutineContext[Job]) {
                     activeImportJob = null
                 }
+                importGuard.set(false)
             }
         }
     }
@@ -163,10 +189,10 @@ internal class ImportOcrCoordinator(
             onMessage("请先输入或粘贴题目内容")
             return
         }
-        if (activeImportJob?.isCompleted == false) return
+        if (!importGuard.compareAndSet(false, true)) return
         activeImportJob = scope.launch {
             try {
-                importFromText(rawText, method, navigateOnSuccess = true)
+                importFromTextInternal(rawText, method, navigateOnSuccess = true)
             } catch (cancelled: CancellationException) {
                 _importProgress.value = ImportProgressUiState()
                 throw cancelled
@@ -174,6 +200,7 @@ internal class ImportOcrCoordinator(
                 if (activeImportJob === coroutineContext[Job]) {
                     activeImportJob = null
                 }
+                importGuard.set(false)
             }
         }
     }
@@ -338,6 +365,19 @@ internal class ImportOcrCoordinator(
     }
 
     suspend fun importFromText(
+        rawText: String,
+        method: ImportMethod,
+        navigateOnSuccess: Boolean = false,
+    ): Boolean = runSingleFlightImport(
+        onBusy = {
+            onMessage("已有导入任务正在进行中，请稍候或先取消")
+            false
+        },
+    ) {
+        importFromTextInternal(rawText, method, navigateOnSuccess)
+    }
+
+    private suspend fun importFromTextInternal(
         rawText: String,
         method: ImportMethod,
         navigateOnSuccess: Boolean = false,
@@ -532,7 +572,7 @@ internal class ImportOcrCoordinator(
     private fun schedulePersistReviewDraft() {
         val state = _importState.value
         val jobId = state.jobId ?: return
-        if (state.confirmedBankId != null || state.drafts.isEmpty()) return
+        if (state.isConfirming || state.confirmedBankId != null || state.drafts.isEmpty()) return
         val snapshot = state.toReviewSnapshot()
         // 在调用顺序中进入互斥队列，避免较早的编辑在较新的编辑之后保存。
         container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -550,6 +590,20 @@ internal class ImportOcrCoordinator(
     }
 
     suspend fun importFromUri(
+        uri: Uri,
+        kind: DocumentKind?,
+        method: ImportMethod,
+        navigateOnSuccess: Boolean = false,
+    ): Boolean = runSingleFlightImport(
+        onBusy = {
+            onMessage("已有导入任务正在进行中，请稍候或先取消")
+            false
+        },
+    ) {
+        importFromUriInternal(uri, kind, method, navigateOnSuccess)
+    }
+
+    private suspend fun importFromUriInternal(
         uri: Uri,
         kind: DocumentKind?,
         method: ImportMethod,
@@ -664,6 +718,20 @@ internal class ImportOcrCoordinator(
     }
 
     suspend fun importPdfFromUri(
+        uri: Uri,
+        method: ImportMethod,
+        navigateOnSuccess: Boolean = false,
+    ): PdfImportDecision = runSingleFlightImport(
+        onBusy = {
+            val msg = "已有导入任务正在进行中，请稍候或先取消"
+            onMessage(msg)
+            PdfImportDecision.Failed(msg)
+        },
+    ) {
+        importPdfFromUriInternal(uri, method, navigateOnSuccess)
+    }
+
+    private suspend fun importPdfFromUriInternal(
         uri: Uri,
         method: ImportMethod,
         navigateOnSuccess: Boolean = false,
@@ -1005,8 +1073,10 @@ internal class ImportOcrCoordinator(
     }
 
     fun updateImportDraft(index: Int, draft: DraftQuestion) {
+        var changed = false
         _importState.update { state ->
-            if (index !in state.drafts.indices) return@update state
+            if (state.isConfirming || state.confirmedBankId != null || index !in state.drafts.indices) return@update state
+            changed = true
             if (!state.isSplitFile && !state.requiresValidAnswers) {
                 return@update state.copy(drafts = state.drafts.toMutableList().also { it[index] = draft })
             }
@@ -1017,7 +1087,7 @@ internal class ImportOcrCoordinator(
                 splitProblems = if (result.resolved) state.splitProblems - index else state.splitProblems,
             )
         }
-        schedulePersistReviewDraft()
+        if (changed) schedulePersistReviewDraft()
     }
 
     fun batchDeleteDrafts(indices: Set<Int>) {
@@ -1027,6 +1097,7 @@ internal class ImportOcrCoordinator(
         var emptyJobIdToDelete: Long? = null
         var deletedIndices: Set<Int> = emptySet()
         _importState.update { state ->
+            if (state.isConfirming || state.confirmedBankId != null) return@update state
             val validIndices = indices.filterTo(HashSet()) { it in state.drafts.indices }
             if (validIndices.isEmpty()) return@update state
             deletedIndices = validIndices
@@ -1055,18 +1126,21 @@ internal class ImportOcrCoordinator(
         }
         if (deletedIndices.isNotEmpty()) {
             removeDraftLocalIds(deletedIndices)
+            if (shouldReleaseImmediately && removedImages.isNotEmpty()) {
+                releaseQuestionImages(removedImages)
+            }
+            emptyJobIdToDelete?.let { deleteImportJob(it) } ?: schedulePersistReviewDraft()
         }
-        if (shouldReleaseImmediately && removedImages.isNotEmpty()) {
-            releaseQuestionImages(removedImages)
-        }
-        emptyJobIdToDelete?.let { deleteImportJob(it) } ?: schedulePersistReviewDraft()
     }
 
     fun batchChangeDraftType(indices: Set<Int>, type: QuestionType) {
         if (indices.isEmpty()) return
+        var changed = false
         _importState.update { state ->
+            if (state.isConfirming || state.confirmedBankId != null) return@update state
             val validIndices = indices.filterTo(HashSet()) { it in state.drafts.indices }
             if (validIndices.isEmpty()) return@update state
+            changed = true
             val updatedProblems = state.splitProblems.toMutableMap()
             val updatedDrafts = state.drafts.mapIndexed { index, draft ->
                 if (index !in validIndices || draft.type == type) return@mapIndexed draft
@@ -1081,12 +1155,15 @@ internal class ImportOcrCoordinator(
             }
             state.copy(drafts = updatedDrafts, splitProblems = updatedProblems)
         }
-        schedulePersistReviewDraft()
+        if (changed) schedulePersistReviewDraft()
     }
 
     fun confirmAllValidImportDrafts(): Int {
         var confirmed = 0
+        var changed = false
         _importState.update { state ->
+            if (state.isConfirming || state.confirmedBankId != null) return@update state
+            changed = true
             val updatedProblems = state.splitProblems.toMutableMap()
             val updatedDrafts = state.drafts.mapIndexed { index, draft ->
                 if (!draft.needsReview) return@mapIndexed draft
@@ -1111,14 +1188,17 @@ internal class ImportOcrCoordinator(
             }
             state.copy(drafts = updatedDrafts, splitProblems = updatedProblems)
         }
-        schedulePersistReviewDraft()
+        if (changed) schedulePersistReviewDraft()
         return confirmed
     }
 
     fun resolveSplitConflict(index: Int, useExternalAnswer: Boolean) {
+        var changed = false
         _importState.update { state ->
+            if (state.isConfirming || state.confirmedBankId != null) return@update state
             if (!state.isSplitFile || index !in state.drafts.indices) return@update state
             val problem = state.splitProblems[index] as? SplitDraftProblem.Conflict ?: return@update state
+            changed = true
             val draft = state.drafts[index]
             val candidate = if (useExternalAnswer) {
                 SplitFileMatcher.applyExternalAnswer(draft, problem.externalAnswer)
@@ -1142,12 +1222,14 @@ internal class ImportOcrCoordinator(
                 splitProblems = state.splitProblems - index,
             )
         }
-        schedulePersistReviewDraft()
+        if (changed) schedulePersistReviewDraft()
     }
 
     fun updateImportTargetBank(bankId: Long?) {
+        var changed = false
         _importState.update { state ->
-            if (state.targetBankId == bankId) return@update state
+            if (state.isConfirming || state.confirmedBankId != null || state.targetBankId == bankId) return@update state
+            changed = true
             if (bankId == null) {
                 state.copy(
                     targetBankId = null,
@@ -1158,17 +1240,27 @@ internal class ImportOcrCoordinator(
                 state.copy(targetBankId = bankId, targetChapterId = null)
             }
         }
-        schedulePersistReviewDraft()
+        if (changed) schedulePersistReviewDraft()
     }
 
     fun updateImportTargetChapter(chapterId: Long?) {
-        _importState.update { it.copy(targetChapterId = chapterId) }
-        schedulePersistReviewDraft()
+        var changed = false
+        _importState.update { state ->
+            if (state.isConfirming || state.confirmedBankId != null || state.targetChapterId == chapterId) return@update state
+            changed = true
+            state.copy(targetChapterId = chapterId)
+        }
+        if (changed) schedulePersistReviewDraft()
     }
 
     fun updateImportNewBankName(name: String) {
-        _importState.update { it.copy(newBankName = name) }
-        schedulePersistReviewDraft()
+        var changed = false
+        _importState.update { state ->
+            if (state.isConfirming || state.confirmedBankId != null || state.newBankName == name) return@update state
+            changed = true
+            state.copy(newBankName = name)
+        }
+        if (changed) schedulePersistReviewDraft()
     }
 
     fun selectSplitQuestionFile(uri: Uri?) = selectSplitSlot(isQuestion = true, uri = uri)
@@ -1333,6 +1425,16 @@ internal class ImportOcrCoordinator(
                     return true
                 }
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "matchSplitFiles failed", error)
+            if (splitMatchGeneration.get() == generation) {
+                _splitImportState.update {
+                    it.copy(matchError = error.message?.takeIf { msg -> msg.isNotBlank() } ?: "分文件解析匹配失败，请重试")
+                }
+            }
+            return false
         } finally {
             if (stagedImages.isNotEmpty()) releaseQuestionImages(stagedImages)
             if (splitMatchGeneration.get() == generation) {
@@ -1412,17 +1514,47 @@ internal class ImportOcrCoordinator(
     }
 
     fun clearMaterialFile() {
-        val old = materialPdf
-        materialPdf = null
-        materialPdfName = ""
-        materialInspection = null
-        if (old != null) {
-            scope.launch(Dispatchers.IO) { old.delete() }
+        materialPdfGeneration.incrementAndGet()
+        scope.launch(Dispatchers.IO) {
+            val toDelete = materialPdfMutex.withLock {
+                val old = materialPdf
+                materialPdf = null
+                materialPdfName = ""
+                materialInspection = null
+                if (old != null) {
+                    if (materialPdfActiveReaders > 0) {
+                        pendingDeleteMaterialFiles += old
+                        null
+                    } else {
+                        old
+                    }
+                } else {
+                    null
+                }
+            }
+            toDelete?.delete()
         }
     }
 
     suspend fun readMaterial(uri: Uri): MaterialFileResult = withContext(Dispatchers.IO) {
-        clearMaterialFile()
+        val gen = materialPdfGeneration.incrementAndGet()
+        val oldToDelete = materialPdfMutex.withLock {
+            val old = materialPdf
+            materialPdf = null
+            materialPdfName = ""
+            materialInspection = null
+            if (old != null) {
+                if (materialPdfActiveReaders > 0) {
+                    pendingDeleteMaterialFiles += old
+                    null
+                } else {
+                    old
+                }
+            } else {
+                null
+            }
+        }
+        oldToDelete?.delete()
         try {
             val name = queryDisplayName(uri) ?: "材料"
             val kind = DocumentKind.fromFileName(name)
@@ -1430,36 +1562,33 @@ internal class ImportOcrCoordinator(
                 ?: return@withContext MaterialFileResult.Failed("请选择 PDF、DOCX、TXT、XLSX 或 CSV 文件")
             if (kind == DocumentKind.PDF) {
                 val file = copyUriToPdfTemp(uri)
-                val inspection = PdfPageInspector().inspectFile(file)
-                when (val plan = PdfOcrPlanner.plan(inspection)) {
-                    is PdfOcrPlan.AllTextUsable -> {
-                        val text = extractPdfAllText(file)
-                        file.delete()
-                        if (text.isBlank()) MaterialFileResult.Failed("文件未读取到文字")
-                        else MaterialFileResult.Text(text, name)
+                var keepFile = false
+                try {
+                    val inspection = PdfPageInspector().inspectFile(file)
+                    when (val plan = PdfOcrPlanner.plan(inspection)) {
+                        is PdfOcrPlan.AllTextUsable -> {
+                            val text = extractPdfAllText(file)
+                            if (text.isBlank()) MaterialFileResult.Failed("文件未读取到文字")
+                            else MaterialFileResult.Text(text, name)
+                        }
+                        is PdfOcrPlan.NeedsOcr -> {
+                            materialPdfMutex.withLock {
+                                if (materialPdfGeneration.get() == gen) {
+                                    materialPdf = file
+                                    materialPdfName = name
+                                    materialInspection = inspection
+                                    keepFile = true
+                                }
+                            }
+                            MaterialFileResult.NeedsOcr(inspection.scanPages.size, inspection.pageCount)
+                        }
+                        is PdfOcrPlan.Encrypted -> MaterialFileResult.Failed(plan.message)
+                        is PdfOcrPlan.LoadFailed -> MaterialFileResult.Failed(plan.message)
+                        is PdfOcrPlan.Empty -> MaterialFileResult.Failed("PDF 没有可读取的页面")
+                        is PdfOcrPlan.TooManyPages -> MaterialFileResult.Failed("PDF 超过页数上限，请拆分文件")
                     }
-                    is PdfOcrPlan.NeedsOcr -> {
-                        materialPdf = file
-                        materialPdfName = name
-                        materialInspection = inspection
-                        MaterialFileResult.NeedsOcr(inspection.scanPages.size, inspection.pageCount)
-                    }
-                    is PdfOcrPlan.Encrypted -> {
-                        file.delete()
-                        MaterialFileResult.Failed(plan.message)
-                    }
-                    is PdfOcrPlan.LoadFailed -> {
-                        file.delete()
-                        MaterialFileResult.Failed(plan.message)
-                    }
-                    is PdfOcrPlan.Empty -> {
-                        file.delete()
-                        MaterialFileResult.Failed("PDF 没有可读取的页面")
-                    }
-                    is PdfOcrPlan.TooManyPages -> {
-                        file.delete()
-                        MaterialFileResult.Failed("PDF 超过页数上限，请拆分文件")
-                    }
+                } finally {
+                    if (!keepFile) file.delete()
                 }
             } else {
                 val result = application.contentResolver.openInputStream(uri)?.use {
@@ -1477,14 +1606,23 @@ internal class ImportOcrCoordinator(
     }
 
     suspend fun recognizeMaterialPdf(): MaterialFileResult {
-        val file = materialPdf ?: return MaterialFileResult.Failed("请重新选择文件")
-        val name = materialPdfName
-        val inspection = materialInspection
+        val snapshot = materialPdfMutex.withLock {
+            val file = materialPdf ?: return@withLock null
+            materialPdfActiveReaders++
+            Triple(file, materialPdfName, materialInspection) to materialPdfGeneration.get()
+        } ?: return MaterialFileResult.Failed("请重新选择文件")
+        val (triple, gen) = snapshot
+        val (file, name, inspection) = triple
         val client = try {
             aiClientProvider()
         } catch (e: AiConfigurationException) {
+            releaseMaterialPdfReader()
             return MaterialFileResult.Failed(e.message ?: "AI 配置无效", needsSettings = true)
-        } ?: return MaterialFileResult.Failed("请先在「我的 → AI 服务」配置支持视觉多模态的模型 API Key", needsSettings = true)
+        }
+        if (client == null) {
+            releaseMaterialPdfReader()
+            return MaterialFileResult.Failed("请先在「我的 → AI 服务」配置支持视觉多模态的模型 API Key", needsSettings = true)
+        }
 
         return try {
             val scanPages = inspection?.scanPages?.takeIf { it.isNotEmpty() }
@@ -1505,7 +1643,9 @@ internal class ImportOcrCoordinator(
                 MaterialFileResult.Failed("文件未识别到文字")
             } else {
                 result.warnings.forEach { onMessage(it) }
-                clearMaterialFile()
+                if (materialPdfGeneration.get() == gen) {
+                    clearMaterialFile()
+                }
                 MaterialFileResult.Text(combined, name)
             }
         } catch (e: CancellationException) {
@@ -1513,11 +1653,30 @@ internal class ImportOcrCoordinator(
         } catch (e: Exception) {
             Log.w(TAG, "recognizeMaterialPdf failed", e)
             MaterialFileResult.Failed(e.message?.takeIf { it.isNotBlank() } ?: "PDF 多模态文字提取失败，请重试")
+        } finally {
+            releaseMaterialPdfReader()
+        }
+    }
+
+    private suspend fun releaseMaterialPdfReader() {
+        val toDelete = materialPdfMutex.withLock {
+            materialPdfActiveReaders = (materialPdfActiveReaders - 1).coerceAtLeast(0)
+            if (materialPdfActiveReaders == 0 && pendingDeleteMaterialFiles.isNotEmpty()) {
+                pendingDeleteMaterialFiles.toList().also { pendingDeleteMaterialFiles.clear() }
+            } else {
+                emptyList()
+            }
+        }
+        if (toDelete.isNotEmpty()) {
+            withContext(Dispatchers.IO + NonCancellable) {
+                toDelete.forEach { it.delete() }
+            }
         }
     }
 
     fun onReviewScreenLeft() {
         val state = _importState.value
+        if (state.isConfirming || confirmingGuard.get()) return
         if (state.confirmedBankId != null) {
             deletePreviewFilesAsync(state)
             resetDraftLocalIds(0)

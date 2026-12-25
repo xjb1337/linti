@@ -200,7 +200,12 @@ export function getFlashcardState() {
   return fcState;
 }
 
-export function resetFlashcardViewCache() {
+export function resetFlashcardViewCache({ clearData = false } = {}) {
+  if (clearData) {
+    reqSeq += 1;
+    fcState = createFlashcardState();
+    return;
+  }
   fcState.loaded = false;
   fcState.loadedKey = null;
 }

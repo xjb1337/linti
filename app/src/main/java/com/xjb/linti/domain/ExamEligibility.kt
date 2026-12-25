@@ -46,14 +46,6 @@ object ExamEligibility {
         return letters.all { it.toString() in labels }
     }
 
-    private fun validJudgeAnswer(answer: String): Boolean {
-        val token = Normalizer.normalize(answer, Normalizer.Form.NFKC)
-            .trim()
-            .lowercase(Locale.ROOT)
-            .trim('。', '.', '！', '!', '；', ';', ' ')
-        return token in setOf(
-            "错误", "错", "×", "x", "f", "false", "否", "不正确",
-            "正确", "对", "√", "t", "true", "是",
-        )
-    }
+    private fun validJudgeAnswer(answer: String): Boolean =
+        AnswerNormalizer.normalizeJudgeExact(answer) != null
 }

@@ -171,8 +171,15 @@ class QuizUxUpgradeTest {
             followUpCoordinator.stateFor(2L).messages.size == 4
         }
 
-        // 4. QuizNoteSheet 快捷标签插入与保存
-        compose.onNodeWithContentDescription("笔记（已有内容）").performClick()
+        // 4. QuizNoteSheet 快捷标签插入与保存（笔记入口已收纳至更多设置）
+        compose.onNodeWithTag("quiz-note-indicator", useUnmergedTree = true).assertExists()
+        compose.onNodeWithContentDescription("更多设置").performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("quiz-note-toggle").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("quiz-note-toggle")
+            .performScrollTo()
+            .performSemanticsAction(SemanticsActions.OnClick)
         compose.waitUntil(5_000) {
             compose.onAllNodesWithTag("quiz-note-sheet").fetchSemanticsNodes().isNotEmpty()
         }

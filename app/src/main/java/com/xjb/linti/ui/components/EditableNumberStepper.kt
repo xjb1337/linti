@@ -23,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -85,12 +86,21 @@ fun EditableNumberStepper(
     val maxDigits = remember(max) { (max.toString().length + 1).coerceIn(2, 5) }
 
     var isFocused by remember { mutableStateOf(false) }
+    var dirtyWhileFocused by remember { mutableStateOf(false) }
+    var lastCommittedValue by remember { mutableIntStateOf(value) }
     var pendingClearFocus by remember { mutableStateOf(false) }
     var textState by remember { mutableStateOf(TextFieldValue(value.toString(), TextRange(value.toString().length))) }
 
     LaunchedEffect(value, isFocused) {
-        if (!isFocused && textState.text != value.toString()) {
-            val formatted = value.toString()
+        val formatted = value.toString()
+        if (value != lastCommittedValue) {
+            lastCommittedValue = value
+            dirtyWhileFocused = false
+            if (textState.text != formatted) {
+                textState = TextFieldValue(formatted, TextRange(formatted.length))
+            }
+        } else if (!isFocused && (dirtyWhileFocused || textState.text != formatted)) {
+            dirtyWhileFocused = false
             textState = TextFieldValue(formatted, TextRange(formatted.length))
         }
     }
@@ -114,6 +124,8 @@ fun EditableNumberStepper(
             clamped
         }
         val formatted = target.toString()
+        dirtyWhileFocused = false
+        lastCommittedValue = target
         textState = TextFieldValue(formatted, TextRange(formatted.length))
         if (target != value) {
             onValueChange(target)
@@ -148,6 +160,8 @@ fun EditableNumberStepper(
             onClick = {
                 val base = commitText(textState.text, notifyClamp = false)
                 val next = (base - step).coerceIn(min, max)
+                lastCommittedValue = next
+                dirtyWhileFocused = false
                 textState = TextFieldValue(next.toString(), TextRange(next.toString().length))
                 onValueChange(next)
             },
@@ -198,8 +212,14 @@ fun EditableNumberStepper(
                     val cursor = next.selection.end.coerceIn(0, filtered.length)
                     textState = TextFieldValue(filtered, TextRange(cursor))
                     val parsed = filtered.toIntOrNull()
-                    if (parsed != null && parsed in min..max && parsed != value) {
-                        onValueChange(parsed)
+                    if (parsed != null && parsed in min..max) {
+                        dirtyWhileFocused = false
+                        lastCommittedValue = parsed
+                        if (parsed != value) {
+                            onValueChange(parsed)
+                        }
+                    } else {
+                        dirtyWhileFocused = true
                     }
                 },
                 enabled = enabled,
@@ -222,12 +242,15 @@ fun EditableNumberStepper(
                     .onFocusChanged { focusState ->
                         if (focusState.isFocused) {
                             isFocused = true
+                            dirtyWhileFocused = false
                             if (textState.text.isNotEmpty()) {
                                 textState = textState.copy(selection = TextRange(0, textState.text.length))
                             }
                         } else if (isFocused) {
                             isFocused = false
-                            commitText(textState.text, notifyClamp = true)
+                            if (dirtyWhileFocused || textState.text != value.toString()) {
+                                commitText(textState.text, notifyClamp = true)
+                            }
                         }
                     }
                     .then(if (valueTag != null) Modifier.testTag(valueTag) else Modifier),
@@ -251,6 +274,8 @@ fun EditableNumberStepper(
             onClick = {
                 val base = commitText(textState.text, notifyClamp = false)
                 val next = (base + step).coerceIn(min, max)
+                lastCommittedValue = next
+                dirtyWhileFocused = false
                 textState = TextFieldValue(next.toString(), TextRange(next.toString().length))
                 onValueChange(next)
             },

@@ -130,7 +130,7 @@ fun ExamHistoryScreen(
                         },
                     )
                 }
-                else -> items(state.entries, key = { it.sessionId }) { entry ->
+                else -> items(state.entries, key = { it.sessionId }, contentType = { "exam_history_row" }) { entry ->
                     ExamHistoryRow(
                         entry = entry,
                         onClick = { onOpenSession(entry.sessionId) },

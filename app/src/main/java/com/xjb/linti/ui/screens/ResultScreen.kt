@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,14 +31,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.TypeStats
 import com.xjb.linti.ui.LintiViewModel
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import com.xjb.linti.ui.components.LintiProgressRing
 import com.xjb.linti.ui.components.EmptyState
@@ -109,7 +110,7 @@ fun ResultScreen(
             }
             item {
                 val palette = LocalLintiPalette.current
-                val passTint = if (data.grading.passed) Color(0xFF4ADE80) else Color(0xFFFCA5A5)
+                val passTint = if (data.grading.passed) palette.heroSuccess else palette.heroError
                 var entered by remember(data.sessionId) { mutableStateOf(false) }
                 LaunchedEffect(data.sessionId) { entered = true }
                 val animatedScore by animateFloatAsState(
@@ -117,39 +118,50 @@ fun ResultScreen(
                     animationSpec = tween(LintiMotion.ScoreRollMillis, easing = LintiMotion.EaseOut),
                     label = "result-score-roll",
                 )
+                val fontScale = LocalDensity.current.fontScale
                 LintiCard(
                     modifier = Modifier.fillMaxWidth(),
                     containerColor = palette.heroContainer,
                     shapeRadius = 24.dp,
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                        val stackRing = maxWidth < 310.dp || fontScale >= 1.3f
+                        val scoreFontSize = when {
+                            maxWidth < 290.dp || fontScale >= 1.5f -> 38.sp
+                            maxWidth < 330.dp || fontScale >= 1.3f -> 44.sp
+                            else -> 54.sp
+                        }
+                        val scoreLineHeight = scoreFontSize * 1.05f
+                        val scoreSummary: @Composable (Modifier) -> Unit = { summaryModifier ->
+                            Column(
+                                modifier = summaryModifier,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 Text(
                                     text = "${data.bankName} · ${data.mode.label}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = palette.heroSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     Text(
                                         text = formatScore(animatedScore.toDouble()),
                                         style = MaterialTheme.typography.displaySmall.copy(
-                                            fontSize = 54.sp,
-                                            lineHeight = 56.sp,
+                                            fontSize = scoreFontSize,
+                                            lineHeight = scoreLineHeight,
                                         ),
                                         fontWeight = FontWeight.Bold,
                                         color = passTint,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                     Text(
                                         text = " / ${formatScore(data.grading.maxScore)} 分",
                                         style = MaterialTheme.typography.titleMedium,
                                         color = palette.heroSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.padding(bottom = 8.dp),
                                     )
                                 }
@@ -163,6 +175,8 @@ fun ResultScreen(
                                     background = passTint.copy(alpha = 0.16f),
                                 )
                             }
+                        }
+                        val accuracyRing: @Composable () -> Unit = {
                             LintiProgressRing(
                                 progress = data.grading.accuracy.toFloat(),
                                 centerText = formatPercent(data.grading.accuracy),
@@ -176,11 +190,34 @@ fun ResultScreen(
                                 animateOnEnter = true,
                             )
                         }
-                        Text(
-                            text = "用时 ${formatDuration(data.durationSeconds)} · 共 ${data.questions.size} 题 · 限时 ${data.config.durationMinutes} 分钟",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.heroSecondary,
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            if (stackRing) {
+                                scoreSummary(Modifier.fillMaxWidth())
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    accuracyRing()
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    scoreSummary(Modifier.weight(1f))
+                                    accuracyRing()
+                                }
+                            }
+                            Text(
+                                text = "用时 ${formatDuration(data.durationSeconds)} · 共 ${data.questions.size} 题 · 限时 ${data.config.durationMinutes} 分钟",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.heroSecondary,
+                            )
+                        }
                     }
                 }
             }

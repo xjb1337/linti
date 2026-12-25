@@ -50,7 +50,7 @@ class QuestionImageStore(val directory: File) {
         }
     }
 
-    @Synchronized fun import(input: InputStream): QuestionImage {
+    fun import(input: InputStream): QuestionImage {
         val bytes = input.use { stream ->
             val out = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
@@ -90,7 +90,11 @@ class QuestionImageStore(val directory: File) {
                     ExifInterface.ORIENTATION_ROTATE_270 -> setRotate(-90f)
                 }
             }
-            oriented = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            oriented = if (matrix.isIdentity) {
+                bitmap
+            } else {
+                Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            }
             val factor = minOf(1f, MAX_EDGE.toFloat() / max(oriented.width, oriented.height))
             resized = if (factor < 1f) Bitmap.createScaledBitmap(
                 oriented, max(1, (oriented.width * factor).roundToInt()), max(1, (oriented.height * factor).roundToInt()), true,
@@ -99,18 +103,29 @@ class QuestionImageStore(val directory: File) {
             val output = ByteArrayOutputStream()
             check(resized.compress(if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG, 85, output)) { "图片压缩失败" }
             val normalized = output.toByteArray()
+            val width = resized.width
+            val height = resized.height
             val hash = sha256(normalized)
             val fileName = hash + if (png) ".png" else ".jpg"
             directory.mkdirs()
             val target = File(directory, fileName)
-            if (!target.exists() || target.length() != normalized.size.toLong() || sha256(target.readBytes()) != hash) {
-                val temporary = File.createTempFile("image-", ".tmp", directory)
-                try {
-                    temporary.writeBytes(normalized)
-                    check(temporary.renameTo(target) || (target.isFile && target.readBytes().contentEquals(normalized))) { "图片保存失败" }
-                } finally { temporary.delete() }
+            val temporary = if (!target.exists() || target.length() != normalized.size.toLong() || sha256(target.readBytes()) != hash) {
+                File.createTempFile("image-", ".tmp", directory).also { it.writeBytes(normalized) }
+            } else {
+                null
             }
-            return QuestionImage(fileName, resized.width, resized.height).also(::retain)
+            return try {
+                synchronized(this) {
+                    if (temporary != null &&
+                        (!target.exists() || target.length() != normalized.size.toLong() || sha256(target.readBytes()) != hash)
+                    ) {
+                        check(temporary.renameTo(target) || (target.isFile && target.readBytes().contentEquals(normalized))) { "图片保存失败" }
+                    }
+                    QuestionImage(fileName, width, height).also(::retain)
+                }
+            } finally {
+                temporary?.delete()
+            }
         } finally {
             if (resized !== oriented && resized !== bitmap) resized.recycle()
             if (oriented !== bitmap) oriented.recycle()

@@ -36,6 +36,8 @@ import {
   loadQuizSnapshot,
   clearQuizSnapshot,
   createAnswerOutbox,
+  createInitialExamState,
+  createInitialStatsState,
   shouldRetryExamSave,
   shouldRefreshForSyncTopic,
   h,
@@ -48,6 +50,7 @@ import {
   renderMobileShellHeader,
   renderMobileBottomNav,
   openBankPickerModal,
+  closeOverlayModals,
   renderConnectionPill,
 } from './layout.js';
 import { renderWorkbench } from './workbench.js';
@@ -55,6 +58,9 @@ import {
   renderBankBrowse,
   renderWrongBook,
   renderCollections,
+  invalidateLibraryCache,
+  isLibraryRouteBankScoped,
+  resetLibraryCacheForBankChange,
   resetLibraryCache,
 } from './library.js';
 import {
@@ -123,6 +129,7 @@ let examLeavePending = false;
 let syncStream = null;
 let syncLastRev = 0;
 let syncRefreshTimer = null;
+let syncDegradedNotified = false;
 let pendingSyncFlags = { summary: false, workbench: false, library: false, examHub: false };
 let sessionScope = null;
 let answerOutbox = createAnswerOutbox(null);
@@ -299,6 +306,9 @@ function stopSyncStream() {
     window.clearTimeout(syncRefreshTimer);
     syncRefreshTimer = null;
   }
+  syncDegradedNotified = false;
+  state.syncDegraded = false;
+  state.syncStatusMessage = '';
   pendingSyncFlags = { summary: false, workbench: false, library: false, examHub: false };
   if (syncStream && typeof syncStream.close === 'function') {
     syncStream.close();
@@ -339,7 +349,16 @@ function scheduleSyncRefresh(flags) {
       const activeEl = document.activeElement;
       const typingInSearch = activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA');
       if (!typingInSearch) {
+        const prevScrollY = typeof window.scrollY === 'number' ? window.scrollY : 0;
+        invalidateLibraryCache(state.route);
         renderRouteContent();
+        if (prevScrollY > 0 && typeof window.requestAnimationFrame === 'function') {
+          window.requestAnimationFrame(() => {
+            if (Math.abs((window.scrollY || 0) - prevScrollY) > 4) {
+              window.scrollTo({ top: prevScrollY, behavior: 'auto' });
+            }
+          });
+        }
       }
     }
   }, 300);
@@ -349,9 +368,28 @@ function startSyncStream() {
   if (syncStream || typeof api.subscribeEvents !== 'function') return;
   syncStream = api.subscribeEvents({
     sinceRev: syncLastRev,
-    onStatus: (status) => {
+    onStatus: (status, info = {}) => {
       if (status === 'open') {
+        const wasDegraded = Boolean(state.syncDegraded);
+        syncDegradedNotified = false;
+        state.syncDegraded = false;
+        state.syncStatusMessage = '';
+        if (wasDegraded && state.view === 'app' && state.route !== 'quiz') {
+          refreshShellChrome();
+        }
         checkHeartbeat();
+      } else if (status === 'degraded') {
+        const message = info?.message || '实时同步连接数已满或受限，仍可手动刷新';
+        const changed = !state.syncDegraded || state.syncStatusMessage !== message;
+        state.syncDegraded = true;
+        state.syncStatusMessage = message;
+        if (changed && state.view === 'app' && state.route !== 'quiz') {
+          refreshShellChrome();
+        }
+        if (!syncDegradedNotified && state.view === 'app') {
+          syncDegradedNotified = true;
+          toast(message, 'info');
+        }
       }
     },
     onEvent: (data) => {
@@ -362,13 +400,14 @@ function startSyncStream() {
       const topic = String(data.topic || '');
       if (topic === 'init' && !data.stale) return;
       const lowerTopic = topic.toLowerCase();
-      if (lowerTopic === 'flashcards' || lowerTopic === 'questions' || lowerTopic === 'banks') {
+      const isStaleInit = lowerTopic === 'init' && Boolean(data.stale);
+      if (isStaleInit || lowerTopic === 'flashcards' || lowerTopic === 'questions' || lowerTopic === 'banks') {
         resetFlashcardViewCache();
         if (state.route === 'flashcards') {
           renderRouteContent();
         }
       }
-      if (lowerTopic === 'questions' || lowerTopic === 'banks') {
+      if (isStaleInit || lowerTopic === 'questions' || lowerTopic === 'banks') {
         resetPapersViewCache();
         if (state.route === 'papers') {
           renderRouteContent();
@@ -412,12 +451,34 @@ function applySyncedAnswer({ item, res }) {
 function resetClientSession() {
   stopSyncStream();
   syncLastRev = 0;
+  bankMetaSeq += 1;
+  refreshStatsSeq += 1;
   bindAnswerSession(null);
   teardownQuizSession();
   clearQuizSnapshot();
   resetLibraryCache();
+  resetFlashcardViewCache({ clearData: true });
+  resetPapersViewCache({ clearData: true });
+  state.stats = createInitialStatsState();
+  state.exam = createInitialExamState();
+  state.banks = [];
+  state.bankMeta = null;
+  state.activeBankId = null;
+  state.selectedMode = null;
+  state.summary = {
+    todayAnswered: 0,
+    dailyGoal: 30,
+    streakDays: 0,
+    totalAnswered: 0,
+    accuracy: null,
+    pendingWrong: 0,
+  };
+  state.quiz.questions = [];
+  examLeaveModalOpen = false;
+  examSubmitModalOpen = false;
   state.shortcutsOpen = false;
   state.lightboxImage = null;
+  closeOverlayModals(overlayRoot);
 }
 
 async function flushOfflineSubmissions() {
@@ -644,29 +705,12 @@ async function submitPairPin() {
 }
 
 async function logout() {
-  bindAnswerSession(null);
-  stopSyncStream();
-  syncLastRev = 0;
-  teardownQuizSession();
-  clearQuizSnapshot();
-  resetLibraryCache();
+  resetClientSession();
   try {
     await api.logout();
   } catch {
     // Drop to pair view even if network request fails.
   }
-  state.banks = [];
-  state.bankMeta = null;
-  state.activeBankId = null;
-  state.summary = {
-    todayAnswered: 0,
-    dailyGoal: 30,
-    streakDays: 0,
-    totalAnswered: 0,
-    accuracy: null,
-    pendingWrong: 0,
-  };
-  state.quiz.questions = [];
   state.view = 'pair';
   state.route = 'study';
   state.pairPin = '';
@@ -2122,11 +2166,17 @@ function openBankPicker() {
     state.selectedMode = null;
     resetFlashcardViewCache();
     resetPapersViewCache();
+    resetLibraryCacheForBankChange();
     await loadBankMeta(nextBankId, true);
     refreshSummary();
     if (state.route === 'stats' && state.stats.scope === 'bank') {
       refreshStats(true);
-    } else if (state.route === 'flashcards' || state.route === 'papers') {
+    } else if (
+      state.route === 'flashcards' ||
+      state.route === 'papers' ||
+      ((state.route === 'bank' || state.route === 'wrong' || state.route === 'collections') &&
+        isLibraryRouteBankScoped(state.route))
+    ) {
       renderRouteContent();
     }
   });
@@ -2141,6 +2191,8 @@ function buildShellProps() {
     activeBankName: activeBank?.name || '',
     pendingWrong: Number(state.summary?.pendingWrong ?? activeBank?.wrongCount ?? 0),
     connectionStatus: state.connectionStatus,
+    syncDegraded: Boolean(state.syncDegraded),
+    syncStatusMessage: state.syncStatusMessage || '',
     theme: state.theme,
     fontSize: state.fontSize,
     onNavigate: navigateTo,

@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.outlined.VisibilityOff
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -44,7 +43,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.FlashcardAnswer
@@ -58,6 +56,7 @@ import com.xjb.linti.ui.components.AiExplanationSection
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.QuestionImages
@@ -139,17 +138,17 @@ fun ReciteScreen(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        FilterChip(
+                        LintiFilterChip(
                             selected = selectedBankId == null,
                             onClick = { selectedBankId = null },
-                            label = { Text("全部题库") },
+                            label = "全部题库",
                             modifier = Modifier.testTag("recite-bank-all"),
                         )
                         banks.forEach { bank ->
-                            FilterChip(
+                            LintiFilterChip(
                                 selected = selectedBankId == bank.id,
                                 onClick = { selectedBankId = bank.id },
-                                label = { Text(bank.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                label = bank.name,
                                 modifier = Modifier.testTag("recite-bank-${bank.id}"),
                             )
                         }
@@ -162,31 +161,25 @@ fun ReciteScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
-                    FilterChip(
+                    LintiFilterChip(
                         selected = hideAnswers,
                         onClick = { hideAnswers = !hideAnswers },
-                        label = { Text("默背模式") },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = if (hideAnswers) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp),
-                            )
-                        },
+                        label = "默背模式",
+                        leadingIcon = if (hideAnswers) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                         modifier = Modifier.testTag("recite-hide-answer-toggle"),
                     )
                     if (availableTypes.size > 1) {
-                        FilterChip(
+                        LintiFilterChip(
                             selected = typeFilter == null,
                             onClick = { typeFilter = null },
-                            label = { Text("全部题型") },
+                            label = "全部题型",
                             modifier = Modifier.testTag("recite-type-all"),
                         )
                         availableTypes.forEach { type ->
-                            FilterChip(
+                            LintiFilterChip(
                                 selected = typeFilter == type,
                                 onClick = { typeFilter = type },
-                                label = { Text(type.label) },
+                                label = type.label,
                                 modifier = Modifier.testTag("recite-type-${type.name.lowercase()}"),
                             )
                         }

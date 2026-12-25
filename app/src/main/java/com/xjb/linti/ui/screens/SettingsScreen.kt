@@ -154,7 +154,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                             DashboardStatCell(
                                 value = summary?.accuracy?.let(::formatPercent) ?: "0%",
                                 label = "正确率",
-                                color = Color(0xFF4ADE80),
+                                color = palette.heroSuccess,
                                 labelColor = palette.heroSecondary,
                                 modifier = Modifier.weight(1f),
                             )

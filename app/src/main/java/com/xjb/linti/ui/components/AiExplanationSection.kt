@@ -1,5 +1,10 @@
 package com.xjb.linti.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,6 +52,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -170,6 +177,7 @@ fun AiExplanationContent(
     onGenerate: () -> Unit,
     onDelete: () -> Unit,
     onAppendToNote: (() -> Unit)? = null,
+    onCancel: (() -> Unit)? = null,
     followUpState: AiFollowUpThreadState? = null,
     onFollowUpPreset: ((AiFollowUpPreset) -> Unit)? = null,
     onFollowUpSend: ((String) -> Unit)? = null,
@@ -178,9 +186,13 @@ fun AiExplanationContent(
     onClearFollowUp: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
+    val haptic = LocalHapticFeedback.current
     if (record == null && !request.loading && request.error == null) {
         Surface(
-            onClick = onGenerate,
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onGenerate()
+            },
             shape = CircleShape,
             color = palette.aiSoft,
             modifier = Modifier
@@ -258,7 +270,11 @@ fun AiExplanationContent(
                     )
                 }
             }
-            if (request.loading) {
+            AnimatedVisibility(
+                visible = request.loading,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
                 Column(
                     modifier = Modifier.fillMaxWidth().testTag("ai-explanation-loading"),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -270,7 +286,20 @@ fun AiExplanationContent(
                             color = palette.aiAccent,
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("正在生成解析…", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                        Text(
+                            text = "正在生成解析…",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onCancel != null) {
+                            TextButton(
+                                onClick = onCancel,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("ai-explanation-cancel"),
+                            ) {
+                                Text("取消", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                            }
+                        }
                     }
                     LintiPulseSkeleton(modifier = Modifier.fillMaxWidth().height(13.dp))
                     LintiPulseSkeleton(modifier = Modifier.fillMaxWidth(0.86f).height(13.dp))
@@ -285,47 +314,72 @@ fun AiExplanationContent(
                     modifier = Modifier.testTag("ai-explanation-error"),
                 )
             }
-            Row(
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Surface(
-                    onClick = onGenerate,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onGenerate()
+                    },
                     enabled = !request.loading,
                     shape = CircleShape,
                     color = palette.surfaceContainer,
-                    modifier = Modifier.testTag("ai-explanation-generate"),
+                    modifier = Modifier
+                        .align(Alignment.CenterVertically)
+                        .heightIn(min = 48.dp)
+                        .testTag("ai-explanation-generate"),
                 ) {
-                    Text(
-                        text = if (record == null) "AI 解析" else "重新生成",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (request.loading) palette.textTertiary else palette.textPrimary,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    )
-                }
-                if (record != null && onAppendToNote != null) {
-                    Surface(
-                        onClick = onAppendToNote,
-                        enabled = !request.loading,
-                        shape = CircleShape,
-                        color = palette.primarySoft,
-                        modifier = Modifier.testTag("ai-explanation-save-note"),
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "存入笔记",
+                            text = if (record == null) "AI 解析" else "重新生成",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (request.loading) palette.textTertiary else palette.primary,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            color = if (request.loading) palette.textTertiary else palette.textPrimary,
+                            maxLines = 1,
                         )
                     }
                 }
+                if (record != null && onAppendToNote != null) {
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onAppendToNote()
+                        },
+                        enabled = !request.loading,
+                        shape = CircleShape,
+                        color = palette.primarySoft,
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .heightIn(min = 48.dp)
+                            .testTag("ai-explanation-save-note"),
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "存入笔记",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (request.loading) palette.textTertiary else palette.primary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
                 if (record != null) {
-                    Spacer(Modifier.weight(1f))
                     TextButton(
                         onClick = onDelete,
                         enabled = !request.loading,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                        modifier = Modifier.testTag("ai-explanation-delete"),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .heightIn(min = 48.dp)
+                            .testTag("ai-explanation-delete"),
                     ) {
                         Text("删除", style = MaterialTheme.typography.labelMedium, color = palette.textTertiary)
                     }
@@ -341,6 +395,7 @@ fun AiExplanationContent(
                     state = thread,
                     disabled = request.loading || thread.loading,
                     onPreset = { preset ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (onFollowUpPreset != null) {
                             onFollowUpPreset(preset)
                         } else {
@@ -371,11 +426,13 @@ private fun AiFollowUpPanel(
     onClear: (() -> Unit)?,
 ) {
     val palette = LocalLintiPalette.current
+    val haptic = LocalHapticFeedback.current
     var draft by rememberSaveable(questionId) { mutableStateOf("") }
 
     fun submitDraft() {
         val text = draft.trim()
         if (text.isEmpty() || disabled) return
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onSend(text)
         draft = ""
     }
@@ -398,25 +455,30 @@ private fun AiFollowUpPanel(
                         shape = CircleShape,
                         color = palette.aiSoft,
                         modifier = Modifier
+                            .heightIn(min = 40.dp)
                             .clip(CircleShape)
                             .clickable(enabled = !disabled) { onPreset(preset) }
                             .testTag("ai-followup-preset-${preset.name}"),
                     ) {
-                        Text(
-                            text = preset.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (disabled) palette.textTertiary else palette.aiAccent,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        )
+                        Box(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = preset.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (disabled) palette.textTertiary else palette.aiAccent,
+                            )
+                        }
                     }
                 }
             }
             if (state.messages.isNotEmpty() && !state.loading && onClear != null) {
                 TextButton(
                     onClick = onClear,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                    modifier = Modifier.testTag("ai-followup-clear"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("ai-followup-clear"),
                 ) {
                     Text("清空", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                 }
@@ -471,8 +533,8 @@ private fun AiFollowUpPanel(
                 if (state.canRetry && onRetry != null) {
                     TextButton(
                         onClick = onRetry,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        modifier = Modifier.testTag("ai-followup-retry"),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("ai-followup-retry"),
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Refresh,
@@ -523,7 +585,7 @@ private fun AiFollowUpPanel(
                 onClick = ::submitDraft,
                 enabled = canSend,
                 modifier = Modifier
-                    .size(44.dp)
+                    .size(48.dp)
                     .clip(CircleShape)
                     .background(if (canSend) palette.primary else palette.surfaceContainer)
                     .testTag("ai-followup-send"),
@@ -591,27 +653,34 @@ private fun AiFollowUpBubble(
                     ) {
                         Row(
                             modifier = Modifier
-                                .heightIn(min = 32.dp)
+                                .heightIn(min = 48.dp)
                                 .clip(CircleShape)
-                                .background(palette.surface)
-                                .border(1.dp, palette.line.copy(alpha = 0.7f), CircleShape)
                                 .clickable { onSaveToNote(message.content) }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .padding(horizontal = 4.dp)
                                 .testTag("ai-followup-save-note-${message.id}"),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.NoteAdd,
-                                contentDescription = null,
-                                tint = palette.primary,
-                                modifier = Modifier.size(14.dp),
-                            )
-                            Text(
-                                text = "存入笔记",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.primary,
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(palette.surface)
+                                    .border(1.dp, palette.line.copy(alpha = 0.7f), CircleShape)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.NoteAdd,
+                                    contentDescription = null,
+                                    tint = palette.primary,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "存入笔记",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.primary,
+                                )
+                            }
                         }
                     }
                 }

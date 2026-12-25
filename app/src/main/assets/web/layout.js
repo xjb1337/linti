@@ -49,20 +49,25 @@ function renderBrandMark() {
   );
 }
 
-function renderStatusDot(status, onRetry) {
+function renderStatusDot(status, onRetry, syncDegraded = false, syncMessage = '') {
   const safeStatus = CONN_LABELS[status] ? status : 'connected';
-  const label = CONN_LABELS[safeStatus];
+  const showDegraded = safeStatus === 'connected' && Boolean(syncDegraded);
+  const label = showDegraded ? '同步受限' : CONN_LABELS[safeStatus];
+  const visualState = showDegraded ? 'degraded' : safeStatus;
   const clickable = safeStatus !== 'connected' && typeof onRetry === 'function';
+  const title = showDegraded
+    ? (syncMessage || '实时同步连接数已满或受限，仍可手动刷新')
+    : (clickable ? `手机${label} · 点击重试` : `手机${label}`);
   return h(
     clickable ? 'button' : 'span',
     {
-      className: `conn-dot-wrap is-${safeStatus}`,
+      className: `conn-dot-wrap is-${visualState}`,
       type: clickable ? 'button' : undefined,
-      title: clickable ? `手机${label} · 点击重试` : `手机${label}`,
-      'aria-label': `手机${label}`,
+      title,
+      'aria-label': title,
       onClick: clickable ? onRetry : undefined,
     },
-    h('span', { className: `conn-dot is-${safeStatus}`, 'aria-hidden': 'true' }),
+    h('span', { className: `conn-dot is-${visualState}`, 'aria-hidden': 'true' }),
     h('span', { className: 'conn-dot-label' }, label),
   );
 }
@@ -85,6 +90,8 @@ function resolveActiveBankName(banks, activeBankId, activeBankName) {
  *   activeBankName?: string,
  *   pendingWrong?: number,
  *   connectionStatus?: 'connected' | 'reconnecting' | 'disconnected',
+ *   syncDegraded?: boolean,
+ *   syncStatusMessage?: string,
  *   theme?: string,
  *   fontSize?: string,
  *   onNavigate?: (route: string) => void,
@@ -106,6 +113,8 @@ export function renderSidebar(props = {}) {
     hasExamDraft = false,
     quizMode = null,
     connectionStatus = 'connected',
+    syncDegraded = false,
+    syncStatusMessage = '',
     theme = 'light',
     fontSize = 'md',
     onNavigate,
@@ -224,7 +233,7 @@ export function renderSidebar(props = {}) {
 
     h('div', { className: 'sidebar-footer' },
       h('div', { className: 'sidebar-status-row' },
-        renderStatusDot(connectionStatus, onRetryConnection),
+        renderStatusDot(connectionStatus, onRetryConnection, syncDegraded, syncStatusMessage),
         themeSwatches,
       ),
       h('div', { className: 'sidebar-font-row' },
@@ -267,6 +276,8 @@ export function renderSidebar(props = {}) {
  *   activeBankId?: number | string | null,
  *   activeBankName?: string,
  *   connectionStatus?: 'connected' | 'reconnecting' | 'disconnected',
+ *   syncDegraded?: boolean,
+ *   syncStatusMessage?: string,
  *   theme?: string,
  *   fontSize?: string,
  *   onOpenBankPicker?: () => void,
@@ -282,6 +293,8 @@ export function renderMobileShellHeader(props = {}) {
     activeBankId = null,
     activeBankName = '',
     connectionStatus = 'connected',
+    syncDegraded = false,
+    syncStatusMessage = '',
     theme = 'light',
     fontSize = 'md',
     onOpenBankPicker,
@@ -294,6 +307,11 @@ export function renderMobileShellHeader(props = {}) {
 
   const bankLabel = resolveActiveBankName(banks, activeBankId, activeBankName);
   const safeStatus = CONN_LABELS[connectionStatus] ? connectionStatus : 'connected';
+  const showDegraded = safeStatus === 'connected' && Boolean(syncDegraded);
+  const dotVisualState = showDegraded ? 'degraded' : safeStatus;
+  const dotTitle = showDegraded
+    ? (syncStatusMessage || '实时同步连接数已满或受限，仍可手动刷新')
+    : `手机${CONN_LABELS[safeStatus]}`;
 
   function openMobilePrefsSheet() {
     const overlayRoot = document.getElementById('overlay-root') || document.body;
@@ -357,6 +375,7 @@ export function renderMobileShellHeader(props = {}) {
       ),
     ),
     );
+    sheet.__lintiClose = close;
     overlayRoot.appendChild(sheet);
   }
 
@@ -378,14 +397,14 @@ export function renderMobileShellHeader(props = {}) {
       h('button', {
         type: 'button',
         className: 'mobile-dot-btn',
-        title: `手机${CONN_LABELS[safeStatus]}`,
-        'aria-label': `手机${CONN_LABELS[safeStatus]}`,
+        title: dotTitle,
+        'aria-label': dotTitle,
         onClick: () => {
           if (safeStatus !== 'connected' && typeof onRetryConnection === 'function') {
             onRetryConnection();
           }
         },
-      }, h('span', { className: `conn-dot is-${safeStatus}`, 'aria-hidden': 'true' })),
+      }, h('span', { className: `conn-dot is-${dotVisualState}`, 'aria-hidden': 'true' })),
       h('button', {
         type: 'button',
         className: 'icon-btn mobile-prefs-btn',
@@ -451,7 +470,10 @@ export function renderMobileBottomNav(props = {}) {
 export function openBankPickerModal(banks, activeBankId, onSelect) {
   const overlayRoot = document.getElementById('overlay-root') || document.body;
   const existing = overlayRoot.querySelector('.bank-picker-backdrop');
-  if (existing) existing.remove();
+  if (existing) {
+    if (typeof existing.__lintiClose === 'function') existing.__lintiClose();
+    else existing.remove();
+  }
 
   const close = () => {
     backdrop.remove();
@@ -514,8 +536,26 @@ export function openBankPickerModal(banks, activeBankId, onSelect) {
   ),
   );
 
+  backdrop.__lintiClose = close;
   overlayRoot.appendChild(backdrop);
   return close;
+}
+
+/**
+ * Close and remove all open modal nodes inside overlayRoot, invoking any attached
+ * cleanup callbacks so global window listeners do not leak.
+ * @param {HTMLElement | null | undefined} overlayRoot
+ */
+export function closeOverlayModals(overlayRoot) {
+  if (!overlayRoot) return;
+  const children = Array.from(overlayRoot.children || []);
+  for (const child of children) {
+    if (typeof child?.__lintiClose === 'function') {
+      child.__lintiClose();
+    } else if (typeof child?.remove === 'function') {
+      child.remove();
+    }
+  }
 }
 
 /**

@@ -59,10 +59,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xjb.linti.data.aigeneration.AiDraftFields
 import com.xjb.linti.data.aigeneration.AiDraftValidator
 import com.xjb.linti.data.aigeneration.AiGenerationProgress
@@ -70,10 +68,8 @@ import com.xjb.linti.data.aigeneration.AiQuestionBatchPlanner
 import com.xjb.linti.data.aigeneration.AiQuestionDraft
 import com.xjb.linti.data.aigeneration.AiQuestionTarget
 import com.xjb.linti.data.aigeneration.OpenAiQuestionClient
-import com.xjb.linti.data.aigeneration.PartialGenerationException
 import com.xjb.linti.data.aigeneration.isSharedOptions
 import com.xjb.linti.data.explanation.AiExplanationError
-import com.xjb.linti.data.explanation.AiExplanationException
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionDisplayType
@@ -92,90 +88,9 @@ import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.launch
 import java.time.LocalDate
-
-internal class AiQuestionUiStateHolder : ViewModel() {
-    data class GenerationCompletion(
-        val createdBankId: Long? = null,
-        val createdBankName: String = "",
-        val openReview: Boolean = false,
-        val openSettings: Boolean = false,
-        val message: String? = null,
-    )
-
-    private val _loading = MutableStateFlow(false)
-    val loading: StateFlow<Boolean> = _loading.asStateFlow()
-
-    private val _progress = MutableStateFlow<AiGenerationProgress?>(null)
-    val progress: StateFlow<AiGenerationProgress?> = _progress.asStateFlow()
-
-    private val _error = MutableStateFlow<AiExplanationError?>(null)
-    val error: StateFlow<AiExplanationError?> = _error.asStateFlow()
-
-    private val _errorDetail = MutableStateFlow<String?>(null)
-    val errorDetail: StateFlow<String?> = _errorDetail.asStateFlow()
-
-    private val _pendingCompletion = MutableStateFlow<GenerationCompletion?>(null)
-    val pendingCompletion: StateFlow<GenerationCompletion?> = _pendingCompletion.asStateFlow()
-
-    fun tryBeginGeneration(): Boolean {
-        if (_loading.value) return false
-        _loading.value = true
-        _progress.value = null
-        _error.value = null
-        _errorDetail.value = null
-        _pendingCompletion.value = null
-        return true
-    }
-
-    fun onProgress(next: AiGenerationProgress) {
-        _progress.value = next
-    }
-
-    fun onSuccess(target: AiQuestionTarget, bankId: Long) {
-        _pendingCompletion.value = GenerationCompletion(
-            createdBankId = if (target is AiQuestionTarget.New) bankId else null,
-            createdBankName = if (target is AiQuestionTarget.New) target.name.trim() else "",
-            openReview = true,
-        )
-    }
-
-    fun onPartialSuccess(target: AiQuestionTarget, partial: PartialGenerationException, detail: String) {
-        val reason = (partial.underlying as? AiExplanationException)?.reason
-        _error.value = reason
-        _errorDetail.value = "已保存 ${partial.savedCount} 题（完成 ${partial.completedBatches}/${partial.totalBatches} 批），后续批次失败：$detail"
-        _pendingCompletion.value = GenerationCompletion(
-            createdBankId = if (target is AiQuestionTarget.New) partial.bankId else null,
-            createdBankName = if (target is AiQuestionTarget.New) target.name.trim() else "",
-            openReview = true,
-            message = "已保存 ${partial.savedCount} 题（${partial.completedBatches}/${partial.totalBatches} 批），后续失败：$detail",
-        )
-    }
-
-    fun onFailure(reason: AiExplanationError?, detail: String?, openSettings: Boolean = false, message: String? = null) {
-        _error.value = reason
-        _errorDetail.value = detail
-        if (openSettings || message != null) {
-            _pendingCompletion.value = GenerationCompletion(openSettings = openSettings, message = message)
-        }
-    }
-
-    fun onFinished() {
-        _loading.value = false
-        _progress.value = null
-    }
-
-    fun consumeCompletion() {
-        _pendingCompletion.value = null
-    }
-}
 
 internal const val AI_QUESTION_MAX_PER_TYPE = AiQuestionBatchPlanner.MAX_TOTAL_NORMAL
 internal const val AI_QUESTION_MAX_TOTAL = AiQuestionBatchPlanner.MAX_TOTAL_NORMAL
@@ -257,7 +172,9 @@ internal fun formatQuestionCountsSummary(counts: Map<QuestionType, Int>, xPairGr
 @Composable
 fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Unit, onSettings: () -> Unit) {
     val repository = viewModel.aiQuestionRepository
-    val uiHolder: AiQuestionUiStateHolder = viewModel()
+    val coordinator = viewModel.aiQuestionCoordinator
+    val genState by coordinator.generationState.collectAsStateWithLifecycle()
+    val materialState by coordinator.materialState.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     var selectedBankId by rememberSaveable(bankId) { mutableStateOf(bankId) }
     var newBankId by rememberSaveable(bankId) { mutableStateOf<Long?>(null) }
@@ -275,71 +192,42 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     var selected by remember { mutableStateOf(setOf<Long>()) }
     var counts by rememberSaveable(stateSaver = AiCountsSaver) { mutableStateOf(defaultAiQuestionCounts()) }
     var xPairGroups by rememberSaveable { mutableIntStateOf(0) }
-    val loading by uiHolder.loading.collectAsStateWithLifecycle()
-    val progress by uiHolder.progress.collectAsStateWithLifecycle()
-    val error by uiHolder.error.collectAsStateWithLifecycle()
-    val errorDetail by uiHolder.errorDetail.collectAsStateWithLifecycle()
-    val pendingCompletion by uiHolder.pendingCompletion.collectAsStateWithLifecycle()
+    val loading = genState.loading
+    val progress = genState.progress
+    val error = genState.error
+    val errorDetail = genState.errorDetail
+    val pendingCompletion = genState.pendingCompletion
     var confirmLargeBatch by remember { mutableStateOf(false) }
-    val materialState = viewModel.materialQuestionState
-    val defaultName = defaultAiBankName(topic, materialState.material.value, materialState.fileName.value, materialMode, fallbackName)
+    val defaultName = defaultAiBankName(topic, materialState.material, materialState.fileName, materialMode, fallbackName)
     val requestedName = editedName?.takeIf { it.isNotBlank() } ?: defaultName
     val canReference = selectedBankId != null
     fun destination(): AiQuestionTarget = (selectedBankId ?: newBankId)?.let { AiQuestionTarget.Existing(it) } ?: AiQuestionTarget.New(requestedName)
-    fun rememberCreated(target: AiQuestionTarget, id: Long) {
-        if (target is AiQuestionTarget.New) { newBankId = id; createdName = target.name.trim() }
-    }
     fun startGeneration() {
-        if (uiHolder.tryBeginGeneration()) {
-            val target = destination()
-            viewModel.launchTask {
-                try {
-                    val id = repository.generate(
-                        target = target,
-                        topic = if (topicMode) topic else null,
-                        referenceIds = if (topicMode) emptyList() else selected.toList(),
-                        counts = counts,
-                        xPairGroupCount = xPairGroups,
-                        onProgress = { uiHolder.onProgress(it) },
-                    )
-                    uiHolder.onSuccess(target, id)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: PartialGenerationException) {
-                    val underlying = e.underlying
-                    val detail = when (underlying) {
-                        is AiExplanationException -> underlying.detailMessage?.takeIf { it.isNotBlank() } ?: aiErrorDetail(underlying.reason)
-                        else -> underlying.message ?: "未知错误"
-                    }
-                    uiHolder.onPartialSuccess(target, e, detail)
-                } catch (e: AiExplanationException) {
-                    uiHolder.onFailure(
-                        reason = e.reason,
-                        detail = e.detailMessage?.takeIf { it.isNotBlank() } ?: aiErrorDetail(e.reason),
-                        openSettings = e.reason == AiExplanationError.NOT_CONFIGURED,
-                        message = if (e.reason == AiExplanationError.NOT_CONFIGURED) e.reason.message else null,
-                    )
-                } catch (e: Exception) {
-                    uiHolder.onFailure(
-                        reason = null,
-                        detail = "生成失败：${e.message ?: "未知错误，请重试"}",
-                    )
-                } finally {
-                    uiHolder.onFinished()
-                }
-            }
-        }
+        coordinator.startGeneration(
+            target = destination(),
+            topic = if (topicMode) topic else null,
+            referenceIds = if (topicMode) emptyList() else selected.toList(),
+            counts = counts,
+            xPairGroupCount = xPairGroups,
+        )
     }
-    LaunchedEffect(pendingCompletion) {
+    LaunchedEffect(pendingCompletion?.id) {
         val event = pendingCompletion ?: return@LaunchedEffect
-        if (event.createdBankId != null) {
+        if (bankId == null && event.createdBankId != null) {
             newBankId = event.createdBankId
             createdName = event.createdBankName
         }
         event.message?.let(viewModel::showMessage)
         if (event.openReview) review = true
-        uiHolder.consumeCompletion()
+        coordinator.consumeCompletion(event.id)
         if (event.openSettings) onSettings()
+    }
+    LaunchedEffect(materialState.createdBankId) {
+        val createdId = materialState.createdBankId ?: return@LaunchedEffect
+        if (bankId == null && selectedBankId == null && newBankId == null) {
+            newBankId = createdId
+            createdName = materialState.createdBankName
+        }
     }
     val goBack = { if (editing != null) editing = null else if (review) review = false else if (materialMode) materialMode = false else onBack() }
     BackHandler { goBack() }
@@ -368,7 +256,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
             newName = if (newBankId == null) editedName ?: defaultName else createdName,
             editable = bankId == null && newBankId == null,
             locked = bankId != null,
-            enabled = !loading && !materialState.loading.value,
+            enabled = !loading && !materialState.loading,
             onName = { editedName = it },
             banks = banks.map { it.id to it.name },
             selectedBankId = selectedBankId,
@@ -396,8 +284,8 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                     viewModel.launchTask {
                         try {
                             repository.update(targetEditing.id, fields)
-                            editing = null
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                            if (editing?.id == targetEditing.id) editing = null
+                        } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (e: Exception) {
                             viewModel.showMessage(e.message?.takeIf { it.isNotBlank() } ?: "保存失败")
@@ -412,7 +300,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                     viewModel.launchTask {
                         try {
                             repository.approve(draft.id)
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (e: Exception) {
                             viewModel.showMessage(e.message?.takeIf { it.isNotBlank() } ?: "请先修正草稿问题")
@@ -437,7 +325,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                             if (skippedGroupCount > 0) {
                                 viewModel.showMessage("已跳过 $skippedGroupCount 个含问题的配对组，其余题目已入库")
                             }
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (e: Exception) {
                             viewModel.showMessage(e.message?.takeIf { it.isNotBlank() } ?: "通过失败，请重试")
@@ -449,7 +337,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                     viewModel.launchTask {
                         try {
                             repository.approveGroup(targetBankId, groupKey)
-                        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (e: Exception) {
                             viewModel.showMessage(e.message?.takeIf { it.isNotBlank() } ?: "请先修正同组草稿问题")
@@ -459,14 +347,9 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
             )
             materialMode -> MaterialQuestionScreen(
                 viewModel = viewModel,
-                state = materialState,
                 onSettings = onSettings,
                 onOtherBasis = { materialMode = false },
-                onGenerateBatch = { batch, config ->
-                    val target = destination()
-                    val id = repository.generateMaterialBatch(target, batch, config)
-                    rememberCreated(target, id)
-                },
+                resolveTarget = ::destination,
                 canReference = canReference,
                 onOpenReview = { review = true },
                 destinationSlot = destinationCard,
@@ -477,7 +360,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                 selected = selected,
                 counts = counts,
                 questions = questions,
-                loading = loading || materialState.loading.value,
+                loading = loading || materialState.loading,
                 error = error,
                 progress = progress,
                 onTopicMode = { topicMode = it },
@@ -512,6 +395,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                         startGeneration()
                     }
                 },
+                onCancel = if (loading) coordinator::cancelGeneration else if (materialState.loading) coordinator::cancelMaterialTask else null,
                 onMaterial = { materialMode = true },
                 canReference = canReference,
                 referenceLabel = if (bankId == null) "参考已有题目" else "参照题目",
@@ -810,6 +694,7 @@ internal fun AiQuestionFormContent(
     progress: AiGenerationProgress? = null,
     onCountClamped: ((requested: Int, clamped: Int) -> Unit)? = null,
     onXPairClamped: ((requested: Int, clamped: Int) -> Unit)? = null,
+    onCancel: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val focusManager = LocalFocusManager.current
@@ -838,11 +723,11 @@ internal fun AiQuestionFormContent(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (destinationSlot != null) {
-            item(key = "ai-destination-card") {
+            item(key = "ai-destination-card", contentType = "ai_destination") {
                 destinationSlot.invoke()
             }
         }
-        item(key = "ai-source-card") {
+        item(key = "ai-source-card", contentType = "ai_source") {
             LintiCard(shapeRadius = 18.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("出题依据", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
@@ -957,7 +842,7 @@ internal fun AiQuestionFormContent(
                 }
             }
         }
-        item(key = "ai-counts-card") {
+        item(key = "ai-counts-card", contentType = "ai_counts") {
             LintiCard(shapeRadius = 18.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -1022,7 +907,7 @@ internal fun AiQuestionFormContent(
                 }
             }
         }
-        item(key = "ai-generate-button") {
+        item(key = "ai-generate-button", contentType = "ai_generate_button") {
             val canSubmit = !loading && hasSelection && withinLimit &&
                 if (topicMode) topic.isNotBlank() else selected.size in 1..5
             PrimaryActionButton(
@@ -1039,7 +924,7 @@ internal fun AiQuestionFormContent(
                 icon = if (loading) null else Icons.Outlined.AutoAwesome,
                 enabled = canSubmit,
                 onClick = {
-                    focusManager.clearFocus()
+                    focusManager.clearFocus(force = true)
                     onGenerate()
                 },
                 modifier = Modifier
@@ -1048,7 +933,7 @@ internal fun AiQuestionFormContent(
             )
         }
         if (loading) {
-            item(key = "ai-loading-card") {
+            item(key = "ai-loading-card", contentType = "ai_loading") {
                 LintiCard(
                     containerColor = palette.primaryPale,
                     borderColor = palette.primary.copy(alpha = 0.25f),
@@ -1056,7 +941,7 @@ internal fun AiQuestionFormContent(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = if (progress != null && progress.totalBatches > 1) {
                                     "正在生成第 ${progress.currentBatch} / ${progress.totalBatches} 批 · 已保存 ${progress.savedCount} 题 · ${elapsedSeconds}s…"
@@ -1068,20 +953,28 @@ internal fun AiQuestionFormContent(
                             )
                             Text(
                                 text = if (progress != null && progress.totalBatches > 1) {
-                                    "分批生成中，已完成的草稿会实时保存，请勿关闭页面"
+                                    "分批生成中，已完成的草稿会实时保存，离开页面也会继续"
                                 } else {
-                                    "思考强度较高时约需 10–30 秒，请勿关闭页面"
+                                    "思考强度较高时约需 10–30 秒，离开页面也会继续"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = palette.textSecondary,
                             )
+                        }
+                        if (onCancel != null) {
+                            TextButton(
+                                onClick = onCancel,
+                                modifier = Modifier.testTag("ai-cancel"),
+                            ) {
+                                Text("取消", color = palette.error)
+                            }
                         }
                     }
                 }
             }
         }
         if (error != null || !errorDetail.isNullOrBlank()) {
-            item(key = "ai-error-card") {
+            item(key = "ai-error-card", contentType = "ai_error") {
                 LintiCard(
                     containerColor = palette.errorSoft,
                     borderColor = palette.error.copy(alpha = 0.25f),
@@ -1151,16 +1044,16 @@ internal fun AiDraftListContent(
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item {
+        item(contentType = "ai_draft_header") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("待校对 ${drafts.size} 题", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 TextButton(enabled = hasApprovableDrafts, onClick = onApproveAll) { Text("通过全部可入库题目") }
             }
         }
         if (drafts.isEmpty()) {
-            item { Text("暂无待校对题目", color = palette.textSecondary) }
+            item(contentType = "ai_draft_empty") { Text("暂无待校对题目", color = palette.textSecondary) }
         }
-        items(drafts, key = { it.id }) { draft ->
+        items(drafts, key = { it.id }, contentType = { "ai_draft_card" }) { draft ->
             val isSharedOptions = draft.fields.isSharedOptions
             val isXPair = isSharedOptions && draft.fields.type == QuestionType.MULTI.name
             val typeLabel = when {

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -105,7 +106,7 @@ fun StatsScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         contentPadding = PaddingValues(end = 4.dp),
                     ) {
-                        item(key = "bank-all") {
+                        item(key = "bank-all", contentType = "bank_chip") {
                             LintiFilterChip(
                                 selected = activeBankId == null,
                                 onClick = { selectedBankId = null },
@@ -113,7 +114,7 @@ fun StatsScreen(
                                 modifier = Modifier.testTag("stats-bank-all"),
                             )
                         }
-                        items(banks, key = { it.id }) { bank ->
+                        items(banks, key = { it.id }, contentType = { "bank_chip" }) { bank ->
                             LintiFilterChip(
                                 selected = activeBankId == bank.id,
                                 onClick = { selectedBankId = bank.id },
@@ -163,10 +164,11 @@ fun StatsScreen(
                                     val selected = trendDays == days
                                     Box(
                                         modifier = Modifier
+                                            .heightIn(min = 48.dp)
                                             .clip(CircleShape)
                                             .background(if (selected) activeBg else Color.Transparent)
                                             .selectable(selected = selected, role = Role.Tab) { trendDays = days }
-                                            .padding(horizontal = 12.dp, vertical = 5.dp)
+                                            .padding(horizontal = 14.dp, vertical = 8.dp)
                                             .testTag(tag),
                                         contentAlignment = Alignment.Center,
                                     ) {

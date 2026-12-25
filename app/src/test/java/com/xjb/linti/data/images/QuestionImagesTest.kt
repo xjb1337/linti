@@ -321,8 +321,9 @@ class QuestionImagesTest {
             )
         } }, store)
         val unmatched = unmatchedPipeline.run(ByteArrayInputStream(docx), "虚构.docx", ImportMethod.AI_ONLY)
-        assertEquals(listOf("1", "2"), unmatched.questions.map { it.sourceNumber })
-        assertTrue(unmatched.questions.all { it.needsReview && it.images.size == 1 })
+        assertEquals(listOf("99", "1", "2"), unmatched.questions.map { it.sourceNumber })
+        assertTrue(unmatched.questions.all { it.needsReview })
+        assertTrue(unmatched.questions.drop(1).all { it.images.size == 1 })
         assertTrue(unmatched.warnings.any { it.contains("未能与 AI 结果可靠匹配") })
     }
 }

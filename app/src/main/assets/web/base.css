@@ -605,8 +605,12 @@ mark.hl-blue.kw-hit { box-shadow: inset 0 -2px 0 var(--hl-blue-line); }
   animation: breatheGreen 3.2s ease-in-out infinite;
 }
 
-.conn-dot.is-reconnecting {
+.conn-dot.is-reconnecting,
+.conn-dot.is-degraded {
   background: #F59E0B;
+}
+
+.conn-dot.is-reconnecting {
   animation: pulseAmber 1.2s ease-in-out infinite;
 }
 
@@ -624,7 +628,8 @@ mark.hl-blue.kw-hit { box-shadow: inset 0 -2px 0 var(--hl-blue-line); }
   color: var(--text-tertiary);
 }
 
-.conn-dot-wrap.is-reconnecting { color: var(--warning); }
+.conn-dot-wrap.is-reconnecting,
+.conn-dot-wrap.is-degraded { color: var(--warning); }
 .conn-dot-wrap.is-disconnected { color: var(--error); }
 
 .conn-pill-root {

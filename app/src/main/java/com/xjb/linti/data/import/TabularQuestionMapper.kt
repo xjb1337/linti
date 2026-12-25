@@ -41,10 +41,15 @@ object TabularQuestionMapper {
         dataRows.forEachIndexed { index, row ->
             if (row.all { it.isBlank() }) return@forEachIndexed
             rowNumber++
-            val source = detection.mapping.sourceNumber
+            val rawSource = detection.mapping.sourceNumber
                 ?.let(row::getOrNull)
+                ?.trim()
                 ?.takeIf { it.isNotBlank() }
-                ?: rowNumber.toString()
+            val source = if (rawSource != null && rawSource.all(Char::isDigit)) {
+                rawSource
+            } else {
+                rowNumber.toString()
+            }
             val stem = detection.mapping.stem
                 .let(row::getOrNull)
                 .orEmpty()
@@ -254,11 +259,11 @@ object TabularQuestionMapper {
     private fun normalizeTypeLabel(raw: String): String? {
         val value = Normalizer.normalize(raw, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
         return when {
-            "多选" in value -> "多选题"
-            "单选" in value -> "单选题"
-            "判断" in value -> "判断题"
-            "填空" in value -> "填空题"
-            "问答" in value || "简答" in value || "essay" in value -> "问答题"
+            "多选" in value || "multi" in value -> "多选题"
+            "单选" in value || "single" in value -> "单选题"
+            "判断" in value || "judge" in value || "truefalse" in value || "boolean" in value -> "判断题"
+            "填空" in value || "fill" in value || "blank" in value -> "填空题"
+            "问答" in value || "简答" in value || "essay" in value || "shortanswer" in value -> "问答题"
             else -> null
         }
     }

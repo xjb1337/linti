@@ -14,9 +14,9 @@
 - `QuestionImageStore.FILE_NAME` 仅接受 64 位小写十六进制哈希文件名（`[0-9a-f]{64}\.(jpg|png)`）；测试中构造 `QuestionImage` 或调用 `JsonCodec.decodeImages()` 时需使用合法格式的文件名。
 
 ## 3. UI、ViewModel 与平板自适应边界
-- `LintiViewModel`（`AppViewModel.kt`）是对外门面，新业务应优先拆入独立协调器（如 `ImportOcrCoordinator`、`QuizExamCoordinator`、`LanWebCoordinator`、`AiFollowUpCoordinator`、`UpdateCoordinator`），并在 `UiStates.kt` 中集中定义状态类型，避免 `AppViewModel.kt` 再次膨胀。
+- `LintiViewModel`（`AppViewModel.kt`）是对外门面，新业务应优先拆入独立协调器（如 `ImportOcrCoordinator`、`QuizExamCoordinator`、`LanWebCoordinator`、`AiFollowUpCoordinator`、`AiQuestionCoordinator`、`UpdateCoordinator`），并在 `UiStates.kt` 中集中定义状态类型，避免 `AppViewModel.kt` 再次膨胀。
 - 重构 `LintiViewModel` 时必须保留其现有构造函数命名参数（如 `aiExplanationRepository`、`aiQuestionRepository`、`practiceSessionStore`），以免破坏测试实例化。
-- 长耗时后台任务（如 AI 导题、OCR 上传、大文件解析、备份导出、数据写入）必须在 `viewModelScope` 中启动，严禁使用 Composable 内的 `rememberCoroutineScope()`（仅限纯 UI 动画如 `Animatable`）；且禁止在 `launchTask` 中捕获 Activity `Context` 调 `startActivity`。
+- 长耗时后台任务（如 AI 导题、多模态 AI 文件/图片上传、大文件解析、备份导出、数据写入）必须在 `viewModelScope` 中启动，严禁使用 Composable 内的 `rememberCoroutineScope()`（仅限纯 UI 动画如 `Animatable`）；且禁止在 `launchTask` 中捕获 Activity `Context` 调 `startActivity`。
 - 大容量/高频变更状态（如手写草稿纸笔迹、长文本粘贴）禁止放入 `rememberSaveable` Activity Bundle，防止触发 `TransactionTooLargeException`。
 - Compose 高频列表（异构项）应补齐稳定 `key` 与 `contentType`；滚动透明度与拖拽位移应下沉至 `graphicsLayer` / `drawWithContent`；无悬浮底栏页面禁止开启全屏嵌套 `Modifier.haze`。
 
@@ -28,9 +28,9 @@
   - `for f in app/src/main/assets/web/*.js; do node --check "$f" || exit 1; done`
   - `node --test tests/web/*.test.mjs`
 
-## 5. AI / OCR 与密钥安全
-- API Key（含 DeepSeek OCR）须校验可打印 ASCII 字符并在所有错误摘要中脱敏；`SecureSettingsStore` 回退明文时必须保持 `plaintextFallbackState` 警告提示，清除密钥时同步清理 fallback 文件。
-- 混合 PDF `SCANS_ONLY` 优先拆分仅含扫描页的子 PDF 上传；多页/批量 OCR 失败或单页截断时尽量保留已成功计费页。
+## 5. AI 多模态导题与密钥安全
+- API Key 须校验可打印 ASCII 字符并在所有错误摘要中脱敏；`SecureSettingsStore` 回退明文时必须保持 `plaintextFallbackState` 警告提示，清除密钥时同步清理 fallback 文件（含兼容清理历史 `deepseek_ocr_api_key` / `ocr_api_key` 残留键）。
+- 混合 PDF `SCANS_ONLY` 优先拆分仅含扫描页的子 PDF 上传；多页/批量多模态 AI 识别失败或单页截断时尽量保留已成功识别页。
 - AI 解析/追问需注入所属题组的 `groupType` / `sharedStem` / `sharedOptions` 上下文，并兼容 SSE 流式与普通 JSON 降级响应。
 
 ## 6. 发版与 CI 门禁（`.github/workflows/{android,release}.yml`）

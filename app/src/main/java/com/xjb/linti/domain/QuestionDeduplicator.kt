@@ -55,13 +55,43 @@ object QuestionDeduplicator {
             .lowercase(Locale.ROOT)
     }
 
-    /** 计算草稿用于查重的归一化指纹（普通题仅题干；题组题包含共享题干/共享选项摘要）。 */
-    fun fingerprintFor(draft: DraftQuestion): String {
-        val stemNorm = normalizeStem(draft.stem)
+    private const val PACKED_PREFIX = "\u0000LINTI_FP\u0000"
+    private const val PACKED_SEP = '\u0000'
+
+    data class ExistingFingerprint(
+        val displayStem: String,
+        val fingerprint: String,
+    )
+
+    /** 将题组完整指纹与展示题干打包进既有 `List<String>` 接口，普通题仍保持原题干不变。 */
+    fun packExistingFingerprint(displayStem: String, fingerprint: String): String =
+        "$PACKED_PREFIX${fingerprint.replace(PACKED_SEP, ' ')}$PACKED_SEP${displayStem.replace(PACKED_SEP, ' ')}"
+
+    private fun unpackExistingEntry(raw: String): ExistingFingerprint {
+        if (raw.startsWith(PACKED_PREFIX)) {
+            val rest = raw.removePrefix(PACKED_PREFIX)
+            val sep = rest.indexOf(PACKED_SEP)
+            if (sep > 0) {
+                return ExistingFingerprint(
+                    displayStem = rest.substring(sep + 1),
+                    fingerprint = rest.substring(0, sep),
+                )
+            }
+        }
+        return ExistingFingerprint(displayStem = raw, fingerprint = normalizeStem(raw))
+    }
+
+    /** 计算题干用于查重的归一化指纹（普通题仅题干；题组题包含共享题干/共享选项摘要）。 */
+    fun fingerprintFor(
+        stem: String,
+        sharedStem: String? = null,
+        sharedOptions: List<QuestionOption> = emptyList(),
+    ): String {
+        val stemNorm = normalizeStem(stem)
         if (stemNorm.isEmpty()) return ""
-        val sharedStemNorm = draft.sharedStem?.let(::normalizeStem).orEmpty()
-        val sharedOptionsNorm = if (draft.sharedOptions.isNotEmpty()) {
-            draft.sharedOptions
+        val sharedStemNorm = sharedStem?.let(::normalizeStem).orEmpty()
+        val sharedOptionsNorm = if (sharedOptions.isNotEmpty()) {
+            sharedOptions
                 .sortedBy { it.label.trim().uppercase(Locale.ROOT) }
                 .joinToString("|") { opt ->
                     "${opt.label.trim().uppercase(Locale.ROOT)}:${normalizeStem(opt.text)}"
@@ -76,6 +106,10 @@ object QuestionDeduplicator {
             else -> "$sharedStemNorm\n$sharedOptionsNorm\n$stemNorm"
         }
     }
+
+    /** 计算草稿用于查重的归一化指纹（普通题仅题干；题组题包含共享题干/共享选项摘要）。 */
+    fun fingerprintFor(draft: DraftQuestion): String =
+        fingerprintFor(draft.stem, draft.sharedStem, draft.sharedOptions)
 
     fun diceSimilarity(first: String, second: String): Double {
         val a = compactForBigrams(first)
@@ -93,23 +127,33 @@ object QuestionDeduplicator {
         drafts: List<DraftQuestion>,
         existingStems: Collection<String>,
         similarityThreshold: Double = DEFAULT_SIMILARITY_THRESHOLD,
+    ): DuplicateDetectionResult = findDuplicatesWithEntries(
+        drafts = drafts,
+        existingEntries = existingStems.map(::unpackExistingEntry),
+        similarityThreshold = similarityThreshold,
+    )
+
+    fun findDuplicatesWithEntries(
+        drafts: List<DraftQuestion>,
+        existingEntries: Collection<ExistingFingerprint>,
+        similarityThreshold: Double = DEFAULT_SIMILARITY_THRESHOLD,
     ): DuplicateDetectionResult {
         if (drafts.isEmpty()) return DuplicateDetectionResult()
         val threshold = similarityThreshold.coerceIn(0.0, 1.0)
 
-        val existingIndex = InvertedBigramIndex(expectedCapacity = existingStems.size)
-        val existingExact = HashMap<String, String>(maxOf(16, existingStems.size))
-        for (raw in existingStems) {
-            val normalized = normalizeStem(raw)
+        val existingIndex = InvertedBigramIndex(expectedCapacity = existingEntries.size)
+        val existingExact = HashMap<String, String>(maxOf(16, existingEntries.size))
+        for (entry in existingEntries) {
+            val normalized = entry.fingerprint
             if (normalized.isEmpty()) continue
             if (normalized !in existingExact) {
-                existingExact[normalized] = raw
+                existingExact[normalized] = entry.displayStem
                 val compact = compactForBigrams(normalized)
                 if (compact.length >= MIN_FUZZY_LENGTH) {
                     existingIndex.add(
                         IndexedStem(
                             index = -1,
-                            raw = raw,
+                            raw = entry.displayStem,
                             totalBigrams = compact.length - 1,
                             bigrams = buildSortedBigrams(compact),
                         ),

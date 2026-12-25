@@ -73,11 +73,13 @@ import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.random.Random
 
 /**
  * 应用顶层 ViewModel 门面：对外保持统一的 StateFlow 与操作接口，
- * 内部按业务域委托给 [ImportOcrCoordinator]、[QuizExamCoordinator] 与 [UpdateCoordinator]。
+ * 内部按业务域委托给 [ImportOcrCoordinator]、[QuizExamCoordinator]、[AiQuestionCoordinator] 与 [UpdateCoordinator]。
  */
 class LintiViewModel(
     application: Application,
@@ -95,10 +97,6 @@ class LintiViewModel(
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages: Flow<String> = _messages.receiveAsFlow()
 
-    /** 「从材料出题」的输入状态挂在 ViewModel 上，去设置页或转屏后仍保留。 */
-    internal val materialQuestionState: com.xjb.linti.ui.screens.MaterialQuestionState =
-        com.xjb.linti.ui.screens.MaterialQuestionState()
-
     private val _settings = MutableStateFlow(container.settingsStore.snapshot())
     val settings: StateFlow<SettingsSnapshot> = _settings.asStateFlow()
 
@@ -106,15 +104,18 @@ class LintiViewModel(
 
     private val _aiExplanationRequests = MutableStateFlow<Map<Long, AiExplanationRequestState>>(emptyMap())
     val aiExplanationRequests: StateFlow<Map<Long, AiExplanationRequestState>> = _aiExplanationRequests.asStateFlow()
+    private val aiExplanationJobs = ConcurrentHashMap<Long, kotlinx.coroutines.Job>()
 
     private val _questionCollection = MutableStateFlow<QuestionCollectionState?>(null)
     val questionCollection: StateFlow<QuestionCollectionState?> = _questionCollection.asStateFlow()
+    private val collectionRequestSeq = AtomicLong(0L)
 
     private val _scratchpadState = MutableStateFlow(ScratchpadSessionState())
     val scratchpadState: StateFlow<ScratchpadSessionState> = _scratchpadState.asStateFlow()
 
     private val _questionEditSession = MutableStateFlow<QuestionEditSessionState?>(null)
     internal val questionEditSession: StateFlow<QuestionEditSessionState?> = _questionEditSession.asStateFlow()
+    private val questionEditSavedSeq = AtomicLong(0L)
 
     private val _backupBusy = MutableStateFlow(false)
     val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
@@ -147,6 +148,15 @@ class LintiViewModel(
         aiClientProvider = container::createAiClient,
         queryDisplayName = ::queryDisplayName,
         releaseQuestionImages = ::releaseQuestionImages,
+        onMessage = ::showMessage,
+    )
+
+    internal val aiQuestionCoordinator: AiQuestionCoordinator = AiQuestionCoordinator(
+        scope = viewModelScope,
+        repository = aiQuestionRepository,
+        readMaterial = importOcr::readMaterial,
+        recognizeMaterialPdf = importOcr::recognizeMaterialPdf,
+        clearMaterialFile = importOcr::clearMaterialFile,
         onMessage = ::showMessage,
     )
 
@@ -516,25 +526,41 @@ class LintiViewModel(
     fun observeAiExplanation(questionId: Long) = aiExplanationRepository.observe(questionId)
 
     fun requestAiExplanation(questionId: Long, onOpenSettings: () -> Unit) {
-        if (_aiExplanationRequests.value[questionId]?.loading == true) return
+        if (_aiExplanationRequests.value[questionId]?.loading == true || aiExplanationJobs[questionId]?.isActive == true) return
         _aiExplanationRequests.value = _aiExplanationRequests.value + (questionId to AiExplanationRequestState(loading = true))
-        viewModelScope.launch {
-            val result = try {
-                aiExplanationRepository.generate(questionId)
-                AiExplanationRequestState()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: AiExplanationException) {
-                AiExplanationRequestState(error = e.reason)
-            } catch (e: IOException) {
-                Log.w("AppViewModel", "requestAiExplanation network error", e)
-                AiExplanationRequestState(error = com.xjb.linti.data.explanation.AiExplanationError.NETWORK)
-            } catch (e: Exception) {
-                Log.w("AppViewModel", "requestAiExplanation unexpected error", e)
-                AiExplanationRequestState(error = com.xjb.linti.data.explanation.AiExplanationError.SERVER)
+        val job = viewModelScope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
+            try {
+                val result = try {
+                    aiExplanationRepository.generate(questionId)
+                    AiExplanationRequestState()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: AiExplanationException) {
+                    AiExplanationRequestState(error = e.reason)
+                } catch (e: IOException) {
+                    Log.w("AppViewModel", "requestAiExplanation network error", e)
+                    AiExplanationRequestState(error = com.xjb.linti.data.explanation.AiExplanationError.NETWORK)
+                } catch (e: Exception) {
+                    Log.w("AppViewModel", "requestAiExplanation unexpected error", e)
+                    AiExplanationRequestState(error = com.xjb.linti.data.explanation.AiExplanationError.SERVER)
+                }
+                if (aiExplanationJobs[questionId] !== coroutineContext[kotlinx.coroutines.Job]) return@launch
+                _aiExplanationRequests.value = _aiExplanationRequests.value + (questionId to result)
+                if (result.error?.needsSettings == true) onOpenSettings()
+            } finally {
+                coroutineContext[kotlinx.coroutines.Job]?.let { aiExplanationJobs.remove(questionId, it) }
             }
-            _aiExplanationRequests.value = _aiExplanationRequests.value + (questionId to result)
-            if (result.error?.needsSettings == true) onOpenSettings()
+        }
+        aiExplanationJobs[questionId] = job
+        job.start()
+    }
+
+    fun cancelAiExplanation(questionId: Long) {
+        val job = aiExplanationJobs.remove(questionId)
+        job?.cancel()
+        val current = _aiExplanationRequests.value[questionId]
+        if (current?.loading == true) {
+            _aiExplanationRequests.value = _aiExplanationRequests.value - questionId
         }
     }
 
@@ -585,7 +611,9 @@ class LintiViewModel(
     }
 
     suspend fun clearBankQuestions(bankId: Long) {
+        quizExam.clearIfBank(bankId)
         repository.deleteQuestionsInBank(bankId)
+        if (_questionCollection.value?.bankId == bankId) _questionCollection.value = null
         showMessage("已清空题库内的全部题目")
     }
 
@@ -715,6 +743,7 @@ class LintiViewModel(
         .atZone(flashcardZone).format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm"))
 
     suspend fun loadBankQuestionCollection(bankId: Long?) {
+        val seq = collectionRequestSeq.incrementAndGet()
         _questionCollection.value = QuestionCollectionState(
             bankId = bankId,
             title = if (bankId == null) "全部题目" else "题库题目",
@@ -722,6 +751,7 @@ class LintiViewModel(
         )
         val bank = bankId?.let { repository.getBank(it) }
         val questions = if (bankId == null) repository.getAllQuestions() else repository.getQuestions(bankId)
+        if (collectionRequestSeq.get() != seq) return
         _questionCollection.value = QuestionCollectionState(
             bankId = bankId,
             title = bank?.name ?: "全部题目",
@@ -731,6 +761,7 @@ class LintiViewModel(
     }
 
     suspend fun searchQuestionCollection(bankId: Long?, query: String) {
+        val seq = collectionRequestSeq.incrementAndGet()
         _questionCollection.value = QuestionCollectionState(
             bankId = bankId,
             title = "搜索题目",
@@ -738,6 +769,7 @@ class LintiViewModel(
         )
         val bank = bankId?.let { repository.getBank(it) }
         val questions = repository.searchQuestions(bankId, query)
+        if (collectionRequestSeq.get() != seq) return
         _questionCollection.value = QuestionCollectionState(
             bankId = bankId,
             title = if (query.isBlank()) bank?.name ?: "全部题目" else "搜索「${query.trim()}」",
@@ -1130,7 +1162,6 @@ class LintiViewModel(
 
     internal fun saveQuestionEditSession(
         key: Pair<Long, Long?>,
-        onSaved: () -> Unit,
     ) {
         val current = _questionEditSession.value ?: return
         if (current.key != key || current.saving || current.addingImage) return
@@ -1159,36 +1190,56 @@ class LintiViewModel(
         }
         _questionEditSession.value = current.copy(saving = true)
         viewModelScope.launch {
-            val merged = original.copy(
-                sourceNumber = currentDraft.sourceNumber,
-                type = currentDraft.type,
-                stem = currentDraft.stem,
-                options = if (currentDraft.type == QuestionType.ESSAY) emptyList() else currentDraft.options,
-                answer = currentDraft.answer,
-                explanation = currentDraft.explanation,
-                tags = currentDraft.tags,
-                knowledgePoint = currentDraft.knowledgePoint,
-                confidence = currentDraft.confidence,
-                needsReview = currentDraft.needsReview,
-                reviewReasons = currentDraft.reviewReasons,
-                sourceFileName = currentDraft.sourceFileName,
-                rawSnippet = currentDraft.rawSnippet,
-                acceptedAnswers = if (currentDraft.type == QuestionType.FILL) currentDraft.acceptedAnswers else emptyList(),
-                images = currentDraft.images,
-                chapterId = current.chapterId,
-                bankId = current.bankId ?: original.bankId,
-            )
-            val saved = saveQuestionEdit(merged)
-            val latest = _questionEditSession.value
-            if (latest?.key == key) {
-                _questionEditSession.value = latest.copy(saving = false, saved = saved)
+            var saved = false
+            var errorMessage: String? = null
+            try {
+                val merged = original.copy(
+                    sourceNumber = currentDraft.sourceNumber,
+                    type = currentDraft.type,
+                    stem = currentDraft.stem,
+                    options = if (currentDraft.type == QuestionType.ESSAY) emptyList() else currentDraft.options,
+                    answer = currentDraft.answer,
+                    explanation = currentDraft.explanation,
+                    tags = currentDraft.tags,
+                    knowledgePoint = currentDraft.knowledgePoint,
+                    confidence = currentDraft.confidence,
+                    needsReview = currentDraft.needsReview,
+                    reviewReasons = currentDraft.reviewReasons,
+                    sourceFileName = currentDraft.sourceFileName,
+                    rawSnippet = currentDraft.rawSnippet,
+                    acceptedAnswers = if (currentDraft.type == QuestionType.FILL) currentDraft.acceptedAnswers else emptyList(),
+                    images = currentDraft.images,
+                    chapterId = current.chapterId,
+                    bankId = current.bankId ?: original.bankId,
+                )
+                saved = saveQuestionEdit(merged)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("AppViewModel", "saveQuestionEditSession failed", error)
+                errorMessage = error.message?.takeIf { it.isNotBlank() }
+            } finally {
+                val latest = _questionEditSession.value
+                if (latest?.key == key) {
+                    _questionEditSession.value = latest.copy(
+                        saving = false,
+                        saved = saved || latest.saved,
+                        savedEventToken = if (saved) questionEditSavedSeq.incrementAndGet() else latest.savedEventToken,
+                    )
+                }
             }
             if (saved) {
                 showMessage("已保存")
-                if (latest?.key == key) onSaved()
             } else {
-                showMessage("保存失败，请重试")
+                showMessage(if (errorMessage != null) "保存失败：$errorMessage" else "保存失败，请重试")
             }
+        }
+    }
+
+    internal fun consumeQuestionEditSavedEvent(key: Pair<Long, Long?>, token: Long) {
+        val current = _questionEditSession.value ?: return
+        if (current.key == key && current.savedEventToken == token) {
+            _questionEditSession.value = current.copy(savedEventToken = 0L)
         }
     }
 

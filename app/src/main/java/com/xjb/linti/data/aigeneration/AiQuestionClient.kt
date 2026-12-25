@@ -120,42 +120,83 @@ class OpenAiQuestionClient(
                 } })
             }
         }
-        val body = JSONObject().put("model", config.model).apply {
-            if (AiEndpointValidator.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
-                putDeepSeekThinking(this, config.reasoningEffort)
-                put("response_format", JSONObject().put("type", "json_object"))
-                put("max_tokens", config.reasoningEffort.generationMaxTokens)
-            } else if (config.reasoningEffort == AiExplanationReasoningEffort.NONE) {
-                put("temperature", 0.1)
+        val responseBody = executeJsonChatRequest(
+            url = url,
+            config = config,
+            systemPrompt = SYSTEM_PROMPT,
+            userContent = input.toString(),
+        )
+        try {
+            val rawContent = extractChoiceContent(responseBody)
+            val content = stripJsonFenceIfNeeded(rawContent)
+            StrictJson.check(content)
+            val tokener = org.json.JSONTokener(content)
+            val root = tokener.nextValue()
+            if (root !is JSONObject || tokener.nextClean() != '\u0000') throw IllegalArgumentException()
+            fun redact(value: String) = redactSecret(value, config.apiKey)
+            AiDraftCodec.parseResponse(content, count).map { fields ->
+                fields.copy(type = redact(fields.type), stem = redact(fields.stem),
+                    options = fields.options.map { it.copy(label = redact(it.label), text = redact(it.text)) },
+                    answer = redact(fields.answer), explanation = redact(fields.explanation), expectedType = type.name)
             }
-        }.put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
-            .put(JSONObject().put("role", "user").put("content", input.toString())))
-        val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}")
-            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        executeWithRetry(
-            client = client,
-            request = request,
-            apiKey = config.apiKey,
-            maxRetries = maxRetries,
-            retryDelayMs = retryDelayMs,
-        ) { response ->
-            val responseBody = response.readBodyTextBounded()
-            try {
-                val rawContent = extractChoiceContent(responseBody)
-                val content = stripJsonFenceIfNeeded(rawContent)
-                StrictJson.check(content)
-                val tokener = org.json.JSONTokener(content)
-                val root = tokener.nextValue()
-                if (root !is JSONObject || tokener.nextClean() != '\u0000') throw IllegalArgumentException()
-                fun redact(value: String) = redactSecret(value, config.apiKey)
-                AiDraftCodec.parseResponse(content, count).map { fields ->
-                    fields.copy(type = redact(fields.type), stem = redact(fields.stem),
-                        options = fields.options.map { it.copy(label = redact(it.label), text = redact(it.text)) },
-                        answer = redact(fields.answer), explanation = redact(fields.explanation), expectedType = type.name)
+        } catch (e: AiExplanationException) { throw e }
+        catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
+        catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
+    }
+
+    private suspend fun executeJsonChatRequest(
+        url: okhttp3.HttpUrl,
+        config: AiExplanationConfig,
+        systemPrompt: String,
+        userContent: String,
+    ): String {
+        val isOfficialDeepSeek = AiEndpointValidator.isOfficialDeepSeekBaseUrl(config.baseUrl)
+        fun buildRequest(includeResponseFormat: Boolean): Request {
+            val body = JSONObject().put("model", config.model).apply {
+                put("max_tokens", config.reasoningEffort.generationMaxTokens)
+                if (isOfficialDeepSeek) {
+                    putDeepSeekThinking(this, config.reasoningEffort)
+                } else if (config.reasoningEffort == AiExplanationReasoningEffort.NONE) {
+                    put("temperature", 0.1)
                 }
-            } catch (e: AiExplanationException) { throw e }
-            catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-            catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
+                if (includeResponseFormat) {
+                    put("response_format", JSONObject().put("type", "json_object"))
+                }
+            }.put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", systemPrompt))
+                    .put(JSONObject().put("role", "user").put("content", userContent)),
+            )
+            return Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}")
+                .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+        }
+        return try {
+            executeWithRetry(
+                client = client,
+                request = buildRequest(includeResponseFormat = true),
+                apiKey = config.apiKey,
+                maxRetries = maxRetries,
+                retryDelayMs = retryDelayMs,
+            ) { response ->
+                response.readBodyTextBounded()
+            }
+        } catch (error: AiExplanationException) {
+            val msg = error.detailMessage.orEmpty().lowercase()
+            val unsupportedJsonFormat = !isOfficialDeepSeek &&
+                error.reason == AiExplanationError.SERVER &&
+                ("400" in msg || "422" in msg) &&
+                ("response_format" in msg || "json_object" in msg)
+            if (!unsupportedJsonFormat) throw error
+            executeWithRetry(
+                client = client,
+                request = buildRequest(includeResponseFormat = false),
+                apiKey = config.apiKey,
+                maxRetries = maxRetries,
+                retryDelayMs = retryDelayMs,
+            ) { response ->
+                response.readBodyTextBounded()
+            }
         }
     }
 
@@ -223,47 +264,32 @@ class OpenAiQuestionClient(
             }
         }
         val systemPrompt = if (xPairGroupCount > 0) MIXED_WITH_XPAIR_SYSTEM_PROMPT else MIXED_SYSTEM_PROMPT
-        val body = JSONObject().put("model", config.model).apply {
-            if (AiEndpointValidator.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
-                putDeepSeekThinking(this, config.reasoningEffort)
-                put("response_format", JSONObject().put("type", "json_object"))
-                put("max_tokens", config.reasoningEffort.generationMaxTokens)
-            } else if (config.reasoningEffort == AiExplanationReasoningEffort.NONE) {
-                put("temperature", 0.1)
-            }
-        }.put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
-            .put(JSONObject().put("role", "user").put("content", input.toString())))
-        val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}")
-            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        executeWithRetry(
-            client = client,
-            request = request,
-            apiKey = config.apiKey,
-            maxRetries = maxRetries,
-            retryDelayMs = retryDelayMs,
-        ) { response ->
-            val responseBody = response.readBodyTextBounded()
-            try {
-                val rawContent = extractChoiceContent(responseBody)
-                val content = stripJsonFenceIfNeeded(rawContent)
-                StrictJson.check(content)
-                val tokener = org.json.JSONTokener(content)
-                val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()
-                if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
-                val result = parseMixedOrMaterialDrafts(
-                    root = root,
-                    requestedCounts = active,
-                    xPairGroupCount = xPairGroupCount,
-                    apiKey = config.apiKey,
-                    materialText = null,
-                    strictUpperBound = xPairGroupCount == 0,
-                )
-                if (result.isEmpty()) throw IllegalArgumentException()
-                result
-            } catch (e: AiExplanationException) { throw e }
-            catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-            catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-        }
+        val responseBody = executeJsonChatRequest(
+            url = url,
+            config = config,
+            systemPrompt = systemPrompt,
+            userContent = input.toString(),
+        )
+        try {
+            val rawContent = extractChoiceContent(responseBody)
+            val content = stripJsonFenceIfNeeded(rawContent)
+            StrictJson.check(content)
+            val tokener = org.json.JSONTokener(content)
+            val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()
+            if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
+            val result = parseMixedOrMaterialDrafts(
+                root = root,
+                requestedCounts = active,
+                xPairGroupCount = xPairGroupCount,
+                apiKey = config.apiKey,
+                materialText = null,
+                strictUpperBound = xPairGroupCount == 0,
+            )
+            if (result.isEmpty()) throw IllegalArgumentException()
+            result
+        } catch (e: AiExplanationException) { throw e }
+        catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
+        catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
     }
 
     private fun attachAvoidStems(input: JSONObject, avoidStems: List<String>) {
@@ -301,45 +327,30 @@ class OpenAiQuestionClient(
             if (xPairGroupCount > 0) put("xPairGroupCount", xPairGroupCount)
         }
         val systemPrompt = if (xPairGroupCount > 0) MATERIAL_WITH_XPAIR_PROMPT else MATERIAL_PROMPT
-        val body = JSONObject().put("model", config.model).apply {
-            if (AiEndpointValidator.isOfficialDeepSeekBaseUrl(config.baseUrl)) {
-                putDeepSeekThinking(this, config.reasoningEffort)
-                put("max_tokens", config.reasoningEffort.generationMaxTokens)
-                put("response_format", JSONObject().put("type", "json_object"))
-            } else if (config.reasoningEffort == AiExplanationReasoningEffort.NONE) {
-                put("temperature", 0.1)
-            }
-        }.put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", systemPrompt))
-            .put(JSONObject().put("role", "user").put("content", input.toString())))
-        val request = Request.Builder().url(url).header("Authorization", "Bearer ${config.apiKey}")
-            .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        executeWithRetry(
-            client = client,
-            request = request,
-            apiKey = config.apiKey,
-            maxRetries = maxRetries,
-            retryDelayMs = retryDelayMs,
-        ) { response ->
-            val responseBody = response.readBodyTextBounded()
-            try {
-                val rawContent = extractChoiceContent(responseBody)
-                val content = stripJsonFenceIfNeeded(rawContent)
-                StrictJson.check(content)
-                val tokener = org.json.JSONTokener(content)
-                val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()
-                if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
-                parseMixedOrMaterialDrafts(
-                    root = root,
-                    requestedCounts = active,
-                    xPairGroupCount = xPairGroupCount,
-                    apiKey = config.apiKey,
-                    materialText = batch.text,
-                    strictUpperBound = false,
-                )
-            } catch (e: AiExplanationException) { throw e }
-            catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-            catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
-        }
+        val responseBody = executeJsonChatRequest(
+            url = url,
+            config = config,
+            systemPrompt = systemPrompt,
+            userContent = input.toString(),
+        )
+        try {
+            val rawContent = extractChoiceContent(responseBody)
+            val content = stripJsonFenceIfNeeded(rawContent)
+            StrictJson.check(content)
+            val tokener = org.json.JSONTokener(content)
+            val root = tokener.nextValue() as? JSONObject ?: throw IllegalArgumentException()
+            if (tokener.nextClean() != '\u0000') throw IllegalArgumentException()
+            parseMixedOrMaterialDrafts(
+                root = root,
+                requestedCounts = active,
+                xPairGroupCount = xPairGroupCount,
+                apiKey = config.apiKey,
+                materialText = batch.text,
+                strictUpperBound = false,
+            )
+        } catch (e: AiExplanationException) { throw e }
+        catch (_: JSONException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
+        catch (_: IllegalArgumentException) { throw AiExplanationException(AiExplanationError.RESPONSE) }
     }
 
     private fun parseMixedOrMaterialDrafts(

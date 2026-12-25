@@ -19,13 +19,17 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.Base64
@@ -68,6 +72,7 @@ class OpenAiCompatibleAiClient(
     private data class ChunkParseResult(
         val questions: List<DraftQuestion>,
         val truncated: Boolean,
+        val pageNumbers: List<Int?> = emptyList(),
     )
 
     private data class RawTextResult(
@@ -112,6 +117,8 @@ class OpenAiCompatibleAiClient(
         val extractedAnswers = LocalQuestionParser().extractEndAnswerBlock(bounded)
         val rawChunks = splitTextIntoChunks(bounded, MAX_CHUNK_CHARS)
         val useStrippedBody = rawChunks.size > 1 &&
+            !extractedAnswers.hasMultipleSections &&
+            extractedAnswers.ambiguousNumbers.isEmpty() &&
             extractedAnswers.answersByNumber.size >= 2 &&
             extractedAnswers.bodyText.isNotBlank()
         val chunks = if (useStrippedBody) {
@@ -134,7 +141,7 @@ class OpenAiCompatibleAiClient(
             onProgress(status)
             try {
                 val chunkResult = requestChunkWithRetry(chunk, index + 1, chunks.size, onProgress)
-                accumulated += chunkResult.questions
+                accumulated += namespaceAndPropagateBatch(chunkResult.questions, index)
                 if (chunkResult.truncated) {
                     warnings += if (chunks.size == 1) {
                         "AI 输出过长被截断，已保留前半部分完整题目，后半部分可能缺失，请核对"
@@ -158,8 +165,7 @@ class OpenAiCompatibleAiClient(
             return@withContext AiParseResult(emptyList(), warnings)
         }
 
-        val propagated = propagateSharedGroupMetadataAcrossDrafts(accumulated)
-        val (resolved, backfillWarnings) = backfillEndAnswers(propagated, extractedAnswers)
+        val (resolved, backfillWarnings) = backfillEndAnswers(accumulated, extractedAnswers)
         warnings += backfillWarnings
         AiParseResult(questions = resolved, warnings = warnings.distinct())
     }
@@ -170,23 +176,45 @@ class OpenAiCompatibleAiClient(
     ): AiParseResult = withContext(Dispatchers.IO) {
         if (images.isEmpty()) return@withContext AiParseResult(emptyList())
         val batches = images.chunked(PdfLimits.MAX_RENDERED_PAGES_PER_BATCH)
+        parseImageBatchesLazily(
+            totalBatches = batches.size,
+            totalImageCount = images.size,
+            batchProvider = { batchIndex -> batches[batchIndex] },
+            onProgress = onProgress,
+        )
+    }
+
+    private suspend fun parseImageBatchesLazily(
+        totalBatches: Int,
+        totalImageCount: Int?,
+        batchProvider: (Int) -> List<MultimodalImageInput>,
+        onProgress: (String) -> Unit,
+    ): AiParseResult {
         val accumulated = mutableListOf<DraftQuestion>()
         val sourcePages = mutableMapOf<Int, Int>()
         val warnings = mutableListOf<String>()
         var firstError: Throwable? = null
 
-        batches.forEachIndexed { batchIndex, batch ->
+        for (batchIndex in 0 until totalBatches) {
             currentCoroutineContext().ensureActive()
-            val status = if (batches.size == 1) {
-                "正在使用 AI 多模态识别图片（共 ${images.size} 张）…"
+            val batch = batchProvider(batchIndex)
+            if (batch.isEmpty()) continue
+            val status = if (totalBatches == 1 && totalImageCount != null) {
+                "正在使用 AI 多模态识别图片（共 $totalImageCount 张）…"
             } else {
-                "正在使用 AI 多模态识别图片（第 ${batchIndex + 1} / ${batches.size} 批）…"
+                "正在使用 AI 多模态识别图片（第 ${batchIndex + 1} / $totalBatches 批）…"
             }
             onProgress(status)
+            val batchPageNumbers = batch.mapNotNull { it.pageNumber?.takeIf { page -> page > 0 } }
+            val promptText = if (batch.size > 1 && batchPageNumbers.size == batch.size) {
+                "$MULTIMODAL_IMAGE_USER_PROMPT 本批共 ${batch.size} 张图片，按顺序对应第 ${batchPageNumbers.joinToString("、")} 页；请在每题 JSON 中尽量附带整数 pageNumber 字段指明该题所在页码。"
+            } else {
+                MULTIMODAL_IMAGE_USER_PROMPT
+            }
             val contentArray = JSONArray().put(
                 JSONObject()
                     .put("type", "text")
-                    .put("text", MULTIMODAL_IMAGE_USER_PROMPT),
+                    .put("text", promptText),
             )
             batch.forEach { image ->
                 contentArray.put(buildImageUrlContentBlock(image.bytes, image.mimeType))
@@ -196,23 +224,27 @@ class OpenAiCompatibleAiClient(
                     userContent = contentArray,
                     systemPrompt = MULTIMODAL_SYSTEM_PROMPT,
                     batchNumber = batchIndex + 1,
-                    totalBatches = batches.size,
+                    totalBatches = totalBatches,
                     onProgress = onProgress,
                 )
+                val validPages = batchPageNumbers.toSet()
                 val defaultPage = batch.firstOrNull()?.pageNumber
                     ?: (batchIndex * PdfLimits.MAX_RENDERED_PAGES_PER_BATCH + 1)
-                result.questions.forEach { draft ->
+                val propagatedBatch = namespaceAndPropagateBatch(result.questions, batchIndex)
+                propagatedBatch.forEachIndexed { localIdx, draft ->
                     val draftIdx = accumulated.size
                     accumulated += draft
-                    if (defaultPage > 0) {
-                        sourcePages[draftIdx] = defaultPage
+                    val hintedPage = result.pageNumbers.getOrNull(localIdx)?.takeIf { it in validPages }
+                    val resolvedPage = hintedPage ?: defaultPage
+                    if (resolvedPage > 0) {
+                        sourcePages[draftIdx] = resolvedPage
                     }
                 }
                 if (result.truncated) {
-                    warnings += if (batches.size == 1) {
+                    warnings += if (totalBatches == 1) {
                         "AI 输出过长被截断，已保留前半部分完整题目，后半部分可能缺失，请核对"
                     } else {
-                        "第 ${batchIndex + 1}/${batches.size} 批 AI 输出过长被截断，后半部分题目可能缺失，请核对"
+                        "第 ${batchIndex + 1}/$totalBatches 批 AI 输出过长被截断，后半部分题目可能缺失，请核对"
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -220,20 +252,19 @@ class OpenAiCompatibleAiClient(
             } catch (error: Exception) {
                 val mapped = mapMultimodalFailureIfNeeded(error)
                 if (firstError == null) firstError = mapped
-                if (batches.size == 1 || mapped.message?.contains("不支持") == true) {
+                if (totalBatches == 1 || mapped.message?.contains("不支持") == true) {
                     throw mapped
                 }
-                warnings += "第 ${batchIndex + 1}/${batches.size} 批图片识别失败（${mapped.message ?: "未知错误"}），已跳过该批并保留其余结果"
+                warnings += "第 ${batchIndex + 1}/$totalBatches 批图片识别失败（${mapped.message ?: "未知错误"}），已跳过该批并保留其余结果"
             }
         }
 
         if (accumulated.isEmpty()) {
             firstError?.let { throw it }
-            return@withContext AiParseResult(emptyList(), warnings)
+            return AiParseResult(emptyList(), warnings)
         }
-        val propagated = propagateSharedGroupMetadataAcrossDrafts(accumulated)
-        AiParseResult(
-            questions = propagated,
+        return AiParseResult(
+            questions = accumulated,
             warnings = warnings.distinct(),
             sourcePages = sourcePages,
         )
@@ -268,22 +299,19 @@ class OpenAiCompatibleAiClient(
             // Try OpenAI-compatible native PDF `file` content block first when file fits size limit.
             if (uploadFile != null && uploadFile.length() in 1..PdfLimits.MAX_MULTIMODAL_PDF_BYTES) {
                 onProgress("正在将 PDF 上传至 AI 模型识别…")
-                val pdfBytes = uploadFile.readBytes()
-                val contentArray = JSONArray()
-                    .put(
-                        JSONObject()
-                            .put("type", "text")
-                            .put("text", MULTIMODAL_PDF_USER_PROMPT),
-                    )
-                    .put(buildNativePdfContentBlock(fileName, pdfBytes))
+                val requestBody = buildStreamingPdfRequestBody(
+                    systemPrompt = MULTIMODAL_SYSTEM_PROMPT,
+                    userPrompt = MULTIMODAL_PDF_USER_PROMPT,
+                    fileName = fileName,
+                    pdfFile = uploadFile,
+                    expectJsonObject = false,
+                )
                 try {
-                    val result = requestMultimodalQuestionsWithRetry(
-                        userContent = contentArray,
-                        systemPrompt = MULTIMODAL_SYSTEM_PROMPT,
-                        batchNumber = 1,
-                        totalBatches = 1,
-                        onProgress = onProgress,
-                    )
+                    val result = executeWithRetryLoop(1, 1, onProgress) {
+                        val raw = executeChatCompletionRequest(requestBody)
+                        val parsed = parseQuestionArrayWithPages(raw.text, truncatedByLength = raw.truncated, finalizeGroups = false)
+                        ChunkParseResult(parsed.map { it.first }, raw.truncated, parsed.map { it.second })
+                    }
                     val warnings = if (result.truncated) {
                         listOf("AI 输出过长被截断，已保留前半部分完整题目，后半部分可能缺失，请核对")
                     } else {
@@ -308,16 +336,24 @@ class OpenAiCompatibleAiClient(
                 onProgress("正在将扫描页渲染为图片并交由 AI 识别…")
             }
 
-            // Fallback: render only target scanned pages to compressed JPEG and send via `image_url`.
+            // Fallback: lazily render only one batch of scanned pages at a time to compressed JPEG.
             val pagesToRender = targetPages ?: allPdfPageIndices(pdfFile)
             if (pagesToRender.isEmpty()) {
                 throw IllegalStateException("未能读取 PDF 页面，请检查文件是否损坏或已加密")
             }
-            val images = renderPagesToImages(pdfFile, pagesToRender)
-            if (images.isEmpty()) {
+            val pageBatches = pagesToRender.chunked(PdfLimits.MAX_RENDERED_PAGES_PER_BATCH)
+            val result = parseImageBatchesLazily(
+                totalBatches = pageBatches.size,
+                totalImageCount = pagesToRender.size,
+                batchProvider = { batchIndex ->
+                    renderPageBatchToImages(pdfFile, pageBatches[batchIndex])
+                },
+                onProgress = onProgress,
+            )
+            if (result.questions.isEmpty() && result.warnings.isEmpty()) {
                 throw IllegalStateException("PDF 页面渲染失败，请检查文件是否完整")
             }
-            parseImagesWithMultimodal(images, onProgress)
+            result
         } finally {
             tempSubsetFile?.delete()
         }
@@ -351,20 +387,18 @@ class OpenAiCompatibleAiClient(
 
             if (uploadFile != null && uploadFile.length() in 1..PdfLimits.MAX_MULTIMODAL_PDF_BYTES) {
                 onProgress("正在将 PDF 上传至 AI 模型提取文字…")
-                val pdfBytes = uploadFile.readBytes()
-                val contentArray = JSONArray()
-                    .put(
-                        JSONObject()
-                            .put("type", "text")
-                            .put("text", EXTRACT_TEXT_USER_PROMPT),
-                    )
-                    .put(buildNativePdfContentBlock(fileName, pdfBytes))
+                val requestBody = buildStreamingPdfRequestBody(
+                    systemPrompt = EXTRACT_TEXT_SYSTEM_PROMPT,
+                    userPrompt = EXTRACT_TEXT_USER_PROMPT,
+                    fileName = fileName,
+                    pdfFile = uploadFile,
+                    expectJsonObject = false,
+                )
                 try {
-                    val result = requestRawTextWithRetry(
-                        userContent = contentArray,
-                        systemPrompt = EXTRACT_TEXT_SYSTEM_PROMPT,
-                        onProgress = onProgress,
-                    )
+                    val result = executeWithRetryLoop(1, 1, onProgress) {
+                        val raw = executeChatCompletionRequest(requestBody)
+                        RawTextResult(text = redactKey(raw.text).trim(), truncated = raw.truncated)
+                    }
                     val warnings = if (result.truncated) {
                         listOf("AI 输出过长被截断，部分材料内容可能缺失，请核对")
                     } else {
@@ -384,18 +418,25 @@ class OpenAiCompatibleAiClient(
             }
 
             val pagesToRender = targetPages ?: allPdfPageIndices(pdfFile)
-            val images = renderPagesToImages(pdfFile, pagesToRender)
-            if (images.isEmpty()) {
-                throw IllegalStateException("PDF 页面渲染失败，请检查文件是否完整")
+            if (pagesToRender.isEmpty()) {
+                throw IllegalStateException("未能读取 PDF 页面，请检查文件是否损坏或已加密")
             }
-            val batches = images.chunked(PdfLimits.MAX_RENDERED_PAGES_PER_BATCH)
+            val pageBatches = pagesToRender.chunked(PdfLimits.MAX_RENDERED_PAGES_PER_BATCH)
             val parts = mutableListOf<String>()
             val warnings = mutableListOf<String>()
-            batches.forEachIndexed { idx, batch ->
+            var firstError: Throwable? = null
+            var renderedAny = false
+            pageBatches.forEachIndexed { idx, pageBatch ->
                 currentCoroutineContext().ensureActive()
+                val batch = renderPageBatchToImages(pdfFile, pageBatch)
+                if (batch.isEmpty()) {
+                    warnings += "第 ${idx + 1}/${pageBatches.size} 批页面渲染失败，已跳过"
+                    return@forEachIndexed
+                }
+                renderedAny = true
                 onProgress(
-                    if (batches.size == 1) "正在使用 AI 多模态提取材料文字…"
-                    else "正在使用 AI 多模态提取材料文字（第 ${idx + 1} / ${batches.size} 批）…",
+                    if (pageBatches.size == 1) "正在使用 AI 多模态提取材料文字…"
+                    else "正在使用 AI 多模态提取材料文字（第 ${idx + 1} / ${pageBatches.size} 批）…",
                 )
                 val contentArray = JSONArray().put(
                     JSONObject().put("type", "text").put("text", EXTRACT_TEXT_USER_PROMPT),
@@ -409,17 +450,24 @@ class OpenAiCompatibleAiClient(
                     )
                     if (result.text.isNotBlank()) parts += result.text.trim()
                     if (result.truncated) {
-                        warnings += "第 ${idx + 1}/${batches.size} 批材料提取输出过长被截断，请核对"
+                        warnings += "第 ${idx + 1}/${pageBatches.size} 批材料提取输出过长被截断，请核对"
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Exception) {
                     val mapped = mapMultimodalFailureIfNeeded(error)
-                    if (batches.size == 1 || mapped.message?.contains("不支持") == true) {
+                    if (firstError == null) firstError = mapped
+                    if (pageBatches.size == 1 || mapped.message?.contains("不支持") == true) {
                         throw mapped
                     }
-                    warnings += "第 ${idx + 1}/${batches.size} 批提取失败（${mapped.message ?: "未知错误"}），已跳过"
+                    warnings += "第 ${idx + 1}/${pageBatches.size} 批提取失败（${mapped.message ?: "未知错误"}），已跳过"
                 }
+            }
+            if (!renderedAny) {
+                throw IllegalStateException("PDF 页面渲染失败，请检查文件是否完整")
+            }
+            if (parts.isEmpty()) {
+                firstError?.let { throw it }
             }
             PdfMultimodalTextResult(text = parts.joinToString("\n\n").trim(), warnings = warnings.distinct())
         } finally {
@@ -435,9 +483,8 @@ class OpenAiCompatibleAiClient(
         }
     }.getOrDefault(emptyList())
 
-    private fun renderPagesToImages(pdfFile: File, pageIndices: List<Int>): List<MultimodalImageInput> =
-        pageIndices.mapNotNull { pageIndex ->
-            val jpeg = PdfPageRenderer.renderPageToJpeg(pdfFile, pageIndex) ?: return@mapNotNull null
+    private fun renderPageBatchToImages(pdfFile: File, pageIndices: List<Int>): List<MultimodalImageInput> =
+        PdfPageRenderer.renderPagesToJpegBatch(pdfFile, pageIndices).map { (pageIndex, jpeg) ->
             MultimodalImageInput(
                 bytes = jpeg,
                 mimeType = "image/jpeg",
@@ -505,9 +552,11 @@ class OpenAiCompatibleAiClient(
         expectJsonObject: Boolean,
     ): ChunkParseResult {
         val raw = requestChatCompletionRaw(systemPrompt, userContent, expectJsonObject)
+        val parsed = parseQuestionArrayWithPages(raw.text, truncatedByLength = raw.truncated, finalizeGroups = false)
         return ChunkParseResult(
-            parseQuestionArray(raw.text, truncatedByLength = raw.truncated, finalizeGroups = false),
-            raw.truncated,
+            questions = parsed.map { it.first },
+            truncated = raw.truncated,
+            pageNumbers = parsed.map { it.second },
         )
     }
 
@@ -517,38 +566,112 @@ class OpenAiCompatibleAiClient(
         expectJsonObject: Boolean,
     ): RawTextResult {
         val isOfficialDeepSeek = AiEndpointValidator.isOfficialDeepSeekBaseUrl(normalizedBaseUrl)
-        val requestJson = JSONObject()
-            .put("model", model)
-            .apply {
-                if (isOfficialDeepSeek) {
-                    putDeepSeekThinking(this, AiExplanationReasoningEffort.NONE)
+        fun buildBody(includeResponseFormat: Boolean): RequestBody {
+            val requestJson = JSONObject()
+                .put("model", model)
+                .apply {
                     put("max_tokens", MAX_OUTPUT_TOKENS)
-                    if (expectJsonObject) {
+                    if (isOfficialDeepSeek) {
+                        putDeepSeekThinking(this, AiExplanationReasoningEffort.NONE)
+                    } else {
+                        put("temperature", 0.1)
+                    }
+                    if (includeResponseFormat) {
                         put("response_format", JSONObject().put("type", "json_object"))
                     }
-                } else {
-                    put("temperature", 0.1)
                 }
+                .put(
+                    "messages",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("role", "system")
+                                .put("content", systemPrompt),
+                        )
+                        .put(
+                            JSONObject()
+                                .put("role", "user")
+                                .put("content", userContent),
+                        ),
+                )
+            return requestJson.toString().toRequestBody(JSON_MEDIA_TYPE)
+        }
+
+        return try {
+            executeChatCompletionRequest(buildBody(includeResponseFormat = expectJsonObject))
+        } catch (error: ChunkRequestException) {
+            if (expectJsonObject && !isOfficialDeepSeek && isUnsupportedResponseFormatError(error.httpCode, error.rawErrorBody)) {
+                executeChatCompletionRequest(buildBody(includeResponseFormat = false))
+            } else {
+                throw error
             }
-            .put(
-                "messages",
-                JSONArray()
-                    .put(
-                        JSONObject()
-                            .put("role", "system")
-                            .put("content", systemPrompt),
-                    )
-                    .put(
-                        JSONObject()
-                            .put("role", "user")
-                            .put("content", userContent),
-                    ),
-            )
+        }
+    }
+
+    private fun buildStreamingPdfRequestBody(
+        systemPrompt: String,
+        userPrompt: String,
+        fileName: String,
+        pdfFile: File,
+        expectJsonObject: Boolean,
+    ): RequestBody {
+        val isOfficialDeepSeek = AiEndpointValidator.isOfficialDeepSeekBaseUrl(normalizedBaseUrl)
+        val safeName = fileName.trim().ifBlank { "document.pdf" }
+        val prefix = buildString {
+            append("{\"model\":").append(JSONObject.quote(model))
+            append(",\"max_tokens\":").append(MAX_OUTPUT_TOKENS)
+            if (isOfficialDeepSeek) {
+                append(",\"thinking\":{\"type\":\"disabled\"},\"temperature\":0.1")
+            } else {
+                append(",\"temperature\":0.1")
+            }
+            if (expectJsonObject) {
+                append(",\"response_format\":{\"type\":\"json_object\"}")
+            }
+            append(",\"messages\":[{\"role\":\"system\",\"content\":")
+            append(JSONObject.quote(systemPrompt))
+            append("},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":")
+            append(JSONObject.quote(userPrompt))
+            append("},{\"type\":\"file\",\"file\":{\"filename\":")
+            append(JSONObject.quote(safeName))
+            append(",\"file_data\":\"data:application/pdf;base64,")
+        }
+        val suffix = "\"}}]}]}"
+        return object : RequestBody() {
+            override fun contentType(): MediaType = JSON_MEDIA_TYPE
+
+            override fun writeTo(sink: BufferedSink) {
+                sink.writeUtf8(prefix)
+                val nonClosingStream = object : FilterOutputStream(sink.outputStream()) {
+                    override fun write(b: ByteArray, off: Int, len: Int) {
+                        out.write(b, off, len)
+                    }
+
+                    override fun close() {
+                        flush()
+                    }
+                }
+                Base64.getEncoder().wrap(nonClosingStream).use { base64Out ->
+                    pdfFile.inputStream().buffered().use { input ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            base64Out.write(buffer, 0, read)
+                        }
+                    }
+                }
+                sink.writeUtf8(suffix)
+            }
+        }
+    }
+
+    private suspend fun executeChatCompletionRequest(requestBody: RequestBody): RawTextResult {
         val request = Request.Builder()
             .url(endpoint)
             .header("Authorization", "Bearer $apiKey")
             .header("Content-Type", "application/json")
-            .post(requestJson.toString().toRequestBody(JSON_MEDIA_TYPE))
+            .post(requestBody)
             .build()
 
         try {
@@ -593,8 +716,17 @@ class OpenAiCompatibleAiClient(
     }
 
     private fun mapMultimodalFailureIfNeeded(error: Exception): Exception {
-        if (error is ChunkRequestException && error.httpCode in setOf(400, 422)) {
-            return IllegalStateException(MULTIMODAL_UNSUPPORTED_MESSAGE, error)
+        if (error is ChunkRequestException &&
+            error.httpCode in setOf(400, 422) &&
+            isUnsupportedMultimodalError(error.rawErrorBody)
+        ) {
+            val serverSummary = extractRedactedServerMessage(error.rawErrorBody)
+            val detail = if (serverSummary != null) {
+                "$MULTIMODAL_UNSUPPORTED_MESSAGE（服务端提示：$serverSummary）"
+            } else {
+                MULTIMODAL_UNSUPPORTED_MESSAGE
+            }
+            return IllegalStateException(detail, error)
         }
         return error
     }
@@ -610,7 +742,7 @@ class OpenAiCompatibleAiClient(
         val updated = drafts.mapIndexed { index, draft ->
             if (draft.answer.isNotBlank()) return@mapIndexed draft
             val num = numberKeys[index] ?: return@mapIndexed draft
-            if (counts[num] != 1) return@mapIndexed draft
+            if (num in extracted.ambiguousNumbers || counts[num] != 1) return@mapIndexed draft
             val rawEndAnswer = extracted.answersByNumber[num] ?: return@mapIndexed draft
             val normalized = AnswerNormalizer.normalizeForStorage(draft.type, rawEndAnswer)
             if (normalized.isBlank()) return@mapIndexed draft
@@ -625,14 +757,17 @@ class OpenAiCompatibleAiClient(
         return updated to warnings
     }
 
-    private fun formatHttpError(code: Int, body: String): String {
-        val serverMessage = runCatching { JSONObject(body) }.getOrNull()
+    private fun extractRedactedServerMessage(body: String): String? =
+        runCatching { JSONObject(body) }.getOrNull()
             ?.optJSONObject("error")
             ?.optString("message")
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.let(::redactKey)
             ?.take(120)
+
+    private fun formatHttpError(code: Int, body: String): String {
+        val serverMessage = extractRedactedServerMessage(body)
         return when (code) {
             in 300..399 -> "AI 请求失败：HTTP $code（服务返回重定向，已中止）"
             401, 403 -> "AI 认证失败（HTTP $code）：API Key 无效或未授权，请检查设置"
@@ -648,14 +783,21 @@ class OpenAiCompatibleAiClient(
 
     private fun parseResponseWithMeta(body: String): ChunkParseResult {
         val raw = extractChoiceTextAndMeta(body)
-        return ChunkParseResult(parseQuestionArray(raw.text, truncatedByLength = raw.truncated), raw.truncated)
+        val parsed = parseQuestionArrayWithPages(raw.text, truncatedByLength = raw.truncated)
+        return ChunkParseResult(parsed.map { it.first }, raw.truncated, parsed.map { it.second })
     }
 
     internal fun parseQuestionArray(
         content: String,
         truncatedByLength: Boolean = false,
         finalizeGroups: Boolean = true,
-    ): List<DraftQuestion> {
+    ): List<DraftQuestion> = parseQuestionArrayWithPages(content, truncatedByLength, finalizeGroups).map { it.first }
+
+    private fun parseQuestionArrayWithPages(
+        content: String,
+        truncatedByLength: Boolean = false,
+        finalizeGroups: Boolean = true,
+    ): List<Pair<DraftQuestion, Int?>> {
         val cleaned = AiEndpointValidator.stripJsonFenceIfNeeded(content).trim()
         if (cleaned.isBlank()) {
             throw IllegalStateException("AI 返回内容为空，未能解析出题目")
@@ -683,7 +825,11 @@ class OpenAiCompatibleAiClient(
             }
         }
         if (explicitEmpty) return emptyList()
-        val parsed = items.mapNotNull { item -> toDraftQuestion(item) }
+        val parsed = items.mapNotNull { item ->
+            val draft = toDraftQuestion(item) ?: return@mapNotNull null
+            val pageNumber = item.optInt("pageNumber", -1).takeIf { it > 0 }
+            draft to pageNumber
+        }
         if (parsed.isEmpty()) {
             throw IllegalStateException(
                 if (truncatedByLength) {
@@ -693,7 +839,20 @@ class OpenAiCompatibleAiClient(
                 },
             )
         }
-        return if (finalizeGroups) propagateSharedGroupMetadataAcrossDrafts(parsed) else parsed
+        if (!finalizeGroups) return parsed
+        val finalized = propagateSharedGroupMetadataAcrossDrafts(parsed.map { it.first })
+        return finalized.zip(parsed.map { it.second })
+    }
+
+    private fun namespaceAndPropagateBatch(
+        drafts: List<DraftQuestion>,
+        batchIndex: Int,
+    ): List<DraftQuestion> {
+        val namespaced = drafts.map { draft ->
+            val rawKey = draft.draftGroupKey?.trim()?.takeIf { it.isNotEmpty() } ?: return@map draft
+            draft.copy(draftGroupKey = "b${batchIndex}_$rawKey")
+        }
+        return propagateSharedGroupMetadataAcrossDrafts(namespaced)
     }
 
     private fun propagateSharedGroupMetadataAcrossDrafts(drafts: List<DraftQuestion>): List<DraftQuestion> {
@@ -898,6 +1057,28 @@ X型配对题（多选配伍题，共用一组备选答案且子题为多选）�
                 "variant",
                 "pdf",
             ).any { it in lower }
+        }
+
+        internal fun isUnsupportedMultimodalError(body: String): Boolean {
+            val lower = body.lowercase()
+            return listOf(
+                "unsupported",
+                "not supported",
+                "multimodal",
+                "vision",
+                "image_url",
+                "input_file",
+                "application/pdf",
+                "modality",
+                "invalid type",
+                "unknown type",
+            ).any { it in lower }
+        }
+
+        internal fun isUnsupportedResponseFormatError(httpCode: Int?, body: String): Boolean {
+            if (httpCode != 400 && httpCode != 422) return false
+            val lower = body.lowercase()
+            return "response_format" in lower || "json_object" in lower
         }
 
         fun splitTextIntoChunks(text: String, maxChars: Int = MAX_CHUNK_CHARS): List<String> {

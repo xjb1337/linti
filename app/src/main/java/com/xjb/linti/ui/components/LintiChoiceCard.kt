@@ -46,12 +46,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -68,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.bestOnColor
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -150,11 +147,7 @@ fun LintiChoiceCard(
         tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut),
         label = "choice badge bg",
     )
-    val badgeText = if (highlighted) {
-        if (ink.luminance() > 0.52f) Color(0xFF0B111A) else Color.White
-    } else {
-        p.textPrimary
-    }
+    val badgeText = if (highlighted) bestOnColor(ink) else p.textPrimary
     val description = buildString {
         append(label); append("，"); append(text)
         if (reveal && correct) append("，正确选项") else if (reveal && selected) append("，错误选项")
@@ -224,8 +217,11 @@ fun LintiChoiceCard(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .graphicsLayer { translationX = shakeOffset.value }
-            .scale(scale)
+            .graphicsLayer {
+                translationX = shakeOffset.value
+                scaleX = scale
+                scaleY = scale
+            }
             .heightIn(min = 60.dp)
             .clip(shape)
             .background(bg)
@@ -240,7 +236,7 @@ fun LintiChoiceCard(
             modifier = Modifier
                 .weight(1f)
                 .then(choiceModifier)
-                .alpha(contentAlpha)
+                .graphicsLayer { alpha = contentAlpha }
                 .padding(
                     start = 16.dp,
                     end = if (showEliminateAction) 4.dp else 16.dp,

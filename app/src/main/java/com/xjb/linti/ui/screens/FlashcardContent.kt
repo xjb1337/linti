@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -14,6 +15,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -49,9 +53,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -74,12 +78,12 @@ import com.xjb.linti.domain.QuestionOrigin
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.resolveFlashcardAnswer
 import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiMarkdownText
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.theme.LintiMotion
-import com.xjb.linti.ui.components.LintiMarkdownText
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.text.Normalizer
 import java.util.Locale
@@ -115,6 +119,13 @@ fun FlashcardContent(
     val screenWidthPx = with(density) { LocalConfiguration.current.screenWidthDp.dp.toPx() }
     val swipeThresholdPx = with(density) { 104.dp.toPx() }
     val hintThresholdPx = with(density) { 18.dp.toPx() }
+
+    val showSwipeHint by remember(question.id, canRate, hintThresholdPx) {
+        derivedStateOf { canRate && abs(dragOffsetX.value) > hintThresholdPx }
+    }
+    val isSwipeForgot by remember(question.id) {
+        derivedStateOf { dragOffsetX.value < 0f }
+    }
 
     LaunchedEffect(question.id) {
         dragOffsetX.snapTo(0f)
@@ -304,95 +315,123 @@ fun FlashcardContent(
                     answerExtra = answerExtra,
                 )
             }
-            if (canRate && abs(dragOffsetX.value) > hintThresholdPx) {
-                val isForgot = dragOffsetX.value < 0f
+            if (showSwipeHint) {
                 StatusPill(
-                    text = if (isForgot) "忘记 · 10 分钟后" else "记得 · $rememberedDays 天后",
-                    color = if (isForgot) palette.error else palette.success,
-                    background = if (isForgot) palette.errorSoft else palette.successSoft,
+                    text = if (isSwipeForgot) "忘记 · 10 分钟后" else "记得 · $rememberedDays 天后",
+                    color = if (isSwipeForgot) palette.error else palette.success,
+                    background = if (isSwipeForgot) palette.errorSoft else palette.successSoft,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .padding(top = 12.dp)
+                        .graphicsLayer {
+                            val progress = ((abs(dragOffsetX.value) - hintThresholdPx) / (swipeThresholdPx - hintThresholdPx))
+                                .coerceIn(0f, 1f)
+                            alpha = 0.55f + 0.45f * progress
+                            val scale = 0.92f + 0.08f * progress
+                            scaleX = scale
+                            scaleY = scale
+                        }
                         .testTag("flashcard-swipe-hint"),
                 )
             }
         }
+        val navButtonPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (showNavigation) OutlinedActionButton(
                 text = "上一题",
+                contentPadding = navButtonPadding,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("flashcard-previous"),
                 enabled = index > 0,
-                onClick = onPrevious,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onPrevious()
+                },
             )
             PrimaryActionButton(
                 text = if (showAnswer) "看题面" else "看答案",
+                contentPadding = navButtonPadding,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("flashcard-flip-button"),
-                onClick = onToggleAnswer,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleAnswer()
+                },
             )
             if (showNavigation) OutlinedActionButton(
                 text = "下一题",
+                contentPadding = navButtonPadding,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("flashcard-next"),
                 enabled = index < questions.lastIndex,
-                onClick = onNext,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onNext()
+                },
             )
         }
-        if (showAnswer && onRate != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FlashcardRatingButton(
-                    title = "忘记",
-                    subtitle = "10 分钟后",
-                    containerColor = palette.errorSoft,
-                    contentColor = palette.error,
-                    enabled = !reviewing,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onRate(FlashcardRating.FORGOT)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("flashcard-forgot"),
-                )
-                FlashcardRatingButton(
-                    title = "模糊",
-                    subtitle = "$fuzzyDays 天后",
-                    containerColor = palette.warningSoft,
-                    contentColor = palette.warning,
-                    enabled = !reviewing,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onRate(FlashcardRating.FUZZY)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("flashcard-fuzzy"),
-                )
-                val isDark = palette.background.luminance() < 0.25f
-                FlashcardRatingButton(
-                    title = "记得",
-                    subtitle = "$rememberedDays 天后",
-                    containerColor = if (isDark) palette.primary else palette.heroContainer,
-                    contentColor = if (isDark) palette.onPrimary else palette.onHeroContainer,
-                    enabled = !reviewing,
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onRate(FlashcardRating.REMEMBERED)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("flashcard-remembered"),
-                )
+        AnimatedVisibility(
+            visible = showAnswer && onRate != null,
+            enter = fadeIn(tween(LintiMotion.QuickMillis)) + expandVertically(
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+            ),
+            exit = fadeOut(tween(120)) + shrinkVertically(tween(120)),
+        ) {
+            if (onRate != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FlashcardRatingButton(
+                        title = "忘记",
+                        subtitle = "10 分钟后",
+                        containerColor = palette.errorSoft,
+                        contentColor = palette.error,
+                        enabled = !reviewing,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRate(FlashcardRating.FORGOT)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("flashcard-forgot"),
+                    )
+                    FlashcardRatingButton(
+                        title = "模糊",
+                        subtitle = "$fuzzyDays 天后",
+                        containerColor = palette.warningSoft,
+                        contentColor = palette.warning,
+                        enabled = !reviewing,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRate(FlashcardRating.FUZZY)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("flashcard-fuzzy"),
+                    )
+                    val isDark = palette.background.luminance() < 0.25f
+                    FlashcardRatingButton(
+                        title = "记得",
+                        subtitle = "$rememberedDays 天后",
+                        containerColor = if (isDark) palette.primary else palette.heroContainer,
+                        contentColor = if (isDark) palette.onPrimary else palette.onHeroContainer,
+                        enabled = !reviewing,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onRate(FlashcardRating.REMEMBERED)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("flashcard-remembered"),
+                    )
+                }
             }
         }
     }
@@ -411,11 +450,28 @@ private fun FlashcardRatingButton(
     val palette = LocalLintiPalette.current
     val resolvedContainer = if (enabled) containerColor else palette.surfaceContainer
     val resolvedContent = if (enabled) contentColor else palette.textTertiary
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) LintiMotion.ButtonPressScale else 1f,
+        animationSpec = tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "flashcard-rating-press",
+    )
     Surface(
         modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interaction,
+                indication = androidx.compose.material3.ripple(),
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         shape = RoundedCornerShape(14.dp),
         color = resolvedContainer,
         border = if (enabled) null else BorderStroke(1.dp, palette.line),
@@ -503,7 +559,9 @@ private fun FlashcardCardBody(
         }
         AnimatedVisibility(
             visible = showAnswer,
-            enter = fadeIn(tween(180)) + expandVertically(tween(180)),
+            enter = fadeIn(tween(LintiMotion.QuickMillis)) + expandVertically(
+                animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+            ),
             exit = fadeOut(tween(120)) + shrinkVertically(tween(120)),
         ) {
             Column {
@@ -601,9 +659,25 @@ private fun FlashcardOptionRow(
         animationSpec = tween(180),
         label = "flashcardOptionText",
     )
+    val highlightScale = remember { Animatable(1f) }
+    LaunchedEffect(highlighted) {
+        if (highlighted) {
+            highlightScale.snapTo(0.98f)
+            highlightScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+            )
+        } else {
+            highlightScale.snapTo(1f)
+        }
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = highlightScale.value
+                scaleY = highlightScale.value
+            }
             .testTag("flashcard-option-${option.label}")
             .semantics {
                 selected = highlighted

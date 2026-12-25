@@ -45,7 +45,7 @@ class AiQuestionClientTest {
         val request = server.takeRequest(1, TimeUnit.SECONDS)!!
         assertEquals("Bearer $key", request.getHeader("Authorization"))
         val body = JSONObject(request.body.readUtf8())
-        assertEquals(setOf("model", "messages"), body.keySet())
+        assertEquals(setOf("model", "messages", "max_tokens", "response_format"), body.keySet())
         val system = body.getJSONArray("messages").getJSONObject(0)
         assertEquals("system", system.getString("role"))
         assertEquals(OpenAiQuestionClient.SYSTEM_PROMPT, system.getString("content"))
@@ -76,7 +76,10 @@ class AiQuestionClientTest {
         server.enqueue(MockResponse().setBody(response()))
         client.generate(AiQuestionSource.Topic("虚构主题"), QuestionType.SINGLE, 1, explanationConfig(settings))
         val other = JSONObject(server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
-        assertFalse(other.has("reasoning_effort")); assertFalse(other.has("response_format")); assertFalse(other.has("thinking"))
+        assertFalse(other.has("reasoning_effort"))
+        assertFalse(other.has("thinking"))
+        assertTrue(other.has("max_tokens"))
+        assertEquals("json_object", other.getJSONObject("response_format").getString("type"))
     }
 
     @Test fun escapedKeyIsRemovedAfterJsonDecoding() = runBlocking {

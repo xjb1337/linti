@@ -7,43 +7,46 @@ import com.xjb.linti.ui.components.QuizNoteSheet
 import com.xjb.linti.ui.VolumeKeyDispatcher
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LintiPalette
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import com.xjb.linti.domain.QuestionGroupType
-import com.xjb.linti.domain.isXPairMatch
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -52,32 +55,44 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.activity.compose.BackHandler
 import com.xjb.linti.domain.PracticeMode
+import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuizQuestion
+import com.xjb.linti.domain.isXPairMatch
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
@@ -87,16 +102,7 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.text.TextStyle
+import com.xjb.linti.ui.theme.LintiMotion
 import kotlinx.coroutines.delay
 
 internal val QuizWideScreenBreakpoint = 840.dp
@@ -390,8 +396,10 @@ fun QuizScreen(
     }
 
     val questions = quiz.questions
-    val pagerState = rememberPagerState(initialPage = quiz.currentIndex) { questions.size }
-    val scrollGuard = remember { PagerScrollGuard() }
+    val pagerState = key(quiz.sessionToken) {
+        rememberPagerState(initialPage = quiz.currentIndex) { questions.size }
+    }
+    val scrollGuard = remember(quiz.sessionToken) { PagerScrollGuard() }
     if (pagerJump != scrollGuard.seenJump || quiz.sessionToken != scrollGuard.seenSession) {
         scrollGuard.seenJump = pagerJump
         scrollGuard.seenSession = quiz.sessionToken
@@ -408,7 +416,7 @@ fun QuizScreen(
             }
         }
     }
-    LaunchedEffect(pagerJump, quiz.sessionToken) {
+    LaunchedEffect(pagerState, pagerJump, quiz.sessionToken) {
         val target = quiz.currentIndex
         if (pagerState.settledPage != target) {
             try {
@@ -416,6 +424,8 @@ fun QuizScreen(
             } finally {
                 if (scrollGuard.target == target) scrollGuard.target = null
             }
+        } else {
+            if (scrollGuard.target == target) scrollGuard.target = null
         }
     }
     var lastCommittedCount by remember(quiz.sessionToken) {
@@ -438,7 +448,10 @@ fun QuizScreen(
                         } else {
                             0
                         }
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val isMilestone = consecutiveCorrect == 3 || (consecutiveCorrect >= 5 && consecutiveCorrect % 5 == 0)
+                        haptic.performHapticFeedback(
+                            if (isMilestone) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+                        )
                     }
                     QuestionOutcome.WRONG -> {
                         consecutiveCorrect = 0
@@ -521,15 +534,6 @@ fun QuizScreen(
             onToggleBookmark = {
                 autoNextCancelToken++
                 viewModel.toggleCurrentBookmark()
-            },
-            onToggleScratchpad = {
-                autoNextCancelToken++
-                showScratchpad = !showScratchpad
-            },
-            scratchpadOpen = showScratchpad,
-            onOpenNote = {
-                autoNextCancelToken++
-                noteDialogFor = quiz.currentQuestion?.questionId
             },
             onOpenSettings = {
                 autoNextCancelToken++
@@ -722,7 +726,7 @@ fun QuizScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxHeight()
-                                    .width(24.dp)
+                                    .width(48.dp)
                                     .pointerInput(totalWidthPx) {
                                         detectHorizontalDragGestures { _, dragAmount ->
                                             wideSplitFraction = (wideSplitFraction + dragAmount / totalWidthPx).coerceIn(0.28f, 0.60f)
@@ -822,157 +826,219 @@ fun QuizScreen(
             viewModel.needsConfirm(activeQuestion.questionId)
         Surface(color = palette.surface, shadowElevation = 0.dp) {
             Column {
-                if (showBottomConfirm) {
-                    ThinDivider()
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                    ) {
-                        PrimaryActionButton(
-                            text = "确认答案",
-                            onClick = { viewModel.commitAnswer(activeQuestion.questionId) },
-                            enabled = viewModel.canCommit(activeQuestion.questionId),
-                            modifier = Modifier.fillMaxWidth().testTag("quiz-bottom-confirm"),
-                        )
+                AnimatedVisibility(
+                    visible = showBottomConfirm,
+                    enter = fadeIn(tween(LintiMotion.QuickMillis)) + expandVertically(tween(LintiMotion.QuickMillis)),
+                    exit = fadeOut(tween(LintiMotion.QuickMillis)) + shrinkVertically(tween(LintiMotion.QuickMillis)),
+                ) {
+                    if (activeQuestion != null) {
+                        Column {
+                            ThinDivider()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                            ) {
+                                PrimaryActionButton(
+                                    text = "确认答案",
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.commitAnswer(activeQuestion.questionId)
+                                    },
+                                    enabled = viewModel.canCommit(activeQuestion.questionId),
+                                    modifier = Modifier.fillMaxWidth().testTag("quiz-bottom-confirm"),
+                                )
+                            }
+                        }
                     }
                 }
                 ThinDivider()
-                Row(
+                val fontScaleFactor = LocalDensity.current.fontScale
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(60.dp)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .heightIn(min = 60.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    if (quiz.mode == PracticeMode.EXAM) {
-                        OutlinedActionButton(
-                            text = "答题卡 已答 ${quiz.answeredCount}/${questions.size}",
-                            onClick = { showAnswerSheet = true },
-                            modifier = Modifier.weight(1f).testTag("quiz-answer-sheet-button"),
-                        )
-                        PrimaryActionButton(
-                            text = "交卷",
-                            onClick = { showSubmitConfirm = true },
-                            enabled = !isSubmitting,
-                            modifier = Modifier.weight(1f),
-                        )
-                    } else {
-                        val hasPrev = quiz.currentIndex > 0
-                        val hasNext = quiz.currentIndex < questions.lastIndex
-                        Row(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(CircleShape)
-                                .clickable(enabled = hasPrev) { viewModel.goToQuestion(quiz.currentIndex - 1) }
-                                .padding(horizontal = 10.dp)
-                                .semantics {
-                                    contentDescription = "上一题"
-                                    role = Role.Button
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                Icons.Outlined.ChevronLeft,
-                                contentDescription = null,
-                                tint = if (hasPrev) palette.textPrimary else palette.textTertiary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "上一题",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (hasPrev) palette.textPrimary else palette.textTertiary,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Outlined.Check, contentDescription = null, tint = palette.success, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                text = "对 $correctCount",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.success,
-                                maxLines = 1,
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Icon(Icons.Outlined.Close, contentDescription = null, tint = palette.error, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(3.dp))
-                            Text(
-                                text = "错 $wrongCount",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.error,
-                                maxLines = 1,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(CircleShape)
-                                .background(palette.surfaceContainer)
-                                .clickable { showAnswerSheet = true }
-                                .padding(horizontal = 10.dp)
-                                .testTag("quiz-answer-sheet-button")
-                                .semantics {
-                                    contentDescription = "答题卡，已做 ${quiz.committedIds.size}/${questions.size}"
-                                    role = Role.Button
-                                },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(Icons.Outlined.GridView, contentDescription = null, tint = palette.primary, modifier = Modifier.size(15.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "${quiz.committedIds.size}/${questions.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.primary,
-                                maxLines = 1,
-                            )
-                        }
-                        val isDark = palette.background.luminance() < 0.25f
-                        val nextBg = when {
-                            !hasNext -> palette.surfaceContainer
-                            isDark -> palette.primarySoft
-                            else -> palette.heroContainer
-                        }
-                        val nextFg = when {
-                            !hasNext -> palette.textTertiary
-                            isDark -> palette.primary
-                            else -> palette.onHeroContainer
-                        }
-                        Row(
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(CircleShape)
-                                .background(nextBg)
-                                .clickable(enabled = hasNext) {
+                    val compactNavLabels = maxWidth < 380.dp && fontScaleFactor >= 1.35f
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (quiz.mode == PracticeMode.EXAM) 8.dp else 4.dp),
+                    ) {
+                        if (quiz.mode == PracticeMode.EXAM) {
+                            OutlinedActionButton(
+                                text = "答题卡 ${quiz.answeredCount}/${questions.size}",
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    viewModel.goToQuestion(quiz.currentIndex + 1)
-                                }
-                                .padding(start = 14.dp, end = 10.dp)
-                                .semantics {
-                                    contentDescription = "下一题"
-                                    role = Role.Button
+                                    showAnswerSheet = true
                                 },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "下一题",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = nextFg,
-                                maxLines = 1,
-                                softWrap = false,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics {
+                                        contentDescription = "答题卡，已答 ${quiz.answeredCount}/${questions.size}"
+                                    }
+                                    .testTag("quiz-answer-sheet-button"),
                             )
-                            Icon(
-                                Icons.Outlined.ChevronRight,
-                                contentDescription = null,
-                                tint = nextFg,
-                                modifier = Modifier.size(18.dp),
+                            PrimaryActionButton(
+                                text = "交卷",
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showSubmitConfirm = true
+                                },
+                                enabled = !isSubmitting,
+                                modifier = Modifier.weight(1f),
                             )
+                        } else {
+                            val hasPrev = quiz.currentIndex > 0
+                            val hasNext = quiz.currentIndex < questions.lastIndex
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .widthIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = hasPrev) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.goToQuestion(quiz.currentIndex - 1)
+                                    }
+                                    .padding(horizontal = if (compactNavLabels) 12.dp else 6.dp)
+                                    .semantics {
+                                        contentDescription = "上一题"
+                                        role = Role.Button
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Icon(
+                                    Icons.Outlined.ChevronLeft,
+                                    contentDescription = null,
+                                    tint = if (hasPrev) palette.textPrimary else palette.textTertiary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                if (!compactNavLabels) {
+                                    Text(
+                                        text = "上一题",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (hasPrev) palette.textPrimary else palette.textTertiary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Check, contentDescription = null, tint = palette.success, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "对 $correctCount",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.success,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Icon(Icons.Outlined.Close, contentDescription = null, tint = palette.error, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "错 $wrongCount",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.error,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.surfaceContainer)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showAnswerSheet = true
+                                    }
+                                    .padding(horizontal = 8.dp)
+                                    .testTag("quiz-answer-sheet-button")
+                                    .semantics {
+                                        contentDescription = "答题卡，已做 ${quiz.committedIds.size}/${questions.size}"
+                                        role = Role.Button
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Outlined.GridView, contentDescription = null, tint = palette.primary, modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text(
+                                    text = "${quiz.committedIds.size}/${questions.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.primary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                            val isDark = palette.background.luminance() < 0.25f
+                            val nextBg = when {
+                                !hasNext -> palette.surfaceContainer
+                                isDark -> palette.primarySoft
+                                else -> palette.heroContainer
+                            }
+                            val nextFg = when {
+                                !hasNext -> palette.textTertiary
+                                isDark -> palette.primary
+                                else -> palette.onHeroContainer
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .widthIn(min = 48.dp)
+                                    .clip(CircleShape)
+                                    .background(nextBg)
+                                    .clickable(enabled = hasNext) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.goToQuestion(quiz.currentIndex + 1)
+                                    }
+                                    .padding(
+                                        start = if (compactNavLabels) 12.dp else 10.dp,
+                                        end = if (compactNavLabels) 12.dp else 6.dp,
+                                    )
+                                    .semantics {
+                                        contentDescription = "下一题"
+                                        role = Role.Button
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                if (!compactNavLabels) {
+                                    Text(
+                                        text = "下一题",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = nextFg,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(
+                                    Icons.Outlined.ChevronRight,
+                                    contentDescription = null,
+                                    tint = nextFg,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                     }
                 }
@@ -1003,6 +1069,18 @@ fun QuizScreen(
                 autoNextDelayMs = autoNextDelayMs,
                 shuffleOptions = shuffleOptions,
                 eyeCarePaper = eyeCarePaper,
+                hasNote = currentHasNote,
+                scratchpadOpen = showScratchpad,
+                onToggleScratchpad = {
+                    autoNextCancelToken++
+                    showSettings = false
+                    showScratchpad = !showScratchpad
+                },
+                onOpenNote = {
+                    autoNextCancelToken++
+                    showSettings = false
+                    noteDialogFor = quiz.currentQuestion?.questionId
+                },
                 onToggleEyeCarePaper = onToggleEyeCarePaper,
                 onEditQuestion = { questionId ->
                     showSettings = false
@@ -1034,7 +1112,11 @@ fun QuizScreen(
     if (showSubmitConfirm) {
         LintiConfirmationSheet("确认交卷？", "已答 ${quiz.answeredCount} / ${questions.size} 题，未答 ${questions.size - quiz.answeredCount} 题。交卷后不可修改。",
             if (isSubmitting) "正在判分…" else "确认交卷", confirmEnabled = !isSubmitting, dismissLabel = "继续作答",
-            onConfirm = { showSubmitConfirm = false; viewModel.submitQuiz(quiz.sessionToken) },
+            onConfirm = {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                showSubmitConfirm = false
+                viewModel.submitQuiz(quiz.sessionToken)
+            },
             onDismiss = { showSubmitConfirm = false })
     }
     if (showExitConfirm) {

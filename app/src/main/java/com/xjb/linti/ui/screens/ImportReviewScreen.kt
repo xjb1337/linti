@@ -451,7 +451,7 @@ fun ImportReviewScreen(
             }
 
             if (confirmed.isNotEmpty()) {
-                item {
+                item(contentType = "section_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -473,7 +473,11 @@ fun ImportReviewScreen(
                     }
                 }
                 if (confirmedExpanded) {
-                    items(confirmed, key = { "confirmed-${draftLocalIds.getOrNull(it.first) ?: it.first}" }) { pair ->
+                    items(
+                        confirmed,
+                        key = { "confirmed-${draftLocalIds.getOrNull(it.first) ?: it.first}" },
+                        contentType = { "confirmed_draft" },
+                    ) { pair ->
                         val index = pair.first
                         val draft = state.drafts[index]
                         val expanded = !batchMode && index in expandedConfirmed
@@ -520,7 +524,7 @@ fun ImportReviewScreen(
             }
 
             if (pending.isNotEmpty()) {
-                item {
+                item(contentType = "section_header") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -548,7 +552,11 @@ fun ImportReviewScreen(
                         }
                     }
                 }
-                items(pending, key = { "pending-${draftLocalIds.getOrNull(it.first) ?: it.first}" }) { pair ->
+                items(
+                    pending,
+                    key = { "pending-${draftLocalIds.getOrNull(it.first) ?: it.first}" },
+                    contentType = { "pending_draft" },
+                ) { pair ->
                     val index = pair.first
                     val draft = state.drafts[index]
                     val dupMatch = duplicateResult.matches[index]

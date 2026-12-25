@@ -16,7 +16,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -47,6 +46,7 @@ import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.QuestionImages
@@ -220,12 +220,12 @@ internal fun WrongBookContent(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        FilterChip(selected = bankFilter == null, onClick = { bankFilter = null }, label = { Text("全部题库") })
+                        LintiFilterChip(selected = bankFilter == null, onClick = { bankFilter = null }, label = "全部题库")
                         banks.forEach { bank ->
-                            FilterChip(
+                            LintiFilterChip(
                                 selected = bankFilter == bank.id,
                                 onClick = { bankFilter = bank.id },
-                                label = { Text(bank.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                label = bank.name,
                             )
                         }
                     }
@@ -237,17 +237,17 @@ internal fun WrongBookContent(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     WrongTimeFilter.entries.forEach { filter ->
-                        FilterChip(
+                        LintiFilterChip(
                             selected = timeFilter == filter,
                             onClick = { timeFilter = filter },
-                            label = { Text(filter.label) },
+                            label = filter.label,
                         )
                     }
                     WrongSortOrder.entries.forEach { order ->
-                        FilterChip(
+                        LintiFilterChip(
                             selected = sortOrder == order,
                             onClick = { sortOrder = order },
-                            label = { Text(order.label) },
+                            label = order.label,
                             modifier = Modifier.testTag(
                                 when (order) {
                                     WrongSortOrder.RECENT -> "wrong-sort-recent"
@@ -264,17 +264,17 @@ internal fun WrongBookContent(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        FilterChip(
+                        LintiFilterChip(
                             selected = typeFilter == null,
                             onClick = { typeFilter = null },
-                            label = { Text("全部题型") },
+                            label = "全部题型",
                             modifier = Modifier.testTag("wrong-type-all"),
                         )
                         availableTypes.forEach { type ->
-                            FilterChip(
+                            LintiFilterChip(
                                 selected = typeFilter == type,
                                 onClick = { typeFilter = type },
-                                label = { Text(type.label) },
+                                label = type.label,
                                 modifier = Modifier.testTag("wrong-type-${type.name.lowercase()}"),
                             )
                         }
@@ -287,17 +287,17 @@ internal fun WrongBookContent(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        FilterChip(
+                        LintiFilterChip(
                             selected = tagFilter == null,
                             onClick = { tagFilter = null },
-                            label = { Text("全部知识点") },
+                            label = "全部知识点",
                             modifier = Modifier.testTag("wrong-tag-all"),
                         )
                         availableTags.forEach { tag ->
-                            FilterChip(
+                            LintiFilterChip(
                                 selected = tagFilter == tag,
                                 onClick = { tagFilter = tag },
-                                label = { Text(tag, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                label = tag,
                                 modifier = Modifier.testTag("wrong-tag-$tag"),
                             )
                         }
@@ -310,17 +310,17 @@ internal fun WrongBookContent(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
-                        FilterChip(
+                        LintiFilterChip(
                             selected = mistakeReasonFilter == null,
                             onClick = { mistakeReasonFilter = null },
-                            label = { Text("全部错因") },
+                            label = "全部错因",
                             modifier = Modifier.testTag("wrong-reason-all"),
                         )
                         availableReasons.forEach { reason ->
-                            FilterChip(
+                            LintiFilterChip(
                                 selected = mistakeReasonFilter == reason,
                                 onClick = { mistakeReasonFilter = reason },
-                                label = { Text(reason.label, maxLines = 1) },
+                                label = reason.label,
                                 modifier = Modifier.testTag("wrong-reason-${reason.name.lowercase()}"),
                             )
                         }
@@ -329,15 +329,15 @@ internal fun WrongBookContent(
             }
             item {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                    FilterChip(
+                    LintiFilterChip(
                         selected = !showMastered,
                         onClick = { showMastered = false },
-                        label = { Text("待复习 ${inScope.count { it.wrongItem.pendingReview }}") },
+                        label = "待复习 ${inScope.count { it.wrongItem.pendingReview }}",
                     )
-                    FilterChip(
+                    LintiFilterChip(
                         selected = showMastered,
                         onClick = { showMastered = true },
-                        label = { Text("已掌握 ${inScope.count { !it.wrongItem.pendingReview }}") },
+                        label = "已掌握 ${inScope.count { !it.wrongItem.pendingReview }}",
                     )
                     Spacer(Modifier.weight(1f))
                     if (!showMastered) {

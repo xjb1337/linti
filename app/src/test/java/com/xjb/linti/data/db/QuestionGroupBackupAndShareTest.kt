@@ -73,7 +73,7 @@ class QuestionGroupBackupAndShareTest {
     fun backupV16RoundTripsGroupsAndHighlightsAndStillRestoresV15() = runBlocking {
         val backup = repository.exportBackupJson(999)
         val root = JSONObject(backup)
-        assertEquals(16, root.getInt("version"))
+        assertEquals(17, root.getInt("version"))
         assertEquals(1, root.getJSONArray("questionGroups").length())
         assertEquals(1, root.getJSONArray("questionHighlights").length())
 

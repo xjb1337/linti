@@ -9,6 +9,7 @@ import com.xjb.linti.data.lanweb.LanWebController
 import com.xjb.linti.data.lanweb.LanWebForegroundService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -18,12 +19,13 @@ import kotlinx.coroutines.launch
 internal class LanWebCoordinator(
     private val application: Application,
     private val controller: LanWebController,
-    scope: CoroutineScope? = null,
+    private val scope: CoroutineScope? = null,
 ) {
     val state: StateFlow<LanWebUiState> = controller.state
 
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var stateObserverJob: Job? = null
+    private var startupTimeoutJob: Job? = null
 
     init {
         if (scope != null) {
@@ -32,7 +34,11 @@ internal class LanWebCoordinator(
                     .map { it.running || it.starting }
                     .distinctUntilChanged()
                     .collect { active ->
-                        if (!active) unregisterNetworkCallback()
+                        startupTimeoutJob?.cancel()
+                        startupTimeoutJob = null
+                        if (!active) {
+                            unregisterNetworkCallback()
+                        }
                     }
             }
         }
@@ -41,6 +47,8 @@ internal class LanWebCoordinator(
     fun startServer() {
         controller.clearError()
         controller.clearIdleNotice()
+        startupTimeoutJob?.cancel()
+        startupTimeoutJob = null
         registerNetworkCallback()
         val serviceStarted = runCatching {
             LanWebForegroundService.start(application)
@@ -50,19 +58,36 @@ internal class LanWebCoordinator(
             if (!controller.start()) {
                 unregisterNetworkCallback()
             }
+        } else if (scope != null) {
+            // 若前台服务拉起成功但内部异步启动失败且未触发 active 状态切换，超时后释放网络回调
+            startupTimeoutJob = scope.launch {
+                delay(STARTUP_CALLBACK_TIMEOUT_MS)
+                val current = controller.state.value
+                if (!current.running && !current.starting) {
+                    unregisterNetworkCallback()
+                }
+            }
         }
     }
 
     fun stopServer() {
+        startupTimeoutJob?.cancel()
+        startupTimeoutJob = null
         unregisterNetworkCallback()
         // controller.stop() triggers onStateChanged -> LanWebForegroundService stops foreground & self cleanly.
         controller.stop(idleStopped = false)
     }
 
     fun onCleared() {
+        startupTimeoutJob?.cancel()
+        startupTimeoutJob = null
         stateObserverJob?.cancel()
         stateObserverJob = null
         unregisterNetworkCallback()
+    }
+
+    private companion object {
+        const val STARTUP_CALLBACK_TIMEOUT_MS = 10_000L
     }
 
     private fun registerNetworkCallback() {

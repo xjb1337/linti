@@ -1,6 +1,5 @@
 package com.xjb.linti.ui.screens
 
-import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -11,10 +10,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -26,20 +24,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import com.xjb.linti.data.aigeneration.MaterialBatch
-import com.xjb.linti.data.aigeneration.MaterialChunks
-import com.xjb.linti.data.explanation.AiExplanationConfig
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.xjb.linti.data.aigeneration.AiQuestionTarget
 import com.xjb.linti.data.explanation.AiExplanationError
-import com.xjb.linti.data.explanation.AiExplanationException
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.ui.LintiViewModel
-import com.xjb.linti.ui.MaterialFileResult
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.OutlinedActionButton
@@ -47,158 +41,102 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.theme.LocalLintiPalette
-import kotlinx.coroutines.CancellationException
 
-data class MaterialBatchStatus(val batch: MaterialBatch, val state: String = "待发送", val error: AiExplanationError? = null)
-
-internal class MaterialQuestionState {
-    val material = mutableStateOf("")
-    val fileName = mutableStateOf("")
-    val counts = mutableStateOf(QuestionType.entries.associateWith { if (it == QuestionType.SINGLE) 5 else 0 })
-    val loading = mutableStateOf(false)
-    val loadingText = mutableStateOf("")
-    val fileError = mutableStateOf<MaterialFileResult.Failed?>(null)
-    val ocrConfirm = mutableStateOf<MaterialFileResult.NeedsOcr?>(null)
-    val confirm = mutableStateOf(false)
-    val host = mutableStateOf("")
-    val batches = mutableStateOf<List<MaterialBatchStatus>>(emptyList())
-    val config = mutableStateOf<AiExplanationConfig?>(null)
-    val generationError = mutableStateOf<AiExplanationError?>(null)
-}
+typealias MaterialBatchStatus = com.xjb.linti.ui.MaterialBatchStatus
 
 @Composable
 internal fun MaterialQuestionScreen(
     viewModel: LintiViewModel,
-    state: MaterialQuestionState,
     onSettings: () -> Unit,
     onOtherBasis: () -> Unit,
-    onGenerateBatch: suspend (MaterialBatch, AiExplanationConfig) -> Unit,
+    resolveTarget: () -> AiQuestionTarget,
     canReference: Boolean,
     onOpenReview: () -> Unit = {},
     destinationSlot: (@Composable () -> Unit)? = null,
 ) {
-    var material by state.material
-    var counts by state.counts
-    var loading by state.loading
-    var loadingText by state.loadingText
-    var fileError by state.fileError
-    var ocrConfirm by state.ocrConfirm
-    var confirm by state.confirm
-    var host by state.host
-    var batches by state.batches
-    var config by state.config
-    var generationError by state.generationError
-    val repository = viewModel.aiQuestionRepository
-    fun accept(result: MaterialFileResult) {
-        when (result) {
-            is MaterialFileResult.Text -> { material = result.text; state.fileName.value = result.fileName; batches = emptyList(); config = null; fileError = null; ocrConfirm = null }
-            is MaterialFileResult.NeedsOcr -> { material = ""; state.fileName.value = ""; batches = emptyList(); config = null; ocrConfirm = result; fileError = null }
-            is MaterialFileResult.Failed -> { material = ""; state.fileName.value = ""; batches = emptyList(); config = null; fileError = result; ocrConfirm = null }
-        }
-    }
+    val coordinator = viewModel.aiQuestionCoordinator
+    val state by coordinator.materialState.collectAsStateWithLifecycle()
+    val normalGenState by coordinator.generationState.collectAsStateWithLifecycle()
+    val busy = state.loading || normalGenState.loading
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) viewModel.launchTask {
-            loading = true
-            loadingText = "正在读取并提取文件文字…"
-            try { accept(viewModel.readMaterial(uri)) } finally { loading = false; loadingText = "" }
-        }
-    }
-    fun runBatches(indices: List<Int>) {
-        val requestConfig = config ?: return
-        if (loading) return
-        loading = true
-        viewModel.launchTask {
-            try {
-                for (index in indices) {
-                    loadingText = "正在生成第 ${batches[index].batch.index} / ${batches.size} 批题目…"
-                    batches = batches.toMutableList().also { it[index] = it[index].copy(state = "生成中", error = null) }
-                    try {
-                        onGenerateBatch(batches[index].batch, requestConfig)
-                        batches = batches.toMutableList().also { it[index] = it[index].copy(state = "已完成") }
-                    } catch (e: CancellationException) { throw e }
-                    catch (e: AiExplanationException) {
-                        batches = batches.toMutableList().also { it[index] = it[index].copy(state = "失败", error = e.reason) }
-                    } catch (e: Exception) {
-                        Log.w("MaterialQuestionScreen", "Material batch generation failed", e)
-                        batches = batches.toMutableList().also { it[index] = it[index].copy(state = "失败", error = AiExplanationError.SERVER) }
-                    }
-                }
-            } finally {
-                loading = false
-                loadingText = ""
-            }
-        }
+        if (uri != null) coordinator.pickMaterialFile(uri)
     }
     MaterialQuestionFormContent(
-        material = material,
-        counts = counts,
-        loading = loading,
-        batches = batches,
-        fileError = fileError?.message,
-        error = generationError,
-        onMaterial = { material = it; state.fileName.value = ""; batches = emptyList(); config = null },
-        onCount = { type, value ->
-            val currentTotal = counts.values.sum()
-            val currentValue = counts[type] ?: 0
-            val maxAllowed = (AI_QUESTION_MAX_TOTAL - (currentTotal - currentValue)).coerceAtLeast(0)
-            counts = counts + (type to value.coerceIn(0, maxAllowed))
-            batches = emptyList()
-            config = null
-        },
+        material = state.material,
+        counts = state.counts,
+        loading = busy,
+        batches = state.batches,
+        fileError = state.fileError?.message,
+        error = state.generationError,
+        onMaterial = coordinator::updateMaterialText,
+        onCount = { type, value -> coordinator.updateMaterialCount(type, value, AI_QUESTION_MAX_TOTAL) },
         onCountClamped = { _, clamped ->
             viewModel.showMessage("常规题型合计最多 $AI_QUESTION_MAX_TOTAL 题，已调整为 $clamped")
         },
-        onPick = { launcher.launch(arrayOf("application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "text/plain", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "text/csv", "application/csv")) },
+        onPick = {
+            launcher.launch(
+                arrayOf(
+                    "application/pdf",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "text/plain",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "text/csv",
+                    "application/csv",
+                ),
+            )
+        },
         onOtherBasis = onOtherBasis,
         onSettings = onSettings,
-        onRetry = { index -> runBatches(listOf(index)) },
+        onRetry = { index ->
+            val target = state.activeTarget ?: resolveTarget()
+            coordinator.startMaterialBatches(target, listOf(index))
+        },
         onGenerate = {
-            try {
-                val prepared = repository.materialConfig()
-                host = repository.serviceHost(prepared)
-                config = prepared
-                batches = MaterialChunks.plan(material, counts).map { MaterialBatchStatus(it) }
-                generationError = null
-                confirm = true
-            } catch (e: AiExplanationException) {
-                generationError = e.reason
-                viewModel.showMessage(e.reason.message)
-                if (e.reason == AiExplanationError.NOT_CONFIGURED) onSettings()
+            if (!coordinator.prepareMaterialGeneration(resolveTarget())) {
+                onSettings()
             }
         },
+        onCancel = if (state.loading) coordinator::cancelMaterialTask else null,
         canReference = canReference,
-        loadingText = loadingText,
+        loadingText = state.loadingText,
         onOpenReview = onOpenReview,
         destinationSlot = destinationSlot,
     )
-    val failedFile = fileError
+    val failedFile = state.fileError
     if (failedFile?.needsSettings == true) LintiConfirmationSheet(
-        "尚未配置 AI 服务", failedFile.message, "前往设置",
-        onConfirm = onSettings, onDismiss = { fileError = null },
+        "尚未配置 AI 服务",
+        failedFile.message,
+        "前往设置",
+        onConfirm = onSettings,
+        onDismiss = coordinator::dismissMaterialFileError,
     )
-    if (ocrConfirm != null) LintiConfirmationSheet(
+    if (state.ocrConfirm != null) LintiConfirmationSheet(
         "使用 AI 识别扫描 PDF？",
-        "扫描页将发送至当前配置的 AI 模型提取文字（需支持视觉多模态）；已有文字层页面保留本地提取结果。请求可能产生 Token 费用。", "同意并识别",
-        onDismiss = { ocrConfirm = null; viewModel.clearMaterialFile() }, onConfirm = {
-            ocrConfirm = null
-            viewModel.launchTask {
-                loading = true
-                loadingText = "正在使用 AI 多模态提取扫描 PDF 文字…"
-                try { accept(viewModel.recognizeMaterialPdf()) } finally { loading = false; loadingText = "" }
-            }
-        },
+        "扫描页将发送至当前配置的 AI 模型提取文字（需支持视觉多模态）；已有文字层页面保留本地提取结果。请求可能产生 Token 费用。",
+        "同意并识别",
+        onDismiss = coordinator::dismissMaterialOcrConfirm,
+        onConfirm = coordinator::confirmMaterialPdfOcr,
     )
-    if (confirm) MaterialSendConfirmation(
-        material.length, batches.size, host, onDismiss = { confirm = false },
-        onConfirm = { confirm = false; runBatches(batches.indices.toList()) },
+    if (state.confirmVisible) MaterialSendConfirmation(
+        state.material.length,
+        state.batches.size,
+        state.host,
+        onDismiss = coordinator::dismissMaterialConfirm,
+        onConfirm = {
+            val target = state.activeTarget ?: resolveTarget()
+            coordinator.startMaterialBatches(target, state.batches.indices.toList())
+        },
     )
 }
 
 @Composable
 internal fun MaterialSendConfirmation(chars: Int, batches: Int, host: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
     LintiConfirmationSheet(
-        "确认发送材料", "约 $chars 字\n$batches 批\n服务地址：$host", "确认生成",
-        onConfirm = onConfirm, onDismiss = onDismiss,
+        "确认发送材料",
+        "约 $chars 字\n$batches 批\n服务地址：$host",
+        "确认生成",
+        onConfirm = onConfirm,
+        onDismiss = onDismiss,
     )
 }
 
@@ -223,15 +161,17 @@ internal fun MaterialQuestionFormContent(
     onOpenReview: (() -> Unit)? = null,
     destinationSlot: (@Composable () -> Unit)? = null,
     onCountClamped: ((requested: Int, clamped: Int) -> Unit)? = null,
+    onCancel: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
+    val focusManager = LocalFocusManager.current
     val total = counts.values.sum()
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("material-form"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item(key = "material-form-body") {
+        item(key = "material-form-body", contentType = "material_form_body") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 destinationSlot?.invoke()
                 LintiCard(shapeRadius = 18.dp) {
@@ -313,7 +253,16 @@ internal fun MaterialQuestionFormContent(
                                 text = loadingText.ifBlank { "正在处理中，请稍候…" },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = palette.primary,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (onCancel != null) {
+                                TextButton(
+                                    onClick = onCancel,
+                                    modifier = Modifier.testTag("material-cancel"),
+                                ) {
+                                    Text("取消", color = palette.error)
+                                }
+                            }
                         }
                     }
                 }
@@ -334,7 +283,10 @@ internal fun MaterialQuestionFormContent(
                     text = if (loading) "处理中…" else "生成 $total 题",
                     icon = if (loading) null else Icons.Outlined.AutoAwesome,
                     enabled = !loading && material.isNotBlank() && total in 1..50,
-                    onClick = onGenerate,
+                    onClick = {
+                        focusManager.clearFocus(force = true)
+                        onGenerate()
+                    },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("material-generate"),
@@ -342,7 +294,7 @@ internal fun MaterialQuestionFormContent(
             }
         }
         if (batches.isNotEmpty()) {
-            item(key = "material-batches-summary") {
+            item(key = "material-batches-summary", contentType = "material_batches_summary") {
                 val doneCount = batches.count { it.state == "已完成" }
                 LintiCard(containerColor = palette.background, shapeRadius = 16.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -366,8 +318,11 @@ internal fun MaterialQuestionFormContent(
                 }
             }
         }
-        items(batches.indices.toList(), key = { batches[it].batch.index }) { index ->
-            val batch = batches[index]
+        itemsIndexed(
+            batches,
+            key = { _, batch -> batch.batch.index },
+            contentType = { _, _ -> "material_batch_item" },
+        ) { index, batch ->
             LintiCard(shapeRadius = 14.dp) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("第 ${batch.batch.index} 批：${batch.state}", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)

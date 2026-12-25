@@ -42,7 +42,7 @@ class TodayReviewAndWeakChaptersTest {
             q(10, 1, QuestionType.ESSAY), // 空（仅问答题）
             q(20, 2), q(21, 2), // 2题，1次错误 -> sampleWeight = 1/3
             q(30, 3), q(31, 3), // 2题，3次全对 -> acc=1, unanswered=0, score=0
-            q(40, 4), q(41, 4), q(42, 4), // 3题，3次全错，answered=1 -> acc=0, unans=2/3, sample=1
+            q(40, 4), q(41, 4), q(42, 4), // 3题，2次判分错 + 1次仅看答案，answered=1 -> acc=0, unans=2/3, sample=2/3
             q(50, 5), // 1题，0次作答 -> sampleWeight=0, score=0
         )
         val attempts = listOf(
@@ -52,13 +52,13 @@ class TodayReviewAndWeakChaptersTest {
             AttemptStatRecord(31, 1, 3, isCorrect = true, sessionId = null),
             AttemptStatRecord(40, 1, 1, isCorrect = false, sessionId = null),
             AttemptStatRecord(40, 1, 2, isCorrect = false, sessionId = null),
-            AttemptStatRecord(40, 1, 3, isCorrect = true, sessionId = null, answerViewed = true), // viewed 不计正确
+            AttemptStatRecord(40, 1, 3, isCorrect = true, sessionId = null, answerViewed = true), // viewed 不计正确也不计样本权重
         )
         val metrics = StudyStatsCalculator.computeWeakChapters(1L, chapters, questions, attempts, limit = 5)
         assertEquals(listOf(4L, 2L, 5L, 3L), metrics.map { it.chapterId })
 
         val ch4 = metrics.first()
-        val expectedCh4 = (1.0 * 0.65 + (2.0 / 3.0) * 0.35) * 1.0
+        val expectedCh4 = (1.0 * 0.65 + (2.0 / 3.0) * 0.35) * (2.0 / 3.0)
         assertEquals(expectedCh4, ch4.weakScore, 1e-6)
         assertEquals(0.0, ch4.accuracy, 1e-6)
         assertEquals(1, ch4.answered)

@@ -9,6 +9,7 @@ import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.data.prefs.SettingsStore
 import com.xjb.linti.domain.Question
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -20,9 +21,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
+import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStreamReader
+import java.io.InputStream
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 
@@ -143,6 +144,7 @@ internal suspend fun <T> executeWithRetry(
                 onResponse(res)
             }
         } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
             throw AiExplanationException(
                 if (e is InterruptedIOException) AiExplanationError.TIMEOUT else AiExplanationError.NETWORK,
             )
@@ -436,17 +438,26 @@ class OpenAiExplanationClient(
         val total = StringBuilder()
         val redactor = StreamingSecretRedactor(apiKey, onDelta)
         val truncated = BooleanArray(1)
-        var bytesRead = 0
-        BufferedReader(InputStreamReader(body.byteStream(), Charsets.UTF_8)).use { reader ->
-            while (true) {
-                currentCoroutineContext().ensureActive()
-                val line = reader.readLine() ?: break
-                bytesRead += line.toByteArray(Charsets.UTF_8).size + 1
-                if (bytesRead > MAX_SSE_BYTES) {
-                    throw IOException("响应体积超过上限")
-                }
-                if (!consumeSseLine(line, apiKey, total, redactor, truncated)) break
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching { response.close() }
             }
+        }
+        try {
+            var bytesRead = 0
+            body.byteStream().buffered().use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val (line, consumed) = readLineBoundedUtf8(input, MAX_SSE_BYTES - bytesRead) ?: break
+                    bytesRead += consumed
+                    if (!consumeSseLine(line, apiKey, total, redactor, truncated)) break
+                }
+            }
+        } catch (e: IOException) {
+            currentCoroutineContext().ensureActive()
+            throw e
+        } finally {
+            cancelHandle?.dispose()
         }
         if (truncated[0] && total.isNotBlank()) {
             total.append(TRUNCATION_WARNING_SUFFIX)
@@ -456,6 +467,44 @@ class OpenAiExplanationClient(
         val content = redactSecret(total.toString(), apiKey).trim()
         if (content.isBlank()) throw AiExplanationException(AiExplanationError.RESPONSE)
         return content
+    }
+
+    /** 按字节上限读取单行 UTF-8 文本，防止无换行符的超大载荷耗尽内存。 */
+    private fun readLineBoundedUtf8(input: InputStream, remainingBytes: Int): Pair<String, Int>? {
+        if (remainingBytes < 0) throw IOException("响应体积超过上限")
+        val lineBytes = ByteArrayOutputStream()
+        var consumed = 0
+        var sawAnyByte = false
+        while (true) {
+            val next = input.read()
+            if (next < 0) {
+                return if (!sawAnyByte) null else lineBytes.toString(Charsets.UTF_8.name()) to consumed
+            }
+            sawAnyByte = true
+            consumed++
+            if (consumed > remainingBytes) {
+                throw IOException("响应体积超过上限")
+            }
+            if (next == '\n'.code) {
+                val raw = lineBytes.toByteArray()
+                val length = if (raw.isNotEmpty() && raw.last() == '\r'.code.toByte()) raw.size - 1 else raw.size
+                return String(raw, 0, length, Charsets.UTF_8) to consumed
+            }
+            if (next == '\r'.code) {
+                input.mark(1)
+                val following = input.read()
+                if (following == '\n'.code) {
+                    consumed++
+                    if (consumed > remainingBytes) {
+                        throw IOException("响应体积超过上限")
+                    }
+                } else if (following >= 0) {
+                    input.reset()
+                }
+                return lineBytes.toString(Charsets.UTF_8.name()) to consumed
+            }
+            lineBytes.write(next)
+        }
     }
 
     /** 返回 false 表示遇到 `[DONE]` 终止符。单条损坏 JSON 行直接跳过，不中断整个流式响应。 */

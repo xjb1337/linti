@@ -66,7 +66,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -96,6 +95,7 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.bestOnColor
 import kotlin.math.ceil
 import kotlin.math.floor
 
@@ -599,8 +599,8 @@ private fun LanWebHeroCard(
 ) {
     val palette = LocalLintiPalette.current
     val indicatorColor = when {
-        state.running -> Color(0xFF4ADE80)
-        state.starting -> palette.warning
+        state.running -> palette.heroSuccess
+        state.starting -> palette.heroWarning
         else -> palette.heroSecondary.copy(alpha = 0.55f)
     }
     val statusText = when {
@@ -621,10 +621,8 @@ private fun LanWebHeroCard(
     }
     val actionFg = if (state.running) {
         palette.onHeroContainer
-    } else if (palette.heroAccent.luminance() > 0.45f) {
-        Color(0xFF0B1220)
     } else {
-        Color.White
+        bestOnColor(palette.heroAccent)
     }
 
     LintiCard(
@@ -654,7 +652,7 @@ private fun LanWebHeroCard(
                 if (state.running) {
                     StatusPill(
                         text = "已连 ${state.connectedClients} 台",
-                        color = Color(0xFF4ADE80),
+                        color = palette.heroSuccess,
                         background = palette.onHeroContainer.copy(alpha = 0.12f),
                         modifier = Modifier.testTag("lanweb-client-count"),
                     )

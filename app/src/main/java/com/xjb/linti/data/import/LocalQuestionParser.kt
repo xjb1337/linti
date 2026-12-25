@@ -28,6 +28,7 @@ internal data class ExtractedEndAnswers(
     val bodyText: String,
     val answersByNumber: Map<Int, String>,
     val ambiguousNumbers: Set<Int>,
+    val hasMultipleSections: Boolean = false,
 )
 
 class LocalQuestionParser : QuestionParser {
@@ -103,8 +104,17 @@ class LocalQuestionParser : QuestionParser {
         val rawLines = normalizedText.split('\n')
         // 开启严格整行答案对匹配，防止「答案」标题后紧跟含字母题干（如「2. A型血...」）被误剥离
         val endAnswers = extractEndAnswers(rawLines, SplitParseOptions(), strictFullLine = true)
+        val crossSectionAmbiguous = endAnswers.ordered
+            .map { it.number }
+            .filterTo(mutableSetOf()) { it !in endAnswers.byNumber }
+        val combinedAmbiguous = endAnswers.ambiguousNumbers + crossSectionAmbiguous
         if (endAnswers.byNumber.isEmpty()) {
-            return ExtractedEndAnswers(normalizedText, emptyMap(), endAnswers.ambiguousNumbers)
+            return ExtractedEndAnswers(
+                bodyText = normalizedText,
+                answersByNumber = emptyMap(),
+                ambiguousNumbers = combinedAmbiguous,
+                hasMultipleSections = endAnswers.hasMultipleSections,
+            )
         }
         val body = rawLines
             .filterIndexed { index, _ -> index !in endAnswers.removedLineIndices }
@@ -112,7 +122,8 @@ class LocalQuestionParser : QuestionParser {
         return ExtractedEndAnswers(
             bodyText = body,
             answersByNumber = endAnswers.byNumber,
-            ambiguousNumbers = endAnswers.ambiguousNumbers,
+            ambiguousNumbers = combinedAmbiguous,
+            hasMultipleSections = endAnswers.hasMultipleSections,
         )
     }
 
@@ -1187,7 +1198,7 @@ class LocalQuestionParser : QuestionParser {
         )
 
         val END_ANSWER_PAIR = Regex(
-            """(\d+)\s*[.、)）:：]\s*(true|false|正确|错误|对|错|√|×|[A-Ha-h]{1,8}|[TtFf])(?=$|\s|[;；,，、])""",
+            """(\d+)\s*[.、)）:：]\s*(true|false|正确|错误|对|错|√|×|[A-Ha-h]{1,8}(?:(?:[ \t]*[,，、][ \t]*|[ \t]+)[A-Ha-h](?![.、)）:：a-zA-Z])){0,7}|[TtFf])(?=$|\s|[;；,，、])""",
             RegexOption.IGNORE_CASE,
         )
 

@@ -8,9 +8,10 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +41,7 @@ import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.LintiPulseSkeleton
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SectionHeader
@@ -89,7 +91,31 @@ fun TopicPracticeSetupScreen(
                         },
                     )
                 } else {
-                    CircularProgressIndicator()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        repeat(3) {
+                            LintiCard(modifier = Modifier.fillMaxWidth()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    LintiPulseSkeleton(
+                                        modifier = Modifier.fillMaxWidth(0.36f).height(16.dp),
+                                        cornerRadius = 8.dp,
+                                    )
+                                    LintiPulseSkeleton(
+                                        modifier = Modifier.fillMaxWidth().height(36.dp),
+                                        cornerRadius = 18.dp,
+                                    )
+                                    LintiPulseSkeleton(
+                                        modifier = Modifier.fillMaxWidth(0.68f).height(12.dp),
+                                        cornerRadius = 6.dp,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

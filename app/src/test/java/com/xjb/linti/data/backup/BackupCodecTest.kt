@@ -31,9 +31,36 @@ class BackupCodecTest {
 
         val decoded = BackupCodec.decode(BackupCodec.encode(payload))
 
-        assertEquals(16, BackupCodec.CURRENT_VERSION)
+        assertEquals(17, BackupCodec.CURRENT_VERSION)
         assertEquals(payload.examDrafts, decoded.examDrafts)
         assertEquals(payload.examDraftChunks, decoded.examDraftChunks)
+        assertEquals(emptyList<com.xjb.linti.data.db.AiQuestionDraftEntity>(), decoded.aiQuestionDrafts)
+    }
+
+    @Test
+    fun `round trips ai question drafts in v17 and defaults empty in v16`() {
+        val draft = com.xjb.linti.data.db.AiQuestionDraftEntity(
+            id = 5,
+            bankId = 1,
+            payload = """{"type":"SINGLE","stem":"草稿题干"}""",
+            problemsJson = "[]",
+            createdAt = 1234L,
+        )
+        val payload = BackupPayload(
+            exportedAt = 10,
+            banks = listOf(QuestionBankEntity(1, "题库甲", 10, 20, null)),
+            aiQuestionDrafts = listOf(draft),
+        )
+        val encoded = BackupCodec.encode(payload)
+        val decoded = BackupCodec.decode(encoded)
+        assertEquals(listOf(draft), decoded.aiQuestionDrafts)
+
+        val legacyJson = org.json.JSONObject(encoded).apply {
+            put("version", 16)
+            remove("aiQuestionDrafts")
+        }
+        val legacyDecoded = BackupCodec.decode(legacyJson.toString())
+        assertTrue(legacyDecoded.aiQuestionDrafts.isEmpty())
     }
 
     @Test

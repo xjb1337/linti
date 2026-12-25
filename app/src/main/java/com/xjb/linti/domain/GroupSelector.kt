@@ -76,7 +76,7 @@ object GroupSelector {
                 chosen += bucket.questions
                 remaining -= bucket.questions.size
             } else if (bucket.groupId != null) {
-                warnings += "题组 ${bucket.groupId} 超名额未抽"
+                warnings += "有 1 个题组（${bucket.questions.size} 小题）超出剩余题量，未整组抽入"
             }
         }
         return chosen

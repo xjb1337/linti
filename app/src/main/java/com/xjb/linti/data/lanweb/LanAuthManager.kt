@@ -126,6 +126,21 @@ class LanAuthManager(
         }
     }
 
+    /**
+     * Read-only session validity check for passive SSE streams.
+     * Deliberately does not update lastSeenAt.
+     */
+    fun isSessionValid(
+        sessionToken: String?,
+        now: Long = nowProvider(),
+    ): Boolean {
+        if (sessionToken.isNullOrBlank()) return false
+        synchronized(lock) {
+            pruneExpiredLocked(now)
+            return sessions.containsKey(sessionToken)
+        }
+    }
+
     fun revokeSession(token: String?) {
         if (token.isNullOrBlank()) return
         synchronized(lock) {

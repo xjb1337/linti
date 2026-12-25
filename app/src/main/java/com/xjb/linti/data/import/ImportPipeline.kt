@@ -160,7 +160,7 @@ class ImportPipeline(
             .map { localWithImages[it] }.filter { it.images.isNotEmpty() }
         val resolved = when {
             unmatchedWithImages.isEmpty() -> matched
-            used.isEmpty() -> {
+            matched.isEmpty() -> {
                 imageWarnings += "部分图片未能与 AI 结果可靠匹配，已保留本地原题供核对"
                 localWithImages.map { question ->
                     question.copy(

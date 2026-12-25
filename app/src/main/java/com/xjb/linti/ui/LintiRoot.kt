@@ -9,6 +9,7 @@ import com.xjb.linti.ui.theme.LocalBackdropBlurController
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
 import com.xjb.linti.ui.theme.LocalHazeState
+import com.xjb.linti.ui.theme.LocalRootHazeActive
 import com.xjb.linti.ui.theme.LocalUnconsumedTopInset
 import com.xjb.linti.ui.theme.isRobolectricEnvironment
 import com.xjb.linti.domain.BottomBarStyle
@@ -159,11 +160,19 @@ fun LintiRoot(viewModel: LintiViewModel) {
     }
 
     LaunchedEffect(viewModel) {
-        // 从 buffered Channel 逐条消费：连续或相同文案消息按序排队展示不被吞掉
+        // 从 buffered Channel 逐条消费：不同消息按序排队展示，仅过滤短时间内完全相同的重复刷屏
+        var lastShownText: String? = null
+        var lastShownAtMs = 0L
         viewModel.messages.collect { text ->
             if (viewModel.message.value == text) {
                 viewModel.consumeMessage()
             }
+            val now = System.currentTimeMillis()
+            if (text == lastShownText && now - lastShownAtMs < 1500L) {
+                return@collect
+            }
+            lastShownText = text
+            lastShownAtMs = now
             snackbarHostState.showSnackbar(text)
         }
     }
@@ -210,6 +219,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
 
     CompositionLocalProvider(
         LocalHazeState provides hazeState,
+        LocalRootHazeActive provides rootHazeEnabled,
         LocalBackdropBlurController provides backdropBlurController,
         LocalFloatingBottomBarPadding provides floatingBottomBarPadding,
     ) {

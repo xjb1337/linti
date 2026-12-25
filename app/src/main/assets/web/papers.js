@@ -144,7 +144,19 @@ let activeRoot = null;
 let activeCtx = null;
 let reqSeq = 0;
 
-export function resetPapersViewCache() {
+export function resetPapersViewCache({ clearData = false } = {}) {
+  if (clearData) {
+    reqSeq += 1;
+    papersState.query = '';
+    papersState.papers = [];
+    papersState.loading = false;
+    papersState.error = '';
+    papersState.loaded = false;
+    papersState.loadedKey = null;
+    activeRoot = null;
+    activeCtx = null;
+    return;
+  }
   papersState.loaded = false;
   papersState.loadedKey = null;
 }

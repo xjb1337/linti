@@ -47,7 +47,6 @@ import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -94,6 +93,7 @@ import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiMenuRow
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.LintiPulseSkeleton
 import com.xjb.linti.ui.components.LintiSearchField
 import com.xjb.linti.ui.components.LintiSheet
 import com.xjb.linti.ui.components.MetricItem
@@ -631,15 +631,7 @@ fun BanksScreen(
             onDismiss = { viewModel.backgroundImport() },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.5.dp,
-                        color = palette.primary,
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         if (importProgress.fileName.isNotBlank()) {
                             Text(
@@ -656,6 +648,14 @@ fun BanksScreen(
                             color = palette.textSecondary,
                         )
                     }
+                    LintiPulseSkeleton(
+                        modifier = Modifier.fillMaxWidth().height(12.dp),
+                        cornerRadius = 6.dp,
+                    )
+                    LintiPulseSkeleton(
+                        modifier = Modifier.fillMaxWidth(0.72f).height(10.dp),
+                        cornerRadius = 5.dp,
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -918,8 +918,26 @@ fun BankHomeScreen(
     if (deleting) {
         Column(Modifier.fillMaxSize()) {
             LintiPageHeader(title = "正在删除题库…")
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                repeat(2) {
+                    LintiCard(modifier = Modifier.fillMaxWidth()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            LintiPulseSkeleton(
+                                modifier = Modifier.fillMaxWidth(0.45f).height(16.dp),
+                                cornerRadius = 8.dp,
+                            )
+                            LintiPulseSkeleton(
+                                modifier = Modifier.fillMaxWidth().height(12.dp),
+                                cornerRadius = 6.dp,
+                            )
+                        }
+                    }
+                }
             }
         }
         return

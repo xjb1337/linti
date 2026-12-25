@@ -159,7 +159,9 @@ class AiQuestionRepositoryTest {
         generate()
         val backup = repo.exportBackupJson()
         val json = JSONObject(backup)
-        assertEquals(BackupCodec.CURRENT_VERSION, json.getInt("version")); assertFalse(json.has("aiQuestionDrafts")); assertFalse(backup.contains("problems_json"))
+        assertEquals(BackupCodec.CURRENT_VERSION, json.getInt("version"))
+        assertTrue(json.has("aiQuestionDrafts"))
+        assertEquals(1, json.getJSONArray("aiQuestionDrafts").length())
         assertEquals("AI_GENERATED", json.getJSONArray("questions").getJSONObject(0).getString("origin"))
         val bad = JSONObject(backup); bad.getJSONArray("questions").getJSONObject(0).put("origin", "坏值")
         assertTrue(runCatching { repo.restoreBackupJson(bad.toString()) }.isFailure)
@@ -170,11 +172,12 @@ class AiQuestionRepositoryTest {
         assertEquals(1, db.aiQuestionDraftDao().getByBank(bank).size)
         repo.restoreBackupJson(backup)
         assertEquals("AI_GENERATED", db.questionDao().getByBank(bank).single().origin)
-        assertTrue(db.aiQuestionDraftDao().getByBank(bank).isEmpty())
+        assertEquals(1, db.aiQuestionDraftDao().getByBank(bank).size)
         for (version in 1..9) {
             val legacy = JSONObject(backup).put("version", version)
             repo.restoreBackupJson(legacy.toString())
             assertEquals("version $version", "IMPORTED", db.questionDao().getByBank(bank).single().origin)
+            assertTrue("version $version", db.aiQuestionDraftDao().getByBank(bank).isEmpty())
         }
     }
 

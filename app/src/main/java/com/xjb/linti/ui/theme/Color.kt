@@ -23,7 +23,7 @@ data class LintiPalette(
     val successSoft: Color,
     val error: Color,
     val errorSoft: Color,
-    val onError: Color = if (error.luminance() > 0.52f) Color(0xFF0B111A) else Color.White,
+    val onError: Color = bestOnColor(error),
     val warning: Color,
     val warningSoft: Color,
     val aiAccent: Color,
@@ -40,6 +40,9 @@ data class LintiPalette(
     val onHeroContainer: Color,
     val heroSecondary: Color,
     val heroAccent: Color,
+    val heroSuccess: Color = Color(0xFF4ADE80),
+    val heroError: Color = Color(0xFFFCA5A5),
+    val heroWarning: Color = Color(0xFFFCD34D),
 )
 
 /** 深墨清纸 · 默认浅色（纯净冷白石青画布 + 墨黑排版 + 克制钴蓝强调 + 深墨主卡焦点） */
@@ -48,7 +51,7 @@ val DefaultLightPalette = LintiPalette(
     primarySoft = Color(0xFFE8F0FE), primaryPale = Color(0xFFF3F7FE),
     background = Color(0xFFF3F5F8), surface = Color(0xFFFFFFFF),
     textPrimary = Color(0xFF0F172A), textSecondary = Color(0xFF475569),
-    textTertiary = Color(0xFF64748B), line = Color(0xFFE2E8F0),
+    textTertiary = Color(0xFF5A687D), line = Color(0xFFE2E8F0),
     backgroundTop = Color(0xFFF6F8FB), backgroundBottom = Color(0xFFEFF2F7),
     surfaceLowest = Color(0xFFFFFFFF), surfaceLow = Color(0xFFFAFBFD), surfaceContainer = Color(0xFFECEFF4),
     surfaceHigh = Color(0xFFE2E7F0), surfaceHighest = Color(0xFFD6DDE8),
@@ -58,6 +61,7 @@ val DefaultLightPalette = LintiPalette(
     aiAccent = Color(0xFF4338CA), aiSoft = Color(0xFFEEF0FE),
     heroContainer = Color(0xFF111827), onHeroContainer = Color(0xFFF8FAFC),
     heroSecondary = Color(0xFF94A3B8), heroAccent = Color(0xFF60A5FA),
+    heroSuccess = Color(0xFF4ADE80), heroError = Color(0xFFFCA5A5), heroWarning = Color(0xFFFCD34D),
 )
 
 /** 深墨清纸 · 默认深色（曜石炭墨分层表面 + 柔和钴蓝高亮） */
@@ -66,7 +70,7 @@ val DefaultDarkPalette = LintiPalette(
     primarySoft = Color(0xFF162945), primaryPale = Color(0xFF111E33),
     background = Color(0xFF0B0E14), surface = Color(0xFF141A24),
     textPrimary = Color(0xFFF3F6FC), textSecondary = Color(0xFFA8B3C7),
-    textTertiary = Color(0xFF7C889E), line = Color(0xFF232C3D),
+    textTertiary = Color(0xFF8692A8), line = Color(0xFF232C3D),
     backgroundTop = Color(0xFF0D1119), backgroundBottom = Color(0xFF090C11),
     surfaceLowest = Color(0xFF10151E), surfaceLow = Color(0xFF171E2B), surfaceContainer = Color(0xFF1E2636),
     surfaceHigh = Color(0xFF263044), surfaceHighest = Color(0xFF303D56),
@@ -76,6 +80,7 @@ val DefaultDarkPalette = LintiPalette(
     aiAccent = Color(0xFFA5B4FC), aiSoft = Color(0xFF1E1E42),
     heroContainer = Color(0xFF1A2336), onHeroContainer = Color(0xFFF8FAFC),
     heroSecondary = Color(0xFFA2B1C9), heroAccent = Color(0xFF60A5FA),
+    heroSuccess = Color(0xFF4ADE80), heroError = Color(0xFFFCA5A5), heroWarning = Color(0xFFFCD34D),
 )
 
 /** 护眼纸张 · 宣纸墨韵（低刺激温润米纸 + 深棕墨字 + 靛蓝点缀） */
@@ -84,7 +89,7 @@ val EyeCarePaperPalette = LintiPalette(
     primarySoft = Color(0xFFE3EAEF), primaryPale = Color(0xFFF2ECE0),
     background = Color(0xFFF2ECE0), surface = Color(0xFFFCF9F1),
     textPrimary = Color(0xFF231E17), textSecondary = Color(0xFF574E40),
-    textTertiary = Color(0xFF736857), line = Color(0xFFE2D7C0),
+    textTertiary = Color(0xFF695E4E), line = Color(0xFFE2D7C0),
     backgroundTop = Color(0xFFF5F0E4), backgroundBottom = Color(0xFFECE4D3),
     surfaceLowest = Color(0xFFFFFDF7), surfaceLow = Color(0xFFF8F3E7), surfaceContainer = Color(0xFFEBE3D1),
     surfaceHigh = Color(0xFFE2D7C1), surfaceHighest = Color(0xFFD7CAB1),
@@ -94,6 +99,7 @@ val EyeCarePaperPalette = LintiPalette(
     aiAccent = Color(0xFF4B43A0), aiSoft = Color(0xFFEAE7F2),
     heroContainer = Color(0xFF272119), onHeroContainer = Color(0xFFFAF6EC),
     heroSecondary = Color(0xFFC2B5A2), heroAccent = Color(0xFF8AB4E8),
+    heroSuccess = Color(0xFF4ADE80), heroError = Color(0xFFFCA5A5), heroWarning = Color(0xFFFCD34D),
 )
 
 val JadeLightPalette = LintiPalette(
@@ -105,7 +111,7 @@ val JadeLightPalette = LintiPalette(
     surface = Color(0xFFFFFFFF),
     textPrimary = Color(0xFF0F1A14),
     textSecondary = Color(0xFF46574D),
-    textTertiary = Color(0xFF64756B),
+    textTertiary = Color(0xFF5E6F65),
     line = Color(0xFFDCE6DF),
     success = Color(0xFF15803D),
     successSoft = Color(0xFFEAF9F0),
@@ -119,6 +125,9 @@ val JadeLightPalette = LintiPalette(
     onHeroContainer = Color(0xFFF4FBF7),
     heroSecondary = Color(0xFF9BB8A8),
     heroAccent = Color(0xFF4ADE80),
+    heroSuccess = Color(0xFF4ADE80),
+    heroError = Color(0xFFFCA5A5),
+    heroWarning = Color(0xFFFCD34D),
 )
 
 val JadeDarkPalette = LintiPalette(
@@ -130,7 +139,7 @@ val JadeDarkPalette = LintiPalette(
     surface = Color(0xFF131E18),
     textPrimary = Color(0xFFF1F7F4),
     textSecondary = Color(0xFFA2B8AC),
-    textTertiary = Color(0xFF7A9184),
+    textTertiary = Color(0xFF7C9386),
     line = Color(0xFF24352B),
     success = Color(0xFF4ADE80),
     successSoft = Color(0xFF133B25),
@@ -144,6 +153,9 @@ val JadeDarkPalette = LintiPalette(
     onHeroContainer = Color(0xFFF3FBF6),
     heroSecondary = Color(0xFF9CB8A8),
     heroAccent = Color(0xFF6EE7A8),
+    heroSuccess = Color(0xFF4ADE80),
+    heroError = Color(0xFFFCA5A5),
+    heroWarning = Color(0xFFFCD34D),
 )
 
 val IndigoLightPalette = LintiPalette(
@@ -155,7 +167,7 @@ val IndigoLightPalette = LintiPalette(
     surface = Color(0xFFFFFFFF),
     textPrimary = Color(0xFF121326),
     textSecondary = Color(0xFF4C506B),
-    textTertiary = Color(0xFF6B708C),
+    textTertiary = Color(0xFF646985),
     line = Color(0xFFE0E2F0),
     success = Color(0xFF047857),
     successSoft = Color(0xFFECFDF5),
@@ -169,6 +181,9 @@ val IndigoLightPalette = LintiPalette(
     onHeroContainer = Color(0xFFF6F7FF),
     heroSecondary = Color(0xFFA5A9CA),
     heroAccent = Color(0xFF99A5FF),
+    heroSuccess = Color(0xFF4ADE80),
+    heroError = Color(0xFFFCA5A5),
+    heroWarning = Color(0xFFFCD34D),
 )
 
 val IndigoDarkPalette = LintiPalette(
@@ -180,7 +195,7 @@ val IndigoDarkPalette = LintiPalette(
     surface = Color(0xFF161829),
     textPrimary = Color(0xFFF2F3FA),
     textSecondary = Color(0xFFA8ADCA),
-    textTertiary = Color(0xFF8187A8),
+    textTertiary = Color(0xFF8389AB),
     line = Color(0xFF292D45),
     success = Color(0xFF34D399),
     successSoft = Color(0xFF0B382C),
@@ -194,6 +209,9 @@ val IndigoDarkPalette = LintiPalette(
     onHeroContainer = Color(0xFFF6F7FF),
     heroSecondary = Color(0xFFA8ADCC),
     heroAccent = Color(0xFFA5B4FC),
+    heroSuccess = Color(0xFF4ADE80),
+    heroError = Color(0xFFFCA5A5),
+    heroWarning = Color(0xFFFCD34D),
 )
 
 val RoseLightPalette = LintiPalette(
@@ -205,7 +223,7 @@ val RoseLightPalette = LintiPalette(
     surface = Color(0xFFFFFFFF),
     textPrimary = Color(0xFF1E1418),
     textSecondary = Color(0xFF5F4C54),
-    textTertiary = Color(0xFF7B6770),
+    textTertiary = Color(0xFF75616A),
     line = Color(0xFFE9DCE0),
     success = Color(0xFF047857),
     successSoft = Color(0xFFECFDF5),
@@ -219,6 +237,9 @@ val RoseLightPalette = LintiPalette(
     onHeroContainer = Color(0xFFFFF5F7),
     heroSecondary = Color(0xFFC9AAB6),
     heroAccent = Color(0xFFFDA4AF),
+    heroSuccess = Color(0xFF4ADE80),
+    heroError = Color(0xFFFCA5A5),
+    heroWarning = Color(0xFFFCD34D),
 )
 
 val RoseDarkPalette = LintiPalette(
@@ -230,7 +251,7 @@ val RoseDarkPalette = LintiPalette(
     surface = Color(0xFF20151A),
     textPrimary = Color(0xFFFBF1F3),
     textSecondary = Color(0xFFC2A8B1),
-    textTertiary = Color(0xFF998089),
+    textTertiary = Color(0xFF9D848D),
     line = Color(0xFF3C2831),
     success = Color(0xFF34D399),
     successSoft = Color(0xFF0B382C),
@@ -244,6 +265,9 @@ val RoseDarkPalette = LintiPalette(
     onHeroContainer = Color(0xFFFFF5F7),
     heroSecondary = Color(0xFFC4A8B2),
     heroAccent = Color(0xFFFDA4AF),
+    heroSuccess = Color(0xFF4ADE80),
+    heroError = Color(0xFFFCA5A5),
+    heroWarning = Color(0xFFFCD34D),
 )
 
 val AmberLightPalette = LintiPalette(
@@ -255,7 +279,7 @@ val AmberLightPalette = LintiPalette(
     surface = Color(0xFFFFFFFF),
     textPrimary = Color(0xFF1E1912),
     textSecondary = Color(0xFF5E5241),
-    textTertiary = Color(0xFF7A6D5B),
+    textTertiary = Color(0xFF746756),
     line = Color(0xFFE7DFCE),
     success = Color(0xFF047857),
     successSoft = Color(0xFFECFDF5),
@@ -269,6 +293,9 @@ val AmberLightPalette = LintiPalette(
     onHeroContainer = Color(0xFFFFFAF0),
     heroSecondary = Color(0xFFC4B59E),
     heroAccent = Color(0xFFFCD34D),
+    heroSuccess = Color(0xFF4ADE80),
+    heroError = Color(0xFFFCA5A5),
+    heroWarning = Color(0xFFFCD34D),
 )
 
 val AmberDarkPalette = LintiPalette(
@@ -280,7 +307,7 @@ val AmberDarkPalette = LintiPalette(
     surface = Color(0xFF201A12),
     textPrimary = Color(0xFFFAF5E9),
     textSecondary = Color(0xFFC0B197),
-    textTertiary = Color(0xFF998A72),
+    textTertiary = Color(0xFF9D8E76),
     line = Color(0xFF3B3122),
     success = Color(0xFF34D399),
     successSoft = Color(0xFF0B382C),
@@ -294,6 +321,9 @@ val AmberDarkPalette = LintiPalette(
     onHeroContainer = Color(0xFFFFFAF0),
     heroSecondary = Color(0xFFC2B299),
     heroAccent = Color(0xFFFCD34D),
+    heroSuccess = Color(0xFF4ADE80),
+    heroError = Color(0xFFFCA5A5),
+    heroWarning = Color(0xFFFCD34D),
 )
 
 val LocalLintiPalette = staticCompositionLocalOf { DefaultLightPalette }
@@ -311,6 +341,16 @@ private fun contrastRatio(first: Color, second: Color): Float {
     val lighter = maxOf(first.luminance(), second.luminance())
     val darker = minOf(first.luminance(), second.luminance())
     return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+/** Returns whichever of deep ink or pure white achieves higher WCAG contrast on [background]. */
+fun bestOnColor(background: Color): Color {
+    val darkInk = Color(0xFF0B111A)
+    return if (contrastRatio(darkInk, background) >= contrastRatio(Color.White, background)) {
+        darkInk
+    } else {
+        Color.White
+    }
 }
 
 private fun autoOnPrimary(primary: Color): Color =
@@ -367,6 +407,9 @@ private fun LintiPalette.grayscale(): LintiPalette = copy(
     onHeroContainer = onHeroContainer.grayscale(),
     heroSecondary = heroSecondary.grayscale(),
     heroAccent = heroAccent.grayscale(),
+    heroSuccess = heroSuccess.grayscale(),
+    heroError = heroError.grayscale(),
+    heroWarning = heroWarning.grayscale(),
 )
 
 /**

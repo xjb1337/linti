@@ -1,6 +1,7 @@
 package com.xjb.linti.data.backup
 
 import com.xjb.linti.data.db.AiExplanationEntity
+import com.xjb.linti.data.db.AiQuestionDraftEntity
 import com.xjb.linti.data.db.ChapterEntity
 import com.xjb.linti.data.db.ExamDraftChunkEntity
 import com.xjb.linti.data.db.ExamDraftEntity
@@ -42,6 +43,7 @@ data class BackupPayload(
     val questionHighlights: List<QuestionHighlightEntity> = emptyList(),
     val questionImages: List<QuestionImageEntity> = emptyList(),
     val aiExplanations: List<AiExplanationEntity> = emptyList(),
+    val aiQuestionDrafts: List<AiQuestionDraftEntity> = emptyList(),
     val importJobs: List<ImportJobEntity> = emptyList(),
     val favorites: List<FavoriteEntity> = emptyList(),
     val notes: List<NoteEntity> = emptyList(),
@@ -61,7 +63,7 @@ data class BackupPayload(
 data class BackupImportReview(val jobId: Long, val updatedAt: Long, val snapshot: ImportReviewSnapshot)
 
 object BackupCodec {
-    const val CURRENT_VERSION = 16
+    const val CURRENT_VERSION = 17
     const val FIRST_ZIP_VERSION = 12
 
     fun encode(payload: BackupPayload): String = JSONObject()
@@ -87,6 +89,13 @@ object BackupCodec {
                 .put("fileName", it.fileName).put("width", it.width).put("height", it.height))
         } })
         .put("aiExplanations", JSONArray().apply { payload.aiExplanations.forEach { put(aiExplanationJson(it)) } })
+        .apply {
+            if (payload.version >= 17) {
+                put("aiQuestionDrafts", JSONArray().apply {
+                    payload.aiQuestionDrafts.forEach { put(aiQuestionDraftJson(it)) }
+                })
+            }
+        }
         .put("importJobs", JSONArray().apply { payload.importJobs.forEach { put(importJobJson(it)) } })
         .apply {
             if (payload.version >= 13) put("importReviewDrafts", JSONArray().apply {
@@ -167,6 +176,9 @@ object BackupCodec {
         val questionHighlights = if (version >= 16) {
             root.requiredArray("questionHighlights").requiredObjects("questionHighlights").map(::questionHighlightFromJson)
         } else emptyList()
+        val aiQuestionDrafts = if (version >= 17) {
+            root.requiredArray("aiQuestionDrafts").requiredObjects("aiQuestionDrafts").map(::aiQuestionDraftFromJson)
+        } else emptyList()
         return BackupPayload(
             version = version,
             exportedAt = root.optLong("exportedAt", 0),
@@ -181,6 +193,7 @@ object BackupCodec {
                 QuestionImageEntity(it.backupLong("questionId"), it.backupInt("position"), it.backupString("fileName"), it.backupInt("width"), it.backupInt("height"))
             } else emptyList(),
             aiExplanations = if (version >= 9) root.requiredArray("aiExplanations").requiredObjects("aiExplanations").map(::aiExplanationFromJson) else emptyList(),
+            aiQuestionDrafts = aiQuestionDrafts,
             importJobs = importJobs,
             favorites = root.optJSONArray("favorites").mapObjects(::favoriteFromJson),
             notes = root.optJSONArray("notes").mapObjects(::noteFromJson),
@@ -280,6 +293,12 @@ object BackupCodec {
                 numbers = "questionId updatedAt",
             )
         }
+        if (version >= 17) {
+            fields["aiQuestionDrafts"] = BackupFields(
+                strings = "payload problemsJson",
+                numbers = "id bankId createdAt",
+            )
+        }
         fields.forEach { (arrayName, spec) ->
             root.requiredArray(arrayName).requiredObjects(arrayName).forEach { obj ->
                 fun checkFields(names: String, nullable: Boolean, valid: (Any?) -> Boolean) {
@@ -297,6 +316,25 @@ object BackupCodec {
                 checkFields(spec.nullableBooleans, true) { it is Boolean }
             }
         }
+    }
+
+    private fun aiQuestionDraftJson(item: AiQuestionDraftEntity) = JSONObject()
+        .put("id", item.id)
+        .put("bankId", item.bankId)
+        .put("payload", item.payload)
+        .put("problemsJson", item.problemsJson)
+        .put("createdAt", item.createdAt)
+
+    private fun aiQuestionDraftFromJson(json: JSONObject): AiQuestionDraftEntity {
+        val item = AiQuestionDraftEntity(
+            id = json.backupLong("id"),
+            bankId = json.backupLong("bankId"),
+            payload = json.backupString("payload"),
+            problemsJson = json.backupString("problemsJson"),
+            createdAt = json.backupLong("createdAt"),
+        )
+        require(item.id >= 0 && item.bankId > 0 && item.createdAt >= 0) { "备份 AI 出题草稿无效" }
+        return item
     }
 
     private fun aiExplanationJson(item: AiExplanationEntity) = JSONObject()

@@ -10,6 +10,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -291,7 +292,7 @@ class OpenAiCompatibleAiClientTest {
         assertTrue(fileObj.getString("file_data").startsWith("data:application/pdf;base64,"))
     }
 
-    @Test fun parseQuestionsPropagatesGroupMetadataAcrossChunks() = runBlocking {
+    @Test fun parseQuestionsIsolatesGroupKeysAcrossChunks() = runBlocking {
         val chunk1Json = """{"questions":[{"sourceNumber":"1","type":"SINGLE","stem":"子题1","options":[{"label":"A","text":"甲"},{"label":"B","text":"乙"}],"answer":"A","groupKey":"g1","groupType":"SHARED_STEM","sharedStem":"共享病例材料"}]}"""
         val chunk2Json = """{"questions":[{"sourceNumber":"2","type":"SINGLE","stem":"子题2","options":[{"label":"A","text":"丙"},{"label":"B","text":"丁"}],"answer":"B","groupKey":"g1"}]}"""
         server.enqueue(
@@ -314,8 +315,11 @@ class OpenAiCompatibleAiClientTest {
         )
         val result = client.parseQuestionsDetailed(longText)
         assertEquals(2, result.questions.size)
-        assertEquals("g1", result.questions[1].draftGroupKey)
-        assertEquals("共享病例材料", result.questions[1].sharedStem)
-        assertEquals(1, result.questions[1].groupOrder)
+        assertEquals("b0_g1", result.questions[0].draftGroupKey)
+        assertEquals("共享病例材料", result.questions[0].sharedStem)
+        assertEquals(0, result.questions[0].groupOrder)
+        assertNull(result.questions[1].draftGroupKey)
+        assertNull(result.questions[1].sharedStem)
+        assertEquals(0, result.questions[1].groupOrder)
     }
 }

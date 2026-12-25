@@ -1,8 +1,15 @@
 package com.xjb.linti.data.import
 
+data class CsvParseResult(
+    val rows: List<List<String>>,
+    val warnings: List<String> = emptyList(),
+)
+
 object CsvReader {
-    fun parse(text: String): List<List<String>> {
-        if (text.isBlank()) return emptyList()
+    fun parse(text: String): List<List<String>> = parseWithWarnings(text).rows
+
+    fun parseWithWarnings(text: String): CsvParseResult {
+        if (text.isBlank()) return CsvParseResult(emptyList())
         val delimiter = detectDelimiter(text)
         val rows = mutableListOf<List<String>>()
         var row = mutableListOf<String>()
@@ -45,10 +52,15 @@ object CsvReader {
             }
             index++
         }
+        val warnings = if (inQuotes) {
+            listOf("CSV 存在未闭合的双引号，后续内容可能被合并或截断，请检查源文件")
+        } else {
+            emptyList()
+        }
         if (field.isNotEmpty() || row.isNotEmpty()) {
             finishRow()
         }
-        return rows
+        return CsvParseResult(rows = rows, warnings = warnings)
     }
 
     private fun detectDelimiter(text: String): Char {

@@ -41,7 +41,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -109,6 +113,17 @@ fun DailyTrendBarChart(
             }
         }
 
+        val chartSemanticsDescription = if (selectedPoint != null) {
+            val dateLabel = "${selectedPoint.date.monthValue}月${selectedPoint.date.dayOfMonth}日"
+            if (selectedPoint.answeredCount == 0) {
+                "近 ${points.size} 天学习趋势图，当前选中 $dateLabel，暂无作答"
+            } else {
+                "近 ${points.size} 天学习趋势图，当前选中 $dateLabel，作答 ${selectedPoint.answeredCount} 题，正确率 ${formatPercent(selectedPoint.accuracy)}"
+            }
+        } else {
+            "近 ${points.size} 天学习趋势图，共作答 $totalAnswered 题，正确率 ${formatPercent(overallAccuracy)}，活跃 $activeDays 天"
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -119,6 +134,36 @@ fun DailyTrendBarChart(
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag("daily-trend-canvas")
+                    .semantics {
+                        contentDescription = chartSemanticsDescription
+                        if (points.isNotEmpty()) {
+                            val actions = mutableListOf(
+                                CustomAccessibilityAction("查看上一天") {
+                                    selectedIndex = when (val cur = selectedIndex) {
+                                        null -> points.lastIndex
+                                        else -> (cur - 1).coerceAtLeast(0)
+                                    }
+                                    true
+                                },
+                                CustomAccessibilityAction("查看下一天") {
+                                    selectedIndex = when (val cur = selectedIndex) {
+                                        null -> 0
+                                        else -> (cur + 1).coerceAtMost(points.lastIndex)
+                                    }
+                                    true
+                                },
+                            )
+                            if (selectedIndex != null) {
+                                actions.add(
+                                    CustomAccessibilityAction("清除选中日期") {
+                                        selectedIndex = null
+                                        true
+                                    },
+                                )
+                            }
+                            customActions = actions
+                        }
+                    }
                     .pointerInput(points) {
                         detectTapGestures { offset ->
                             if (points.isEmpty() || size.width <= 0) return@detectTapGestures

@@ -427,8 +427,6 @@ export function createApiClient(callbacks = {}) {
       };
       if (Array.isArray(payload.questionIds) && payload.questionIds.length > 0) {
         body.questionIds = payload.questionIds;
-      } else if (payload.paperId === undefined || payload.paperId === null || payload.paperId === '') {
-        body.questionIds = [];
       }
       if (payload.paperId !== undefined && payload.paperId !== null && payload.paperId !== '') {
         body.paperId = Number(payload.paperId);
@@ -754,16 +752,22 @@ export function createApiClient(callbacks = {}) {
     },
 
     /* ── Lightweight SSE Sync Stream ───────────────────────── */
-    subscribeEvents({ sinceRev = 0, onEvent, onStatus } = {}) {
+    subscribeEvents({ sinceRev = 0, onEvent, onStatus, now = () => Date.now() } = {}) {
       if (typeof EventSource === 'undefined') {
         return { close() {} };
       }
+      const AUTH_PROBE_COOLDOWN_MS = 60_000;
+      const DEGRADED_RETRY_DELAY_MS = 60_000;
+      const DEGRADED_MESSAGE = '实时同步连接数已满或受限，仍可手动刷新';
+
       let closed = false;
       let es = null;
       let retryTimer = null;
       let retryIdx = 0;
       let consecutiveErrors = 0;
       let probingAuth = false;
+      let authValidConfirmed = false;
+      let lastAuthProbeAt = 0;
       let lastRev = Number(sinceRev || 0);
 
       function clearRetry() {
@@ -773,19 +777,32 @@ export function createApiClient(callbacks = {}) {
         }
       }
 
-      function schedule() {
+      function schedule(delayOverride = null) {
         if (closed || retryTimer !== null) return;
-        const delay = RECONNECT_DELAYS_MS[Math.min(retryIdx, RECONNECT_DELAYS_MS.length - 1)];
-        retryIdx += 1;
+        const delay = typeof delayOverride === 'number'
+          ? delayOverride
+          : RECONNECT_DELAYS_MS[Math.min(retryIdx, RECONNECT_DELAYS_MS.length - 1)];
+        if (typeof delayOverride !== 'number') {
+          retryIdx += 1;
+        }
         retryTimer = window.setTimeout(() => {
           retryTimer = null;
           if (!closed) connect();
         }, delay);
       }
 
-      async function probeAuthOnRepeatedFailure() {
+      function emitDegraded() {
+        onStatus?.('degraded', {
+          consecutiveErrors,
+          reason: 'SSE_RESTRICTED',
+          message: DEGRADED_MESSAGE,
+        });
+      }
+
+      async function probeAuthOnFailure() {
         if (probingAuth || closed) return;
         probingAuth = true;
+        let nextDelay = null;
         try {
           const payload = await request('/api/auth/status', {
             ignoreAuthRedirect: true,
@@ -798,6 +815,12 @@ export function createApiClient(callbacks = {}) {
             onUnauthorized?.(new ApiError('会话已失效，请重新配对', 401, 'UNAUTHORIZED', payload));
             return;
           }
+          if (payload && payload.authenticated === true) {
+            authValidConfirmed = true;
+            lastAuthProbeAt = now();
+            emitDegraded();
+            nextDelay = DEGRADED_RETRY_DELAY_MS;
+          }
         } catch (err) {
           if (err?.code === 'SESSION_CHANGED' || err?.status === 401) {
             closed = true;
@@ -807,7 +830,20 @@ export function createApiClient(callbacks = {}) {
         } finally {
           probingAuth = false;
         }
-        if (!closed) schedule();
+        if (!closed) schedule(nextDelay);
+      }
+
+      function handleFailure() {
+        if (closed) return;
+        consecutiveErrors += 1;
+        const currentNow = now();
+        if (authValidConfirmed && currentNow - lastAuthProbeAt < AUTH_PROBE_COOLDOWN_MS) {
+          emitDegraded();
+          schedule(DEGRADED_RETRY_DELAY_MS);
+          return;
+        }
+        onStatus?.('error', { consecutiveErrors, reason: null, message: '' });
+        probeAuthOnFailure();
       }
 
       function connect() {
@@ -818,19 +854,15 @@ export function createApiClient(callbacks = {}) {
         try {
           es = new EventSource(url, { withCredentials: true });
         } catch {
-          onStatus?.('error');
-          consecutiveErrors += 1;
-          if (consecutiveErrors >= 2) {
-            probeAuthOnRepeatedFailure();
-          } else {
-            schedule();
-          }
+          handleFailure();
           return;
         }
         es.onopen = () => {
           retryIdx = 0;
           consecutiveErrors = 0;
-          onStatus?.('open');
+          authValidConfirmed = false;
+          lastAuthProbeAt = 0;
+          onStatus?.('open', { consecutiveErrors: 0, reason: null, message: '' });
         };
         es.addEventListener('sync', (ev) => {
           let data = null;
@@ -849,14 +881,7 @@ export function createApiClient(callbacks = {}) {
             try { es.close(); } catch { /* ignore */ }
             es = null;
           }
-          onStatus?.('error');
-          if (closed) return;
-          consecutiveErrors += 1;
-          if (consecutiveErrors >= 2) {
-            probeAuthOnRepeatedFailure();
-          } else {
-            schedule();
-          }
+          handleFailure();
         };
       }
 

@@ -145,6 +145,9 @@ class AiFollowUpCoordinator(
     }
 
     private val messageIdSeq = AtomicLong(0L)
+    private val requestSeqGen = AtomicLong(0L)
+    private val activeRequestSeq = ConcurrentHashMap<Long, Long>()
+    private val activeCancelFlags = ConcurrentHashMap<Long, AtomicBoolean>()
     private val activeJobs = ConcurrentHashMap<Long, Job>()
     private val activeFlushJobs = ConcurrentHashMap<Long, Job>()
     private val activeFlushers = ConcurrentHashMap<Long, () -> Unit>()
@@ -182,7 +185,7 @@ class AiFollowUpCoordinator(
         val current = _threads.value[questionId] ?: AiFollowUpThreadState()
         if (current.loading) return
 
-        // 若上一轮失败留下未回复的尾条用户消息，先剔除它以保持 user/assistant 严格交替
+        // 若上一轮失败或取消留下未回复的尾条用户消息，先剔除它以保持 user/assistant 严格交替
         val cleanHistoryMessages = trimDanglingFailedUserMessage(current)
         val historyTurns = cleanHistoryMessages.map { AiFollowUpTurn(it.role, it.content) }
         val userMessage = AiFollowUpMessage(
@@ -246,17 +249,25 @@ class AiFollowUpCoordinator(
 
     fun cancel(questionId: Long) {
         activeFlushJobs.remove(questionId)?.cancel()
+        // 先刷出已累积的部分流式文本，再标记取消以阻断后续迟到回调
         activeFlushers.remove(questionId)?.invoke()
+        activeCancelFlags.remove(questionId)?.set(true)
+        activeRequestSeq.remove(questionId)
         activeJobs.remove(questionId)?.cancel()
         _threads.update { map ->
             val state = map[questionId] ?: return@update map
             if (!state.loading) return@update map
-            val cleaned = state.messages.mapNotNull { msg ->
+            val withoutBlankStreaming = state.messages.mapNotNull { msg ->
                 if (msg.isStreaming) {
                     if (msg.content.isBlank()) null else msg.copy(isStreaming = false)
                 } else {
                     msg
                 }
+            }
+            val cleaned = if (withoutBlankStreaming.lastOrNull()?.role == AiFollowUpRole.USER) {
+                withoutBlankStreaming.dropLast(1)
+            } else {
+                withoutBlankStreaming
             }
             map + (questionId to state.copy(messages = cleaned, loading = false))
         }
@@ -275,6 +286,11 @@ class AiFollowUpCoordinator(
         onOpenSettings: () -> Unit,
         externalOnDelta: ((String) -> Unit)? = null,
     ) {
+        val reqSeq = requestSeqGen.incrementAndGet()
+        val cancelled = AtomicBoolean(false)
+        activeRequestSeq[questionId] = reqSeq
+        activeCancelFlags[questionId] = cancelled
+
         val trimmedHistory = trimFollowUpHistory(
             history = historyTurns,
             maxTurns = maxHistoryTurns,
@@ -284,7 +300,10 @@ class AiFollowUpCoordinator(
         val accumulated = StringBuilder()
         val lastEmitMs = AtomicLong(0L)
         val flushScheduled = AtomicBoolean(false)
+        fun isRequestActive(): Boolean = !cancelled.get() && activeRequestSeq[questionId] == reqSeq
+
         fun emitSnapshot() {
+            if (!isRequestActive()) return
             val snapshot = synchronized(accumulated) {
                 if (accumulated.isEmpty()) return
                 accumulated.toString()
@@ -292,7 +311,7 @@ class AiFollowUpCoordinator(
             lastEmitMs.set(System.nanoTime() / 1_000_000L)
             _threads.update { map ->
                 val state = map[questionId] ?: return@update map
-                if (!state.loading) return@update map
+                if (!state.loading || !isRequestActive()) return@update map
                 val existingIdx = state.messages.indexOfFirst { it.id == streamingId }
                 val nextMessages = if (existingIdx >= 0) {
                     state.messages.toMutableList().also {
@@ -313,7 +332,7 @@ class AiFollowUpCoordinator(
         activeFlushers[questionId] = flusher
         val deltaHandler: ((String) -> Unit)? = if (askFollowUpStreaming != null || externalOnDelta != null) {
             { delta ->
-                if (delta.isNotEmpty()) {
+                if (delta.isNotEmpty() && isRequestActive()) {
                     synchronized(accumulated) {
                         accumulated.append(delta)
                     }
@@ -321,7 +340,7 @@ class AiFollowUpCoordinator(
                     val prevMs = lastEmitMs.get()
                     if (prevMs == 0L || nowMs - prevMs >= STREAM_FLUSH_INTERVAL_MS) {
                         emitSnapshot()
-                    } else if (flushScheduled.compareAndSet(false, true)) {
+                    } else if (isRequestActive() && flushScheduled.compareAndSet(false, true)) {
                         val waitMs = (STREAM_FLUSH_INTERVAL_MS - (nowMs - prevMs)).coerceAtLeast(1L)
                         val flushJob = scope.launch {
                             try {
@@ -333,9 +352,17 @@ class AiFollowUpCoordinator(
                                 throw e
                             }
                         }
-                        activeFlushJobs.put(questionId, flushJob)?.cancel()
+                        if (!isRequestActive()) {
+                            flushJob.cancel()
+                        } else {
+                            activeFlushJobs.put(questionId, flushJob)?.cancel()
+                            if (!isRequestActive()) {
+                                flushJob.cancel()
+                                activeFlushJobs.remove(questionId, flushJob)
+                            }
+                        }
                     }
-                    externalOnDelta?.invoke(delta)
+                    if (isRequestActive()) externalOnDelta?.invoke(delta)
                 }
             }
         } else {
@@ -349,7 +376,7 @@ class AiFollowUpCoordinator(
                         streamingFn(questionId, baseExplanation, trimmedHistory, userQuestion, deltaHandler)
                     } else {
                         val plain = askFollowUp(questionId, baseExplanation, trimmedHistory, userQuestion)
-                        if (plain.isSuccess && externalOnDelta != null) {
+                        if (plain.isSuccess && externalOnDelta != null && isRequestActive()) {
                             val reply = plain.getOrNull().orEmpty()
                             if (reply.isNotEmpty()) deltaHandler?.invoke(reply)
                         }
@@ -362,15 +389,17 @@ class AiFollowUpCoordinator(
                 }
 
                 activeFlushJobs.remove(questionId)?.cancel()
-                activeFlushers.remove(questionId)
+                activeFlushers.remove(questionId, flusher)
+                if (!isRequestActive()) return@launch
                 result.fold(
                     onSuccess = { reply ->
                         val cleanReply = reply.trim()
                         if (cleanReply.isEmpty()) {
-                            markFailure(questionId, AiExplanationError.RESPONSE, null, userQuestion, onOpenSettings)
+                            markFailure(questionId, reqSeq, cancelled, AiExplanationError.RESPONSE, null, userQuestion, onOpenSettings)
                         } else {
                             _threads.update { map ->
                                 val state = map[questionId] ?: return@update map
+                                if (!state.loading || !isRequestActive()) return@update map
                                 val existingIdx = state.messages.indexOfFirst { it.id == streamingId }
                                 val nextMessages = if (existingIdx >= 0) {
                                     state.messages.toMutableList().also {
@@ -404,12 +433,14 @@ class AiFollowUpCoordinator(
                             else -> AiExplanationError.SERVER
                         }
                         val detail = (throwable as? AiExplanationException)?.detailMessage
-                        markFailure(questionId, reason, detail, userQuestion, onOpenSettings)
+                        markFailure(questionId, reqSeq, cancelled, reason, detail, userQuestion, onOpenSettings)
                     },
                 )
             } finally {
                 activeFlushJobs.remove(questionId)?.cancel()
                 activeFlushers.remove(questionId, flusher)
+                activeCancelFlags.remove(questionId, cancelled)
+                activeRequestSeq.remove(questionId, reqSeq)
                 coroutineContext[Job]?.let { activeJobs.remove(questionId, it) }
             }
         }
@@ -419,13 +450,21 @@ class AiFollowUpCoordinator(
 
     private fun markFailure(
         questionId: Long,
+        reqSeq: Long,
+        cancelled: AtomicBoolean,
         reason: AiExplanationError,
         detailMessage: String?,
         prompt: String,
         onOpenSettings: () -> Unit,
     ) {
+        if (cancelled.get() || activeRequestSeq[questionId] != reqSeq) return
+        var applied = false
         _threads.update { map ->
             val state = map[questionId] ?: return@update map
+            if (!state.loading || cancelled.get() || activeRequestSeq[questionId] != reqSeq) {
+                return@update map
+            }
+            applied = true
             map + (
                 questionId to state.copy(
                     messages = state.messages.filterNot { it.isStreaming },
@@ -436,16 +475,15 @@ class AiFollowUpCoordinator(
                 )
             )
         }
-        if (reason.needsSettings) onOpenSettings()
+        if (applied && reason.needsSettings) onOpenSettings()
     }
 
     private fun trimDanglingFailedUserMessage(state: AiFollowUpThreadState): List<AiFollowUpMessage> {
-        val withoutStreaming = state.messages.filterNot { it.isStreaming }
-        return if (state.error != null && withoutStreaming.lastOrNull()?.role == AiFollowUpRole.USER) {
-            withoutStreaming.dropLast(1)
-        } else {
-            withoutStreaming
+        val withoutStreaming = state.messages.filterNot { it.isStreaming }.toMutableList()
+        while (withoutStreaming.lastOrNull()?.role == AiFollowUpRole.USER) {
+            withoutStreaming.removeAt(withoutStreaming.lastIndex)
         }
+        return withoutStreaming
     }
 
     companion object {

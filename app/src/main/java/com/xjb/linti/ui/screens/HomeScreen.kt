@@ -45,7 +45,6 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.UploadFile
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -63,6 +62,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -87,6 +87,7 @@ import com.xjb.linti.ui.StudySummary
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiProgressRing
+import com.xjb.linti.ui.components.LintiPulseSkeleton
 import com.xjb.linti.ui.components.LintiSheet
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
@@ -100,7 +101,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -662,15 +662,7 @@ fun HomeScreen(
             onDismiss = { viewModel.backgroundImport() },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.5.dp,
-                        color = palette.primary,
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         if (importProgress.fileName.isNotBlank()) {
                             Text(
@@ -687,6 +679,14 @@ fun HomeScreen(
                             color = palette.textSecondary,
                         )
                     }
+                    LintiPulseSkeleton(
+                        modifier = Modifier.fillMaxWidth().height(12.dp),
+                        cornerRadius = 6.dp,
+                    )
+                    LintiPulseSkeleton(
+                        modifier = Modifier.fillMaxWidth(0.72f).height(10.dp),
+                        cornerRadius = 5.dp,
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -734,7 +734,7 @@ private fun HomeTopBar(
             ) {
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .clickable(role = Role.Button, onClick = onSwitchBank)
                         .padding(end = 8.dp, top = 6.dp, bottom = 6.dp)
@@ -799,11 +799,11 @@ private fun HomeTopBar(
         }
         Row(
             modifier = Modifier
-                .heightIn(min = 40.dp)
+                .heightIn(min = 48.dp)
                 .clip(CircleShape)
                 .background(pillBg)
                 .clickable(role = Role.Button, onClick = onImport)
-                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
                 .testTag("home-import-trigger"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -878,7 +878,7 @@ private fun ActiveBankHeroCard(
                         val number = (resumeSession.currentIndex + 1).coerceIn(0, total)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
                                 text = if (total > 0) "${resumeSession.mode.label} · 第 $number/$total 题" else resumeSession.mode.label,
@@ -886,6 +886,7 @@ private fun ActiveBankHeroCard(
                                 color = palette.heroAccent,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
                             )
                             IconButton(
                                 onClick = onDismissResume,
@@ -903,7 +904,7 @@ private fun ActiveBankHeroCard(
                         Text(
                             text = if (completed) "本轮已完成" else "当前题库进度",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (completed) palette.success else palette.heroSecondary,
+                            color = if (completed) palette.heroSuccess else palette.heroSecondary,
                         )
                     }
                     Row(verticalAlignment = Alignment.Bottom) {
@@ -928,7 +929,7 @@ private fun ActiveBankHeroCard(
                     size = 72.dp,
                     strokeWidth = 6.5.dp,
                     trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
-                    progressColor = if (completed) palette.success else palette.heroAccent,
+                    progressColor = if (completed) palette.heroSuccess else palette.heroAccent,
                     centerTextColor = palette.onHeroContainer,
                     progressDescription = "当前题库进度 ${(progress * 100).toInt()}%",
                     animateOnEnter = true,
@@ -962,14 +963,16 @@ private fun ActiveBankHeroCard(
                         fontWeight = FontWeight.SemiBold,
                         color = palette.onHeroContainer,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = if (reached) "已达标" else "还差 ${dailyGoal - todayAnswered} 题",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (reached) palette.success else palette.heroAccent,
+                        color = if (reached) palette.heroSuccess else palette.heroAccent,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 } else {
                     Text(
@@ -977,6 +980,7 @@ private fun ActiveBankHeroCard(
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.onHeroContainer,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     Box(
                         modifier = Modifier
@@ -987,8 +991,9 @@ private fun ActiveBankHeroCard(
                     Text(
                         text = "待复习错题 ${bank.pendingWrongCount}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = if (bank.pendingWrongCount > 0) palette.error else palette.heroSecondary,
+                        color = if (bank.pendingWrongCount > 0) palette.heroError else palette.heroSecondary,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -1000,7 +1005,7 @@ private fun ActiveBankHeroCard(
                         Icon(
                             Icons.Outlined.LocalFireDepartment,
                             contentDescription = null,
-                            tint = palette.warning,
+                            tint = palette.heroWarning,
                             modifier = Modifier.size(14.dp),
                         )
                         Text(
@@ -1035,7 +1040,10 @@ private fun ActiveBankHeroCard(
                 enabled = bank.questionCount > 0,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .scale(scale)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
+                    }
                     .heightIn(min = 50.dp),
                 shape = CircleShape,
                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
@@ -1364,7 +1372,10 @@ private fun QuickToolDockItem(
     )
     Column(
         modifier = modifier
-            .scale(scale)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(RoundedCornerShape(14.dp))
             .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 2.dp),

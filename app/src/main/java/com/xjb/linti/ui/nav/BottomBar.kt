@@ -14,11 +14,12 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -71,6 +72,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.domain.BottomBarStyle
@@ -140,7 +142,7 @@ private fun FloatingBottomBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 360.dp)
-                .height(60.dp)
+                .heightIn(min = 60.dp)
                 .shadow(elevation = if (isDark) 10.dp else 8.dp, shape = CircleShape, clip = false)
                 .lintiGlass(
                     shape = CircleShape,
@@ -161,8 +163,9 @@ private fun FloatingBottomBar(
                 isPillIndicator = true,
                 indicatorCornerRadius = 999.dp,
                 indicatorHorizontalInset = 0.dp,
+                tabMinHeight = 50.dp,
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
                     .padding(5.dp),
             )
         }
@@ -211,10 +214,11 @@ private fun FixedBottomBar(
                 isPillIndicator = false,
                 indicatorCornerRadius = 18.dp,
                 indicatorHorizontalInset = 3.dp,
+                tabMinHeight = 52.dp,
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .height(64.dp)
+                    .heightIn(min = 64.dp)
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             )
         }
@@ -241,6 +245,7 @@ private fun ElasticBottomBarTrack(
     isPillIndicator: Boolean,
     indicatorCornerRadius: Dp,
     indicatorHorizontalInset: Dp,
+    tabMinHeight: Dp,
     modifier: Modifier = Modifier,
 ) {
     val count = topLevelDestinations.size
@@ -400,7 +405,10 @@ private fun ElasticBottomBarTrack(
             },
     ) {
         Row(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = tabMinHeight)
+                .height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             topLevelDestinations.forEachIndexed { index, destination ->
@@ -416,7 +424,8 @@ private fun ElasticBottomBarTrack(
                     shape = tabShape,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxHeight(),
+                        .fillMaxHeight()
+                        .heightIn(min = tabMinHeight),
                     onNavigate = onNavigate,
                 )
             }
@@ -547,6 +556,7 @@ private fun BottomBarTab(
             fontWeight = if (overlap >= 0.5f) FontWeight.SemiBold else FontWeight.Medium,
             color = contentColor,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

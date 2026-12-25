@@ -45,8 +45,11 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -84,6 +87,10 @@ class LanApiRouter(
 
     // Fallback per-auth-session map for legacy callers that do not send practiceSessionId (bounded + TTL).
     private val legacySessionLabelMaps = LinkedHashMap<String, LegacyLabelEntry>()
+
+    // Active SSE stream jobs tracked per auth session token for immediate revocation on logout/rotation.
+    private val activeSseLock = Any()
+    private val activeSseStreams = HashMap<String, MutableSet<Job>>()
 
     // Fixed striped mutexes serializing mistake-reason / favorite edits with answer commits / wrong resolves.
     private val questionLockStripes = Array(LAN_LOCK_STRIPE_COUNT) { Mutex() }
@@ -127,6 +134,7 @@ class LanApiRouter(
                 extraHeaders = mapOf(
                     "Set-Cookie" to authManager.sessionCookieHeader(session.token),
                     "Cache-Control" to "no-store",
+                    "Referrer-Policy" to "no-referrer",
                 ),
             )
         }
@@ -135,7 +143,10 @@ class LanApiRouter(
             reason = "Unauthorized",
             text = INVALID_QR_HTML,
             contentType = "text/html; charset=utf-8",
-            extraHeaders = mapOf("Cache-Control" to "no-store"),
+            extraHeaders = mapOf(
+                "Cache-Control" to "no-store",
+                "Referrer-Policy" to "no-referrer",
+            ),
         )
     }
 
@@ -236,6 +247,9 @@ class LanApiRouter(
             removeSessionLabelMaps(token)
         }
         authManager.revokeSession(token)
+        if (token != null) {
+            closeSseStreamsForSession(token)
+        }
         onSessionChanged()
         return HttpResponse.json(
             status = 200,
@@ -257,7 +271,10 @@ class LanApiRouter(
         val token = request.cookie(LanAuthManager.COOKIE_NAME)
         val session = authManager.authenticate(token, now)
         if (session == null) {
-            if (token != null) removeSessionLabelMaps(token)
+            if (token != null) {
+                removeSessionLabelMaps(token)
+                closeSseStreamsForSession(token)
+            }
             return HttpResponse.error(401, "Unauthorized", "UNAUTHORIZED", "请先配对登录")
         }
         if (method != "GET" && !authManager.isSameOrigin(request)) {
@@ -328,7 +345,7 @@ class LanApiRouter(
                 if (method == "GET") handleGetPapers(request) else methodNotAllowed()
 
             path == "/api/events" ->
-                if (method == "GET") handleEvents(request) else methodNotAllowed()
+                if (method == "GET") handleEvents(request, session.token) else methodNotAllowed()
 
             path.startsWith("/api/images/") ->
                 if (method == "GET") handleGetImage(path.removePrefix("/api/images/"), request.rawPath, request)
@@ -1115,7 +1132,7 @@ class LanApiRouter(
 
         val explicitQuestionIds = if (body.has("questionIds") && !body.isNull("questionIds")) {
             parseRequiredQuestionIdArray(body, "questionIds", MAX_PRACTICE_IDS)
-                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "questionIds 必须为不超过 $MAX_PRACTICE_IDS 个正整数的数组")
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "questionIds 必须为 1 到 $MAX_PRACTICE_IDS 个正整数的非空数组")
         } else {
             null
         }
@@ -2061,7 +2078,7 @@ class LanApiRouter(
         )
     }
 
-    private fun handleEvents(request: HttpRequest): HttpResponse {
+    private fun handleEvents(request: HttpRequest, sessionToken: String): HttpResponse {
         val rawSince = request.queryParams["sinceRev"]?.trim()?.takeIf { it.isNotEmpty() }
             ?: request.header("last-event-id")?.trim()?.takeIf { it.isNotEmpty() }
         val sinceRev = rawSince?.toLongOrNull()
@@ -2069,40 +2086,60 @@ class LanApiRouter(
         val isStale = sinceRev != null && sinceRev < initialRev
 
         return HttpResponse.sse { output ->
-            val writeMutex = Mutex()
-            suspend fun sendFrame(frame: String) {
-                val bytes = frame.toByteArray(Charsets.UTF_8)
-                writeMutex.withLock {
-                    output.write(bytes)
-                    output.flush()
+            val streamJob = currentCoroutineContext().job
+            registerSseJob(sessionToken, streamJob)
+            try {
+                if (!authManager.isSessionValid(sessionToken, clock())) {
+                    return@sse
                 }
-            }
+                val writeMutex = Mutex()
+                suspend fun sendFrame(frame: String): Boolean {
+                    if (!authManager.isSessionValid(sessionToken, clock())) {
+                        return false
+                    }
+                    val bytes = frame.toByteArray(Charsets.UTF_8)
+                    writeMutex.withLock {
+                        output.write(bytes)
+                        output.flush()
+                    }
+                    return true
+                }
 
-            val initJson = JSONObject()
-                .put("rev", initialRev)
-                .put("topic", "init")
-                .put("stale", isStale)
-                .toString()
-            sendFrame("retry: 3000\nevent: sync\nid: $initialRev\ndata: $initJson\n\n")
+                val initJson = JSONObject()
+                    .put("rev", initialRev)
+                    .put("topic", "init")
+                    .put("stale", isStale)
+                    .toString()
+                if (!sendFrame("retry: 3000\nevent: sync\nid: $initialRev\ndata: $initJson\n\n")) {
+                    return@sse
+                }
 
-            coroutineScope {
-                val pingJob = launch {
-                    sendEventHeartbeats(LanWebDiagnostics.screenOff) {
-                        sendFrame(": ping\n\n")
+                coroutineScope {
+                    val parentJob = currentCoroutineContext().job
+                    val pingJob = launch {
+                        sendEventHeartbeats(LanWebDiagnostics.screenOff) {
+                            if (!sendFrame(": ping\n\n")) {
+                                parentJob.cancel()
+                            }
+                        }
+                    }
+                    try {
+                        repository.lanSyncEvents.collect { topic ->
+                            val rev = repository.syncRevision.value
+                            val payload = JSONObject()
+                                .put("rev", rev)
+                                .put("topic", topic)
+                                .toString()
+                            if (!sendFrame("event: sync\nid: $rev\ndata: $payload\n\n")) {
+                                parentJob.cancel()
+                            }
+                        }
+                    } finally {
+                        pingJob.cancel()
                     }
                 }
-                try {
-                    repository.lanSyncEvents.collect { topic ->
-                        val rev = repository.syncRevision.value
-                        val payload = JSONObject()
-                            .put("rev", rev)
-                            .put("topic", topic)
-                            .toString()
-                        sendFrame("event: sync\nid: $rev\ndata: $payload\n\n")
-                    }
-                } finally {
-                    pingJob.cancel()
-                }
+            } finally {
+                unregisterSseJob(sessionToken, streamJob)
             }
         }
     }
@@ -2295,6 +2332,38 @@ class LanApiRouter(
         return legacyEntry?.labelMapByQuestion?.get(questionId).orEmpty()
     }
 
+    private fun registerSseJob(sessionToken: String, job: Job) {
+        synchronized(activeSseLock) {
+            activeSseStreams.getOrPut(sessionToken) { LinkedHashSet() }.add(job)
+        }
+    }
+
+    private fun unregisterSseJob(sessionToken: String, job: Job) {
+        synchronized(activeSseLock) {
+            val jobs = activeSseStreams[sessionToken] ?: return
+            jobs.remove(job)
+            if (jobs.isEmpty()) {
+                activeSseStreams.remove(sessionToken)
+            }
+        }
+    }
+
+    private fun closeSseStreamsForSession(sessionToken: String) {
+        val toCancel = synchronized(activeSseLock) {
+            activeSseStreams.remove(sessionToken)?.toList().orEmpty()
+        }
+        toCancel.forEach { it.cancel() }
+    }
+
+    fun closeAllSseStreams() {
+        val toCancel = synchronized(activeSseLock) {
+            val all = activeSseStreams.values.flatten()
+            activeSseStreams.clear()
+            all
+        }
+        toCancel.forEach { it.cancel() }
+    }
+
     private fun removeSessionLabelMaps(sessionToken: String) {
         synchronized(labelMapLock) {
             legacySessionLabelMaps.remove(sessionToken)
@@ -2312,6 +2381,7 @@ class LanApiRouter(
             legacySessionLabelMaps.clear()
             practiceSessionLabelMaps.clear()
         }
+        closeAllSseStreams()
     }
 
     private fun prunePracticeLabelMapsLocked(now: Long) {
@@ -2472,10 +2542,11 @@ class LanApiRouter(
         body: JSONObject,
         key: String,
         maxCount: Int,
+        minCount: Int = 1,
     ): List<Long>? {
         if (!body.has(key) || body.isNull(key)) return null
         val array = body.optJSONArray(key) ?: return null
-        if (array.length() > maxCount) return null
+        if (array.length() < minCount || array.length() > maxCount) return null
         val ids = ArrayList<Long>(array.length())
         for (i in 0 until array.length()) {
             val raw = array.opt(i) ?: return null
@@ -2674,7 +2745,7 @@ class LanApiRouter(
             return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")
         }
         val tailIds = if (body.has("tailIds") && !body.isNull("tailIds")) {
-            parseRequiredQuestionIdArray(body, "tailIds", MAX_PRACTICE_IDS)
+            parseRequiredQuestionIdArray(body, "tailIds", MAX_PRACTICE_IDS, minCount = 0)
                 ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "tailIds 参数无效")
         } else {
             emptyList()

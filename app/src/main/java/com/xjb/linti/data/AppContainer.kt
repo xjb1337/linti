@@ -55,7 +55,12 @@ class AppContainer(
     val practiceSessionStore: PracticeSessionStore = PrefsPracticeSessionStore(applicationContext)
     val imageStore = QuestionImageStore(File(applicationContext.filesDir, "question_images"))
     val repository = LintiRepository(database, imageStore) { quizPreferences.masteryThreshold.value }
-    val aiQuestionRepository = AiQuestionRepository(database, settingsStore, OpenAiQuestionClient())
+    val aiQuestionRepository = AiQuestionRepository(
+        database = database,
+        settings = settingsStore,
+        client = OpenAiQuestionClient(),
+        onDataChanged = repository::notifyDataChanged,
+    )
     val aiExplanationRepository = AiExplanationRepository(database, settingsStore, OpenAiExplanationClient())
     val parser = LocalQuestionParser()
     val extractorRegistry = DocumentExtractorRegistry(

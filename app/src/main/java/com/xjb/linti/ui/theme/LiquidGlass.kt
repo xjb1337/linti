@@ -34,6 +34,7 @@ import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeChild
 
 val LocalHazeState = staticCompositionLocalOf<HazeState?> { null }
+val LocalRootHazeActive = staticCompositionLocalOf { false }
 val LocalLiquidGlassLevel = staticCompositionLocalOf { LiquidGlassLevel.STANDARD }
 val LocalFloatingBottomBarPadding = staticCompositionLocalOf { 0.dp }
 val LocalEdgeToEdgeTopPadding = staticCompositionLocalOf { 0.dp }

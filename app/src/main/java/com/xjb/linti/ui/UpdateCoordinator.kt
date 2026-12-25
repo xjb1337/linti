@@ -157,6 +157,7 @@ internal class UpdateCoordinator(
 
     fun dismissUpdateDialog() {
         if (_state.value.downloading) return
+        awaitingInstallPermission = false
         _state.update {
             it.copy(
                 dialogVisible = false,
@@ -202,7 +203,6 @@ internal class UpdateCoordinator(
 
     private fun installDownloadedUpdate(file: File) {
         if (!updateInstaller.canInstallPackages()) {
-            awaitingInstallPermission = true
             _state.update {
                 it.copy(
                     dialogVisible = true,

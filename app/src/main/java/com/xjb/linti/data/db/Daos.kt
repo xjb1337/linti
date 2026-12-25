@@ -229,6 +229,20 @@ interface QuestionDao {
 
     @Query(
         """
+        SELECT q.stem AS stem,
+               g.group_type AS groupType,
+               g.shared_stem AS sharedStem,
+               g.shared_options_json AS sharedOptionsJson
+        FROM questions q
+        LEFT JOIN question_groups g ON g.id = q.group_id
+        WHERE q.bank_id = :bankId
+        ORDER BY q.id ASC
+        """,
+    )
+    suspend fun dedupRowsByBank(bankId: Long): List<QuestionDedupRow>
+
+    @Query(
+        """
         SELECT
             q.id AS id,
             q.bank_id AS bankId,
@@ -291,6 +305,9 @@ interface FlashcardReviewDao {
 
     @Query("SELECT * FROM flashcard_reviews WHERE question_id = :questionId")
     suspend fun get(questionId: Long): FlashcardReviewEntity?
+
+    @Query("SELECT * FROM flashcard_reviews WHERE question_id IN (:questionIds)")
+    suspend fun getByQuestionIds(questionIds: List<Long>): List<FlashcardReviewEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(review: FlashcardReviewEntity)
@@ -454,6 +471,9 @@ interface WrongItemDao {
 
     @Query("SELECT * FROM wrong_items WHERE question_id = :questionId LIMIT 1")
     suspend fun getByQuestion(questionId: Long): WrongItemEntity?
+
+    @Query("SELECT * FROM wrong_items WHERE question_id IN (:questionIds)")
+    suspend fun getByQuestionIds(questionIds: List<Long>): List<WrongItemEntity>
 
     @Query(
         """
@@ -623,6 +643,16 @@ interface QuestionGroupDao {
 
     @Query("SELECT * FROM question_groups WHERE bank_id = :bankId ORDER BY id")
     fun observeByBank(bankId: Long): Flow<List<QuestionGroupEntity>>
+
+    @Query(
+        """
+        SELECT g.* FROM question_groups g
+        INNER JOIN questions q ON q.group_id = g.id
+        WHERE q.id = :questionId
+        LIMIT 1
+        """,
+    )
+    fun observeForQuestion(questionId: Long): Flow<QuestionGroupEntity?>
 
     @Insert
     suspend fun insert(group: QuestionGroupEntity): Long
@@ -896,17 +926,12 @@ interface QuestionAttemptDao {
     @Query(
         """
         SELECT id, question_id AS questionId, is_correct AS isCorrect, answer_viewed AS answerViewed, answered_at AS answeredAt
-        FROM question_attempts a
-        WHERE a.question_id IN (:questionIds)
-          AND (
-            SELECT COUNT(*) FROM question_attempts b
-            WHERE b.question_id = a.question_id
-              AND (b.answered_at > a.answered_at OR (b.answered_at = a.answered_at AND b.id > a.id))
-          ) < :limit
-        ORDER BY a.answered_at ASC, a.id ASC
+        FROM question_attempts
+        WHERE question_id IN (:questionIds)
+        ORDER BY question_id ASC, answered_at DESC, id DESC
         """,
     )
-    suspend fun recentAttemptsFor(questionIds: List<Long>, limit: Int): List<AttemptHistoryRow>
+    suspend fun attemptsByQuestionIdsDesc(questionIds: List<Long>): List<AttemptHistoryRow>
 
     @Query("UPDATE question_attempts SET bank_id = :bankId WHERE question_id = :questionId")
     suspend fun updateBank(questionId: Long, bankId: Long)
@@ -923,8 +948,17 @@ data class AttemptHistoryRow(
     val answeredAt: Long,
 )
 
+data class QuestionDedupRow(
+    val stem: String,
+    val groupType: String?,
+    val sharedStem: String?,
+    val sharedOptionsJson: String?,
+)
+
 @Dao
 interface AiQuestionDraftDao {
+    @Query("SELECT * FROM ai_question_drafts ORDER BY created_at, id")
+    suspend fun getAll(): List<AiQuestionDraftEntity>
     @Query("SELECT * FROM ai_question_drafts WHERE bank_id = :bankId ORDER BY created_at, id")
     fun observeByBank(bankId: Long): Flow<List<AiQuestionDraftEntity>>
     @Query("SELECT * FROM ai_question_drafts WHERE bank_id = :bankId ORDER BY created_at, id")
@@ -934,6 +968,7 @@ interface AiQuestionDraftDao {
     @Insert suspend fun insertAll(drafts: List<AiQuestionDraftEntity>): List<Long>
     @Update suspend fun update(draft: AiQuestionDraftEntity)
     @Query("DELETE FROM ai_question_drafts WHERE id = :id") suspend fun delete(id: Long)
+    @Query("DELETE FROM ai_question_drafts") suspend fun deleteAll()
 }
 
 @Dao

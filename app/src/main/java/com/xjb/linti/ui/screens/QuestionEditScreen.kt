@@ -119,8 +119,16 @@ fun QuestionEditScreen(
         chapters = if (selected != null) viewModel.getChapters(selected) else emptyList()
     }
 
+    val savedEventToken = session?.savedEventToken ?: 0L
+    LaunchedEffect(savedEventToken) {
+        if (savedEventToken > 0L) {
+            viewModel.consumeQuestionEditSavedEvent(sessionKey, savedEventToken)
+            onBack()
+        }
+    }
+
     fun save() {
-        viewModel.saveQuestionEditSession(sessionKey, onSaved = onBack)
+        viewModel.saveQuestionEditSession(sessionKey)
     }
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
