@@ -9,8 +9,8 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
-val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 31
-val appVersionName = (project.findProperty("versionName") as String?) ?: "2.1.1"
+val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 32
+val appVersionName = (project.findProperty("versionName") as String?) ?: "2.2.0"
 val releaseStoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
 val releaseCertSha256 = (project.findProperty("releaseCertSha256") as String?)
     ?: System.getenv("RELEASE_CERT_SHA256")
