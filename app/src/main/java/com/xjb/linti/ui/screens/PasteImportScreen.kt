@@ -3,6 +3,8 @@ package com.xjb.linti.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,6 +54,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.LintiSheet
@@ -172,6 +176,7 @@ fun PasteImportScreen(
     val rawText = draftHolder.rawText
     var method by rememberSaveable { mutableStateOf(ImportMethod.LOCAL_ONLY) }
     var showTemplates by remember { mutableStateOf(false) }
+    var confirmClear by remember { mutableStateOf(false) }
     var clipboardNotice by remember { mutableStateOf<String?>(null) }
 
     val charCount = rawText.length
@@ -226,125 +231,131 @@ fun PasteImportScreen(
             },
         )
 
-        Column(
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .fillMaxWidth(),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            val topChromeEstimate = if (aiUnavailable) 136.dp else 68.dp
+            val fieldHeight = (maxHeight - topChromeEstimate - 36.dp).coerceAtLeast(180.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                LintiFilterChip(
-                    selected = method == ImportMethod.LOCAL_ONLY,
-                    onClick = { method = ImportMethod.LOCAL_ONLY },
-                    label = "本地解析",
-                    modifier = Modifier.testTag("paste-method-local"),
-                )
-                LintiFilterChip(
-                    selected = method == ImportMethod.AI_ONLY,
-                    onClick = { method = ImportMethod.AI_ONLY },
-                    label = "AI 解析",
-                    modifier = Modifier.testTag("paste-method-ai"),
-                )
-                Spacer(Modifier.weight(1f))
-                if (rawText.isNotEmpty()) {
-                    TextButton(
-                        onClick = {
-                            draftHolder.rawText = ""
-                            clipboardNotice = null
-                        },
-                        enabled = !isImporting,
-                        modifier = Modifier.testTag("paste-clear-btn"),
-                    ) {
-                        Icon(
-                            Icons.Outlined.Clear,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                            tint = palette.textSecondary,
-                        )
-                        Spacer(Modifier.width(2.dp))
-                        Text("清空", color = palette.textSecondary)
-                    }
-                }
-            }
-
-            if (aiUnavailable) {
-                LintiCard(
-                    shapeRadius = 12.dp,
-                    containerColor = palette.aiSoft,
-                    borderColor = palette.aiAccent.copy(alpha = 0.28f),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.AutoAwesome,
-                            contentDescription = null,
-                            tint = palette.aiAccent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Text(
-                            text = "尚未配置 AI Key",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textPrimary,
-                            modifier = Modifier.weight(1f),
-                        )
+                    LintiFilterChip(
+                        selected = method == ImportMethod.LOCAL_ONLY,
+                        onClick = { method = ImportMethod.LOCAL_ONLY },
+                        label = "本地解析",
+                        modifier = Modifier.testTag("paste-method-local"),
+                    )
+                    LintiFilterChip(
+                        selected = method == ImportMethod.AI_ONLY,
+                        onClick = { method = ImportMethod.AI_ONLY },
+                        label = "AI 解析",
+                        modifier = Modifier.testTag("paste-method-ai"),
+                    )
+                    Spacer(Modifier.weight(1f))
+                    if (rawText.isNotEmpty()) {
                         TextButton(
-                            onClick = onOpenAiSettings,
-                            modifier = Modifier.testTag("paste-open-ai-settings-btn"),
+                            onClick = { confirmClear = true },
+                            enabled = !isImporting,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("paste-clear-btn"),
                         ) {
-                            Text("去配置", color = palette.aiAccent)
+                            Icon(
+                                Icons.Outlined.Clear,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                                tint = palette.textSecondary,
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Text("清空", color = palette.textSecondary)
                         }
                     }
                 }
-            } else if (clipboardNotice != null) {
-                Text(
-                    text = clipboardNotice.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.warning,
-                )
-            }
 
-            OutlinedTextField(
-                value = rawText,
-                onValueChange = {
-                    draftHolder.rawText = it
-                    if (clipboardNotice != null) clipboardNotice = null
-                },
-                enabled = !isImporting,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .testTag("paste-input"),
-                placeholder = {
+                if (aiUnavailable) {
+                    LintiCard(
+                        shapeRadius = 12.dp,
+                        containerColor = palette.aiSoft,
+                        borderColor = palette.aiAccent.copy(alpha = 0.28f),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.AutoAwesome,
+                                contentDescription = null,
+                                tint = palette.aiAccent,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "尚未配置 AI Key",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = onOpenAiSettings,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("paste-open-ai-settings-btn"),
+                            ) {
+                                Text("去配置", color = palette.aiAccent)
+                            }
+                        }
+                    }
+                }
+                if (clipboardNotice != null) {
                     Text(
-                        text = "1. 题干内容…\nA. 选项一\nB. 选项二\n答案：A\n解析：可选",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = palette.textTertiary,
+                        text = clipboardNotice.orEmpty(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.warning,
                     )
-                },
-                textStyle = MaterialTheme.typography.bodyMedium,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = palette.surface,
-                    unfocusedContainerColor = palette.surface,
-                    focusedBorderColor = palette.primary,
-                    unfocusedBorderColor = palette.line,
-                    cursorColor = palette.primary,
-                ),
-            )
-            Spacer(Modifier.height(4.dp))
+                }
+
+                OutlinedTextField(
+                    value = rawText,
+                    onValueChange = {
+                        draftHolder.rawText = it
+                        if (clipboardNotice != null) clipboardNotice = null
+                    },
+                    enabled = !isImporting,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(fieldHeight)
+                        .testTag("paste-input"),
+                    placeholder = {
+                        Text(
+                            text = "1. 题干内容…\nA. 选项一\nB. 选项二\n答案：A\n解析：可选",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textTertiary,
+                        )
+                    },
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = palette.surface,
+                        unfocusedContainerColor = palette.surface,
+                        focusedBorderColor = palette.primary,
+                        unfocusedBorderColor = palette.line,
+                        cursorColor = palette.primary,
+                    ),
+                )
+                Spacer(Modifier.height(4.dp))
+            }
         }
 
         Surface(
             color = palette.surface,
-            shadowElevation = 8.dp,
+            shadowElevation = 0.dp,
         ) {
             Column {
                 ThinDivider()
@@ -396,6 +407,21 @@ fun PasteImportScreen(
                 }
             }
         }
+    }
+
+    if (confirmClear) {
+        LintiConfirmationSheet(
+            title = "清空已粘贴文本？",
+            message = "将清空当前输入的 $charCount 字，清空后无法撤销。",
+            confirmLabel = "确认清空",
+            danger = true,
+            onDismiss = { confirmClear = false },
+            onConfirm = {
+                draftHolder.rawText = ""
+                clipboardNotice = null
+                confirmClear = false
+            },
+        )
     }
 
     if (showTemplates) {
@@ -475,26 +501,33 @@ private fun HeaderActionPill(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
-    Row(
+    Box(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(CircleShape)
-            .background(if (highlighted) palette.primarySoft else palette.surface)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (highlighted) palette.primary else palette.textPrimary,
-            modifier = Modifier.size(15.dp),
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (highlighted) palette.primary else palette.textPrimary,
-            maxLines = 1,
-        )
+        Row(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (highlighted) palette.primarySoft else palette.surface)
+                .padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (highlighted) palette.primary else palette.textPrimary,
+                modifier = Modifier.size(15.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (highlighted) palette.primary else palette.textPrimary,
+                maxLines = 1,
+            )
+        }
     }
 }

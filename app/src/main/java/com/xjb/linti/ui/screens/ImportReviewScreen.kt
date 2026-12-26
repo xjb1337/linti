@@ -4,7 +4,13 @@ import android.annotation.SuppressLint
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,13 +18,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,17 +38,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Checklist
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.SwapHoriz
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -49,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -64,13 +75,23 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.images.ImageBitmaps
 import com.xjb.linti.data.import.AiParseFailure
@@ -94,6 +115,7 @@ import com.xjb.linti.ui.ImportBatchNotice
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.OcrImportSource
 import com.xjb.linti.ui.adaptDraftToType
+import com.xjb.linti.ui.components.DangerActionButton
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.DraftEditorFocusTarget
 import com.xjb.linti.ui.components.LintiCard
@@ -116,6 +138,7 @@ import com.xjb.linti.ui.findActivity
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.data.import.PdfPageRenderer
 import com.xjb.linti.data.import.PdfPageSubsetExtractor
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -185,6 +208,7 @@ fun ImportReviewScreen(
     }
     var showBatchTypeSheet by rememberSaveable { mutableStateOf(false) }
     var showBatchDeleteConfirm by rememberSaveable { mutableStateOf(false) }
+    var showSkipDuplicatesConfirm by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.jobId, state.fileName, state.drafts.size) {
         draftLocalIds = localIdTracker.syncToSize(state.drafts.size)
@@ -260,12 +284,15 @@ fun ImportReviewScreen(
         duplicateResult = computed
         lastDedupContext = contextKey
     }
-    fun performBatchDelete(indices: Set<Int>) {
+    fun performBatchDelete(indices: Set<Int>): Int {
         val valid = indices.filterTo(HashSet()) { it in state.drafts.indices }
-        if (valid.isEmpty()) return
+        if (valid.isEmpty()) return 0
+        val beforeSize = state.drafts.size
         val removedIds = valid.mapNotNull { draftLocalIds.getOrNull(it) }.toSet()
         onBatchDeleteDrafts(valid)
-        if (viewModel.importState.value.drafts.size < state.drafts.size) {
+        val afterSize = viewModel.importState.value.drafts.size
+        val removedCount = (beforeSize - afterSize).coerceAtLeast(0)
+        if (afterSize < beforeSize) {
             draftLocalIds = localIdTracker.removeIndices(valid)
             selectedDraftLocalIds = selectedDraftLocalIds - removedIds
             expandedConfirmedLocalIds = expandedConfirmedLocalIds - removedIds
@@ -274,7 +301,10 @@ fun ImportReviewScreen(
                 focusedBlockingReason = null
             }
         }
-        viewModel.showMessage("已移除 ${valid.size} 道题目")
+        if (removedCount > 0) {
+            viewModel.showMessage("已移除 $removedCount 道题目")
+        }
+        return removedCount
     }
 
     fun performBatchChangeType(indices: Set<Int>, targetType: QuestionType) {
@@ -303,34 +333,36 @@ fun ImportReviewScreen(
                 subtitle = state.fileName.ifBlank { null },
                 onBack = onBack,
             )
-            LintiCard(
-                modifier = Modifier.padding(20.dp),
-                containerColor = palette.primaryPale,
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    EmptyState(
-                        title = "暂无可校对题目",
-                        action = {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedActionButton(text = "返回", onClick = onBack)
-                                OutlinedActionButton(
-                                    text = "手动录入",
-                                    onClick = {
-        viewModel.launchTask {
-                                            viewModel.startManualEntry()
-                                        }
-                                    },
-                                )
-                            }
-                        },
-                    )
-                    if (state.error != null) {
-                        WarningNote(message = state.error.orEmpty())
-                    }
-                    if (state.warnings.isNotEmpty()) {
-                        state.warnings.filter { it != state.error }.forEach { warning ->
-                            WarningNote(message = warning)
+                EmptyState(
+                    title = "暂无可校对题目",
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 28.dp),
+                    action = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedActionButton(text = "返回", onClick = onBack, compact = true)
+                            OutlinedActionButton(
+                                text = "手动录入",
+                                compact = true,
+                                onClick = {
+                                    viewModel.launchTask {
+                                        viewModel.startManualEntry()
+                                    }
+                                },
+                            )
                         }
+                    },
+                )
+                if (state.error != null) {
+                    WarningNote(message = state.error.orEmpty())
+                }
+                if (state.warnings.isNotEmpty()) {
+                    state.warnings.filter { it != state.error }.forEach { warning ->
+                        WarningNote(message = warning)
                     }
                 }
             }
@@ -458,11 +490,11 @@ fun ImportReviewScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
+                    Box(
                         modifier = Modifier
+                            .heightIn(min = 48.dp)
                             .clip(CircleShape)
-                            .background(if (batchMode) palette.primary else palette.surface)
-                            .clickable {
+                            .clickable(role = Role.Button) {
                                 batchMode = !batchMode
                                 if (batchMode) {
                                     reviewFilter = ReviewFilter.ALL
@@ -472,22 +504,29 @@ fun ImportReviewScreen(
                                     selectedDraftLocalIds = emptySet()
                                 }
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
                             .testTag("review-batch-toggle"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Checklist,
-                            contentDescription = null,
-                            tint = if (batchMode) palette.onPrimary else palette.textPrimary,
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = if (batchMode) "完成" else "批量管理",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (batchMode) palette.onPrimary else palette.textPrimary,
-                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(if (batchMode) palette.primary else palette.surface)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Checklist,
+                                contentDescription = null,
+                                tint = if (batchMode) palette.onPrimary else palette.textPrimary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = if (batchMode) "完成" else "批量管理",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (batchMode) palette.onPrimary else palette.textPrimary,
+                            )
+                        }
                     }
                     val ocrSource = state.ocrSource
                     StatusPill(
@@ -621,10 +660,7 @@ fun ImportReviewScreen(
                 item(key = "review-duplicates") {
                     DuplicateAlertBanner(
                         result = duplicateResult,
-                        onSkipDuplicates = {
-                            skippedDuplicateCount += duplicateResult.duplicateCount
-                            performBatchDelete(duplicateResult.duplicateIndices)
-                        },
+                        onSkipDuplicates = { showSkipDuplicatesConfirm = true },
                     )
                 }
             }
@@ -656,86 +692,93 @@ fun ImportReviewScreen(
                     key = "review-focus-$localId",
                     contentType = "review_focus",
                 ) {
-                    LintiCard(
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth(),
-                        containerColor = palette.primaryPale,
-                        borderColor = palette.primary.copy(alpha = 0.42f),
-                        shapeRadius = 16.dp,
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(palette.primaryPale)
+                            .border(1.dp, palette.primary.copy(alpha = 0.42f), RoundedCornerShape(18.dp))
+                            .padding(horizontal = 8.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "处理第 ${draft.sourceNumber.ifBlank { (index + 1).toString() }} 题",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary,
+                                )
+                                focusedBlockingReason?.takeIf { it.isNotBlank() }?.let { reason ->
                                     Text(
-                                        text = "处理第 ${draft.sourceNumber.ifBlank { (index + 1).toString() }} 题",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.textPrimary,
+                                        text = reason,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.error,
                                     )
-                                    focusedBlockingReason?.takeIf { it.isNotBlank() }?.let { reason ->
-                                        Text(
-                                            text = reason,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = palette.error,
-                                        )
-                                    }
                                 }
                             }
-                            val dupMatch = duplicateResult.matches[index]
-                            if (dupMatch != null) {
-                                DuplicateDraftTagRow(match = dupMatch)
-                            }
-                            QuestionDraftEditor(
-                                draft = draft,
-                                index = index,
-                                onChange = { viewModel.updateImportDraft(index, it) },
-                                focusTarget = draftFocusTarget,
-                                focusRequestId = draftFocusRequestId,
-                                showConfirmActions = false,
+                        }
+                        val dupMatch = duplicateResult.matches[index]
+                        if (dupMatch != null) {
+                            DuplicateDraftTagRow(match = dupMatch)
+                        }
+                        QuestionDraftEditor(
+                            draft = draft,
+                            index = index,
+                            onChange = { viewModel.updateImportDraft(index, it) },
+                            focusTarget = draftFocusTarget,
+                            focusRequestId = draftFocusRequestId,
+                            showConfirmActions = false,
+                            editorKey = localId,
+                        )
+                        state.ocrSource?.let { source ->
+                            OcrSourceRow(
+                                source = source,
+                                page = state.sourcePages[index],
+                                snippet = draft.rawSnippet,
+                                hasOriginal = state.hasOcrOriginal(index),
+                                flat = true,
+                                onView = { viewingSourceIndex = index },
                             )
-                            state.ocrSource?.let { source ->
-                                OcrSourceRow(
-                                    source = source,
-                                    page = state.sourcePages[index],
-                                    snippet = draft.rawSnippet,
-                                    hasOriginal = state.hasOcrOriginal(index),
-                                    onView = { viewingSourceIndex = index },
-                                )
-                            }
-                            val problem = state.splitProblems[index]
-                            if (problem is SplitDraftProblem.Conflict) {
-                                SplitConflictActions(
-                                    problem = problem,
-                                    onUseExternal = {
-                                        viewModel.resolveSplitConflict(index, useExternalAnswer = true)
-                                    },
-                                    onKeepInline = {
-                                        viewModel.resolveSplitConflict(index, useExternalAnswer = false)
-                                    },
-                                )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                OutlinedActionButton(
-                                    text = "稍后处理",
-                                    onClick = {
-                                        focusedDraftLocalId = null
-                                        focusedBlockingReason = null
-                                        reviewFilter = ReviewFilter.BLOCKING
-                                    },
-                                )
-                                PrimaryActionButton(
-                                    text = "保存并处理下一题",
-                                    onClick = ::saveFocusedDraftAndNext,
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
+                        }
+                        val problem = state.splitProblems[index]
+                        if (problem is SplitDraftProblem.Conflict) {
+                            SplitConflictActions(
+                                problem = problem,
+                                onUseExternal = {
+                                    viewModel.resolveSplitConflict(index, useExternalAnswer = true)
+                                },
+                                onKeepInline = {
+                                    viewModel.resolveSplitConflict(index, useExternalAnswer = false)
+                                },
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedActionButton(
+                                text = "稍后处理",
+                                compact = true,
+                                onClick = {
+                                    focusedDraftLocalId = null
+                                    focusedBlockingReason = null
+                                    reviewFilter = ReviewFilter.BLOCKING
+                                },
+                            )
+                            PrimaryActionButton(
+                                text = "保存并处理下一题",
+                                onClick = ::saveFocusedDraftAndNext,
+                                modifier = Modifier.weight(1f),
+                            )
                         }
                     }
                 }
@@ -981,7 +1024,7 @@ fun ImportReviewScreen(
         if (batchMode) {
             Surface(
                 color = palette.surface,
-                shadowElevation = 8.dp,
+                shadowElevation = 0.dp,
             ) {
                 Column {
                     ThinDivider()
@@ -1001,40 +1044,22 @@ fun ImportReviewScreen(
                                 .weight(1f)
                                 .testTag("review-batch-type-btn"),
                         )
-                        Button(
-                            onClick = { showBatchDeleteConfirm = true },
+                        DangerActionButton(
+                            text = if (selectedIndices.isEmpty()) "删除所选" else "删除 (${selectedIndices.size})",
+                            icon = Icons.Outlined.DeleteOutline,
                             enabled = selectedIndices.isNotEmpty(),
+                            onClick = { showBatchDeleteConfirm = true },
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 48.dp)
                                 .testTag("review-batch-delete-btn"),
-                            shape = CircleShape,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.error,
-                                contentColor = palette.onError,
-                                disabledContainerColor = palette.surfaceContainer,
-                                disabledContentColor = palette.textTertiary,
-                            ),
-                        ) {
-                            Icon(
-                                Icons.Outlined.DeleteOutline,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (selectedIndices.isEmpty()) "删除所选" else "删除 (${selectedIndices.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                            )
-                        }
+                        )
                     }
                 }
             }
         } else {
             Surface(
                 color = palette.surface,
-                shadowElevation = 8.dp,
+                shadowElevation = 0.dp,
             ) {
                 Column {
                     ThinDivider()
@@ -1045,17 +1070,10 @@ fun ImportReviewScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Button(
+                        OutlinedActionButton(
+                            text = "返回修改",
                             onClick = onBack,
-                            modifier = Modifier.height(48.dp),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.background,
-                                contentColor = palette.textPrimary,
-                            ),
-                        ) {
-                            Text("返回修改")
-                        }
+                        )
                         val targetReady = state.targetBankId != null || state.newBankName.isNotBlank()
                         val firstBlocking = blockingAnalysis.issues.firstOrNull()
                         PrimaryActionButton(
@@ -1146,6 +1164,22 @@ fun ImportReviewScreen(
                 performBatchDelete(toDelete)
             },
             onDismiss = { showBatchDeleteConfirm = false },
+        )
+    }
+
+    if (showSkipDuplicatesConfirm) {
+        val duplicateIndices = duplicateResult.duplicateIndices
+        LintiConfirmationSheet(
+            title = "跳过 ${duplicateIndices.size} 道重复题？",
+            message = "将从本次待入库草稿中移除检测到的重复题目。",
+            confirmLabel = "确认跳过",
+            danger = true,
+            onConfirm = {
+                showSkipDuplicatesConfirm = false
+                val removed = performBatchDelete(duplicateIndices)
+                skippedDuplicateCount += removed
+            },
+            onDismiss = { showSkipDuplicatesConfirm = false },
         )
     }
 
@@ -1359,28 +1393,39 @@ private fun SplitConflictActions(
     onUseExternal: () -> Unit,
     onKeepInline: () -> Unit,
 ) {
-    LintiCard(
-        shapeRadius = 12.dp,
-        containerColor = LocalLintiPalette.current.warningSoft,
+    val palette = LocalLintiPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.warningSoft)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        Text(
+            text = "题内 ${problem.inlineAnswer} · 答案文件 ${problem.externalAnswer}",
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.textPrimary,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(),
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            Text(
-                text = "题内 ${problem.inlineAnswer} · 答案文件 ${problem.externalAnswer}",
-                style = MaterialTheme.typography.labelSmall,
-                color = LocalLintiPalette.current.textPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            TextButton(onClick = onUseExternal) {
-                Text("采用外部", color = LocalLintiPalette.current.primary)
+            TextButton(
+                onClick = onKeepInline,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("保留题内", color = palette.primary)
             }
-            TextButton(onClick = onKeepInline) {
-                Text("保留题内", color = LocalLintiPalette.current.primary)
+            TextButton(
+                onClick = onUseExternal,
+                modifier = Modifier.heightIn(min = 48.dp),
+            ) {
+                Text("采用外部", color = palette.primary)
             }
         }
     }
@@ -1607,20 +1652,22 @@ private fun OcrSourceRow(
     snippet: String?,
     hasOriginal: Boolean,
     onView: () -> Unit,
+    flat: Boolean = false,
 ) {
-    LintiCard(shapeRadius = 12.dp) {
+    val palette = LocalLintiPalette.current
+    val rowContent: @Composable () -> Unit = {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = ocrSourceLabel(source, page),
                     style = MaterialTheme.typography.labelMedium,
-                    color = LocalLintiPalette.current.textSecondary,
+                    color = palette.textSecondary,
                 )
                 if (!snippet.isNullOrBlank()) {
                     Text(
                         text = snippet.trim().replace("\n", " ").take(80),
                         style = MaterialTheme.typography.labelSmall,
-                        color = LocalLintiPalette.current.textSecondary,
+                        color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1633,8 +1680,26 @@ private fun OcrSourceRow(
                 else -> null
             }
             if (action != null) {
-                TextButton(onClick = onView) { Text(action) }
+                TextButton(
+                    onClick = onView,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                ) { Text(action) }
             }
+        }
+    }
+    if (flat) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.surface.copy(alpha = 0.85f))
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            rowContent()
+        }
+    } else {
+        LintiCard(shapeRadius = 12.dp) {
+            rowContent()
         }
     }
 }
@@ -1648,7 +1713,7 @@ internal fun ocrSourceLabel(source: OcrImportSource, page: Int?): String = when 
     OcrImportSource.PDF -> page?.let { "来源：第 $it 页" } ?: "来源：未定位原页"
 }
 
-// 原文对照查看：图片显示上传副本，PDF 用系统 PdfRenderer 渲染指定页（临时文件，不入库）
+// 原文对照查看：全屏可缩放/平移/翻页查看原图或 PDF 原页（临时文件，不入库）
 // Kotlin 2.0 lint 误报：value 已在 producer 内赋值
 @SuppressLint("ProduceStateDoesNotAssignValue")
 @Composable
@@ -1660,183 +1725,288 @@ private fun OcrSourceViewer(
     val draft = state.drafts.getOrNull(index) ?: return
     val page = state.sourcePages[index]
     val ocrSource = state.ocrSource
-    AlertDialog(
+    val allImagePaths = remember(state.originalPreviewPaths, state.originalPreviewPath) {
+        state.originalPreviewPaths.ifEmpty { listOfNotNull(state.originalPreviewPath) }
+    }
+    var viewerImageIndex by remember(index, page, allImagePaths.size) {
+        mutableIntStateOf(
+            if (allImagePaths.isEmpty()) 0 else ((page ?: 1) - 1).coerceIn(0, allImagePaths.lastIndex),
+        )
+    }
+    val pdfPath = state.pdfPreviewPath
+    val pdfPageCount by produceState<Int?>(null, pdfPath) {
+        value = if (pdfPath != null) {
+            try {
+                withContext(Dispatchers.IO) {
+                    PdfPageSubsetExtractor.pageCount(java.io.File(pdfPath))
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
+    }
+    var viewerPdfPage by remember(pdfPath, index, page) { mutableIntStateOf(page ?: 1) }
+
+    val resetKey = when (ocrSource) {
+        OcrImportSource.IMAGE -> "img-$viewerImageIndex"
+        OcrImportSource.PDF -> "pdf-$viewerPdfPage"
+        null -> "text-$index"
+    }
+    var containerSize by remember { mutableStateOf(IntSize.Zero) }
+    var scale by remember(resetKey) { mutableFloatStateOf(1f) }
+    var offsetX by remember(resetKey) { mutableFloatStateOf(0f) }
+    var offsetY by remember(resetKey) { mutableFloatStateOf(0f) }
+
+    val titleText = when {
+        !state.hasOcrOriginal(index) -> "识别文字 · 第 ${index + 1} 条"
+        ocrSource == OcrImportSource.IMAGE -> if (allImagePaths.size > 1) {
+            "原图对照 · 第 ${index + 1} 条（${viewerImageIndex + 1}/${allImagePaths.size}）"
+        } else {
+            "原图对照 · 第 ${index + 1} 条"
+        }
+        ocrSource == OcrImportSource.PDF -> {
+            val suffix = pdfPageCount?.let { " / $it" }.orEmpty()
+            "原页对照 · 第 ${index + 1} 条（第 $viewerPdfPage 页$suffix）"
+        }
+        else -> "原文对照"
+    }
+
+    Dialog(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                if (!state.hasOcrOriginal(index)) "识别文字 · 第 ${index + 1} 条" else when (ocrSource) {
-                    null -> "原文对照"
-                    OcrImportSource.IMAGE -> if (state.originalPreviewPaths.size > 1 && page != null) {
-                        "原图对照 · 第 ${index + 1} 条（第 $page 张）"
-                    } else {
-                        "原图对照 · 第 ${index + 1} 条"
-                    }
-                    OcrImportSource.PDF -> page?.let { "原页对照 · 第 ${index + 1} 条（第 $it 页）" }
-                        ?: "原页对照 · 第 ${index + 1} 条（未定位原页）"
-                },
-            )
-        },
-        text = {
-            Column(
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "关闭原文对照",
+                        tint = Color.White,
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .onSizeChanged { containerSize = it }
+                    .semantics { stateDescription = "缩放 ${(scale * 100).roundToInt()}%" }
+                    .pointerInput(resetKey, containerSize) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false)
+                            var transforming = scale > 1f
+                            do {
+                                val event = awaitPointerEvent()
+                                if (event.changes.count { it.pressed } >= 2) transforming = true
+                                if (transforming) {
+                                    val pan = event.calculatePan()
+                                    scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                                    if (scale == 1f) {
+                                        offsetX = 0f
+                                        offsetY = 0f
+                                    } else {
+                                        val maxOffsetX = (containerSize.width * (scale - 1f)) / 2f
+                                        val maxOffsetY = (containerSize.height * (scale - 1f)) / 2f
+                                        offsetX = (offsetX + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
+                                        offsetY = (offsetY + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                    }
+                                    event.changes.forEach { it.consume() }
+                                }
+                            } while (event.changes.any { it.pressed })
+                        }
+                    }
+                    .pointerInput(resetKey) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                scale = if (scale > 1f) 1f else 2.5f
+                                offsetX = 0f
+                                offsetY = 0f
+                            },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
             ) {
                 when (ocrSource) {
                     OcrImportSource.IMAGE -> {
-                        val previewPaths = remember(
-                            state.originalPreviewPaths,
-                            state.originalPreviewPath,
-                            page,
-                            index,
-                        ) { state.ocrPreviewImages(index) }
-                        if (previewPaths.isNotEmpty()) {
-                            var viewerImage by remember(index, page, previewPaths.size) { mutableStateOf(0) }
-                            val selectedImage = viewerImage.coerceIn(0, previewPaths.lastIndex)
-                            val path = previewPaths[selectedImage]
+                        if (allImagePaths.isNotEmpty()) {
+                            val selectedImage = viewerImageIndex.coerceIn(0, allImagePaths.lastIndex)
+                            val path = allImagePaths[selectedImage]
                             val decodeContext = LocalImageDecodeContext.current
-                            val cached = remember(path) { ImageBitmaps.peek(path, ImageBitmaps.DIALOG_MAX_EDGE) }
+                            val cached = remember(path) { ImageBitmaps.peek(path, ImageBitmaps.FULL_MAX_EDGE) }
                             var loading by remember(path) { mutableStateOf(cached == null) }
                             val bitmap by produceState<android.graphics.Bitmap?>(cached, path) {
                                 if (value == null) {
-                                    value = withContext(decodeContext) { ImageBitmaps.decode(path, ImageBitmaps.DIALOG_MAX_EDGE) }
+                                    value = withContext(decodeContext) { ImageBitmaps.decode(path, ImageBitmaps.FULL_MAX_EDGE) }
                                 }
                                 loading = false
                             }
                             val loaded = bitmap
                             when {
-                                loading -> Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(Modifier.size(24.dp))
-                                }
+                                loading -> CircularProgressIndicator(color = Color.White, modifier = Modifier.size(28.dp))
                                 loaded != null -> Image(
                                     bitmap = loaded.asImageBitmap(),
                                     contentDescription = "对照原图",
-                                    contentScale = ContentScale.FillWidth,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = offsetX
+                                            translationY = offsetY
+                                        },
                                 )
-                                else -> Text("原图临时文件已清理，无法显示")
+                                else -> Text("原图临时文件已清理，无法显示", color = Color.White)
                             }
-                            if (previewPaths.size > 1) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    TextButton(
-                                        onClick = { viewerImage = (selectedImage - 1).coerceAtLeast(0) },
-                                        enabled = selectedImage > 0,
-                                    ) { Text("上一张") }
-                                    Text(
-                                        text = "未定位原图 · 第 ${selectedImage + 1} / 共 ${previewPaths.size} 张",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = LocalLintiPalette.current.textSecondary,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        onClick = { viewerImage = (selectedImage + 1).coerceAtMost(previewPaths.lastIndex) },
-                                        enabled = selectedImage < previewPaths.lastIndex,
-                                    ) { Text("下一张") }
-                                }
-                            }
+                        } else {
+                            Text("暂无原图可预览", color = Color.White)
                         }
                     }
-                    OcrImportSource.PDF -> state.pdfPreviewPath?.let { path ->
-                        var pageCountResolved by remember(path, page) { mutableStateOf(page != null) }
-                        val pageCount by produceState<Int?>(null, path, page) {
-                            if (page == null) {
-                                value = try {
-                                    withContext(Dispatchers.IO) {
-                                        PdfPageSubsetExtractor.pageCount(java.io.File(path))
+                    OcrImportSource.PDF -> {
+                        if (pdfPath != null) {
+                            val pageIdx = (viewerPdfPage - 1).coerceAtLeast(0)
+                            val decodeContext = LocalImageDecodeContext.current
+                            val cached = remember(pdfPath, pageIdx) { PdfPageRenderer.peek(pdfPath, pageIdx) }
+                            var loading by remember(pdfPath, pageIdx) { mutableStateOf(cached == null) }
+                            val bitmap by produceState<android.graphics.Bitmap?>(cached, pdfPath, pageIdx) {
+                                if (value == null) {
+                                    value = withContext(decodeContext) {
+                                        PdfPageRenderer.renderPage(pdfPath, pageIdx)
                                     }
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (_: Exception) {
-                                    null
                                 }
-                                pageCountResolved = true
+                                loading = false
                             }
-                        }
-                        var viewerPage by remember(path, index, page) { mutableStateOf(page ?: 1) }
-                        val pageIdx = (viewerPage - 1).coerceAtLeast(0)
-                        val decodeContext = LocalImageDecodeContext.current
-                        val cached = remember(path, pageIdx) { PdfPageRenderer.peek(path, pageIdx) }
-                        var loading by remember(path, pageIdx) { mutableStateOf(cached == null) }
-                        val bitmap by produceState<android.graphics.Bitmap?>(cached, path, pageIdx) {
-                            if (value == null) {
-                                value = withContext(decodeContext) {
-                                    PdfPageRenderer.renderPage(path, pageIdx)
-                                }
-                            }
-                            loading = false
-                        }
-                        val loaded = bitmap
-                        when {
-                            loading -> Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(Modifier.size(24.dp))
-                            }
-                            loaded != null -> Image(
-                                bitmap = loaded.asImageBitmap(),
-                                contentDescription = "对照原页",
-                                contentScale = ContentScale.FillWidth,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            else -> Text("原页渲染失败，文件可能已清理或损坏")
-                        }
-                        if (page == null) {
-                            val totalPages = pageCount
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                TextButton(
-                                    onClick = { if (viewerPage > 1) viewerPage -= 1 },
-                                    enabled = viewerPage > 1,
-                                ) { Text("上一页") }
-                                Text(
-                                    text = "未定位原页 · 第 $viewerPage 页" + (pageCount?.let { " / 共 $it 页" } ?: ""),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = LocalLintiPalette.current.textSecondary,
-                                    modifier = Modifier.weight(1f),
+                            val loaded = bitmap
+                            when {
+                                loading -> CircularProgressIndicator(color = Color.White, modifier = Modifier.size(28.dp))
+                                loaded != null -> Image(
+                                    bitmap = loaded.asImageBitmap(),
+                                    contentDescription = "对照原页",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .graphicsLayer {
+                                            scaleX = scale
+                                            scaleY = scale
+                                            translationX = offsetX
+                                            translationY = offsetY
+                                        },
                                 )
-                                TextButton(
-                                    onClick = {
-                                        if (pageCountResolved && totalPages != null && viewerPage < totalPages) {
-                                            viewerPage += 1
-                                        }
-                                    },
-                                    enabled = pageCountResolved && totalPages != null && viewerPage < totalPages,
-                                ) { Text("下一页") }
+                                else -> Text("原页渲染失败，文件可能已清理或损坏", color = Color.White)
+                            }
+                        } else {
+                            Text("暂无原页可预览", color = Color.White)
+                        }
+                    }
+                    null -> Text("暂无原图/原页", color = Color.White)
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.78f))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (!draft.rawSnippet.isNullOrBlank()) {
+                    Text(
+                        text = draft.rawSnippet.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.9f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color.White.copy(alpha = 0.12f))
+                            .verticalScroll(rememberScrollState())
+                            .heightIn(max = 96.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+                val showImagePager = ocrSource == OcrImportSource.IMAGE && allImagePaths.size > 1
+                val showPdfPager = ocrSource == OcrImportSource.PDF && pdfPath != null && (pdfPageCount ?: 1) > 1
+                if (showImagePager || showPdfPager) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        if (showImagePager) {
+                            val selected = viewerImageIndex.coerceIn(0, allImagePaths.lastIndex)
+                            TextButton(
+                                onClick = { viewerImageIndex = (selected - 1).coerceAtLeast(0) },
+                                enabled = selected > 0,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("上一张", color = if (selected > 0) Color.White else Color.White.copy(alpha = 0.35f))
+                            }
+                            Text(
+                                text = "${if (page == null) "未定位 · " else ""}${selected + 1} / ${allImagePaths.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.85f),
+                            )
+                            TextButton(
+                                onClick = { viewerImageIndex = (selected + 1).coerceAtMost(allImagePaths.lastIndex) },
+                                enabled = selected < allImagePaths.lastIndex,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("下一张", color = if (selected < allImagePaths.lastIndex) Color.White else Color.White.copy(alpha = 0.35f))
+                            }
+                        } else {
+                            val totalPages = pdfPageCount ?: 1
+                            TextButton(
+                                onClick = { if (viewerPdfPage > 1) viewerPdfPage -= 1 },
+                                enabled = viewerPdfPage > 1,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("上一页", color = if (viewerPdfPage > 1) Color.White else Color.White.copy(alpha = 0.35f))
+                            }
+                            Text(
+                                text = "${if (page == null) "未定位 · " else ""}第 $viewerPdfPage / $totalPages 页",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Color.White.copy(alpha = 0.85f),
+                            )
+                            TextButton(
+                                onClick = { if (viewerPdfPage < totalPages) viewerPdfPage += 1 },
+                                enabled = viewerPdfPage < totalPages,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("下一页", color = if (viewerPdfPage < totalPages) Color.White else Color.White.copy(alpha = 0.35f))
                             }
                         }
                     }
-                    else -> Unit
-                }
-                if (!draft.rawSnippet.isNullOrBlank()) {
-                    Surface(
-                        color = LocalLintiPalette.current.background,
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text(
-                            text = draft.rawSnippet.orEmpty(),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = LocalLintiPalette.current.textPrimary,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                        )
-                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("关闭")
-            }
-        },
-    )
+        }
+    }
 }
 
 internal fun formatReviewAnswer(type: QuestionType, answer: String): String {

@@ -19,12 +19,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -103,6 +105,7 @@ import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiCorners
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import com.xjb.linti.ui.theme.bestOnColor
 import com.xjb.linti.ui.theme.derivePaletteFromSeed
 import com.xjb.linti.ui.theme.rememberAppearancePalette
 import com.xjb.linti.ui.theme.rememberAppearanceSeedColor
@@ -396,7 +399,7 @@ fun AppearanceSettingsScreen(
 private fun ResetAppearanceButton(onClick: () -> Unit) {
     IconButton(
         onClick = onClick,
-        modifier = Modifier.size(44.dp).testTag("appearance-reset-button"),
+        modifier = Modifier.size(48.dp).testTag("appearance-reset-button"),
     ) {
         Icon(
             Icons.Outlined.RestartAlt,
@@ -685,7 +688,12 @@ private fun PresetColorSwatch(preset: ThemeSeedPreset, selected: Boolean, onClic
             contentAlignment = Alignment.Center,
         ) {
             if (selected) {
-                Icon(Icons.Outlined.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Outlined.Check,
+                    contentDescription = null,
+                    tint = bestOnColor(Color(preset.argb)),
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -722,7 +730,7 @@ private fun CustomColorSwatch(selected: Boolean, colorArgb: Int, onClick: () -> 
                 Icon(
                     Icons.Outlined.Check,
                     contentDescription = null,
-                    tint = if (selectedColor.luminance() > 0.42f) Color(0xFF0B1220) else Color.White,
+                    tint = bestOnColor(selectedColor),
                     modifier = Modifier.size(18.dp),
                 )
             } else {
@@ -753,13 +761,15 @@ private fun PaletteStyleChooser(
             Column(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(if (active) palette.primaryPale else palette.surfaceContainer)
                     .border(if (active) 1.5.dp else LintiBorders.hairline, if (active) palette.primary else palette.line, RoundedCornerShape(14.dp))
-                    .clickable { onSelect(style) }
+                    .selectable(selected = active, role = Role.RadioButton) { onSelect(style) }
                     .testTag("appearance-palette-style-${style.name.lowercase()}")
                     .padding(horizontal = 4.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     Box(Modifier.size(10.dp).clip(CircleShape).background(sample.primary))
@@ -767,7 +777,13 @@ private fun PaletteStyleChooser(
                     Box(Modifier.size(10.dp).clip(CircleShape).background(sample.background))
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(style.label, style = MaterialTheme.typography.labelSmall, color = if (active) palette.primary else palette.textSecondary, maxLines = 1)
+                Text(
+                    style.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (active) palette.primary else palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -991,6 +1007,7 @@ private fun FontFamilySheet(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    var showDeleteConfirm by remember { mutableStateOf(false) }
     LintiSheet(title = "字体", onDismiss = onDismiss) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             AppFontFamily.entries.filter { it != AppFontFamily.CUSTOM }.forEach { family ->
@@ -1002,28 +1019,32 @@ private fun FontFamilySheet(
                 )
             }
             if (!config.customFontFileName.isNullOrBlank()) {
+                val customSelected = config.fontFamily == AppFontFamily.CUSTOM
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { onSelect(AppFontFamily.CUSTOM) }
+                        .selectable(selected = customSelected, role = Role.RadioButton) {
+                            onSelect(AppFontFamily.CUSTOM)
+                        }
                         .testTag("appearance-font-option-custom")
-                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                        .padding(start = 6.dp, top = 4.dp, bottom = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         config.customFontName?.takeIf { it.isNotBlank() } ?: "自定义字体",
                         modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.bodyLarge,
-                        fontWeight = if (config.fontFamily == AppFontFamily.CUSTOM) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (config.fontFamily == AppFontFamily.CUSTOM) palette.primary else palette.textPrimary,
+                        fontWeight = if (customSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (customSelected) palette.primary else palette.textPrimary,
                     )
-                    if (config.fontFamily == AppFontFamily.CUSTOM) {
+                    if (customSelected) {
                         Icon(Icons.Outlined.Check, contentDescription = "已选择", tint = palette.primary)
                     }
                     IconButton(
-                        onClick = onDeleteCustom,
-                        modifier = Modifier.size(40.dp).testTag("appearance-custom-font-delete"),
+                        onClick = { showDeleteConfirm = true },
+                        modifier = Modifier.size(48.dp).testTag("appearance-custom-font-delete"),
                     ) {
                         Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除自定义字体", tint = palette.error)
                     }
@@ -1036,6 +1057,19 @@ private fun FontFamilySheet(
                 modifier = Modifier.fillMaxWidth().testTag("appearance-font-import-button"),
             )
         }
+    }
+    if (showDeleteConfirm) {
+        LintiConfirmationSheet(
+            title = "删除自定义字体？",
+            message = "删除后将恢复默认字体，可随时重新导入本地字体文件。",
+            confirmLabel = "确认删除",
+            danger = true,
+            onConfirm = {
+                showDeleteConfirm = false
+                onDeleteCustom()
+            },
+            onDismiss = { showDeleteConfirm = false },
+        )
     }
 }
 
@@ -1050,8 +1084,9 @@ private fun FontFamilyOptionRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1103,9 +1138,10 @@ private fun TextScaleSection(
                 Box(
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
                         .background(if (active) palette.primary else Color.Transparent)
-                        .clickable { onSelectMode(mode) }
+                        .selectable(selected = active, role = Role.Tab) { onSelectMode(mode) }
                         .testTag(tag)
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center,

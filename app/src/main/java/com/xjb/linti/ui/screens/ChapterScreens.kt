@@ -1,30 +1,34 @@
 package com.xjb.linti.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -32,33 +36,35 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.Chapter
 import com.xjb.linti.domain.Question
 import com.xjb.linti.ui.LintiViewModel
-import com.xjb.linti.ui.components.LintiConfirmationSheet
+import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.ThinDivider
 import android.util.Log
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 @Composable
 fun ChapterScreen(viewModel: LintiViewModel, bankId: Long, onBack: () -> Unit) {
     val chapters by remember(bankId) { viewModel.chaptersForBank(bankId) }.collectAsStateWithLifecycle(initialValue = emptyList())
     val questions by remember(bankId) { viewModel.questionsForBank(bankId) }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val scope = rememberCoroutineScope()
     fun perform(block: suspend () -> Unit) {
-        scope.launch {
+        viewModel.launchTask {
             try {
                 block()
             } catch (cancelled: CancellationException) {
@@ -79,7 +85,6 @@ fun ChapterScreen(viewModel: LintiViewModel, bankId: Long, onBack: () -> Unit) {
     )
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ChapterContent(
     chapters: List<Chapter>,
@@ -91,6 +96,7 @@ fun ChapterContent(
     onReorder: (Long, Int) -> Unit,
     onMove: (Set<Long>, Long?) -> Unit,
 ) {
+    val palette = LocalLintiPalette.current
     var inQuestions by rememberSaveable { mutableStateOf(false) }
     var currentChapter by rememberSaveable { mutableStateOf<Long?>(null) }
     var selected by remember { mutableStateOf<Set<Long>>(emptySet()) }
@@ -117,7 +123,11 @@ fun ChapterContent(
 
     if (editing) {
         val duplicate = ordered.any { it.id != editingChapter?.id && it.name == name.trim() }
-        Column(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp),
+        ) {
             LintiPageHeader(
                 title = if (editingChapter == null) "新建章节" else "重命名章节",
                 onBack = { editing = false },
@@ -130,68 +140,230 @@ fun ChapterContent(
                 },
             )
             OutlinedTextField(
-                value = name, onValueChange = { name = it }, label = { Text("章节名称") }, singleLine = true,
-                isError = duplicate, supportingText = if (duplicate) ({ Text("章节名称已存在") }) else null,
-                modifier = Modifier.fillMaxWidth().padding(20.dp).testTag("chapter-name"),
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("章节名称") },
+                singleLine = true,
+                isError = duplicate,
+                supportingText = if (duplicate) ({ Text("章节名称已存在") }) else null,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+                    .testTag("chapter-name"),
             )
         }
         return
     }
-    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        stickyHeader {
-            LintiPageHeader(modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp), title = if (inQuestions) title else "章节", onBack = if (inQuestions) exitQuestions else onBack,
-                actions = {
-                    if (inQuestions) {
-                        androidx.compose.foundation.layout.Box {
-                            TextButton(enabled = selected.isNotEmpty(), onClick = { moveMenu = true }) { Text("移到…") }
-                            DropdownMenu(expanded = moveMenu, onDismissRequest = { moveMenu = false }) {
-                                (ordered.map { it.id to it.name } + listOf(null to "未分类")).forEach { (id, label) ->
-                                    DropdownMenuItem(text = { Text(label) }, enabled = id != currentChapter, onClick = {
-                                        onMove(selected, id); selected = emptySet(); moveMenu = false
-                                    })
-                                }
-                            }
-                        }
-                    } else TextButton(onClick = { editingChapterId = null; name = ""; editing = true }) { Text("新建") }
-                })
-        }
+
+    val headerActions: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {
         if (inQuestions) {
-            item(contentType = "chapter_selection_count") { Text("已选 ${selected.size} 题", modifier = Modifier.padding(horizontal = 20.dp)) }
-            items(shown, key = { it.id }, contentType = { "chapter_question" }) { question ->
-                Row(modifier = Modifier.fillMaxWidth().clickable {
-                    selected = if (question.id in selected) selected - question.id else selected + question.id
-                }.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = question.id in selected, onCheckedChange = {
-                        selected = if (it) selected + question.id else selected - question.id
-                    }, modifier = Modifier.testTag("chapter-question-${question.id}"))
-                    Text(question.stem, modifier = Modifier.weight(1f).padding(start = 8.dp), maxLines = 3, overflow = TextOverflow.Ellipsis)
-                }
-            }
-        } else {
-            items(ordered, key = { it.id }, contentType = { "chapter_row" }) { chapter ->
-                val count = countsByChapter[chapter.id] ?: 0
-                LintiCard(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    Column {
-                        Row(modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { currentChapter = chapter.id; inQuestions = true }, verticalAlignment = Alignment.CenterVertically) {
-                            Text(chapter.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("$count 题")
-                            Icon(Icons.Outlined.ChevronRight, contentDescription = null)
-                        }
-                        Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                            IconButton(enabled = chapter != ordered.first(), onClick = { onReorder(chapter.id, -1) }) { Icon(Icons.Outlined.ArrowUpward, "上移${chapter.name}") }
-                            IconButton(enabled = chapter != ordered.last(), onClick = { onReorder(chapter.id, 1) }) { Icon(Icons.Outlined.ArrowDownward, "下移${chapter.name}") }
-                            IconButton(onClick = { editingChapterId = chapter.id; name = chapter.name; editing = true }) { Icon(Icons.Outlined.Edit, "重命名${chapter.name}") }
-                            IconButton(onClick = { deletingChapterId = chapter.id }) { Icon(Icons.Outlined.DeleteOutline, "删除${chapter.name}") }
-                        }
+            Box {
+                TextButton(enabled = selected.isNotEmpty(), onClick = { moveMenu = true }) { Text("移到…") }
+                DropdownMenu(expanded = moveMenu, onDismissRequest = { moveMenu = false }) {
+                    (ordered.map { it.id to it.name } + listOf(null to "未分类")).forEach { (id, label) ->
+                        DropdownMenuItem(
+                            text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            enabled = id != currentChapter,
+                            onClick = {
+                                onMove(selected, id); selected = emptySet(); moveMenu = false
+                            },
+                        )
                     }
                 }
             }
-            item(contentType = "chapter_uncategorized") {
-                LintiCard(modifier = Modifier.padding(horizontal = 16.dp), onClick = { currentChapter = null; inQuestions = true }) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("未分类", modifier = Modifier.weight(1f))
-                        Text("${countsByChapter[null] ?: 0} 题")
-                        Icon(Icons.Outlined.ChevronRight, contentDescription = null)
+        } else {
+            TextButton(onClick = { editingChapterId = null; name = ""; editing = true }) { Text("新建") }
+        }
+    }
+
+    val pageTitle = if (inQuestions) title else "章节"
+    val pageBack = if (inQuestions) exitQuestions else onBack
+    val pageListState = rememberLazyListState()
+    LintiCollapsingPage(pageTitle, pageListState, onBack = pageBack, actions = headerActions) {
+        LazyColumn(
+            state = pageListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = LocalEdgeToEdgeTopPadding.current,
+                bottom = 28.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item(key = "chapter-header") {
+                LintiPageHeader(
+                    title = pageTitle,
+                    onBack = pageBack,
+                    actions = headerActions,
+                )
+            }
+            if (inQuestions) {
+                if (shown.isEmpty()) {
+                    item(key = "chapter-questions-empty", contentType = "empty") {
+                        EmptyState(
+                            title = "该章节暂无题目",
+                            message = "可从其他章节或「未分类」中将题目移动到这里",
+                        )
+                    }
+                } else {
+                    item(key = "chapter-selection-count", contentType = "chapter_selection_count") {
+                        Text(
+                            text = "已选 ${selected.size} / ${shown.size} 题",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary,
+                        )
+                    }
+                    items(shown, key = { it.id }, contentType = { "chapter_question" }) { question ->
+                        val isChecked = question.id in selected
+                        LintiCard(shapeRadius = 14.dp) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .toggleable(
+                                        value = isChecked,
+                                        role = Role.Checkbox,
+                                        onValueChange = { checked ->
+                                            selected = if (checked) selected + question.id else selected - question.id
+                                        },
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Checkbox(
+                                    checked = isChecked,
+                                    onCheckedChange = null,
+                                    modifier = Modifier.testTag("chapter-question-${question.id}"),
+                                )
+                                Text(
+                                    text = question.stem,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.textPrimary,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(start = 10.dp),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (ordered.isEmpty()) {
+                    item(key = "chapters-empty", contentType = "empty") {
+                        EmptyState(
+                            title = "还没有章节",
+                            message = "点击右上角「新建」创建章节来整理题目",
+                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
+                        )
+                    }
+                }
+                items(ordered, key = { it.id }, contentType = { "chapter_row" }) { chapter ->
+                    val count = countsByChapter[chapter.id] ?: 0
+                    val canMoveUp = chapter != ordered.first()
+                    val canMoveDown = chapter != ordered.last()
+                    LintiCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clickable(role = Role.Button) {
+                                        currentChapter = chapter.id
+                                        inQuestions = true
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = chapter.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = palette.textPrimary,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "$count 题",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.textSecondary,
+                                )
+                                Icon(
+                                    Icons.Outlined.ChevronRight,
+                                    contentDescription = null,
+                                    tint = palette.textTertiary,
+                                )
+                            }
+                            ThinDivider()
+                            Row(
+                                horizontalArrangement = Arrangement.End,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                IconButton(
+                                    enabled = canMoveUp,
+                                    onClick = { onReorder(chapter.id, -1) },
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.ArrowUpward,
+                                        contentDescription = "上移${chapter.name}",
+                                        tint = if (canMoveUp) palette.textSecondary else palette.textTertiary.copy(alpha = 0.5f),
+                                    )
+                                }
+                                IconButton(
+                                    enabled = canMoveDown,
+                                    onClick = { onReorder(chapter.id, 1) },
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.ArrowDownward,
+                                        contentDescription = "下移${chapter.name}",
+                                        tint = if (canMoveDown) palette.textSecondary else palette.textTertiary.copy(alpha = 0.5f),
+                                    )
+                                }
+                                IconButton(onClick = { editingChapterId = chapter.id; name = chapter.name; editing = true }) {
+                                    Icon(
+                                        Icons.Outlined.Edit,
+                                        contentDescription = "重命名${chapter.name}",
+                                        tint = palette.textSecondary,
+                                    )
+                                }
+                                IconButton(onClick = { deletingChapterId = chapter.id }) {
+                                    Icon(
+                                        Icons.Outlined.DeleteOutline,
+                                        contentDescription = "删除${chapter.name}",
+                                        tint = palette.error,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                item(key = "chapter-uncategorized", contentType = "chapter_uncategorized") {
+                    LintiCard(onClick = { currentChapter = null; inQuestions = true }) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "未分类",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.textPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${countsByChapter[null] ?: 0} 题",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textSecondary,
+                            )
+                            Icon(
+                                Icons.Outlined.ChevronRight,
+                                contentDescription = null,
+                                tint = palette.textTertiary,
+                            )
+                        }
                     }
                 }
             }
@@ -199,7 +371,13 @@ fun ChapterContent(
     }
     deleting?.let { chapter ->
         val count = countsByChapter[chapter.id] ?: 0
-        LintiConfirmationSheet("删除 ${chapter.name}？", "$count 题将回到未分类", "删除", danger = true,
-            onConfirm = { onDelete(chapter.id); deletingChapterId = null }, onDismiss = { deletingChapterId = null })
+        LintiConfirmationSheet(
+            "删除 ${chapter.name}？",
+            "$count 题将回到未分类",
+            "删除",
+            danger = true,
+            onConfirm = { onDelete(chapter.id); deletingChapterId = null },
+            onDismiss = { deletingChapterId = null },
+        )
     }
 }

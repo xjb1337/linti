@@ -30,7 +30,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,7 +56,6 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
-import kotlinx.coroutines.launch
 
 @Composable
 fun StatsScreen(
@@ -68,7 +66,6 @@ fun StatsScreen(
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val wrongQuestions by viewModel.wrongQuestions.collectAsStateWithLifecycle()
     val attemptCount by viewModel.attemptCount.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
     var selectedBankId by rememberSaveable { mutableStateOf<Long?>(null) }
     var trendDays by rememberSaveable { mutableIntStateOf(14) }
     val activeBankId = selectedBankId?.takeIf { id -> banks.any { it.id == id } }
@@ -232,7 +229,7 @@ fun StatsScreen(
                                     modifier = Modifier.testTag("stats-type-row-${stat.type.name}"),
                                     onClick = if (stat.answeredCount >= 1) {
                                         {
-                                            scope.launch {
+                                            viewModel.launchTask {
                                                 val result = viewModel.startWeakPointQuiz(
                                                     bankId = activeBankId,
                                                     type = stat.type,
@@ -277,7 +274,7 @@ fun StatsScreen(
                                             text = metric.name,
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = palette.textPrimary,
-                                            maxLines = 1,
+                                            maxLines = 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
@@ -292,6 +289,7 @@ fun StatsScreen(
                                     }
                                     OutlinedActionButton(
                                         text = "突击 15 题",
+                                        compact = true,
                                         onClick = {
                                             viewModel.launchChapterDrill(
                                                 bankId = activeBankId,
@@ -344,7 +342,7 @@ fun StatsScreen(
                                     accuracy = stat.accuracy,
                                     modifier = Modifier.testTag("stats-weak-tag-${stat.tag}"),
                                     onClick = {
-                                        scope.launch {
+                                        viewModel.launchTask {
                                             val result = viewModel.startWeakPointQuiz(
                                                 bankId = activeBankId,
                                                 tag = stat.tag,

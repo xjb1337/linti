@@ -14,14 +14,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
@@ -146,44 +151,83 @@ internal fun QuestionImageViewer(images: List<QuestionImage>, initialPage: Int, 
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxSize(), userScrollEnabled = !zoomed) { page ->
+                var containerSize by remember(page) { mutableStateOf(IntSize.Zero) }
                 var scale by remember(page) { mutableFloatStateOf(1f) }
                 var offsetX by remember(page) { mutableFloatStateOf(0f) }
                 var offsetY by remember(page) { mutableFloatStateOf(0f) }
-                Box(Modifier.fillMaxSize().testTag("image-viewer-page-$page")
-                    .semantics { stateDescription = "缩放 ${(scale * 100).roundToInt()}%" }.pointerInput(page) {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        var transforming = scale > 1f
-                        do {
-                            val event = awaitPointerEvent()
-                            if (event.changes.count { it.pressed } >= 2) transforming = true
-                            if (transforming) {
-                                val pan = event.calculatePan()
-                                scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
-                                zoomed = scale > 1f
-                                if (scale == 1f) { offsetX = 0f; offsetY = 0f }
-                                else { offsetX += pan.x; offsetY += pan.y }
-                                event.changes.forEach { it.consume() }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .onSizeChanged { containerSize = it }
+                        .testTag("image-viewer-page-$page")
+                        .semantics { stateDescription = "缩放 ${(scale * 100).roundToInt()}%" }
+                        .pointerInput(page, containerSize) {
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                var transforming = scale > 1f
+                                do {
+                                    val event = awaitPointerEvent()
+                                    if (event.changes.count { it.pressed } >= 2) transforming = true
+                                    if (transforming) {
+                                        val pan = event.calculatePan()
+                                        scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                                        zoomed = scale > 1f
+                                        if (scale == 1f) {
+                                            offsetX = 0f
+                                            offsetY = 0f
+                                        } else {
+                                            val maxOffsetX = (containerSize.width * (scale - 1f)) / 2f
+                                            val maxOffsetY = (containerSize.height * (scale - 1f)) / 2f
+                                            offsetX = (offsetX + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
+                                            offsetY = (offsetY + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                    }
+                                } while (event.changes.any { it.pressed })
                             }
-                        } while (event.changes.any { it.pressed })
-                    }
-                }.pointerInput(page) {
-                    detectTapGestures(onDoubleTap = {
-                        scale = if (scale > 1f) 1f else 2.5f
-                        zoomed = scale > 1f
-                        offsetX = 0f; offsetY = 0f
-                    })
-                }, contentAlignment = Alignment.Center) {
-                    ImageFile(images[page], Modifier.fillMaxSize().graphicsLayer {
-                        scaleX = scale; scaleY = scale; translationX = offsetX; translationY = offsetY
-                    }, ContentScale.Fit, maxEdge = ImageBitmaps.FULL_MAX_EDGE)
+                        }
+                        .pointerInput(page) {
+                            detectTapGestures(onDoubleTap = {
+                                scale = if (scale > 1f) 1f else 2.5f
+                                zoomed = scale > 1f
+                                offsetX = 0f
+                                offsetY = 0f
+                            })
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    ImageFile(
+                        images[page],
+                        Modifier.fillMaxSize().graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offsetX
+                            translationY = offsetY
+                        },
+                        ContentScale.Fit,
+                        maxEdge = ImageBitmaps.FULL_MAX_EDGE,
+                    )
                 }
             }
-            IconButton(onClick = onClose, modifier = Modifier.align(Alignment.TopEnd).padding(12.dp)) {
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(12.dp)
+                    .size(48.dp),
+            ) {
                 Icon(Icons.Outlined.Close, contentDescription = "关闭图片", tint = Color.White)
             }
-            Text("${pager.currentPage + 1} / ${images.size}", color = Color.White,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(24.dp))
+            Text(
+                "${pager.currentPage + 1} / ${images.size}",
+                color = Color.White,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(bottom = 24.dp, top = 12.dp),
+            )
         }
     }
 }

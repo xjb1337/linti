@@ -67,13 +67,30 @@ internal fun QuestionDraftEditor(
     focusTarget: DraftEditorFocusTarget = DraftEditorFocusTarget.NONE,
     focusRequestId: Int = 0,
     showConfirmActions: Boolean = true,
+    editorKey: Any? = null,
 ) {
-    var acceptedText by remember { mutableStateOf(draft.acceptedAnswers.joinToString("\n") { it.joinToString(" | ") }) }
+    var acceptedText by remember(editorKey, draft.type) { mutableStateOf(formatFillAnswersText(draft)) }
     val stemFocusRequester = remember { FocusRequester() }
     val answerFocusRequester = remember { FocusRequester() }
     val optionFocusRequester = remember { FocusRequester() }
     val targetOptionIndex = remember(draft.options) {
         draft.options.indexOfFirst { it.text.isBlank() }.let { if (it >= 0) it else 0 }
+    }
+    LaunchedEffect(editorKey, draft.type, draft.acceptedAnswers, draft.answer) {
+        if (draft.type != QuestionType.FILL) return@LaunchedEffect
+        val currentAnswers = parseFillAnswers(acceptedText)
+        val currentAnswer = currentAnswers.joinToString("；") { it.firstOrNull().orEmpty() }
+        val isSyncedWithLocal = if (draft.acceptedAnswers.isNotEmpty()) {
+            draft.acceptedAnswers == currentAnswers ||
+                normalizeFillForCompare(draft.acceptedAnswers) == normalizeFillForCompare(currentAnswers)
+        } else {
+            (draft.answer.isBlank() && currentAnswers.isEmpty()) ||
+                draft.answer == currentAnswer ||
+                draft.answer == acceptedText
+        }
+        if (!isSyncedWithLocal) {
+            acceptedText = formatFillAnswersText(draft)
+        }
     }
     LaunchedEffect(focusTarget, focusRequestId, draft.type) {
         if (focusRequestId <= 0 || focusTarget == DraftEditorFocusTarget.NONE) return@LaunchedEffect
@@ -276,20 +293,22 @@ internal fun QuestionDraftEditor(
                     value = acceptedText,
                     onValueChange = { value ->
                         acceptedText = value
-                        val answers = value.lines().filter { it.isNotBlank() }.map { it.split("|").map(String::trim) }
-                        onChange(draft.copy(acceptedAnswers = answers, answer = answers.joinToString("；") { it.firstOrNull().orEmpty() }))
+                        val answers = parseFillAnswers(value)
+                        onChange(
+                            draft.copy(
+                                acceptedAnswers = answers,
+                                answer = answers.joinToString("；") { it.firstOrNull().orEmpty() },
+                            ),
+                        )
                     },
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(
-                            if (acceptedText.isNotBlank()) {
-                                Modifier
-                                    .focusRequester(answerFocusRequester)
-                            } else {
-                                Modifier
-                            },
-                        ),
-                    label = { Text("每空一行，同义写法用 | 分隔") },
+                        .focusRequester(answerFocusRequester),
+                    label = { Text("标准答案（每空一行，同义写法用 | 分隔）") },
+                    minLines = 1,
+                    maxLines = 5,
+                    textStyle = MaterialTheme.typography.bodyMedium,
+                    shape = RoundedCornerShape(10.dp),
                 )
             }
             if (draft.type == QuestionType.JUDGE) {
@@ -305,7 +324,7 @@ internal fun QuestionDraftEditor(
                         label = { Text("错误") },
                     )
                 }
-            } else if (draft.type != QuestionType.FILL || acceptedText.isBlank()) {
+            } else if (draft.type != QuestionType.FILL) {
                 OutlinedTextField(
                     value = draft.answer,
                     onValueChange = { onChange(draft.copy(answer = it)) },
@@ -421,3 +440,18 @@ internal fun QuestionDraftEditor(
         }
     }
 }
+
+private fun formatFillAnswersText(draft: DraftQuestion): String {
+    if (draft.acceptedAnswers.isNotEmpty()) {
+        return draft.acceptedAnswers.joinToString("\n") { it.joinToString(" | ") }
+    }
+    return if (draft.type == QuestionType.FILL && draft.answer.isNotBlank()) draft.answer else ""
+}
+
+private fun parseFillAnswers(text: String): List<List<String>> =
+    text.lines()
+        .filter { it.isNotBlank() }
+        .map { line -> line.split("|").map(String::trim) }
+
+private fun normalizeFillForCompare(answers: List<List<String>>): List<List<String>> =
+    answers.map { group -> group.filter(String::isNotBlank) }.filter { it.isNotEmpty() }

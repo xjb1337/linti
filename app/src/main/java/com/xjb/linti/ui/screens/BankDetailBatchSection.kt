@@ -5,9 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,9 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +49,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.data.repo.BankQuestionSummary
 import com.xjb.linti.domain.Chapter
+import com.xjb.linti.ui.components.DangerActionButton
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiConfirmationSheet
@@ -150,30 +152,38 @@ fun BankDetailBatchSection(
                 modifier = Modifier.weight(1f),
             )
             if (questions.isNotEmpty()) {
-                Row(
+                Box(
                     modifier = Modifier
+                        .heightIn(min = 48.dp)
                         .clip(CircleShape)
-                        .background(if (batchMode) palette.primary else palette.surface)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             batchMode = !batchMode
                             if (!batchMode) selectedIds = emptySet()
                         }
-                        .padding(horizontal = 11.dp, vertical = 6.dp)
                         .testTag("bank-batch-toggle"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Checklist,
-                        contentDescription = null,
-                        tint = if (batchMode) palette.onPrimary else palette.textPrimary,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = if (batchMode) "完成" else "批量管理",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (batchMode) palette.onPrimary else palette.textPrimary,
-                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (batchMode) palette.primary else palette.surface)
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Checklist,
+                            contentDescription = null,
+                            tint = if (batchMode) palette.onPrimary else palette.textPrimary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = if (batchMode) "完成" else "批量管理",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (batchMode) palette.onPrimary else palette.textPrimary,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
@@ -233,40 +243,24 @@ fun BankDetailBatchSection(
                     ) {
                         OutlinedActionButton(
                             text = "归类章节",
-                            icon = Icons.AutoMirrored.Outlined.DriveFileMove,
+                            icon = Icons.Outlined.FolderOpen,
                             enabled = selectedIds.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                             onClick = { showMoveSheet = true },
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("bank-batch-move-btn"),
                         )
-                        Button(
-                            onClick = { showDeleteConfirm = true },
+                        DangerActionButton(
+                            text = if (selectedIds.isEmpty()) "删除" else "删除 (${selectedIds.size})",
+                            icon = Icons.Outlined.DeleteOutline,
                             enabled = selectedIds.isNotEmpty(),
-                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            onClick = { showDeleteConfirm = true },
                             modifier = Modifier
                                 .weight(1f)
-                                .heightIn(min = 48.dp)
                                 .testTag("bank-batch-delete-btn"),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.error,
-                                contentColor = palette.onPrimary,
-                                disabledContainerColor = palette.surfaceContainer,
-                                disabledContentColor = palette.textTertiary,
-                            ),
-                        ) {
-                            Icon(
-                                Icons.Outlined.DeleteOutline,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = if (selectedIds.isEmpty()) "删除" else "删除 (${selectedIds.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                maxLines = 1,
-                            )
-                        }
+                        )
                     }
                     OutlinedActionButton(
                         text = "移到其他题库",
@@ -302,6 +296,8 @@ fun BankDetailBatchSection(
                     text = "${activeFilter.label} · ${filtered.size} 题",
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 PrimaryActionButton(
@@ -314,12 +310,10 @@ fun BankDetailBatchSection(
         }
 
         if (filtered.isEmpty()) {
-            LintiCard(
-                shapeRadius = 14.dp,
-                containerColor = palette.surface,
-            ) {
-                EmptyState(title = "当前筛选下暂无题目")
-            }
+            EmptyState(
+                title = "当前筛选下暂无题目",
+                contentPadding = PaddingValues(vertical = 28.dp, horizontal = 12.dp),
+            )
         } else {
             val visibleItems = filtered.take(visibleLimit)
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -334,7 +334,7 @@ internal fun QuizAnswerSheetModalContent(
         } else {
             val sheetMaxGridHeight = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(220.dp, 520.dp)
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 46.dp),
+                columns = GridCells.Adaptive(minSize = 48.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 120.dp, max = sheetMaxGridHeight)
@@ -397,11 +397,9 @@ internal fun AnswerSheetFilterRow(
         filters.forEach { filter ->
             val count = countAnswerSheetFilter(entries, filter)
             val active = selectedFilter == filter
-            Surface(
-                shape = CircleShape,
-                color = if (active) palette.primary else palette.surfaceContainer,
-                border = if (active) null else BorderStroke(1.dp, palette.line.copy(alpha = 0.7f)),
+            Box(
                 modifier = Modifier
+                    .heightIn(min = 48.dp)
                     .clip(CircleShape)
                     .clickable { onSelectFilter(filter) }
                     .semantics {
@@ -409,14 +407,21 @@ internal fun AnswerSheetFilterRow(
                         selected = active
                     }
                     .testTag("answer-sheet-filter-${filter.name}"),
+                contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = "${filter.label} $count",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (active) palette.onPrimary else palette.textSecondary,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                )
+                Surface(
+                    shape = CircleShape,
+                    color = if (active) palette.primary else palette.surfaceContainer,
+                    border = if (active) null else BorderStroke(1.dp, palette.line.copy(alpha = 0.7f)),
+                ) {
+                    Text(
+                        text = "${filter.label} $count",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) palette.onPrimary else palette.textSecondary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    )
+                }
             }
         }
     }

@@ -40,6 +40,7 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
+import com.xjb.linti.ui.theme.LintiCorners
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 typealias MaterialBatchStatus = com.xjb.linti.ui.MaterialBatchStatus
@@ -166,6 +167,8 @@ internal fun MaterialQuestionFormContent(
     val palette = LocalLintiPalette.current
     val focusManager = LocalFocusManager.current
     val total = counts.values.sum()
+    val doneCount = batches.count { it.state == "已完成" }
+    val allBatchesDone = !loading && batches.isNotEmpty() && doneCount == batches.size && onOpenReview != null
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("material-form"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
@@ -174,7 +177,7 @@ internal fun MaterialQuestionFormContent(
         item(key = "material-form-body", contentType = "material_form_body") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 destinationSlot?.invoke()
-                LintiCard(shapeRadius = 18.dp) {
+                LintiCard(shapeRadius = LintiCorners.card) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("出题依据", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                         FlowRow(
@@ -210,14 +213,14 @@ internal fun MaterialQuestionFormContent(
                             label = { Text("材料文字") },
                             minLines = 3,
                             maxLines = 6,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                         )
                         if (fileError != null) {
                             Text(fileError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
-                LintiCard(shapeRadius = 18.dp) {
+                LintiCard(shapeRadius = LintiCorners.card) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -245,7 +248,7 @@ internal fun MaterialQuestionFormContent(
                     LintiCard(
                         containerColor = palette.primaryPale,
                         borderColor = palette.primary.copy(alpha = 0.25f),
-                        shapeRadius = 16.dp,
+                        shapeRadius = LintiCorners.card,
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -270,7 +273,7 @@ internal fun MaterialQuestionFormContent(
                     LintiCard(
                         containerColor = palette.errorSoft,
                         borderColor = palette.error.copy(alpha = 0.25f),
-                        shapeRadius = 16.dp,
+                        shapeRadius = LintiCorners.card,
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(if (error == AiExplanationError.RESPONSE) "返回格式错误" else error.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
@@ -279,24 +282,39 @@ internal fun MaterialQuestionFormContent(
                         }
                     }
                 }
-                PrimaryActionButton(
-                    text = if (loading) "处理中…" else "生成 $total 题",
-                    icon = if (loading) null else Icons.Outlined.AutoAwesome,
-                    enabled = !loading && material.isNotBlank() && total in 1..50,
-                    onClick = {
-                        focusManager.clearFocus(force = true)
-                        onGenerate()
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("material-generate"),
-                )
+                val canGenerate = !loading && material.isNotBlank() && total in 1..AI_QUESTION_MAX_TOTAL
+                if (allBatchesDone) {
+                    OutlinedActionButton(
+                        text = "重新生成 $total 题",
+                        icon = Icons.Outlined.AutoAwesome,
+                        enabled = canGenerate,
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            onGenerate()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("material-generate"),
+                    )
+                } else {
+                    PrimaryActionButton(
+                        text = if (loading) "处理中…" else "生成 $total 题",
+                        icon = if (loading) null else Icons.Outlined.AutoAwesome,
+                        enabled = canGenerate,
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            onGenerate()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("material-generate"),
+                    )
+                }
             }
         }
         if (batches.isNotEmpty()) {
             item(key = "material-batches-summary", contentType = "material_batches_summary") {
-                val doneCount = batches.count { it.state == "已完成" }
-                LintiCard(containerColor = palette.background, shapeRadius = 16.dp) {
+                LintiCard(containerColor = palette.surfaceLow, shapeRadius = LintiCorners.card) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             text = "批次进度：$doneCount / ${batches.size} 批已完成",
@@ -307,7 +325,7 @@ internal fun MaterialQuestionFormContent(
                             progress = doneCount.toFloat() / batches.size,
                             progressColor = palette.primary,
                         )
-                        if (!loading && doneCount == batches.size && onOpenReview != null) {
+                        if (allBatchesDone) {
                             PrimaryActionButton(
                                 text = "查看待校对题目",
                                 onClick = onOpenReview,
@@ -323,7 +341,7 @@ internal fun MaterialQuestionFormContent(
             key = { _, batch -> batch.batch.index },
             contentType = { _, _ -> "material_batch_item" },
         ) { index, batch ->
-            LintiCard(shapeRadius = 14.dp) {
+            LintiCard(shapeRadius = LintiCorners.card) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text("第 ${batch.batch.index} 批：${batch.state}", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
                     batch.error?.let { reason ->

@@ -245,6 +245,7 @@ fun ScratchpadOverlay(
     var widthDp by remember { mutableFloatStateOf(3f) }
     var colorIndex by remember { mutableIntStateOf(0) }
     var eraserMode by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
     val activePointBuffer = remember { ArrayList<StrokePoint>() }
     val activePath = remember { Path() }
     var activePathCanvasW by remember { mutableFloatStateOf(0f) }
@@ -508,7 +509,7 @@ fun ScratchpadOverlay(
                         )
                     }
                     IconButton(
-                        onClick = { onStrokesChange(emptyList()) },
+                        onClick = { showClearConfirm = true },
                         enabled = strokes.isNotEmpty(),
                         modifier = Modifier.size(48.dp).testTag("quiz-scratchpad-clear"),
                     ) {
@@ -527,6 +528,19 @@ fun ScratchpadOverlay(
                     }
                 }
             }
+        }
+        if (showClearConfirm && strokes.isNotEmpty()) {
+            LintiConfirmationSheet(
+                title = "清空本题草稿？",
+                message = "将清除本题所有手写笔迹，清空后不可撤销。",
+                confirmLabel = "清空草稿",
+                danger = true,
+                onConfirm = {
+                    showClearConfirm = false
+                    onStrokesChange(emptyList())
+                },
+                onDismiss = { showClearConfirm = false },
+            )
         }
     }
 }

@@ -49,6 +49,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -58,6 +59,8 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -122,7 +125,7 @@ fun LintiChoiceCard(
     )
     val isEliminatedVisual = eliminated && !reveal
     val contentAlpha by animateFloatAsState(
-        targetValue = if (isEliminatedVisual) 0.48f else 1f,
+        targetValue = if (isEliminatedVisual) 0.85f else 1f,
         animationSpec = tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut),
         label = "choice alpha",
     )
@@ -203,7 +206,17 @@ fun LintiChoiceCard(
         tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut),
         label = "choice badge bg",
     )
-    val badgeText = if (targetBadgeBg == Color.Transparent) ink else bestOnColor(targetBadgeBg)
+    val effectiveRowBg = if (bg.alpha > 0.5f) bg else p.background
+    val badgeText = if (targetBadgeBg == Color.Transparent && badgeBg.alpha < 0.25f) {
+        ink
+    } else {
+        val visibleBadgeBg = if (badgeBg.alpha >= 0.99f) {
+            badgeBg
+        } else {
+            lerp(effectiveRowBg, badgeBg, badgeBg.alpha)
+        }
+        bestOnColor(visibleBadgeBg)
+    }
     val description = buildString {
         append(label); append("，"); append(text)
         when (result) {
@@ -226,7 +239,7 @@ fun LintiChoiceCard(
         onClick()
     }
     val showEliminateAction = canEliminate && onToggleEliminate != null && !reveal
-    val choiceModifier = if (canEliminate && onToggleEliminate != null) {
+    val choiceModifier = if (showEliminateAction) {
         Modifier
             .combinedClickable(
                 interactionSource = interaction,
@@ -240,18 +253,20 @@ fun LintiChoiceCard(
             .semantics(mergeDescendants = true) {
                 contentDescription = description
                 role = if (multiSelect) Role.Checkbox else Role.RadioButton
-                this.selected = selected
-                if (showEliminateAction) {
-                    customActions = listOf(
-                        CustomAccessibilityAction(
-                            label = if (eliminated) "恢复选项 $label" else "排除选项 $label",
-                        ) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onToggleEliminate()
-                            true
-                        },
-                    )
+                if (multiSelect) {
+                    this.toggleableState = if (selected) ToggleableState.On else ToggleableState.Off
+                } else {
+                    this.selected = selected
                 }
+                customActions = listOf(
+                    CustomAccessibilityAction(
+                        label = if (eliminated) "恢复选项 $label" else "排除选项 $label",
+                    ) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleEliminate()
+                        true
+                    },
+                )
             }
     } else if (multiSelect) {
         Modifier

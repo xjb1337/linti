@@ -22,6 +22,7 @@ import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.SettingSwitchRow
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
@@ -83,48 +84,26 @@ internal fun DailyGoalSettingsContent(goal: Int?, onGoalChange: (Int?) -> Unit) 
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SkipMasteredSettingsContent(enabled: Boolean, onChange: (Boolean) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("自动跳过已斩题", style = MaterialTheme.typography.bodyMedium, color = LocalLintiPalette.current.textPrimary)
-        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            LintiFilterChip(
-                selected = enabled,
-                onClick = { onChange(true) },
-                label = "开启",
-                modifier = Modifier.testTag("skip-mastered-on"),
-            )
-            LintiFilterChip(
-                selected = !enabled,
-                onClick = { onChange(false) },
-                label = "关闭",
-                modifier = Modifier.testTag("skip-mastered-off"),
-            )
-        }
-    }
+    SettingSwitchRow(
+        title = "自动跳过已斩题",
+        subtitle = "顺序练习与专题练习中跳过已掌握题目",
+        checked = enabled,
+        onCheckedChange = onChange,
+        modifier = Modifier.testTag("skip-mastered-switch"),
+    )
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun VolumeKeySettingsContent(enabled: Boolean, onChange: (Boolean) -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text("音量键切题", style = MaterialTheme.typography.bodyMedium, color = LocalLintiPalette.current.textPrimary)
-        FlowRow(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            LintiFilterChip(
-                selected = enabled,
-                onClick = { onChange(true) },
-                label = "开启",
-                modifier = Modifier.testTag("volume-key-nav-on"),
-            )
-            LintiFilterChip(
-                selected = !enabled,
-                onClick = { onChange(false) },
-                label = "关闭",
-                modifier = Modifier.testTag("volume-key-nav-off"),
-            )
-        }
-    }
+    SettingSwitchRow(
+        title = "音量键切题",
+        subtitle = "刷题时使用音量上下键切换上一题 / 下一题",
+        checked = enabled,
+        onCheckedChange = onChange,
+        modifier = Modifier.testTag("volume-key-nav-switch"),
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

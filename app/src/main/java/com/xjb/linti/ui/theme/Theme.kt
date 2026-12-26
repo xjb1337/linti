@@ -34,6 +34,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -239,7 +240,7 @@ private fun colorSchemeFor(palette: LintiPalette, night: Boolean): ColorScheme {
         onPrimary = palette.onPrimary,
         primaryContainer = palette.primarySoft,
         onPrimaryContainer = palette.primary,
-        inversePrimary = palette.primary,
+        inversePrimary = inversePrimaryFor(palette, night),
         secondary = palette.textSecondary,
         onSecondary = palette.surface,
         secondaryContainer = palette.primarySoft,
@@ -272,6 +273,23 @@ private fun colorSchemeFor(palette: LintiPalette, night: Boolean): ColorScheme {
         surfaceTint = Color.Transparent,
         scrim = Color(0xFF0A0D12),
     )
+}
+
+private fun inversePrimaryContrastRatio(first: Color, second: Color): Float {
+    val lighter = maxOf(first.luminance(), second.luminance())
+    val darker = minOf(first.luminance(), second.luminance())
+    return (lighter + 0.05f) / (darker + 0.05f)
+}
+
+private fun inversePrimaryFor(palette: LintiPalette, night: Boolean): Color {
+    val primaryCandidate = if (night) palette.primarySoft else palette.heroAccent
+    if (inversePrimaryContrastRatio(primaryCandidate, palette.textPrimary) >= 4.5f) return primaryCandidate
+    val fallbackCandidate = if (night) palette.onPrimary else palette.onHeroContainer
+    return if (inversePrimaryContrastRatio(fallbackCandidate, palette.textPrimary) >= 4.5f) {
+        fallbackCandidate
+    } else {
+        bestOnColor(palette.textPrimary)
+    }
 }
 
 private val LintiTypography = Typography(

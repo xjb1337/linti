@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +37,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -616,19 +618,26 @@ internal fun AiPresetPill(
     val shape = RoundedCornerShape(999.dp)
     Box(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(shape)
-            .background(if (selected) selectedBg else palette.surfaceContainer)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) selectedFg else palette.textSecondary,
-            maxLines = 1,
-        )
+        Box(
+            modifier = Modifier
+                .clip(shape)
+                .background(if (selected) selectedBg else palette.surfaceContainer)
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (selected) selectedFg else palette.textSecondary,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -737,24 +746,34 @@ internal fun AiQuestionFormContent(
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize().testTag("ai-form"),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 112.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        if (destinationSlot != null) {
-            item(key = "ai-destination-card", contentType = "ai_destination") {
-                destinationSlot.invoke()
+    val filtered = remember(questions, search) {
+        questions.filter { search.isBlank() || it.stem.contains(search, ignoreCase = true) }
+    }
+    val canSubmit = !loading && hasSelection && withinLimit &&
+        if (topicMode) topic.isNotBlank() else selected.size in 1..5
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .testTag("ai-form"),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (destinationSlot != null) {
+                item(key = "ai-destination-card", contentType = "ai_destination") {
+                    destinationSlot.invoke()
+                }
             }
-        }
-        item(key = "ai-source-card", contentType = "ai_source") {
-            LintiCard(shapeRadius = 18.dp) {
+            item(key = "ai-source-card", contentType = "ai_source") {
+                LintiCard(shapeRadius = 18.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("出题依据", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             AiPresetPill(
                                 label = "知识点 / 主题",
@@ -812,58 +831,84 @@ internal fun AiQuestionFormContent(
                                     color = if (selected.isNotEmpty()) palette.primary else palette.textSecondary,
                                 )
                                 if (selected.isNotEmpty()) {
-                                    TextButton(onClick = { onSelected(emptySet()) }, enabled = !loading) {
+                                    TextButton(
+                                        onClick = { onSelected(emptySet()) },
+                                        enabled = !loading,
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
                                         Text("清空")
                                     }
                                 }
                             }
-                            val filtered = remember(questions, search) {
-                                questions.filter { search.isBlank() || it.stem.contains(search, ignoreCase = true) }
-                            }
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 260.dp)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                filtered.take(80).forEach { question ->
-                                    val checked = question.id in selected
-                                    val enabled = !loading && (checked || selected.size < 5)
-                                    val toggle = { onSelected(if (checked) selected - question.id else selected + question.id) }
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(if (checked) palette.primaryPale else palette.background)
-                                            .border(
-                                                1.dp,
-                                                if (checked) palette.primary.copy(alpha = 0.35f) else palette.line.copy(alpha = 0.65f),
-                                                RoundedCornerShape(12.dp),
-                                            )
-                                            .clickable(enabled = enabled) { toggle() }
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Checkbox(checked = checked, enabled = enabled, onCheckedChange = { toggle() })
-                                        Text(
-                                            text = question.stem,
-                                            modifier = Modifier.weight(1f),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = palette.textPrimary,
-                                            maxLines = 3,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
                         }
+                    }
                 }
             }
-        }
-        item(key = "ai-counts-card", contentType = "ai_counts") {
-            LintiCard(shapeRadius = 18.dp) {
+            if (!topicMode) {
+                if (filtered.isEmpty()) {
+                    item(key = "ai-ref-empty", contentType = "ai_ref_empty") {
+                        Text(
+                            text = if (questions.isEmpty()) "当前题库暂无可参照题目" else "未找到匹配的题目",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
+                        )
+                    }
+                } else {
+                    items(
+                        items = filtered.take(80),
+                        key = { "ai-ref-${it.id}" },
+                        contentType = { "ai_ref_question" },
+                    ) { question ->
+                        val checked = question.id in selected
+                        val enabled = !loading && (checked || selected.size < 5)
+                        val toggle = { onSelected(if (checked) selected - question.id else selected + question.id) }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (checked) palette.primaryPale else palette.surface)
+                                .border(
+                                    1.dp,
+                                    if (checked) palette.primary.copy(alpha = 0.35f) else palette.line.copy(alpha = 0.65f),
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .toggleable(
+                                    value = checked,
+                                    enabled = enabled,
+                                    role = Role.Checkbox,
+                                    onValueChange = { toggle() },
+                                )
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Checkbox(checked = checked, enabled = enabled, onCheckedChange = null)
+                            Text(
+                                text = question.stem,
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textPrimary,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    if (filtered.size > 80) {
+                        item(key = "ai-ref-more", contentType = "ai_ref_more") {
+                            Text(
+                                text = "仅展示前 80 题（共 ${filtered.size} 题），可输入关键词缩小范围",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textTertiary,
+                                modifier = Modifier.padding(horizontal = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            item(key = "ai-counts-card", contentType = "ai_counts") {
+                LintiCard(shapeRadius = 18.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -889,7 +934,7 @@ internal fun AiQuestionFormContent(
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             AI_COUNT_PRESETS.forEach { preset ->
                                 val isMatched = xPairGroups == preset.xPairGroups &&
@@ -924,34 +969,9 @@ internal fun AiQuestionFormContent(
                             onGroupCount = onXPairGroups,
                             onClamped = onXPairClamped,
                         )
+                    }
                 }
             }
-        }
-        item(key = "ai-generate-button", contentType = "ai_generate_button") {
-            val canSubmit = !loading && hasSelection && withinLimit &&
-                if (topicMode) topic.isNotBlank() else selected.size in 1..5
-            PrimaryActionButton(
-                text = when {
-                    loading && progress != null && progress.totalBatches > 1 ->
-                        "生成中（${progress.currentBatch}/${progress.totalBatches} 批）…"
-                    loading -> "生成中…"
-                    !hasSelection -> "请选择至少 1 题"
-                    !withinLimit -> "超出上限（常规 ≤$AI_QUESTION_MAX_TOTAL 题 / 配对 ≤$AI_QUESTION_MAX_XPAIR_GROUPS 组）"
-                    xPairGroups > 0 && normalCount == 0 -> "生成 $xPairGroups 组配对"
-                    xPairGroups > 0 -> "生成 $normalCount 题 + $xPairGroups 组配对"
-                    else -> "生成 $normalCount 题"
-                },
-                icon = if (loading) null else Icons.Outlined.AutoAwesome,
-                enabled = canSubmit,
-                onClick = {
-                    focusManager.clearFocus(force = true)
-                    onGenerate()
-                },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("ai-generate"),
-            )
-        }
         if (loading) {
             item(key = "ai-loading-card", contentType = "ai_loading") {
                 LintiCard(
@@ -1023,6 +1043,42 @@ internal fun AiQuestionFormContent(
                 }
             }
         }
+        }
+        Surface(
+            color = palette.surface,
+            shadowElevation = 0.dp,
+        ) {
+            Column {
+                ThinDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                ) {
+                    PrimaryActionButton(
+                        text = when {
+                            loading && progress != null && progress.totalBatches > 1 ->
+                                "生成中（${progress.currentBatch}/${progress.totalBatches} 批）…"
+                            loading -> "生成中…"
+                            !hasSelection -> "请选择至少 1 题"
+                            !withinLimit -> "超出上限（常规 ≤$AI_QUESTION_MAX_TOTAL 题 / 配对 ≤$AI_QUESTION_MAX_XPAIR_GROUPS 组）"
+                            xPairGroups > 0 && normalCount == 0 -> "生成 $xPairGroups 组配对"
+                            xPairGroups > 0 -> "生成 $normalCount 题 + $xPairGroups 组配对"
+                            else -> "生成 $normalCount 题"
+                        },
+                        icon = if (loading) null else Icons.Outlined.AutoAwesome,
+                        enabled = canSubmit,
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            onGenerate()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("ai-generate"),
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1077,6 +1133,8 @@ internal fun AiDraftListContent(
 ) {
     val palette = LocalLintiPalette.current
     val (xPairFg, xPairBg) = xPairColors(palette)
+    var pendingDiscardDraft by remember { mutableStateOf<AiQuestionDraft?>(null) }
+    var pendingDiscardInvalidId by remember { mutableStateOf<Long?>(null) }
     val groupMembersByKey = remember(drafts) {
         drafts.filter { it.fields.isSharedOptions && !it.fields.draftGroupKey.isNullOrBlank() }
             .groupBy { it.fields.draftGroupKey!! }
@@ -1132,7 +1190,9 @@ internal fun AiDraftListContent(
                         Text(issue.category, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                     }
                     if (onDiscardInvalid != null) {
-                        TextButton(onClick = { onDiscardInvalid(issue.id) }) { Text("删除损坏草稿") }
+                        TextButton(onClick = { pendingDiscardInvalidId = issue.id }) {
+                            Text("删除损坏草稿", color = palette.error)
+                        }
                     }
                 }
             }
@@ -1209,7 +1269,9 @@ internal fun AiDraftListContent(
                     ThinDivider()
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TextButton(onClick = { onEdit(draft) }) { Text("编辑") }
-                        TextButton(onClick = { onDiscard(draft) }) { Text("丢弃", color = palette.textSecondary) }
+                        TextButton(onClick = { pendingDiscardDraft = draft }) {
+                            Text("丢弃", color = palette.error)
+                        }
                         Spacer(Modifier.weight(1f))
                         if (groupKey != null && groupMembers.size > 1 && onApproveGroup != null) {
                             PrimaryActionButton(
@@ -1231,6 +1293,34 @@ internal fun AiDraftListContent(
                 }
             }
         }
+    }
+
+    pendingDiscardDraft?.let { target ->
+        LintiConfirmationSheet(
+            title = "丢弃这道草稿？",
+            message = "丢弃后无法撤销，可重新使用 AI 生成。",
+            confirmLabel = "确认丢弃",
+            danger = true,
+            onDismiss = { pendingDiscardDraft = null },
+            onConfirm = {
+                pendingDiscardDraft = null
+                onDiscard(target)
+            },
+        )
+    }
+
+    pendingDiscardInvalidId?.let { invalidId ->
+        LintiConfirmationSheet(
+            title = "删除损坏草稿 #$invalidId？",
+            message = "删除后无法恢复。",
+            confirmLabel = "确认删除",
+            danger = true,
+            onDismiss = { pendingDiscardInvalidId = null },
+            onConfirm = {
+                pendingDiscardInvalidId = null
+                onDiscardInvalid?.invoke(invalidId)
+            },
+        )
     }
 }
 

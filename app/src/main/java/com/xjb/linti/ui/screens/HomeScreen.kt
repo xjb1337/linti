@@ -858,19 +858,42 @@ private fun HomeTopBar(
                 )
             }
         }
+        TopBarImportPill(
+            onClick = onImport,
+            filled = filledIcons,
+            modifier = Modifier.testTag("home-import-trigger"),
+        )
+    }
+}
+
+@Composable
+internal fun TopBarImportPill(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    filled: Boolean = LocalLintiFilledIcons.current,
+) {
+    val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val pillBg = if (isDark) palette.primary else palette.heroContainer
+    val pillFg = if (isDark) palette.onPrimary else palette.onHeroContainer
+    Box(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clip(CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
         Row(
             modifier = Modifier
-                .heightIn(min = 48.dp)
+                .heightIn(min = 40.dp)
                 .clip(CircleShape)
                 .background(pillBg)
-                .clickable(role = Role.Button, onClick = onImport)
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-                .testTag("home-import-trigger"),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Icon(
-                if (filledIcons) Icons.Filled.Add else Icons.Outlined.Add,
+                if (filled) Icons.Filled.Add else Icons.Outlined.Add,
                 contentDescription = null,
                 tint = pillFg,
                 modifier = Modifier.size(16.dp),
@@ -931,11 +954,32 @@ private fun ActiveExamDraftsCard(
                             color = palette.textSecondary,
                         )
                     }
-                    OutlinedActionButton(
-                        text = "继续考试",
-                        onClick = { onResume(draft.bankId) },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button) { onResume(draft.bankId) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        androidx.compose.material3.Surface(
+                            shape = CircleShape,
+                            color = palette.surface.copy(alpha = 0.85f),
+                            border = androidx.compose.foundation.BorderStroke(
+                                LintiBorders.hairline,
+                                palette.warning.copy(alpha = 0.45f),
+                            ),
+                        ) {
+                            Text(
+                                text = "继续考试",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.warning,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1618,21 +1662,45 @@ private fun EmptyWorkbenchOnboardingCard(
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onPasteImport,
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedActionButton(
-                    text = "文件导题",
-                    icon = Icons.Outlined.UploadFile,
-                    modifier = Modifier.weight(1f),
-                    onClick = onFileImport,
-                )
-                OutlinedActionButton(
-                    text = "体验示例题库（示例）",
-                    modifier = Modifier.weight(1f),
-                    onClick = onLoadSample,
-                )
+            val stackOnboardingButtons = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.2f
+            if (stackOnboardingButtons) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedActionButton(
+                        text = "文件导题",
+                        icon = Icons.Outlined.UploadFile,
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onFileImport,
+                    )
+                    OutlinedActionButton(
+                        text = "示例题库",
+                        compact = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = onLoadSample,
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedActionButton(
+                        text = "文件导题",
+                        icon = Icons.Outlined.UploadFile,
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = onFileImport,
+                    )
+                    OutlinedActionButton(
+                        text = "示例题库",
+                        compact = true,
+                        modifier = Modifier.weight(1f),
+                        onClick = onLoadSample,
+                    )
+                }
             }
             ThinDivider()
             Row(

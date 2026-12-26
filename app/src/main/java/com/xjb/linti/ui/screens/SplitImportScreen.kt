@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -42,6 +43,7 @@ import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
+import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.findActivity
 
@@ -53,6 +55,7 @@ fun SplitImportScreen(
 ) {
     val split by viewModel.splitImportState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val palette = LocalLintiPalette.current
 
     DisposableEffect(Unit) {
         onDispose {
@@ -88,6 +91,7 @@ fun SplitImportScreen(
                 hint = "支持 TXT、DOCX、PDF（需含可提取文字）",
                 slot = split.question,
                 icon = Icons.Outlined.Description,
+                enabled = !split.isMatching,
                 onSelect = {
                     questionLauncher.launch(
                         arrayOf(
@@ -104,6 +108,7 @@ fun SplitImportScreen(
                 hint = "支持 TXT、CSV、XLSX（首个工作表）",
                 slot = split.answer,
                 icon = Icons.Outlined.TableChart,
+                enabled = !split.isMatching,
                 onSelect = {
                     answerLauncher.launch(
                         arrayOf(
@@ -120,18 +125,32 @@ fun SplitImportScreen(
                 WarningNote(message = split.matchError.orEmpty())
             }
             Spacer(Modifier.height(4.dp))
-            PrimaryActionButton(
-                text = if (split.isMatching) "正在匹配…" else "匹配并校对",
-                enabled = split.canMatch,
-                modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    viewModel.launchTask {
-                        if (viewModel.matchSplitFiles()) {
-                            onMatched()
-                        }
-                    }
-                },
-            )
+        }
+        Surface(
+            color = palette.surface,
+            shadowElevation = 0.dp,
+        ) {
+            Column {
+                ThinDivider()
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                ) {
+                    PrimaryActionButton(
+                        text = if (split.isMatching) "正在匹配…" else "匹配并校对",
+                        enabled = split.canMatch,
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            viewModel.launchTask {
+                                if (viewModel.matchSplitFiles()) {
+                                    onMatched()
+                                }
+                            }
+                        },
+                    )
+                }
+            }
         }
     }
 }
@@ -142,6 +161,7 @@ private fun SplitFileSlotCard(
     hint: String,
     slot: SplitSlotUiState,
     icon: ImageVector,
+    enabled: Boolean = true,
     onSelect: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
@@ -190,6 +210,7 @@ private fun SplitFileSlotCard(
             OutlinedActionButton(
                 text = if (slot.isSelected) "更换文件" else "选择文件",
                 icon = if (slot.isSelected) Icons.Outlined.UploadFile else Icons.AutoMirrored.Outlined.CallSplit,
+                enabled = enabled,
                 modifier = Modifier.fillMaxWidth(),
                 onClick = onSelect,
             )

@@ -81,6 +81,7 @@ fun FlashcardsScreen(
     var index by rememberSaveable(effectiveBankId) { mutableIntStateOf(0) }
     var showAnswer by rememberSaveable(effectiveBankId) { mutableStateOf(false) }
     var saving by remember(effectiveBankId) { mutableStateOf(false) }
+    var rateResetKey by remember(effectiveBankId) { mutableIntStateOf(0) }
     var tick by remember(effectiveBankId) { mutableIntStateOf(0) }
 
     LaunchedEffect(effectiveBankId) {
@@ -176,11 +177,15 @@ fun FlashcardsScreen(
                         showAnswer = false
                     } finally {
                         saving = false
+                        rateResetKey++
                     }
                 }
+            } else {
+                rateResetKey++
             }
         },
         answerExtra = { question -> AiExplanationSection(question.id, viewModel) },
+        rateResetKey = rateResetKey,
     )
 }
 
@@ -209,6 +214,7 @@ internal fun FlashcardStudyContent(
     onNext: () -> Unit,
     onRate: ((FlashcardRating) -> Unit)? = null,
     answerExtra: @Composable (Question) -> Unit = {},
+    rateResetKey: Int = 0,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LintiPageHeader(
@@ -250,19 +256,26 @@ internal fun FlashcardStudyContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            LintiFilterChip(
-                selected = !all,
-                onClick = { onModeChange(false) },
-                label = "待复习 $dueCount",
-                enabled = !saving,
-            )
-            LintiFilterChip(
-                selected = all,
-                onClick = { onModeChange(true) },
-                label = "全部",
-                enabled = !saving,
-            )
-            Spacer(Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LintiFilterChip(
+                    selected = !all,
+                    onClick = { onModeChange(false) },
+                    label = "待复习 $dueCount",
+                    enabled = !saving,
+                )
+                LintiFilterChip(
+                    selected = all,
+                    onClick = { onModeChange(true) },
+                    label = "全部",
+                    enabled = !saving,
+                )
+            }
             if (canUndo) {
                 TextButton(
                     onClick = onUndo,
@@ -299,17 +312,14 @@ internal fun FlashcardStudyContent(
                 fuzzyDays = fuzzyDays,
                 onRate = onRate,
                 fontScale = fontScale,
+                rateResetKey = rateResetKey,
             )
         } else {
-            LintiCard(
-                modifier = Modifier.padding(20.dp),
-                containerColor = LocalLintiPalette.current.primaryPale,
-            ) {
-                EmptyState(
-                    title = if (loading) "正在载入" else if (all) "暂无可翻看的题目" else "今天复习完了",
-                    message = if (!loading && !all) nextDueText?.let { "下次到期：$it" } else null,
-                )
-            }
+            EmptyState(
+                title = if (loading) "正在载入" else if (all) "暂无可翻看的题目" else "今天复习完了",
+                message = if (!loading && !all) nextDueText?.let { "下次到期：$it" } else null,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            )
         }
     }
 }

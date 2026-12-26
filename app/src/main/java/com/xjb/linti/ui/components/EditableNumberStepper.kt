@@ -1,12 +1,16 @@
 package com.xjb.linti.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -20,6 +24,7 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,6 +38,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -49,6 +55,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 /**
@@ -142,7 +149,7 @@ fun EditableNumberStepper(
             .clip(RoundedCornerShape(10.dp))
             .background(palette.background)
             .border(1.dp, palette.line, RoundedCornerShape(10.dp))
-            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .padding(horizontal = 2.dp)
     } else {
         modifier
     }
@@ -150,7 +157,7 @@ fun EditableNumberStepper(
     Row(
         modifier = containerModifier,
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(if (framed) 2.dp else 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         StepperIconButton(
             enabled = canDecrement,
@@ -179,14 +186,9 @@ fun EditableNumberStepper(
             horizontalArrangement = Arrangement.Center,
             modifier = Modifier
                 .widthIn(min = minValueWidth, max = maxValueWidth + if (suffix.isNotEmpty()) 36.dp else 0.dp)
+                .heightIn(min = 36.dp)
                 .clip(RoundedCornerShape(7.dp))
-                .background(
-                    when {
-                        isFocused -> palette.background
-                        framed -> Color.Transparent
-                        else -> Color.Transparent
-                    },
-                )
+                .background(if (isFocused) palette.background else Color.Transparent)
                 .then(
                     if (isFocused) {
                         Modifier.border(1.dp, effectiveActiveColor.copy(alpha = 0.6f), RoundedCornerShape(7.dp))
@@ -301,31 +303,49 @@ private fun StepperIconButton(
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) LintiMotion.ButtonPressScale else 1f,
+        animationSpec = tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "stepper press",
+    )
+    val touchSize = maxOf(size, 48.dp)
     val shape = RoundedCornerShape(8.dp)
     Box(
         modifier = Modifier
-            .size(size)
-            .clip(shape)
-            .background(if (enabled) palette.background else palette.background.copy(alpha = 0.55f))
-            .border(
-                0.75.dp,
-                if (enabled) palette.line.copy(alpha = 0.9f) else palette.line.copy(alpha = 0.4f),
-                shape,
-            )
+            .size(touchSize)
             .clickable(
                 enabled = enabled,
                 role = Role.Button,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+                interactionSource = interaction,
+                indication = ripple(bounded = false, radius = 20.dp),
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
                 },
             )
-            .semantics { contentDescription = description }
+            .semantics(mergeDescendants = true) { contentDescription = description }
             .then(if (tag != null) Modifier.testTag(tag) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
-        content()
+        Box(
+            modifier = Modifier
+                .size(size)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(shape)
+                .background(if (enabled) palette.background else palette.background.copy(alpha = 0.55f))
+                .border(
+                    0.75.dp,
+                    if (enabled) palette.line.copy(alpha = 0.9f) else palette.line.copy(alpha = 0.4f),
+                    shape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
     }
 }

@@ -62,11 +62,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.blur
@@ -491,7 +488,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 var importNotice by remember(bankId) { mutableStateOf<ImportBatchNotice?>(null) }
                 var importBatchOnly by rememberSaveable(bankId) { mutableStateOf(false) }
                 var pendingImportPractice by remember { mutableStateOf<ImportBatchNotice?>(null) }
-                val bankScope = rememberCoroutineScope()
                 LaunchedEffect(pendingImportNotice?.id, bankId) {
                     val notice = pendingImportNotice
                     if (notice != null && notice.bankId == bankId) {
@@ -580,7 +576,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                                 questions = visibleQuestionSummaries,
                                 chapters = chapters,
                                 onPracticeFiltered = { ids ->
-                                    bankScope.launch(Dispatchers.Main.immediate) {
+                                    viewModel.launchTask {
                                         val result = viewModel.startFilteredBankQuiz(bankId, ids)
                                         if (result.started) {
                                             navController.navigate(Routes.Quiz)

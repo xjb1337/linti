@@ -73,6 +73,12 @@ fun HighlightableStemText(
     LaunchedEffect(showClearSheet) {
         onClearSheetVisibilityChange(showClearSheet)
     }
+    LaunchedEffect(resolvedHighlightMode) {
+        if (!resolvedHighlightMode) {
+            activeStart = null
+            activeEnd = null
+        }
+    }
     DisposableEffect(Unit) {
         onDispose { onClearSheetVisibilityChange(false) }
     }

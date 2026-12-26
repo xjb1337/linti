@@ -164,6 +164,7 @@ fun QuizScreen(
     var replayStarting by remember(quiz.sessionToken) { mutableStateOf(false) }
     var completionNotified by rememberSaveable(quiz.sessionToken) { mutableStateOf(false) }
     var highlightClearSheetOpen by remember { mutableStateOf(false) }
+    var highlightModeQuestionId by rememberSaveable(quiz.sessionToken) { mutableStateOf<Long?>(null) }
     var hasInputFocus by remember { mutableStateOf(false) }
     var hasFollowUpFocus by remember { mutableStateOf(false) }
     var noteRefresh by remember { mutableIntStateOf(0) }
@@ -186,6 +187,10 @@ fun QuizScreen(
     LaunchedEffect(quiz.currentIndex, quiz.sessionToken) {
         hasInputFocus = false
         hasFollowUpFocus = false
+        val activeQid = quiz.currentQuestion?.questionId
+        if (highlightModeQuestionId != activeQid) {
+            highlightModeQuestionId = null
+        }
     }
     val onNextQuestion by rememberUpdatedState(viewModel::nextQuestion)
     val onPrevQuestion by rememberUpdatedState(viewModel::previousQuestion)
@@ -331,74 +336,70 @@ fun QuizScreen(
         val resumablePractice = lastPracticeSession
         Column(modifier = Modifier.fillMaxSize()) {
             LintiPageHeader(modifier = Modifier.padding(horizontal = 16.dp), title = "答题", onBack = onBack)
-            LintiCard(
-                modifier = Modifier.padding(20.dp),
-                containerColor = palette.primaryPale,
-            ) {
-                EmptyState(
-                    title = "当前没有进行中的答题",
-                    message = when {
-                        activeExamDraft != null -> if (activeExamBankName != null) {
-                            "检测到未完成的模拟考试「$activeExamBankName」"
-                        } else {
-                            "检测到未完成的模拟考试"
-                        }
-                        resumablePractice != null -> "检测到上次未完成的练习「${resumablePractice.bankName}」"
-                        else -> null
-                    },
-                    action = {
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (activeExamDraft != null) {
-                                PrimaryActionButton(
-                                    text = if (isRestoring) "正在恢复…" else "继续未完成的考试",
-                                    enabled = !isRestoring,
-                                    modifier = Modifier.fillMaxWidth().testTag("quiz-restore-exam"),
-                                    onClick = {
-                                        viewModel.launchTask {
-                                            isRestoring = true
-                                            try {
-                                                val result = viewModel.resumeExam(activeExamDraft.bankId)
-                                                if (!result.started) {
-                                                    viewModel.showMessage(result.message ?: "无法继续考试")
-                                                }
-                                            } finally {
-                                                isRestoring = false
+            EmptyState(
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                title = "当前没有进行中的答题",
+                message = when {
+                    activeExamDraft != null -> if (activeExamBankName != null) {
+                        "检测到未完成的模拟考试「$activeExamBankName」"
+                    } else {
+                        "检测到未完成的模拟考试"
+                    }
+                    resumablePractice != null -> "检测到上次未完成的练习「${resumablePractice.bankName}」"
+                    else -> null
+                },
+                action = {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (activeExamDraft != null) {
+                            PrimaryActionButton(
+                                text = if (isRestoring) "正在恢复…" else "继续未完成的考试",
+                                enabled = !isRestoring,
+                                modifier = Modifier.fillMaxWidth().testTag("quiz-restore-exam"),
+                                onClick = {
+                                    viewModel.launchTask {
+                                        isRestoring = true
+                                        try {
+                                            val result = viewModel.resumeExam(activeExamDraft.bankId)
+                                            if (!result.started) {
+                                                viewModel.showMessage(result.message ?: "无法继续考试")
                                             }
+                                        } finally {
+                                            isRestoring = false
                                         }
-                                    },
-                                )
-                            } else if (resumablePractice != null) {
-                                PrimaryActionButton(
-                                    text = if (isRestoring) "正在恢复…" else "继续上次练习",
-                                    enabled = !isRestoring,
-                                    modifier = Modifier.fillMaxWidth().testTag("quiz-restore-practice"),
-                                    onClick = {
-                                        viewModel.launchTask {
-                                            isRestoring = true
-                                            try {
-                                                val result = viewModel.resumeLastPractice()
-                                                if (!result.started) {
-                                                    viewModel.showMessage(result.message ?: "无法继续练习")
-                                                }
-                                            } finally {
-                                                isRestoring = false
+                                    }
+                                },
+                            )
+                        } else if (resumablePractice != null) {
+                            PrimaryActionButton(
+                                text = if (isRestoring) "正在恢复…" else "继续上次练习",
+                                enabled = !isRestoring,
+                                modifier = Modifier.fillMaxWidth().testTag("quiz-restore-practice"),
+                                onClick = {
+                                    viewModel.launchTask {
+                                        isRestoring = true
+                                        try {
+                                            val result = viewModel.resumeLastPractice()
+                                            if (!result.started) {
+                                                viewModel.showMessage(result.message ?: "无法继续练习")
                                             }
+                                        } finally {
+                                            isRestoring = false
                                         }
-                                    },
-                                )
-                            }
-                            OutlinedActionButton(
-                                text = "返回",
-                                onClick = onBack,
-                                modifier = Modifier.fillMaxWidth(),
+                                    }
+                                },
                             )
                         }
-                    },
-                )
-            }
+                        OutlinedActionButton(
+                            text = "返回",
+                            onClick = onBack,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                },
+            )
         }
         return
     }
@@ -668,9 +669,12 @@ fun QuizScreen(
                 }
             }
             val pagerBlock: @Composable (Modifier) -> Unit = { pagerMod ->
+                val activeHighlightMode = highlightModeQuestionId != null &&
+                    highlightModeQuestionId == currentVisible?.questionId
                 key(quiz.sessionToken) {
                     HorizontalPager(
                         state = pagerState,
+                        userScrollEnabled = !activeHighlightMode,
                         modifier = pagerMod
                             .pointerInput(quiz.sessionToken) {
                                 awaitPointerEventScope {
@@ -744,6 +748,14 @@ fun QuizScreen(
                             onHighlightClearSheetChange = { open -> highlightClearSheetOpen = open },
                             onInputFocusChanged = { focused -> hasInputFocus = focused },
                             onFollowUpFocusChanged = { focused -> hasFollowUpFocus = focused },
+                            highlightMode = highlightModeQuestionId == qid,
+                            onHighlightModeChange = { enabled ->
+                                highlightModeQuestionId = when {
+                                    enabled -> qid
+                                    highlightModeQuestionId == qid -> null
+                                    else -> highlightModeQuestionId
+                                }
+                            },
                         )
                     }
                 }
@@ -987,7 +999,7 @@ fun QuizScreen(
                                 if (!compactNavLabels) {
                                     Text(
                                         text = "上一题",
-                                        style = MaterialTheme.typography.labelMedium,
+                                        style = MaterialTheme.typography.labelLarge,
                                         color = if (hasPrev) palette.textPrimary else palette.textTertiary,
                                         maxLines = 1,
                                         softWrap = false,
@@ -1030,6 +1042,7 @@ fun QuizScreen(
                                         color = palette.primary,
                                         maxLines = 1,
                                         softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
                                     )
                                     if (showCounts) {
                                         Spacer(Modifier.width(8.dp))
@@ -1075,7 +1088,8 @@ fun QuizScreen(
                             val primaryAction = primaryNavigation
                             val primaryEnabled = primaryAction != QuizPrimaryNavigationAction.Disabled
                             val primaryLabel = when (primaryAction) {
-                                is QuizPrimaryNavigationAction.CatchUp -> "补做剩余 ${primaryAction.remaining} 题"
+                                is QuizPrimaryNavigationAction.CatchUp ->
+                                    if (compactNavLabels) "补做 ${primaryAction.remaining}" else "补做剩余 ${primaryAction.remaining} 题"
                                 QuizPrimaryNavigationAction.Summary -> "本轮总结"
                                 QuizPrimaryNavigationAction.Next,
                                 QuizPrimaryNavigationAction.Disabled -> "下一题"
@@ -1095,7 +1109,7 @@ fun QuizScreen(
                             Row(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .widthIn(min = 48.dp)
+                                    .widthIn(min = 48.dp, max = if (compactNavLabels) 128.dp else 180.dp)
                                     .clip(CircleShape)
                                     .background(nextBg)
                                     .clickable(enabled = primaryEnabled) {
@@ -1113,8 +1127,8 @@ fun QuizScreen(
                                         }
                                     }
                                     .padding(
-                                        start = if (compactNavLabels) 12.dp else 10.dp,
-                                        end = if (compactNavLabels) 12.dp else 6.dp,
+                                        start = if (compactNavLabels) 10.dp else 10.dp,
+                                        end = if (compactNavLabels) 8.dp else 6.dp,
                                     )
                                     .semantics {
                                         contentDescription = primaryLabel

@@ -1,6 +1,7 @@
 package com.xjb.linti.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -20,8 +21,8 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -40,10 +41,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.Chapter
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
+import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.QuestionDraftEditor
+import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.findActivity
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.util.UUID
@@ -65,13 +68,43 @@ fun QuestionEditScreen(
     val loading = session?.loading ?: true
     val addingImage = session?.addingImage ?: false
     val saveLocked = session?.saving == true || session?.saved == true
+    val original = session?.original
+    val isDirty = draft != null && !loading && !saveLocked && if (original != null) {
+        draft.stem != original.stem ||
+            draft.type != original.type ||
+            draft.answer != original.answer ||
+            draft.explanation != original.explanation ||
+            draft.options != original.options ||
+            draft.acceptedAnswers != original.acceptedAnswers ||
+            draft.knowledgePoint != original.knowledgePoint ||
+            draft.tags != original.tags ||
+            draft.images != original.images ||
+            draft.needsReview != original.needsReview ||
+            bankId != original.bankId ||
+            chapterId != original.chapterId
+    } else {
+        draft.stem.isNotBlank() ||
+            draft.answer.isNotBlank() ||
+            draft.explanation.isNotBlank() ||
+            draft.images.isNotEmpty() ||
+            draft.options.any { it.text.isNotBlank() } ||
+            !draft.knowledgePoint.isNullOrBlank() ||
+            !draft.tags.isNullOrBlank() ||
+            chapterId != null
+    }
 
     var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
     var chapterMenu by remember { mutableStateOf(false) }
     var bankMenu by remember { mutableStateOf(false) }
+    var confirmDiscard by remember { mutableStateOf(false) }
     val context = LocalContext.current
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraReady by rememberSaveable { mutableStateOf(false) }
+
+    val handleBack = {
+        if (isDirty) confirmDiscard = true else onBack()
+    }
+    BackHandler(enabled = isDirty, onBack = handleBack)
 
     LaunchedEffect(questionId, newBankId, sessionToken) {
         viewModel.ensureQuestionEditSession(questionId, newBankId, sessionToken)
@@ -133,16 +166,12 @@ fun QuestionEditScreen(
         viewModel.saveQuestionEditSession(sessionKey, sessionToken)
     }
 
+    val palette = LocalLintiPalette.current
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         LintiPageHeader(
             modifier = Modifier.padding(horizontal = 16.dp),
             title = if (newBankId != null) "新增题目" else "编辑本题",
-            onBack = onBack,
-            actions = {
-                TextButton(enabled = draft != null && !saveLocked && !addingImage, onClick = { save() }) {
-                    Text("保存", color = LocalLintiPalette.current.primary)
-                }
-            },
+            onBack = handleBack,
         )
         when {
             loading || saveLocked -> {
@@ -152,7 +181,7 @@ fun QuestionEditScreen(
                         session?.saved == true -> "已保存"
                         else -> "保存中…"
                     }
-                    Text(status, style = MaterialTheme.typography.bodyMedium, color = LocalLintiPalette.current.textSecondary)
+                    Text(status, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
                 }
             }
             draft == null -> {
@@ -216,6 +245,7 @@ fun QuestionEditScreen(
                         index = 0,
                         onChange = { viewModel.updateQuestionEditDraft(sessionKey, sessionToken, it) },
                         editImages = true,
+                        editorKey = questionId to sessionToken,
                         imageControls = {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 val enabled = !addingImage && draft.images.size < 4
@@ -232,15 +262,43 @@ fun QuestionEditScreen(
                             }
                         },
                     )
-                    Spacer(Modifier.height(12.dp))
-                    PrimaryActionButton(
-                        text = "保存修改",
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !addingImage,
-                        onClick = { save() },
-                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+                Surface(
+                    color = palette.surface,
+                    shadowElevation = 0.dp,
+                ) {
+                    Column {
+                        ThinDivider()
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                        ) {
+                            PrimaryActionButton(
+                                text = "保存修改",
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !saveLocked && !addingImage,
+                                onClick = { save() },
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if (confirmDiscard) {
+        LintiConfirmationSheet(
+            title = "放弃未保存的修改？",
+            message = "离开后当前编辑内容将不会保存。",
+            confirmLabel = "放弃修改",
+            danger = true,
+            onDismiss = { confirmDiscard = false },
+            onConfirm = {
+                confirmDiscard = false
+                onBack()
+            },
+        )
     }
 }

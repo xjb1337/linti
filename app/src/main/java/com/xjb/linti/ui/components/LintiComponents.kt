@@ -48,11 +48,11 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -79,6 +79,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -399,6 +400,9 @@ fun PrimaryActionButton(
     }
 }
 
+private val DefaultOutlinedActionPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
+private val CompactOutlinedActionPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+
 @Composable
 fun OutlinedActionButton(
     text: String,
@@ -406,7 +410,8 @@ fun OutlinedActionButton(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     icon: ImageVector? = null,
-    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+    contentPadding: PaddingValues = DefaultOutlinedActionPadding,
+    compact: Boolean = false,
 ) {
     val palette = LocalLintiPalette.current
     val interaction = remember { MutableInteractionSource() }
@@ -416,7 +421,70 @@ fun OutlinedActionButton(
         tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
         label = "button press",
     )
+    val resolvedPadding = if (compact && contentPadding === DefaultOutlinedActionPadding) {
+        CompactOutlinedActionPadding
+    } else {
+        contentPadding
+    }
     OutlinedButton(
+        onClick = onClick,
+        interactionSource = interaction,
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .heightIn(min = if (compact) 48.dp else 50.dp),
+        enabled = enabled,
+        shape = CircleShape,
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (enabled) {
+                palette.textSecondary.copy(alpha = 0.38f)
+            } else {
+                palette.line.copy(alpha = 0.55f)
+            },
+        ),
+        contentPadding = resolvedPadding,
+        colors = ButtonDefaults.outlinedButtonColors(
+            containerColor = Color.Transparent,
+            contentColor = palette.textPrimary,
+            disabledContainerColor = Color.Transparent,
+            disabledContentColor = palette.textTertiary,
+        ),
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(if (compact) 16.dp else 18.dp))
+            Spacer(Modifier.width(if (compact) 5.dp else 6.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun DangerActionButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    icon: ImageVector? = null,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
+) {
+    val palette = LocalLintiPalette.current
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed) LintiMotion.ButtonPressScale else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "danger button press",
+    )
+    Button(
         onClick = onClick,
         interactionSource = interaction,
         modifier = modifier
@@ -427,23 +495,28 @@ fun OutlinedActionButton(
             .heightIn(min = 50.dp),
         enabled = enabled,
         shape = CircleShape,
-        border = BorderStroke(LintiBorders.hairline, if (enabled) palette.line.copy(alpha = 0.7f) else palette.line.copy(alpha = 0.35f)),
+        elevation = ButtonDefaults.buttonElevation(
+            defaultElevation = 0.dp,
+            pressedElevation = 0.dp,
+            focusedElevation = 0.dp,
+            hoveredElevation = 0.dp,
+            disabledElevation = 0.dp,
+        ),
         contentPadding = contentPadding,
-        colors = ButtonDefaults.outlinedButtonColors(
-            containerColor = palette.surfaceContainer.copy(alpha = 0.65f),
-            contentColor = palette.textPrimary,
-            disabledContainerColor = palette.surfaceContainer,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = palette.error,
+            contentColor = palette.onError,
+            disabledContainerColor = lerp(palette.background, palette.line, 0.55f),
             disabledContentColor = palette.textTertiary,
         ),
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
+            Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(7.dp))
         }
         Text(
             text = text,
             style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -553,11 +626,13 @@ fun LintiSearchField(
         singleLine = true,
         shape = CircleShape,
         textStyle = MaterialTheme.typography.bodyMedium,
-        colors = TextFieldDefaults.colors(
-            focusedIndicatorColor = palette.primary,
-            unfocusedIndicatorColor = palette.line,
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = palette.primary,
+            unfocusedBorderColor = palette.line,
             focusedContainerColor = palette.surface,
             unfocusedContainerColor = palette.surfaceLow,
+            focusedTextColor = palette.textPrimary,
+            unfocusedTextColor = palette.textPrimary,
             cursorColor = palette.primary,
         ),
     )
@@ -722,21 +797,28 @@ fun EmptyState(
     title: String,
     modifier: Modifier = Modifier,
     message: String? = null,
+    contentPadding: PaddingValues = PaddingValues(28.dp),
     action: (@Composable () -> Unit)? = null,
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(28.dp),
+            .padding(contentPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(title, style = MaterialTheme.typography.titleMedium, color = LocalLintiPalette.current.textPrimary)
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = LocalLintiPalette.current.textPrimary,
+            textAlign = TextAlign.Center,
+        )
         if (message != null) {
             Spacer(Modifier.height(6.dp))
             Text(
-                message,
+                text = message,
                 style = MaterialTheme.typography.bodySmall,
                 color = LocalLintiPalette.current.textSecondary,
+                textAlign = TextAlign.Center,
             )
         }
         if (action != null) {

@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListState
@@ -164,7 +166,7 @@ fun LintiCollapsingPage(
     }
 }
 
-/** Centers the title while reserving equal space for the controls on either side. */
+/** Centers the title when symmetrical room allows, otherwise yields safely to wider actions. */
 @Composable
 internal fun LintiCompactHeader(
     title: String,
@@ -174,14 +176,27 @@ internal fun LintiCompactHeader(
     actions: @Composable RowScope.() -> Unit = {},
 ) {
     val palette = LocalLintiPalette.current
+    val density = LocalDensity.current
     var leftWidth by remember { mutableIntStateOf(0) }
     var rightWidth by remember { mutableIntStateOf(0) }
-    val inset = with(LocalDensity.current) { maxOf(leftWidth, rightWidth).toDp() }
-    Box(modifier.fillMaxWidth().height(54.dp)) {
+    BoxWithConstraints(modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+        val leftDp = with(density) { leftWidth.toDp() }
+        val rightDp = with(density) { rightWidth.toDp() }
+        val startSafe = if (leftWidth > 0) leftDp + 8.dp else 16.dp
+        val endSafe = if (rightWidth > 0) rightDp + 8.dp else 16.dp
+        val symmetricInset = maxOf(startSafe, endSafe)
+        val canCenterSymmetrically = maxWidth - symmetricInset * 2 >= 120.dp
         Text(
             text = title,
-            modifier = Modifier.align(Alignment.Center).padding(horizontal = inset),
-            textAlign = TextAlign.Center,
+            modifier = if (canCenterSymmetrically) {
+                Modifier.align(Alignment.Center).padding(horizontal = symmetricInset)
+            } else {
+                Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.CenterStart)
+                    .padding(start = startSafe, end = endSafe)
+            },
+            textAlign = if (canCenterSymmetrically) TextAlign.Center else TextAlign.Start,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             style = MaterialTheme.typography.titleMedium,

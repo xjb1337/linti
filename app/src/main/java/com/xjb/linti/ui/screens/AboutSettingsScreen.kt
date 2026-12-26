@@ -28,6 +28,7 @@ import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
+import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SettingSwitchRow
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
@@ -37,6 +38,7 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 fun AboutSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val autoCheckUpdates by viewModel.autoCheckUpdates.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val palette = LocalLintiPalette.current
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("关于与更新", pageListState, onBack = onBack) {
@@ -50,12 +52,15 @@ fun AboutSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
             }
             item {
                 LintiCard(shapeRadius = 20.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Icon(
                                 Icons.Outlined.Download,
                                 contentDescription = null,
-                                tint = LocalLintiPalette.current.primary,
+                                tint = palette.primary,
                                 modifier = Modifier.size(21.dp),
                             )
                             Spacer(Modifier.width(8.dp))
@@ -63,20 +68,50 @@ fun AboutSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                 Text(
                                     text = "临题 v${BuildConfig.VERSION_NAME}",
                                     style = MaterialTheme.typography.titleMedium,
-                                    color = LocalLintiPalette.current.textPrimary,
+                                    color = palette.textPrimary,
                                 )
-                                updateState.release?.let { release ->
-                                    Text(
-                                        text = "新版本 v${release.version}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = LocalLintiPalette.current.warning,
-                                    )
+                                val statusText = when {
+                                    updateState.downloading -> "正在下载更新…"
+                                    updateState.checking -> "正在检查新版本…"
+                                    updateState.release != null -> "发现新版本 v${updateState.release?.version}"
+                                    !updateState.message.isNullOrBlank() -> updateState.message.orEmpty()
+                                    else -> "点击检查是否有可用更新"
                                 }
+                                val statusColor = when {
+                                    updateState.release != null -> palette.warning
+                                    updateState.messageIsError -> palette.error
+                                    else -> palette.textSecondary
+                                }
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor,
+                                )
                             }
+                            Spacer(Modifier.width(8.dp))
                             OutlinedActionButton(
                                 text = if (updateState.checking) "检查中…" else "检查更新",
+                                compact = true,
                                 enabled = !updateState.checking && !updateState.downloading,
                                 onClick = { viewModel.checkForUpdates() },
+                            )
+                        }
+                        if (updateState.release != null) {
+                            PrimaryActionButton(
+                                text = when {
+                                    updateState.downloading -> "正在下载更新…"
+                                    updateState.permissionRequired -> "授权并安装更新"
+                                    else -> "下载并安装 v${updateState.release?.version}"
+                                },
+                                enabled = !updateState.downloading,
+                                modifier = Modifier.fillMaxWidth(),
+                                onClick = {
+                                    if (updateState.permissionRequired) {
+                                        viewModel.openInstallPermissionSettings()
+                                    } else {
+                                        viewModel.downloadAndInstallUpdate()
+                                    }
+                                },
                             )
                         }
                         ThinDivider()
@@ -92,7 +127,7 @@ fun AboutSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                 Text(
                     text = "临题是一款本地优先的刷题工具：题库与作答保存在本机，AI 能力可选配置。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = LocalLintiPalette.current.textSecondary,
+                    color = palette.textSecondary,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }

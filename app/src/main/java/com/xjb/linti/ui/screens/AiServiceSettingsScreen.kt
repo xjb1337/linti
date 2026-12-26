@@ -1,6 +1,7 @@
 package com.xjb.linti.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -9,11 +10,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -21,8 +24,10 @@ import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.SmartToy
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.aigeneration.AiEndpointValidator
@@ -45,13 +51,16 @@ import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
+import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
+import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SettingSwitchRow
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
+import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
@@ -65,6 +74,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     var baseUrl by remember { mutableStateOf(settings.baseUrl) }
     var model by remember { mutableStateOf(settings.model) }
     var apiKey by remember { mutableStateOf("") }
+    var showClearKeyConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(settings.provider, settings.baseUrl, settings.model) {
         provider = settings.provider
@@ -118,16 +128,10 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
             }
             if (plaintextFallback) {
                 item(key = "plaintext-fallback-warning") {
-                    LintiCard(
+                    WarningNote(
+                        message = "当前设备密钥库（Keystore）不可用，API Key 暂时以应用私有明文存储；请谨慎使用或随时清除密钥。",
                         modifier = Modifier.testTag("plaintext-fallback-warning"),
-                        shapeRadius = 16.dp,
-                        containerColor = LocalLintiPalette.current.warningSoft,
-                        borderColor = LocalLintiPalette.current.warning.copy(alpha = 0.4f),
-                    ) {
-                        WarningNote(
-                            message = "当前设备密钥库（Keystore）不可用，API Key 暂时以应用私有明文存储；请谨慎使用或随时清除密钥。",
-                        )
-                    }
+                    )
                 }
             }
             item {
@@ -321,7 +325,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedActionButton(
+                            PrimaryActionButton(
                                 text = "保存设置",
                                 modifier = Modifier.weight(1f).testTag("save-ai-settings"),
                                 onClick = { saveAiSettings() },
@@ -337,13 +341,27 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                     )
                                 },
                             )
-                            if (settings.hasApiKey) {
-                                OutlinedActionButton(
-                                    text = "清除",
-                                    onClick = {
-                                        viewModel.clearApiKey()
-                                        viewModel.clearAiConnectionTest()
-                                    },
+                        }
+                        if (settings.hasApiKey) {
+                            val palette = LocalLintiPalette.current
+                            OutlinedButton(
+                                onClick = { showClearKeyConfirm = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("clear-ai-api-key"),
+                                shape = CircleShape,
+                                border = BorderStroke(LintiBorders.hairline, palette.error.copy(alpha = 0.45f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = palette.errorSoft,
+                                    contentColor = palette.error,
+                                ),
+                            ) {
+                                Text(
+                                    text = "清除已保存的 API Key",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -376,6 +394,20 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                 }
             }
         }
+    }
+    if (showClearKeyConfirm) {
+        LintiConfirmationSheet(
+            title = "清除 API Key？",
+            message = "这会移除本机保存的密钥，之后需重新配置才能使用 AI 出题、解析与识图功能。",
+            confirmLabel = "确认清除",
+            danger = true,
+            onDismiss = { showClearKeyConfirm = false },
+            onConfirm = {
+                showClearKeyConfirm = false
+                viewModel.clearApiKey()
+                viewModel.clearAiConnectionTest()
+            },
+        )
     }
 }
 

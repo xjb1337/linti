@@ -264,7 +264,7 @@ private fun UnifiedImportPanelContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .clickable(role = Role.Button) { showFormatPills = !showFormatPills }
                 .padding(horizontal = 4.dp, vertical = 4.dp)
@@ -300,7 +300,7 @@ private fun UnifiedImportPanelContent(
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 FormatQuickPill(Icons.Outlined.PictureAsPdf, "PDF") { onOpenDocumentKind(DocumentKind.PDF) }
                 FormatQuickPill(Icons.Outlined.Description, "Word") { onOpenDocumentKind(DocumentKind.DOCX) }
@@ -314,10 +314,11 @@ private fun UnifiedImportPanelContent(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(palette.warningSoft)
-                    .clickable(onClick = onOpenAiSettings)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .clickable(role = Role.Button, onClick = onOpenAiSettings)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -460,24 +461,34 @@ private fun RecognitionOption(
     val palette = LocalLintiPalette.current
     Box(
         modifier = modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) palette.surface else Color.Transparent)
-            .border(
-                width = if (selected) 1.dp else 0.dp,
-                color = if (selected) palette.line else Color.Transparent,
-                shape = RoundedCornerShape(9.dp),
-            )
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
-            .padding(vertical = 8.dp),
+            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) palette.primary else palette.textSecondary,
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 38.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(if (selected) palette.surface else Color.Transparent)
+                .border(
+                    width = if (selected) com.xjb.linti.ui.theme.LintiBorders.hairline else 0.dp,
+                    color = if (selected) palette.line else Color.Transparent,
+                    shape = RoundedCornerShape(9.dp),
+                )
+                .padding(vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (selected) palette.primary else palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -489,19 +500,30 @@ private fun FormatQuickPill(
     onClick: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
-    Row(
+    Box(
         modifier = Modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 48.dp)
             .clip(CircleShape)
-            .background(palette.surfaceContainer)
-            .border(1.dp, palette.line.copy(alpha = 0.65f), CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(15.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textPrimary, maxLines = 1)
+        Row(
+            modifier = Modifier
+                .heightIn(min = 36.dp)
+                .clip(CircleShape)
+                .background(palette.surfaceContainer)
+                .border(
+                    com.xjb.linti.ui.theme.LintiBorders.hairline,
+                    palette.line.copy(alpha = 0.65f),
+                    CircleShape,
+                )
+                .padding(horizontal = 12.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(15.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = palette.textPrimary, maxLines = 1)
+        }
     }
 }
 

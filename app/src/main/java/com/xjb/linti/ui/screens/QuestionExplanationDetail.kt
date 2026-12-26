@@ -5,9 +5,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.Question
@@ -45,7 +46,16 @@ internal fun QuestionExplanationDetail(
 
 @Composable
 internal fun QuestionDetailContent(item: Question, extra: @Composable () -> Unit = {}) {
-    Column(Modifier.fillMaxWidth().heightIn(max = 500.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp
+    val maxSheetContentHeight = (screenHeightDp * 0.72f).dp.coerceIn(320.dp, 680.dp)
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .imePadding()
+            .heightIn(max = maxSheetContentHeight)
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
         if (item.origin == com.xjb.linti.domain.QuestionOrigin.AI_GENERATED) {
             StatusPill("AI 出题", color = LocalLintiPalette.current.aiAccent, background = LocalLintiPalette.current.aiSoft)
         }

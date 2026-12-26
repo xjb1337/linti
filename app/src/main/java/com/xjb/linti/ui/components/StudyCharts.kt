@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -81,9 +82,9 @@ fun DailyTrendBarChart(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
+        Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             val summaryText = if (selectedPoint != null) {
                 val dateLabel = "${selectedPoint.date.monthValue}/${selectedPoint.date.dayOfMonth}"
@@ -99,16 +100,17 @@ fun DailyTrendBarChart(
                 text = summaryText,
                 style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.width(8.dp))
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                LegendDot(color = palette.primary.copy(alpha = 0.28f), label = "作答")
+                LegendDot(color = palette.primary.copy(alpha = 0.42f), label = "作答")
+                Spacer(Modifier.width(10.dp))
                 LegendDot(color = palette.primary, label = "答对")
             }
         }
@@ -199,7 +201,7 @@ fun DailyTrendBarChart(
                     val barWidth = (slotWidth * 0.54f).coerceIn(3.dp.toPx(), 16.dp.toPx())
                     val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
                     val trackColor = palette.surfaceContainer.copy(alpha = 0.7f)
-                    val answeredAlpha = 0.28f
+                    val answeredAlpha = 0.42f
 
                     points.forEachIndexed { index, point ->
                         val centerX = slotWidth * index + slotWidth / 2f
@@ -219,7 +221,7 @@ fun DailyTrendBarChart(
                                 chartHeight * (point.answeredCount.toFloat() / maxCount),
                             ) * barGrowth).coerceAtMost(chartHeight)
                             drawRoundRect(
-                                color = palette.primary.copy(alpha = if (isSelected) 0.45f else answeredAlpha),
+                                color = palette.primary.copy(alpha = if (isSelected) 0.62f else answeredAlpha),
                                 topLeft = Offset(left, bottomY - totalHeight),
                                 size = Size(barWidth, totalHeight),
                                 cornerRadius = radius,
@@ -242,7 +244,7 @@ fun DailyTrendBarChart(
                         if (isSelected) {
                             drawCircle(
                                 color = palette.primary,
-                                radius = 2.5.dp.toPx(),
+                                radius = 3.dp.toPx(),
                                 center = Offset(centerX, 4.dp.toPx()),
                             )
                         }
@@ -299,14 +301,14 @@ private fun LegendDot(
     ) {
         Box(
             modifier = Modifier
-                .size(7.dp)
+                .size(8.dp)
                 .clip(CircleShape)
                 .background(color),
         )
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = palette.textTertiary,
+            color = palette.textSecondary,
         )
     }
 }
@@ -333,16 +335,18 @@ fun AccuracyDistributionRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(role = Role.Button, onClick = onClick)
-                } else {
                     Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier.clip(RoundedCornerShape(10.dp))
                 },
             )
             .padding(vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -488,6 +492,7 @@ fun DailyGoalSummaryRow(
     val rowModifier = if (onClick != null) {
         modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClick = onClick)
     } else {
@@ -579,26 +584,88 @@ fun StudyHeatmapChart(
             )
         }
 
+        val heatmapSemanticsDescription = if (selectedPoint != null) {
+            val dateLabel = "${selectedPoint.date.monthValue}月${selectedPoint.date.dayOfMonth}日"
+            if (selectedPoint.answeredCount == 0) {
+                "近 12 周学习热力图，当前选中 $dateLabel，暂无作答"
+            } else {
+                "近 12 周学习热力图，当前选中 $dateLabel，作答 ${selectedPoint.answeredCount} 题，正确率 ${formatPercent(selectedPoint.accuracy)}"
+            }
+        } else {
+            "近 12 周学习热力图，活跃 $activeDays 天，共作答 $totalAnswered 题"
+        }
+        val gapDp = 4.dp
+        val padCount = (columns * rows - points.size).coerceAtLeast(0)
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(112.dp)
                 .testTag("study-heatmap-canvas")
-                .pointerInput(paddedPoints) {
+                .semantics {
+                    contentDescription = heatmapSemanticsDescription
+                    if (points.isNotEmpty()) {
+                        val actions = mutableListOf(
+                            CustomAccessibilityAction("查看上一天") {
+                                selectedIndex = when (val cur = selectedIndex) {
+                                    null -> points.lastIndex
+                                    else -> (cur - 1).coerceAtLeast(0)
+                                }
+                                true
+                            },
+                            CustomAccessibilityAction("查看下一天") {
+                                selectedIndex = when (val cur = selectedIndex) {
+                                    null -> 0
+                                    else -> (cur + 1).coerceAtMost(points.lastIndex)
+                                }
+                                true
+                            },
+                        )
+                        if (selectedIndex != null) {
+                            actions.add(
+                                CustomAccessibilityAction("清除选中日期") {
+                                    selectedIndex = null
+                                    true
+                                },
+                            )
+                        }
+                        customActions = actions
+                    }
+                }
+                .pointerInput(paddedPoints, points) {
                     detectTapGestures { offset ->
-                        if (size.width <= 0 || size.height <= 0) return@detectTapGestures
-                        val col = ((offset.x / size.width) * columns).toInt().coerceIn(0, columns - 1)
-                        val row = ((offset.y / size.height) * rows).toInt().coerceIn(0, rows - 1)
+                        if (size.width <= 0 || size.height <= 0 || points.isEmpty()) return@detectTapGestures
+                        val gap = gapDp.toPx()
+                        val cellWidth = (size.width - gap * (columns - 1)) / columns
+                        val cellHeight = (size.height - gap * (rows - 1)) / rows
+                        val cellSide = minOf(cellWidth, cellHeight).coerceAtLeast(4f)
+                        val totalGridWidth = cellSide * columns + gap * (columns - 1)
+                        val startX = (size.width - totalGridWidth) / 2f
+                        val totalGridHeight = cellSide * rows + gap * (rows - 1)
+                        val startY = (size.height - totalGridHeight) / 2f
+                        val localX = offset.x - startX
+                        val localY = offset.y - startY
+                        if (localX < 0f || localX > totalGridWidth || localY < 0f || localY > totalGridHeight) {
+                            return@detectTapGestures
+                        }
+                        val step = cellSide + gap
+                        val col = (localX / step).toInt()
+                        val row = (localY / step).toInt()
+                        if (col !in 0 until columns || row !in 0 until rows) return@detectTapGestures
                         val slotIndex = col * rows + row
-                        val point = paddedPoints.getOrNull(slotIndex) ?: return@detectTapGestures
-                        val actualIdx = points.indexOf(point)
-                        if (actualIdx >= 0) {
+                        if (paddedPoints.getOrNull(slotIndex) == null) return@detectTapGestures
+                        val actualIdx = if (points.size >= columns * rows) {
+                            (points.size - columns * rows) + slotIndex
+                        } else {
+                            slotIndex - padCount
+                        }
+                        if (actualIdx in points.indices) {
                             selectedIndex = if (selectedIndex == actualIdx) null else actualIdx
                         }
                     }
                 },
         ) {
-            val gap = 4.dp.toPx()
+            val gap = gapDp.toPx()
             val cellWidth = (size.width - gap * (columns - 1)) / columns
             val cellHeight = (size.height - gap * (rows - 1)) / rows
             val cellSide = minOf(cellWidth, cellHeight).coerceAtLeast(4f)

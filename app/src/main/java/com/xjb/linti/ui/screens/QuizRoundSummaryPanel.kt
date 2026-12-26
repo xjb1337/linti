@@ -6,16 +6,19 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
+import com.xjb.linti.ui.theme.LintiCorners
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlin.math.roundToInt
 
@@ -31,13 +34,20 @@ internal fun PracticeRoundSummaryPanel(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
+    val maxPanelHeight = (LocalConfiguration.current.screenHeightDp * 0.44f).dp.coerceIn(190.dp, 360.dp)
     LintiCard(
         modifier = modifier
             .fillMaxWidth(),
         containerColor = palette.surfaceLow,
-        shapeRadius = 18.dp,
+        shapeRadius = LintiCorners.card,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxPanelHeight)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = "本轮总结",
@@ -79,28 +89,27 @@ internal fun PracticeRoundSummaryPanel(
             }
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 OutlinedActionButton(
                     text = "回看本轮",
                     onClick = onClose,
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                        horizontal = 12.dp,
-                        vertical = 10.dp,
-                    ),
-                    modifier = Modifier.heightIn(min = 48.dp),
+                    compact = true,
                 )
-                TextButton(
-                    onClick = onWrongBook,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(
-                        text = "题库错题本",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = palette.textSecondary,
+                if (wrongCount > 0) {
+                    OutlinedActionButton(
+                        text = "完成练习",
+                        onClick = onComplete,
+                        enabled = !replaying,
+                        compact = true,
                     )
                 }
+                OutlinedActionButton(
+                    text = "题库错题本",
+                    onClick = onWrongBook,
+                    compact = true,
+                )
             }
         }
     }

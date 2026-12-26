@@ -228,27 +228,6 @@ fun ResultScreen(
                 val wrong = data.grading.wrongCount
                 val unanswered = data.grading.unansweredCount
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (wrong > 0 || unanswered > 0) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            if (wrong > 0) {
-                                OutlinedActionButton(
-                                    text = "错 $wrong 道",
-                                    onClick = { onReviewPaper(data.sessionId, true) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (unanswered > 0) {
-                                OutlinedActionButton(
-                                    text = "漏答 $unanswered 道",
-                                    onClick = { onReviewUnanswered(data.sessionId) },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                        }
-                    }
                     PrimaryActionButton(
                         text = when {
                             wrong > 0 -> "回看错题 $wrong 道"
@@ -264,6 +243,13 @@ fun ResultScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (wrong > 0 && unanswered > 0) {
+                        OutlinedActionButton(
+                            text = "回看漏答 $unanswered 道",
+                            onClick = { onReviewUnanswered(data.sessionId) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
             }
             item {
@@ -296,6 +282,7 @@ fun ResultScreen(
                 }
             }
             item {
+                val hasSubFilter = data.grading.wrongCount > 0 || data.grading.unansweredCount > 0
                 Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     if (availableBankId != null) {
                         OutlinedActionButton(
@@ -304,18 +291,12 @@ fun ResultScreen(
                             onClick = { onRetryExam(availableBankId) },
                         )
                     }
-                    // 模考走本场原卷回看，不再跳题库错题本：
-                    // 全部试题恒可看，零错题也有入口；有错题才加「本场错题」
-                    OutlinedActionButton(
-                        text = "全部试题",
-                        modifier = Modifier.fillMaxWidth(),
-                        onClick = { onReviewPaper(data.sessionId, false) },
-                    )
-                    if (data.grading.wrongCount > 0) {
+                    // 模考走本场原卷回看：有错题/漏答时保留「全部试题」次级入口；全对无漏答时主按钮已直达原卷
+                    if (hasSubFilter) {
                         OutlinedActionButton(
-                            text = "本场错题",
+                            text = "全部试题",
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { onReviewPaper(data.sessionId, true) },
+                            onClick = { onReviewPaper(data.sessionId, false) },
                         )
                     }
                     if (availableBankId != null) {

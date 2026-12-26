@@ -6,9 +6,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -19,8 +22,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -64,6 +65,7 @@ fun LintiSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> 
         containerColor = Color.Transparent,
         contentColor = palette.textPrimary,
         scrimColor = Color.Black.copy(alpha = 0.34f),
+        contentWindowInsets = { WindowInsets(0) },
         dragHandle = null,
     ) {
         Box(
@@ -71,7 +73,12 @@ fun LintiSheet(title: String, onDismiss: () -> Unit, content: @Composable () -> 
                 .fillMaxWidth()
                 .lintiGlass(shape = sheetShape, level = glassLevel, palette = palette, isDark = isDark, useHaze = false),
         ) {
-            Column(Modifier.fillMaxWidth()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 6.dp),
                     contentAlignment = Alignment.Center,
@@ -122,42 +129,46 @@ fun <T> LintiChoiceSheet(
 ) {
     val palette = LocalLintiPalette.current
     LintiSheet(title, onDismiss) {
-        LintiCard(shapeRadius = LintiCorners.group, containerColor = palette.background) {
-            Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
-                values.forEachIndexed { index, value ->
-                    val isSelected = value == selected
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .selectable(
-                                selected = isSelected,
-                                role = Role.RadioButton,
-                                onClick = { onSelect(value); onDismiss() },
-                            )
-                            .padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = label(value),
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isSelected) palette.primary else palette.textPrimary,
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(LintiCorners.group))
+                .background(palette.background.copy(alpha = 0.72f))
+                .heightIn(max = 420.dp)
+                .verticalScroll(rememberScrollState()),
+        ) {
+            values.forEachIndexed { index, value ->
+                val isSelected = value == selected
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .selectable(
+                            selected = isSelected,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(value); onDismiss() },
                         )
-                        if (isSelected) {
-                            Icon(
-                                Icons.Outlined.Check,
-                                contentDescription = "已选择",
-                                tint = palette.primary,
-                                modifier = Modifier.size(21.dp),
-                            )
-                        }
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = label(value),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isSelected) palette.primary else palette.textPrimary,
+                    )
+                    if (isSelected) {
+                        Icon(
+                            Icons.Outlined.Check,
+                            contentDescription = "已选择",
+                            tint = palette.primary,
+                            modifier = Modifier.size(21.dp),
+                        )
                     }
-                    if (index != values.lastIndex) {
-                        ThinDivider()
-                    }
+                }
+                if (index != values.lastIndex) {
+                    ThinDivider(Modifier.padding(horizontal = 14.dp))
                 }
             }
         }
@@ -183,19 +194,12 @@ fun LintiConfirmationSheet(
                 Spacer(Modifier.height(4.dp))
             }
             if (danger) {
-                Button(
+                DangerActionButton(
+                    text = confirmLabel,
                     onClick = onConfirm,
+                    modifier = Modifier.fillMaxWidth(),
                     enabled = confirmEnabled,
-                    shape = CircleShape,
-                    elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.error,
-                        contentColor = palette.onError,
-                    ),
-                ) {
-                    Text(confirmLabel, style = MaterialTheme.typography.labelLarge)
-                }
+                )
             } else {
                 PrimaryActionButton(confirmLabel, onConfirm, Modifier.fillMaxWidth(), enabled = confirmEnabled)
             }

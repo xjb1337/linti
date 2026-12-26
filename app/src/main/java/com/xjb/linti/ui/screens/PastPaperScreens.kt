@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -25,14 +26,10 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,7 +37,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,17 +51,20 @@ import com.xjb.linti.domain.PastPaperSource
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.groupPastPapersByYear
 import com.xjb.linti.ui.LintiViewModel
+import com.xjb.linti.ui.components.EmptyState
+import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiConfirmationSheet
-import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.OutlinedActionButton
+import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
 import androidx.compose.foundation.layout.PaddingValues
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import android.util.Log
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
 
 @Composable
 fun PastPapersScreen(viewModel: LintiViewModel, bankId: Long, onBack: () -> Unit, onQuiz: () -> Unit) {
@@ -80,9 +79,8 @@ fun PastPapersScreen(viewModel: LintiViewModel, bankId: Long, onBack: () -> Unit
         val existingIds = items.mapTo(mutableSetOf()) { it.questionId }
         questions.filterNot { it.id in existingIds }
     }
-    val scope = rememberCoroutineScope()
     fun perform(block: suspend () -> Unit) {
-        scope.launch {
+        viewModel.launchTask {
             try {
                 block()
             } catch (cancelled: CancellationException) {
@@ -122,7 +120,7 @@ fun PastPapersScreen(viewModel: LintiViewModel, bankId: Long, onBack: () -> Unit
             onRemove = { id -> perform { viewModel.removePastPaperItem(paper.id, id) } },
             onNumber = { id, number -> perform { viewModel.updatePastPaperNumber(paper.id, id, number) } },
             onPractice = {
-                scope.launch {
+                viewModel.launchTask {
                     val result = viewModel.startPastPaperQuiz(paper.id)
                     if (result.started) onQuiz() else viewModel.showMessage(result.message ?: "无法开始练习")
                 }
@@ -149,22 +147,37 @@ fun PastPaperListContent(papers: List<PastPaper>, onBack: () -> Unit, onCreate: 
                 LintiPageHeader(title = "真题", onBack = onBack, modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp),
                     actions = { TextButton(onClick = onCreate) { Text("新建") } })
             }
-            grouped.forEach { (year, group) ->
-                item(key = "year-$year", contentType = "paper_year_header") {
-                    Text("${year}年", style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp).testTag("paper-year-$year"))
+            if (papers.isEmpty()) {
+                item(key = "paper-empty", contentType = "paper_empty") {
+                    EmptyState(
+                        title = "还没有真题卷",
+                        message = "按年份整理真题卷后，可还原整卷顺序练习。",
+                        action = {
+                            PrimaryActionButton(
+                                text = "新建真题卷",
+                                onClick = onCreate,
+                            )
+                        },
+                    )
                 }
-                items(group, key = { "paper-${it.id}" }, contentType = { "paper_row" }) { paper ->
-                    LintiCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("paper-${paper.id}"), onClick = { onOpen(paper.id) }) {
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(paper.name, style = MaterialTheme.typography.titleMedium)
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    StatusPill(paper.source.label)
-                                    Text("${paper.questionCount} 题", style = MaterialTheme.typography.bodySmall)
+            } else {
+                grouped.forEach { (year, group) ->
+                    item(key = "year-$year", contentType = "paper_year_header") {
+                        Text("${year}年", style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp).testTag("paper-year-$year"))
+                    }
+                    items(group, key = { "paper-${it.id}" }, contentType = { "paper_row" }) { paper ->
+                        LintiCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("paper-${paper.id}"), onClick = { onOpen(paper.id) }) {
+                            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(paper.name, style = MaterialTheme.typography.titleMedium)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        StatusPill(paper.source.label)
+                                        Text("${paper.questionCount} 题", style = MaterialTheme.typography.bodySmall)
+                                    }
                                 }
+                                Icon(Icons.Outlined.ChevronRight, contentDescription = null)
                             }
-                            Icon(Icons.Outlined.ChevronRight, contentDescription = null)
                         }
                     }
                 }
@@ -184,21 +197,38 @@ fun PastPaperFormContent(
     var source by rememberSaveable(paper?.id) { mutableStateOf(paper?.source ?: PastPaperSource.UNVERIFIED) }
     var note by rememberSaveable(paper?.id) { mutableStateOf(paper?.sourceNote ?: "") }
     val validYear = year.toIntOrNull()?.takeIf { it > 0 }
-    Column(modifier = Modifier.fillMaxSize()) {
-        LintiPageHeader(title = if (paper == null) "新建真题卷" else "编辑真题卷", onBack = onBack,
+    Column(modifier = Modifier.fillMaxSize().imePadding()) {
+        LintiPageHeader(
+            title = if (paper == null) "新建真题卷" else "编辑真题卷",
+            onBack = onBack,
+            modifier = Modifier.padding(horizontal = 16.dp),
             actions = { TextButton(enabled = validYear != null && name.isNotBlank(), onClick = {
                 onSave(requireNotNull(validYear), name.trim(), source, note.trim().ifEmpty { null })
-            }) { Text("保存") } })
-        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            }) { Text("保存") } },
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
             OutlinedTextField(value = year, onValueChange = { year = it.filter(Char::isDigit) }, label = { Text("年份") },
                 singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth().testTag("paper-form-year"))
             OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("卷名") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth().testTag("paper-form-name"))
             Text("来源", style = MaterialTheme.typography.titleSmall)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 PastPaperSource.entries.forEach { value ->
-                    FilterChip(selected = source == value, onClick = { source = value }, label = { Text(value.label) },
-                        modifier = Modifier.testTag("paper-source-${value.name}"))
+                    LintiFilterChip(
+                        selected = source == value,
+                        onClick = { source = value },
+                        label = value.label,
+                        modifier = Modifier.testTag("paper-source-${value.name}"),
+                    )
                 }
             }
             OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("来源备注") },
@@ -207,7 +237,6 @@ fun PastPaperFormContent(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PastPaperDetailContent(
     paper: PastPaper, items: List<PastPaperItem>, questions: List<Question>, onBack: () -> Unit,
@@ -220,49 +249,82 @@ fun PastPaperDetailContent(
     var number by remember { mutableStateOf("") }
     val ordered = remember(items) { items.sortedWith(compareBy(PastPaperItem::position, PastPaperItem::questionId)) }
     val byId = remember(questions) { questions.associateBy { it.id } }
-    LazyColumn(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        stickyHeader {
-            LintiPageHeader(title = paper.name, onBack = onBack, modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp), actions = {
-                IconButton(onClick = onEdit) { Icon(Icons.Outlined.Edit, "编辑卷") }
-                IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.DeleteOutline, "删除卷") }
-            })
-        }
-        item {
-            Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("${paper.year}年")
-                    StatusPill(paper.source.label)
-                    Text("${items.size} 题")
-                }
-                paper.sourceNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(enabled = items.isNotEmpty(), onClick = onPractice) { Text("按卷练习") }
-                    OutlinedButton(onClick = onAdd) { Text("加题") }
+    val pageListState = rememberLazyListState()
+    LintiCollapsingPage(
+        title = paper.name,
+        state = pageListState,
+        onBack = onBack,
+        actions = {
+            IconButton(onClick = onEdit) { Icon(Icons.Outlined.Edit, "编辑卷") }
+            IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.DeleteOutline, "删除卷") }
+        },
+    ) {
+        LazyColumn(
+            state = pageListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            item(contentType = "paper_detail_header") {
+                LintiPageHeader(
+                    title = paper.name,
+                    onBack = onBack,
+                    modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp),
+                    actions = {
+                        IconButton(onClick = onEdit) { Icon(Icons.Outlined.Edit, "编辑卷") }
+                        IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.DeleteOutline, "删除卷") }
+                    },
+                )
+            }
+            item(contentType = "paper_detail_meta") {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("${paper.year}年")
+                        StatusPill(paper.source.label)
+                        Text("${items.size} 题")
+                    }
+                    paper.sourceNote?.takeIf { it.isNotBlank() }?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        PrimaryActionButton(text = "按卷练习", enabled = items.isNotEmpty(), onClick = onPractice)
+                        OutlinedActionButton(text = "加题", compact = true, onClick = onAdd)
+                    }
                 }
             }
-        }
-        items(ordered, key = { it.questionId }, contentType = { "paper_detail_item" }) { item ->
-            val question = byId[item.questionId]
-            if (question != null) LintiCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("paper-item-${item.questionId}")) {
-                Column {
-                    Text("${item.originalNumber}. ${question.stem}", style = MaterialTheme.typography.bodyLarge)
-                    if (editingNumber?.questionId == item.questionId) {
-                        val duplicate = ordered.any { it.questionId != item.questionId && it.originalNumber == number.trim() }
-                        OutlinedTextField(value = number, onValueChange = { number = it }, label = { Text("原卷题号") },
-                            singleLine = true, isError = duplicate, supportingText = if (duplicate) ({ Text("原卷题号已存在") }) else null,
-                            modifier = Modifier.fillMaxWidth().testTag("paper-original-number"))
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            TextButton(onClick = { editingNumber = null }) { Text("取消") }
-                            TextButton(enabled = number.isNotBlank() && !duplicate, onClick = {
-                                onNumber(item.questionId, number.trim()); editingNumber = null
-                            }) { Text("保存") }
-                        }
-                    } else {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                            IconButton(enabled = item != ordered.first(), onClick = { onMove(item.questionId, -1) }) { Icon(Icons.Outlined.ArrowUpward, "上移${item.originalNumber}") }
-                            IconButton(enabled = item != ordered.last(), onClick = { onMove(item.questionId, 1) }) { Icon(Icons.Outlined.ArrowDownward, "下移${item.originalNumber}") }
-                            IconButton(onClick = { editingNumber = item; number = item.originalNumber }) { Icon(Icons.Outlined.Edit, "编辑题号${item.originalNumber}") }
-                            IconButton(onClick = { onRemove(item.questionId) }) { Icon(Icons.Outlined.RemoveCircleOutline, "移出${item.originalNumber}") }
+            if (ordered.isEmpty()) {
+                item(key = "paper-detail-empty", contentType = "paper_detail_empty") {
+                    EmptyState(
+                        title = "试卷暂无题目",
+                        message = "点击「加题」从当前题库加入真题。",
+                        action = {
+                            OutlinedActionButton(text = "加题", compact = true, onClick = onAdd)
+                        },
+                    )
+                }
+            } else {
+                items(ordered, key = { it.questionId }, contentType = { "paper_detail_item" }) { item ->
+                    val question = byId[item.questionId]
+                    if (question != null) LintiCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("paper-item-${item.questionId}")) {
+                        Column {
+                            Text("${item.originalNumber}. ${question.stem}", style = MaterialTheme.typography.bodyLarge)
+                            if (editingNumber?.questionId == item.questionId) {
+                                val duplicate = ordered.any { it.questionId != item.questionId && it.originalNumber == number.trim() }
+                                OutlinedTextField(value = number, onValueChange = { number = it }, label = { Text("原卷题号") },
+                                    singleLine = true, isError = duplicate, supportingText = if (duplicate) ({ Text("原卷题号已存在") }) else null,
+                                    modifier = Modifier.fillMaxWidth().testTag("paper-original-number"))
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    TextButton(onClick = { editingNumber = null }) { Text("取消") }
+                                    TextButton(enabled = number.isNotBlank() && !duplicate, onClick = {
+                                        onNumber(item.questionId, number.trim()); editingNumber = null
+                                    }) { Text("保存") }
+                                }
+                            } else {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    IconButton(enabled = item != ordered.first(), onClick = { onMove(item.questionId, -1) }) { Icon(Icons.Outlined.ArrowUpward, "上移${item.originalNumber}") }
+                                    IconButton(enabled = item != ordered.last(), onClick = { onMove(item.questionId, 1) }) { Icon(Icons.Outlined.ArrowDownward, "下移${item.originalNumber}") }
+                                    IconButton(onClick = { editingNumber = item; number = item.originalNumber }) { Icon(Icons.Outlined.Edit, "编辑题号${item.originalNumber}") }
+                                    IconButton(onClick = { onRemove(item.questionId) }) { Icon(Icons.Outlined.RemoveCircleOutline, "移出${item.originalNumber}") }
+                                }
+                            }
                         }
                     }
                 }
@@ -271,27 +333,53 @@ fun PastPaperDetailContent(
     }
     if (deleting) LintiConfirmationSheet("删除 ${paper.name}？", null, "删除", danger = true,
         onConfirm = { onDelete(); deleting = false }, onDismiss = { deleting = false })
-
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PastPaperQuestionSelectionContent(questions: List<Question>, onBack: () -> Unit, onAdd: (List<Long>) -> Unit) {
     var selected by remember { mutableStateOf<List<Long>>(emptyList()) }
     val selectable = remember(questions) {
         questions.filter { it.origin != com.xjb.linti.domain.QuestionOrigin.AI_GENERATED }
     }
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
-        stickyHeader {
-            LintiPageHeader(title = "加题", onBack = onBack, modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp), actions = {
-                TextButton(enabled = selected.isNotEmpty(), onClick = { onAdd(selected) }) { Text("加入 (${selected.size})") }
-            })
-        }
-        items(selectable, key = { it.id }, contentType = { "paper_selectable_question" }) { question ->
-            val toggle = { selected = if (question.id in selected) selected - question.id else selected + question.id }
-            Row(modifier = Modifier.fillMaxWidth().clickable { toggle() }.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = question.id in selected, onCheckedChange = { toggle() }, modifier = Modifier.testTag("paper-select-${question.id}"))
-                Text(question.stem, modifier = Modifier.weight(1f).padding(start = 8.dp))
+    val pageListState = rememberLazyListState()
+    LintiCollapsingPage(
+        title = "加题",
+        state = pageListState,
+        onBack = onBack,
+        actions = {
+            TextButton(enabled = selected.isNotEmpty(), onClick = { onAdd(selected) }) { Text("加入 (${selected.size})") }
+        },
+    ) {
+        LazyColumn(
+            state = pageListState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
+        ) {
+            item(contentType = "paper_select_header") {
+                LintiPageHeader(
+                    title = "加题",
+                    onBack = onBack,
+                    modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp),
+                    actions = {
+                        TextButton(enabled = selected.isNotEmpty(), onClick = { onAdd(selected) }) { Text("加入 (${selected.size})") }
+                    },
+                )
+            }
+            if (selectable.isEmpty()) {
+                item(key = "paper-select-empty", contentType = "paper_select_empty") {
+                    EmptyState(
+                        title = "没有可加入的题目",
+                        message = "当前题库暂无可添加的非 AI 题目。",
+                    )
+                }
+            } else {
+                items(selectable, key = { it.id }, contentType = { "paper_selectable_question" }) { question ->
+                    val toggle = { selected = if (question.id in selected) selected - question.id else selected + question.id }
+                    Row(modifier = Modifier.fillMaxWidth().clickable { toggle() }.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = question.id in selected, onCheckedChange = { toggle() }, modifier = Modifier.testTag("paper-select-${question.id}"))
+                        Text(question.stem, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                    }
+                }
             }
         }
     }

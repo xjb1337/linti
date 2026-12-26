@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +30,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.FlashcardAnswer
@@ -117,6 +121,7 @@ fun ReciteScreen(
     LintiCollapsingPage("背题模式", pageListState, onBack = onBack) {
         LazyColumn(
             state = pageListState,
+            modifier = Modifier.imePadding(),
             contentPadding = PaddingValues(
                 start = 20.dp,
                 end = 20.dp,
@@ -188,14 +193,14 @@ fun ReciteScreen(
             }
             if (questions.isEmpty()) {
                 item {
-                    LintiCard(containerColor = LocalLintiPalette.current.primaryPale) {
-                        EmptyState(
-                            title = if (collection?.loading == true) "正在载入" else "暂无可背诵题目",
-                            action = {
-                                OutlinedActionButton(text = "返回", onClick = onBack)
-                            },
-                        )
-                    }
+                    EmptyState(
+                        title = if (collection?.loading == true) "正在载入" else "暂无可背诵题目",
+                        action = if (collection?.loading == true) {
+                            null
+                        } else {
+                            { OutlinedActionButton(text = "返回", onClick = onBack, compact = true) }
+                        },
+                    )
                 }
             } else {
                 items(questions, key = { "recite-${it.id}" }, contentType = { "recite_card" }) { question ->
@@ -240,9 +245,10 @@ internal fun ReciteCard(
     val resolved = remember(question) { resolveFlashcardAnswer(question) }
     val correctLabels = (resolved as? FlashcardAnswer.Resolved)?.highlightedLabels.orEmpty()
 
+    // 揭晓后不再把折叠挂在整张卡片上，防止划选文字或点 AI 解析区域时误收起
     LintiCard(
         modifier = Modifier.testTag("recite-card-${question.id}"),
-        onClick = onToggleReveal,
+        onClick = if (!showAnswer) onToggleReveal else null,
     ) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -256,7 +262,18 @@ internal fun ReciteCard(
                     text = "第 ${question.sourceNumber.ifBlank { "—" }} 题",
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                 )
+                if (showAnswer && onToggleReveal != null) {
+                    TextButton(
+                        onClick = onToggleReveal,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("收起答案", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                    }
+                }
             }
             Spacer(Modifier.height(8.dp))
             SelectionContainer {

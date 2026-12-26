@@ -21,6 +21,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -51,6 +52,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -300,12 +302,25 @@ internal fun LanWebScreenContent(
                             color = palette.warning,
                             modifier = Modifier.weight(1f),
                         )
-                        OutlinedActionButton(
-                            text = "去设置",
+                        OutlinedButton(
                             onClick = onRequestIgnoreBatteryOptimizations,
+                            shape = CircleShape,
+                            border = BorderStroke(LintiBorders.hairline, palette.warning.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = palette.warning,
+                            ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("lanweb-battery-action"),
-                        )
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("lanweb-battery-action"),
+                        ) {
+                            Text(
+                                text = "去设置",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -431,17 +446,23 @@ internal fun LanWebScreenContent(
                                                 color = palette.textSecondary,
                                             )
                                             Spacer(Modifier.height(4.dp))
-                                            Text(
-                                                text = formatPinForDisplay(state.pin),
-                                                style = MaterialTheme.typography.displaySmall.copy(
-                                                    fontFamily = FontFamily.Monospace,
-                                                    letterSpacing = 2.sp,
-                                                    fontSize = 32.sp,
-                                                ),
-                                                fontWeight = FontWeight.Bold,
-                                                color = palette.textPrimary,
-                                                modifier = Modifier.testTag("lanweb-pin"),
-                                            )
+                                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                                val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+                                                val maxFitSp = ((maxWidth.value / 5.4f) / fontScale).coerceIn(18f, 32f)
+                                                Text(
+                                                    text = formatPinForDisplay(state.pin),
+                                                    style = MaterialTheme.typography.displaySmall.copy(
+                                                        fontFamily = FontFamily.Monospace,
+                                                        letterSpacing = 1.5.sp,
+                                                        fontSize = maxFitSp.sp,
+                                                    ),
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    color = palette.textPrimary,
+                                                    modifier = Modifier.testTag("lanweb-pin"),
+                                                )
+                                            }
                                             Spacer(Modifier.height(2.dp))
                                             Text(
                                                 text = "刷新后会立即断开旧设备",
@@ -452,8 +473,8 @@ internal fun LanWebScreenContent(
                                         OutlinedActionButton(
                                             text = "刷新",
                                             icon = Icons.Outlined.Refresh,
+                                            compact = true,
                                             onClick = onRefreshCredentials,
-                                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                                             modifier = Modifier.testTag("lanweb-refresh-pin"),
                                         )
                                     }
@@ -484,7 +505,7 @@ internal fun LanWebScreenContent(
                                             IconButton(
                                                 onClick = { onCopyUrl(url) },
                                                 modifier = Modifier
-                                                    .size(44.dp)
+                                                    .size(48.dp)
                                                     .clip(CircleShape)
                                                     .background(palette.primaryPale)
                                                     .testTag("lanweb-copy-url"),
@@ -786,7 +807,7 @@ private fun NoticeBanner(
         )
         IconButton(
             onClick = onDismiss,
-            modifier = Modifier.size(36.dp),
+            modifier = Modifier.size(48.dp),
         ) {
             Icon(
                 Icons.Outlined.Close,

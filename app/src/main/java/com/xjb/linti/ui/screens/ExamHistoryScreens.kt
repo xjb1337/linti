@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,6 +24,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -40,7 +42,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.drawText
@@ -64,6 +69,7 @@ import com.xjb.linti.ui.components.MetricStrip
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
+import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatDateTime
 import com.xjb.linti.ui.formatDuration
 import com.xjb.linti.ui.formatPercent
@@ -102,7 +108,13 @@ fun ExamHistoryScreen(
                     onBack = onBack,
                     actions = {
                         if (state.entries.isNotEmpty()) {
-                            TextButton(onClick = { showClearConfirm = true }) { Text("清空") }
+                            TextButton(
+                                onClick = { showClearConfirm = true },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = LocalLintiPalette.current.error,
+                                ),
+                            ) { Text("清空") }
                         }
                     },
                 )
@@ -118,7 +130,7 @@ fun ExamHistoryScreen(
                     ExamHistoryStatusCard(
                         title = "读取失败",
                         action = {
-                            OutlinedActionButton(text = "重试", onClick = { viewModel.refreshExamHistory() })
+                            OutlinedActionButton(text = "重试", onClick = { viewModel.refreshExamHistory() }, compact = true)
                         },
                     )
                 }
@@ -126,7 +138,7 @@ fun ExamHistoryScreen(
                     ExamHistoryStatusCard(
                         title = "还没有模考记录",
                         action = {
-                            OutlinedActionButton(text = "返回练习", onClick = onBack)
+                            OutlinedActionButton(text = "返回练习", onClick = onBack, compact = true)
                         },
                     )
                 }
@@ -175,9 +187,7 @@ private fun ExamHistoryStatusCard(
     message: String? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
-    LintiCard(containerColor = LocalLintiPalette.current.primaryPale) {
-        EmptyState(title = title, message = message, action = action)
-    }
+    EmptyState(title = title, message = message, action = action)
 }
 
 // 「最近 10 次模考正确率」：横轴按场次等距（从旧到新），未知值断线、真实 0 照常画点。
@@ -259,7 +269,7 @@ private fun ExamAccuracyChart(
             } else {
                 (plotRight - plotLeft) / (points.size - 1)
             }
-            minOf(spacing + 8.dp.toPx(), 44.dp.toPx())
+            minOf(spacing + 8.dp.toPx(), 48.dp.toPx())
         }
 
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -335,7 +345,11 @@ private fun ExamAccuracyChart(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                     ) { onPointClick(point) }
-                    .semantics { contentDescription = examAccuracyPointDescription(point) },
+                    .semantics {
+                        role = Role.Button
+                        selected = point.sessionId == selectedSessionId
+                        contentDescription = examAccuracyPointDescription(point)
+                    },
             )
         }
     }
@@ -375,13 +389,14 @@ private fun ExamHistoryRow(
     onClick: () -> Unit,
     onDelete: () -> Unit = {},
 ) {
+    val palette = LocalLintiPalette.current
     LintiCard(shapeRadius = 15.dp, onClick = onClick) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = entry.bankName,
                     style = MaterialTheme.typography.titleMedium,
-                    color = LocalLintiPalette.current.textPrimary,
+                    color = palette.textPrimary,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -389,8 +404,8 @@ private fun ExamHistoryRow(
                 entry.passed?.let { passed ->
                     StatusPill(
                         text = if (passed) "及格" else "未及格",
-                        color = if (passed) LocalLintiPalette.current.success else LocalLintiPalette.current.error,
-                        background = if (passed) LocalLintiPalette.current.successSoft else LocalLintiPalette.current.errorSoft,
+                        color = if (passed) palette.success else palette.error,
+                        background = if (passed) palette.successSoft else palette.errorSoft,
                     )
                 }
             }
@@ -399,27 +414,37 @@ private fun ExamHistoryRow(
                 Text(
                     text = "交卷 ${formatDateTime(entry.submittedAt)}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = LocalLintiPalette.current.textSecondary,
+                    color = palette.textSecondary,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
                     text = examHistoryScoreText(entry.score, entry.maxScore),
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = LocalLintiPalette.current.primary,
+                    color = palette.primary,
                 )
                 Icon(
                     Icons.Outlined.ChevronRight,
                     contentDescription = null,
-                    tint = LocalLintiPalette.current.primary,
+                    tint = palette.primary,
                     modifier = Modifier.size(17.dp),
                 )
             }
+            Spacer(Modifier.height(8.dp))
+            ThinDivider()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
-                TextButton(onClick = onDelete) { Text("删除") }
+                TextButton(
+                    onClick = onDelete,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .semantics { contentDescription = "删除 ${entry.bankName} 的模考记录" },
+                    colors = ButtonDefaults.textButtonColors(
+                        contentColor = palette.error,
+                    ),
+                ) { Text("删除") }
             }
         }
     }

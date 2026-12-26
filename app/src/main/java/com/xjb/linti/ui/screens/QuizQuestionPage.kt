@@ -142,6 +142,8 @@ internal fun QuizQuestionPage(
     onHighlightClearSheetChange: (Boolean) -> Unit,
     onInputFocusChanged: (Boolean) -> Unit,
     onFollowUpFocusChanged: (Boolean) -> Unit = {},
+    highlightMode: Boolean? = null,
+    onHighlightModeChange: ((Boolean) -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
@@ -159,7 +161,12 @@ internal fun QuizQuestionPage(
     val isXPair = question.isXPairMatch
     val (xPairFg, xPairBg) = xPairColors(palette)
     val showPageNumber = remember(question.stem) { shouldShowQuizQuestionNumber(question.stem) }
-    var highlightMode by rememberSaveable(question.questionId) { mutableStateOf(false) }
+    var localHighlightMode by rememberSaveable(question.questionId) { mutableStateOf(false) }
+    val resolvedHighlightMode = highlightMode ?: localHighlightMode
+    val updateHighlightMode: (Boolean) -> Unit = { next ->
+        if (highlightMode == null) localHighlightMode = next
+        onHighlightModeChange?.invoke(next)
+    }
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
     var viewportTop by remember { mutableStateOf(0f) }
@@ -247,19 +254,19 @@ internal fun QuizQuestionPage(
                 IconButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        highlightMode = !highlightMode
+                        updateHighlightMode(!resolvedHighlightMode)
                     },
                     modifier = Modifier
                         .size(48.dp)
                         .semantics {
-                            contentDescription = if (highlightMode) "退出标重点模式" else "标重点"
+                            contentDescription = if (resolvedHighlightMode) "退出标重点模式" else "标重点"
                         }
                         .testTag("quiz-highlight-toggle"),
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.BorderColor,
                         contentDescription = null,
-                        tint = if (highlightMode) palette.warning else palette.textSecondary,
+                        tint = if (resolvedHighlightMode) palette.warning else palette.textSecondary,
                         modifier = Modifier.size(19.dp),
                     )
                 }
@@ -281,8 +288,8 @@ internal fun QuizQuestionPage(
             onClearHighlights = { viewModel.clearQuestionHighlights(question.questionId) },
             onClearSheetVisibilityChange = onHighlightClearSheetChange,
             showToolbar = false,
-            highlightMode = highlightMode,
-            onHighlightModeChange = { highlightMode = it },
+            highlightMode = resolvedHighlightMode,
+            onHighlightModeChange = updateHighlightMode,
         )
         QuestionImages(question.images)
         when (question.type) {

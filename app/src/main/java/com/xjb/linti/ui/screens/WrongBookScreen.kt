@@ -4,6 +4,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -89,24 +91,28 @@ fun WrongBookScreen(
             threshold = threshold,
             onBack = onBack,
             onPractice = { ids ->
-                scope.launch {
+                viewModel.launchTask {
                     val result = viewModel.startWrongQuiz(questionIds = ids)
                     if (result.started) onQuiz()
                     else viewModel.showMessage(result.message ?: "无法开始错题练习")
                 }
             },
             onRemove = { questionId ->
-                scope.launch {
+                viewModel.launchTask {
                     val previous = viewModel.removeWrongItemForUndo(questionId)
                     if (previous != null) {
-                        snackbarHostState.currentSnackbarData?.dismiss()
-                        val result = snackbarHostState.showSnackbar(
-                            message = "已移出待复习",
-                            actionLabel = "撤销",
-                            duration = SnackbarDuration.Short,
-                        )
-                        if (result == SnackbarResult.ActionPerformed) {
-                            viewModel.restoreWrongItem(previous)
+                        scope.launch {
+                            snackbarHostState.currentSnackbarData?.dismiss()
+                            val result = snackbarHostState.showSnackbar(
+                                message = "已移出待复习",
+                                actionLabel = "撤销",
+                                duration = SnackbarDuration.Short,
+                            )
+                            if (result == SnackbarResult.ActionPerformed) {
+                                viewModel.launchTask {
+                                    viewModel.restoreWrongItem(previous)
+                                }
+                            }
                         }
                     }
                 }
@@ -123,6 +129,7 @@ fun WrongBookScreen(
     detailQuestionId?.let { id -> QuestionExplanationDetail(id, viewModel) { detailQuestionId = null } }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WrongBookContent(
     wrongQuestions: List<WrongQuestionItem>,
@@ -328,7 +335,11 @@ internal fun WrongBookContent(
                 }
             }
             item {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
                     LintiFilterChip(
                         selected = !showMastered,
                         onClick = { showMastered = false },
@@ -339,10 +350,10 @@ internal fun WrongBookContent(
                         onClick = { showMastered = true },
                         label = "已掌握 ${inScope.count { !it.wrongItem.pendingReview }}",
                     )
-                    Spacer(Modifier.weight(1f))
                     if (!showMastered) {
                         OutlinedActionButton(
                             text = "一键重练",
+                            compact = true,
                             enabled = filtered.isNotEmpty(),
                             onClick = { onPractice(filtered.map { it.wrongItem.questionId }.toSet()) },
                         )
@@ -351,12 +362,10 @@ internal fun WrongBookContent(
             }
             if (filtered.isEmpty()) {
                 item(contentType = "empty") {
-                    LintiCard(containerColor = LocalLintiPalette.current.primaryPale) {
-                        EmptyState(
-                            title = if (showMastered) "暂无已掌握题目" else "暂无待复习题目",
-                            action = { OutlinedActionButton(text = "返回练习", onClick = onBack) },
-                        )
-                    }
+                    EmptyState(
+                        title = if (showMastered) "暂无已掌握题目" else "暂无待复习题目",
+                        action = { OutlinedActionButton(text = "返回练习", compact = true, onClick = onBack) },
+                    )
                 }
             } else {
                 items(filtered, key = { it.wrongItem.questionId }, contentType = { "wrong-row" }) { item ->

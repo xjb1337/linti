@@ -55,7 +55,6 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -106,6 +105,7 @@ fun FlashcardContent(
     fuzzyDays: Int = 1,
     onRate: ((FlashcardRating) -> Unit)? = null,
     fontScale: FontScale = FontScale.STANDARD,
+    rateResetKey: Int = 0,
 ) {
     val question = questions.getOrNull(index) ?: return
     val answer = remember(question) { resolveFlashcardAnswer(question) }
@@ -160,6 +160,37 @@ fun FlashcardContent(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         var isFlyingOut by remember(question.id) { mutableStateOf(false) }
+
+        LaunchedEffect(question.id, rateResetKey) {
+            if (isFlyingOut) {
+                isFlyingOut = false
+                dragOffsetX.animateTo(
+                    0f,
+                    spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                )
+            }
+        }
+
+        LaunchedEffect(question.id, canRate) {
+            if (!canRate && (isFlyingOut || dragOffsetX.value != 0f)) {
+                isFlyingOut = false
+                dragOffsetX.snapTo(0f)
+            }
+        }
+
+        LaunchedEffect(question.id, isFlyingOut, reviewing) {
+            if (isFlyingOut && !reviewing) {
+                kotlinx.coroutines.delay(450L)
+                if (isFlyingOut) {
+                    isFlyingOut = false
+                    dragOffsetX.animateTo(
+                        0f,
+                        spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                    )
+                }
+            }
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -169,7 +200,7 @@ fun FlashcardContent(
                     if (!canRate || reviewing) return@pointerInput
                     detectHorizontalDragGestures(
                         onDragEnd = {
-                            if (isFlyingOut) return@detectHorizontalDragGestures
+                            if (isFlyingOut || reviewing) return@detectHorizontalDragGestures
                             val currentOffset = dragOffsetX.value
                             when {
                                 currentOffset <= -swipeThresholdPx -> {
@@ -205,6 +236,7 @@ fun FlashcardContent(
                             }
                         },
                         onDragCancel = {
+                            if (isFlyingOut) return@detectHorizontalDragGestures
                             scope.launch {
                                 dragOffsetX.animateTo(
                                     0f,
@@ -352,17 +384,31 @@ fun FlashcardContent(
                     onPrevious()
                 },
             )
-            PrimaryActionButton(
-                text = if (showAnswer) "看题面" else "看答案",
-                contentPadding = navButtonPadding,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("flashcard-flip-button"),
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onToggleAnswer()
-                },
-            )
+            if (canRate) {
+                OutlinedActionButton(
+                    text = "看题面",
+                    contentPadding = navButtonPadding,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("flashcard-flip-button"),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleAnswer()
+                    },
+                )
+            } else {
+                PrimaryActionButton(
+                    text = if (showAnswer) "看题面" else "看答案",
+                    contentPadding = navButtonPadding,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("flashcard-flip-button"),
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onToggleAnswer()
+                    },
+                )
+            }
             if (showNavigation) OutlinedActionButton(
                 text = "下一题",
                 contentPadding = navButtonPadding,
@@ -416,12 +462,11 @@ fun FlashcardContent(
                             .weight(1f)
                             .testTag("flashcard-fuzzy"),
                     )
-                    val isDark = palette.background.luminance() < 0.25f
                     FlashcardRatingButton(
                         title = "记得",
                         subtitle = "$rememberedDays 天后",
-                        containerColor = if (isDark) palette.primary else palette.heroContainer,
-                        contentColor = if (isDark) palette.onPrimary else palette.onHeroContainer,
+                        containerColor = palette.successSoft,
+                        contentColor = palette.success,
                         enabled = !reviewing,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -494,7 +539,7 @@ private fun FlashcardRatingButton(
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = resolvedContent.copy(alpha = 0.85f),
+                color = resolvedContent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

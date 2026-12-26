@@ -2,38 +2,61 @@ package com.xjb.linti.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiConfirmationSheet
-import com.xjb.linti.ui.components.LintiMenuRow
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
+import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.time.LocalDate
 
 @Composable
 fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     val backupBusy by viewModel.backupBusy.collectAsStateWithLifecycle()
     val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
+    val palette = LocalLintiPalette.current
     var pendingRestoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
 
     val exportLauncher = rememberLauncherForActivityResult(
@@ -63,40 +86,53 @@ fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
             item {
                 LintiCard(shapeRadius = 20.dp) {
                     Column {
-                        LintiMenuRow(
+                        DataActionRow(
                             icon = Icons.Outlined.Upload,
                             title = "导出备份",
                             subtitle = if (backupBusy) "正在处理备份，请稍候…" else "包含题库、学习记录、待校对草稿及其题图",
-                            onClick = {
-                                if (!backupBusy) exportLauncher.launch("linti-backup-${LocalDate.now()}.zip")
-                            },
+                            enabled = !backupBusy,
+                            busy = backupBusy,
+                            onClick = { exportLauncher.launch("linti-backup-${LocalDate.now()}.zip") },
                         )
                         ThinDivider()
-                        LintiMenuRow(
-                            icon = Icons.Outlined.Restore,
-                            title = "恢复备份",
-                            subtitle = if (backupBusy) "正在处理备份，请稍候…" else "替换本机数据，不可撤销；建议先导出",
-                            onClick = {
-                                if (!backupBusy) restoreLauncher.launch(
-                                    arrayOf("application/zip", "application/json", "text/plain", "application/octet-stream"),
-                                )
-                            },
-                        )
-                        ThinDivider()
-                        LintiMenuRow(
+                        DataActionRow(
                             icon = Icons.Outlined.FileDownload,
                             title = "导入分享题库包",
                             subtitle = if (shareBusy) "正在导入分享题库…" else "导入好友分享的单题库 .zip，新增为独立题库，不覆盖本机数据",
-                            onClick = {
-                                if (!shareBusy) shareImportLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
-                            },
+                            enabled = !shareBusy,
+                            busy = shareBusy,
+                            onClick = { shareImportLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
                         )
                         ThinDivider()
-                        LintiMenuRow(
+                        DataActionRow(
                             icon = Icons.AutoMirrored.Outlined.LibraryBooks,
                             title = "载入示例题库",
                             subtitle = "10 题 · 虚构教材",
+                            enabled = !backupBusy && !shareBusy,
                             onClick = viewModel::loadSampleData,
+                        )
+                    }
+                }
+            }
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SectionHeader(title = "危险操作", trailingColor = palette.error)
+                    LintiCard(
+                        shapeRadius = 20.dp,
+                        borderColor = palette.error.copy(alpha = 0.28f),
+                    ) {
+                        DataActionRow(
+                            icon = Icons.Outlined.Restore,
+                            title = "恢复备份",
+                            subtitle = if (backupBusy) "正在处理备份，请稍候…" else "替换本机数据，不可撤销；建议先导出备份",
+                            enabled = !backupBusy,
+                            busy = backupBusy,
+                            danger = true,
+                            onClick = {
+                                restoreLauncher.launch(
+                                    arrayOf("application/zip", "application/json", "text/plain", "application/octet-stream"),
+                                )
+                            },
                         )
                     }
                 }
@@ -117,5 +153,76 @@ fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                 viewModel.startRestoreBackup(restoreUri)
             },
         )
+    }
+}
+
+@Composable
+private fun DataActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    enabled: Boolean = true,
+    busy: Boolean = false,
+    danger: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    val accent = if (danger) palette.error else palette.primary
+    val accentBg = if (danger) palette.errorSoft else palette.primaryPale
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled || busy) 1f else 0.5f)
+            .padding(vertical = 11.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(accentBg),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = accent,
+                )
+            } else {
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = accent,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (danger) palette.error else palette.textPrimary,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+            )
+        }
+        if (!busy) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = palette.textTertiary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }

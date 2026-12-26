@@ -6,11 +6,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -26,24 +24,22 @@ fun UpdateDialog(viewModel: LintiViewModel) {
     if (!state.dialogVisible) return
     val release = state.release
     val palette = LocalLintiPalette.current
-    AlertDialog(
-        onDismissRequest = {
+    val title = if (release != null) {
+        "发现新版本 v${release.version}"
+    } else {
+        "检查更新"
+    }
+    LintiSheet(
+        title = title,
+        onDismiss = {
             if (!state.downloading) viewModel.dismissUpdateDialog()
         },
-        title = {
-            Text(
-                if (release != null) {
-                    "发现新版本 v${release.version}"
-                } else {
-                    "检查更新"
-                },
-            )
-        },
-        text = {
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 340.dp)
+                    .heightIn(max = 320.dp)
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -65,9 +61,10 @@ fun UpdateDialog(viewModel: LintiViewModel) {
                     val total = state.totalBytes
                     if (total > 0L) {
                         val fraction = (state.downloadedBytes.toFloat() / total).coerceIn(0f, 1f)
-                        LinearProgressIndicator(
-                            progress = { fraction },
+                        SimpleProgressBar(
+                            progress = fraction,
                             modifier = Modifier.fillMaxWidth(),
+                            progressDescription = "下载进度 ${(fraction * 100).toInt()}%",
                         )
                         Text(
                             text = "下载中 ${(fraction * 100).toInt()}% · " +
@@ -76,7 +73,11 @@ fun UpdateDialog(viewModel: LintiViewModel) {
                             color = palette.textSecondary,
                         )
                     } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = palette.primary,
+                            trackColor = palette.surfaceHigh,
+                        )
                         Text(
                             text = "下载中 ${formatBytes(state.downloadedBytes)}",
                             style = MaterialTheme.typography.labelSmall,
@@ -92,33 +93,46 @@ fun UpdateDialog(viewModel: LintiViewModel) {
                     )
                 }
             }
-        },
-        confirmButton = {
-            when {
-                state.downloading -> TextButton(onClick = viewModel::cancelUpdateDownload) {
-                    Text("取消下载")
-                }
-                state.permissionRequired -> TextButton(
-                    onClick = viewModel::openInstallPermissionSettings,
-                ) {
-                    Text("前往设置")
-                }
-                release != null -> TextButton(onClick = viewModel::downloadAndInstallUpdate) {
-                    Text(if (state.message == null) "下载并安装" else "重试")
-                }
-                else -> TextButton(onClick = viewModel::dismissUpdateDialog) {
-                    Text("知道了")
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when {
+                    state.downloading -> OutlinedActionButton(
+                        text = "取消下载",
+                        onClick = viewModel::cancelUpdateDownload,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    state.permissionRequired -> {
+                        PrimaryActionButton(
+                            text = "前往设置",
+                            onClick = viewModel::openInstallPermissionSettings,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedActionButton(
+                            text = "稍后",
+                            onClick = viewModel::dismissUpdateDialog,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    release != null -> {
+                        PrimaryActionButton(
+                            text = if (state.message == null) "下载并安装" else "重试",
+                            onClick = viewModel::downloadAndInstallUpdate,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedActionButton(
+                            text = "稍后",
+                            onClick = viewModel::dismissUpdateDialog,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    else -> PrimaryActionButton(
+                        text = "知道了",
+                        onClick = viewModel::dismissUpdateDialog,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
             }
-        },
-        dismissButton = {
-            if (!state.downloading && (release != null || state.permissionRequired)) {
-                TextButton(onClick = viewModel::dismissUpdateDialog) {
-                    Text("稍后")
-                }
-            }
-        },
-    )
+        }
+    }
 }
 
 private fun formatBytes(bytes: Long): String {

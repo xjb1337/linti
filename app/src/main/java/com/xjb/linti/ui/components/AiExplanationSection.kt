@@ -55,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -117,6 +118,7 @@ fun AiExplanationSection(
             coordinator?.clear(questionId)
             viewModel.deleteAiExplanation(questionId)
         },
+        onCancel = { viewModel.cancelAiExplanation(questionId) },
         onAppendToNote = record?.let { current ->
             {
                 viewModel.launchTask {
@@ -187,6 +189,7 @@ fun AiExplanationContent(
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
+    var confirmDelete by remember(questionId) { mutableStateOf(false) }
     if (record == null && !request.loading && request.error == null) {
         Surface(
             onClick = {
@@ -373,7 +376,7 @@ fun AiExplanationContent(
                 }
                 if (record != null) {
                     TextButton(
-                        onClick = onDelete,
+                        onClick = { confirmDelete = true },
                         enabled = !request.loading,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                         modifier = Modifier
@@ -381,7 +384,7 @@ fun AiExplanationContent(
                             .heightIn(min = 48.dp)
                             .testTag("ai-explanation-delete"),
                     ) {
-                        Text("删除", style = MaterialTheme.typography.labelMedium, color = palette.textTertiary)
+                        Text("删除", style = MaterialTheme.typography.labelMedium, color = palette.error)
                     }
                 }
             }
@@ -410,6 +413,20 @@ fun AiExplanationContent(
             }
         }
     }
+
+    if (confirmDelete) {
+        LintiConfirmationSheet(
+            title = "删除这条 AI 解析？",
+            message = "删除后将同时清空本题的追问对话记录，无法撤销。",
+            confirmLabel = "确认删除",
+            danger = true,
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                confirmDelete = false
+                onDelete()
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -428,6 +445,7 @@ private fun AiFollowUpPanel(
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
     var draft by rememberSaveable(questionId) { mutableStateOf("") }
+    var confirmClear by remember(questionId) { mutableStateOf(false) }
 
     fun submitDraft() {
         val text = draft.trim()
@@ -448,20 +466,22 @@ private fun AiFollowUpPanel(
             FlowRow(
                 modifier = Modifier.weight(1f),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 AiFollowUpPreset.entries.forEach { preset ->
-                    Surface(
-                        shape = CircleShape,
-                        color = palette.aiSoft,
+                    Box(
                         modifier = Modifier
-                            .heightIn(min = 40.dp)
+                            .heightIn(min = 48.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = !disabled) { onPreset(preset) }
+                            .clickable(enabled = !disabled, role = Role.Button) { onPreset(preset) }
                             .testTag("ai-followup-preset-${preset.name}"),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(palette.aiSoft)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
@@ -476,13 +496,27 @@ private fun AiFollowUpPanel(
             }
             if (state.messages.isNotEmpty() && !state.loading && onClear != null) {
                 TextButton(
-                    onClick = onClear,
+                    onClick = { confirmClear = true },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.heightIn(min = 48.dp).testTag("ai-followup-clear"),
                 ) {
                     Text("清空", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                 }
             }
+        }
+
+        if (confirmClear && onClear != null) {
+            LintiConfirmationSheet(
+                title = "清空追问对话？",
+                message = "清空后本题的多轮追问记录将不可恢复。",
+                confirmLabel = "确认清空",
+                danger = true,
+                onDismiss = { confirmClear = false },
+                onConfirm = {
+                    confirmClear = false
+                    onClear()
+                },
+            )
         }
 
         if (state.messages.isNotEmpty()) {
