@@ -54,6 +54,14 @@ object JsonCodec {
         }.getOrDefault(emptyList())
     }
 
+    fun decodeAnswerAlternativesStrict(array: JSONArray): List<List<String>> = buildList {
+        for (index in 0 until array.length()) {
+            val answers = array.getJSONArray(index)
+            val entry = List(answers.length()) { answerIndex -> answers.getString(answerIndex) }
+            if (entry.isNotEmpty()) add(entry)
+        }
+    }
+
     fun encodeOptions(options: List<QuestionOption>): String {
         val array = JSONArray()
         options.forEach { option ->
@@ -81,6 +89,14 @@ object JsonCodec {
                 }
             }
         }.getOrDefault(emptyList())
+    }
+
+    fun decodeOptionsStrict(array: JSONArray): List<QuestionOption> = List(array.length()) { index ->
+        val item = array.getJSONObject(index)
+        val label = item.getString("label").trim()
+        val text = item.getString("text").trim()
+        require(label.isNotBlank() && text.isNotBlank()) { "选项格式无效" }
+        QuestionOption(label, text)
     }
 
     fun encodeStrings(values: List<String>): String {

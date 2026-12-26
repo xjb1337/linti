@@ -163,8 +163,9 @@ function safeGetSession(key) {
 function safeSetSession(key, value) {
   try {
     window.sessionStorage.setItem(key, value);
+    return true;
   } catch {
-    // Ignore sessionStorage quota or privacy-mode errors.
+    return false;
   }
 }
 
@@ -1254,8 +1255,8 @@ export function loadOfflineSubmissions(scope = null) {
 export function saveOfflineSubmissions(queue, scope = null) {
   const safe = Array.isArray(queue) ? queue : [];
   if (scope) {
-    if (safe.length) safeSetSession(STORAGE_OFFLINE_QUEUE_KEY, JSON.stringify({ scope, queue: safe }));
-    else safeRemoveSession(STORAGE_OFFLINE_QUEUE_KEY);
+    if (safe.length) return safeSetSession(STORAGE_OFFLINE_QUEUE_KEY, JSON.stringify({ scope, queue: safe }));
+    safeRemoveSession(STORAGE_OFFLINE_QUEUE_KEY);
     return;
   }
   if (safe.length === 0) {
@@ -1281,9 +1282,20 @@ export function createAnswerOutbox(scope) {
     if (scope) saveOfflineSubmissions(queue, scope);
   }
   return {
+    accepts(entry) {
+      return active && Boolean(entry?.submissionId) && (!entry.sessionScope || entry.sessionScope === scope);
+    },
     add(entry) {
-      if (!active || (entry.sessionScope && entry.sessionScope !== scope)) return false;
-      persist(enqueueOfflineSubmission(queue, entry, Number.MAX_SAFE_INTEGER));
+      if (!this.accepts(entry)) return false;
+      const next = enqueueOfflineSubmission(queue, entry, Number.MAX_SAFE_INTEGER);
+      // Never promise recovery or replace the previous queue after a failed write.
+      if (scope && !saveOfflineSubmissions(next, scope)) return false;
+      queue = next;
+      return true;
+    },
+    retainInMemory(entry) {
+      if (!this.accepts(entry)) return false;
+      queue = enqueueOfflineSubmission(queue, entry, Number.MAX_SAFE_INTEGER);
       return true;
     },
     stage(entry) {
@@ -1308,7 +1320,8 @@ export function createAnswerOutbox(scope) {
           const item = queue.find(candidate => !sending.has(candidate.submissionId));
           if (!item) break;
           try {
-            const res = await send({ ...item, sessionScope: scope });
+            // A replay is a historical answer, not a request to move the reading position.
+            const res = await send({ ...item, currentIndex: undefined, sessionScope: scope });
             if (!active || typeof res?.isCorrect !== 'boolean') break;
             synced.push({ item, res });
           } catch (err) {

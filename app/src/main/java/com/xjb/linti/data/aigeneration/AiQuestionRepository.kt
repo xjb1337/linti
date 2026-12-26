@@ -54,7 +54,25 @@ class AiQuestionRepository(
     private val onDataChanged: (String) -> Unit = {},
 ) {
     private val drafts = database.aiQuestionDraftDao()
-    fun observe(bankId: Long) = drafts.observeByBank(bankId).map { list -> list.map { it.toDraft() } }
+    fun observeState(bankId: Long) = drafts.observeByBank(bankId).map { list ->
+        val valid = mutableListOf<AiQuestionDraft>()
+        val invalid = mutableListOf<AiQuestionDraftIssue>()
+        list.forEach { entity ->
+            try {
+                valid += entity.toDraft()
+            } catch (error: AiDraftDecodeException) {
+                invalid += AiQuestionDraftIssue(
+                    id = entity.id,
+                    category = error.category,
+                    groupReference = AiDraftCodec.groupReference(entity.payload),
+                    bankId = entity.bankId,
+                )
+            }
+        }
+        AiQuestionDraftSnapshot(valid, invalid)
+    }
+
+    fun observe(bankId: Long) = observeState(bankId).map { it.drafts }
 
     suspend fun generate(
         target: AiQuestionTarget,
@@ -197,36 +215,66 @@ class AiQuestionRepository(
 
     suspend fun update(id: Long, fields: AiDraftFields) = database.withTransaction {
         val draft = requireNotNull(drafts.get(id))
-        val previous = AiDraftCodec.decode(draft.payload)
+        val previous = AiDraftCodec.decodeStored(draft.payload, draft.problemsJson)
         val normalizedKey = fields.draftGroupKey?.trim()?.takeIf { it.isNotEmpty() }
-        drafts.update(
-            draft.copy(
-                payload = AiDraftCodec.encode(fields),
-                problemsJson = JsonCodec.encodeStrings(AiDraftValidator.validate(fields)),
-            ),
-        )
         // 编辑 B/X 型配对子题共用选项或共享题干时，同步更新同 bankId + draftGroupKey 的兄弟草稿并重新校验
         val sharedChanged = previous.sharedOptions != fields.sharedOptions || previous.sharedStem != fields.sharedStem
-        if (fields.isSharedOptions && normalizedKey != null && sharedChanged) {
-            drafts.getByBank(draft.bankId).forEach { sibling ->
-                if (sibling.id == draft.id) return@forEach
-                val siblingFields = AiDraftCodec.decode(sibling.payload)
+        val siblingUpdates = if (fields.isSharedOptions && normalizedKey != null && sharedChanged) {
+            drafts.getByBank(draft.bankId).mapNotNull { sibling ->
+                if (sibling.id == draft.id) return@mapNotNull null
+                val siblingFields = try {
+                    AiDraftCodec.decodeStored(sibling.payload, sibling.problemsJson)
+                } catch (error: AiDraftDecodeException) {
+                    if (corruptDraftAffectsGroup(sibling, normalizedKey)) {
+                        throw IllegalStateException(
+                            "同组存在损坏草稿，无法同步共用内容；请先删除损坏草稿",
+                            error,
+                        )
+                    }
+                    return@mapNotNull null
+                }
                 if (siblingFields.isSharedOptions && siblingFields.draftGroupKey?.trim() == normalizedKey) {
                     val synced = siblingFields.copy(
                         sharedStem = fields.sharedStem,
                         sharedOptions = fields.sharedOptions,
                         invalidOptions = false,
                     )
-                    drafts.update(
-                        sibling.copy(
-                            payload = AiDraftCodec.encode(synced),
-                            problemsJson = JsonCodec.encodeStrings(AiDraftValidator.validate(synced)),
-                        ),
+                    sibling.copy(
+                        payload = AiDraftCodec.encode(synced),
+                        problemsJson = JsonCodec.encodeStrings(AiDraftValidator.validate(synced)),
                     )
+                } else {
+                    null
                 }
             }
+        } else {
+            emptyList()
+        }
+        drafts.update(
+            draft.copy(
+                payload = AiDraftCodec.encode(fields),
+                problemsJson = JsonCodec.encodeStrings(AiDraftValidator.validate(fields)),
+            ),
+        )
+        siblingUpdates.forEach { drafts.update(it) }
+    }
+
+    private fun corruptDraftAffectsGroup(entity: AiQuestionDraftEntity, groupKey: String): Boolean {
+        return when (val reference = AiDraftCodec.groupReference(entity.payload)) {
+            AiDraftGroupReference.Unknown -> true
+            AiDraftGroupReference.Unrelated -> false
+            is AiDraftGroupReference.SharedOptions -> reference.key == groupKey
         }
     }
+
+    private fun corruptDraftAffectsAnyGroup(entity: AiQuestionDraftEntity, groupKeys: Set<String>): Boolean {
+        return when (val reference = AiDraftCodec.groupReference(entity.payload)) {
+            AiDraftGroupReference.Unknown -> true
+            AiDraftGroupReference.Unrelated -> false
+            is AiDraftGroupReference.SharedOptions -> reference.key in groupKeys
+        }
+    }
+
     suspend fun discard(id: Long) = drafts.delete(id)
     suspend fun approve(id: Long) = approveAll(listOf(id))
 
@@ -234,12 +282,23 @@ class AiQuestionRepository(
         database.withTransaction {
             val normalizedKey = draftGroupKey.trim()
             require(normalizedKey.isNotEmpty())
-            val matchingIds = drafts.getByBank(bankId)
-                .filter { entity ->
-                    val decoded = AiDraftCodec.decode(entity.payload)
+            val bankDrafts = drafts.getByBank(bankId)
+            val matchingIds = bankDrafts.mapNotNull { entity ->
+                val decoded = try {
+                    AiDraftCodec.decodeStored(entity.payload, entity.problemsJson)
+                } catch (error: AiDraftDecodeException) {
+                    if (corruptDraftAffectsGroup(entity, normalizedKey)) {
+                        throw IllegalStateException(
+                            "同组存在损坏草稿，无法整组通过；请先删除损坏草稿",
+                            error,
+                        )
+                    }
+                    return@mapNotNull null
+                }
+                entity.id.takeIf {
                     decoded.isSharedOptions && decoded.draftGroupKey?.trim() == normalizedKey
                 }
-                .map { it.id }
+            }
             require(matchingIds.isNotEmpty()) { "未找到对应的配对草稿组" }
             approveAllLocked(matchingIds)
         }
@@ -256,7 +315,17 @@ class AiQuestionRepository(
     private suspend fun approveAllLocked(ids: List<Long>) {
         require(ids.isNotEmpty() && ids.distinct().size == ids.size)
         val records = ids.map { requireNotNull(drafts.get(it)) }
-        val values = records.map { it to AiDraftCodec.decode(it.payload) }
+        val values = records.map { record ->
+            val fields = try {
+                AiDraftCodec.decodeStored(record.payload, record.problemsJson)
+            } catch (error: AiDraftDecodeException) {
+                throw IllegalStateException(
+                    "AI 出题草稿 #${record.id} ${error.category}，无法批准；请先删除该草稿",
+                    error,
+                )
+            }
+            record to fields
+        }
         require(values.all { AiDraftValidator.validate(it.second).isEmpty() && JsonCodec.decodeStrings(it.first.problemsJson).isEmpty() }) { "请先修正草稿问题" }
         val selectedIdSet = ids.toSet()
         val selectedGroups = values
@@ -269,7 +338,11 @@ class AiQuestionRepository(
                 val allBankDrafts = drafts.getByBank(bankId)
                 val hasUnselectedSibling = allBankDrafts.any { sibling ->
                     if (sibling.id in selectedIdSet) return@any false
-                    val decoded = AiDraftCodec.decode(sibling.payload)
+                    val decoded = try {
+                        AiDraftCodec.decodeStored(sibling.payload, sibling.problemsJson)
+                    } catch (_: AiDraftDecodeException) {
+                        return@any corruptDraftAffectsAnyGroup(sibling, keySet)
+                    }
                     decoded.isSharedOptions && decoded.draftGroupKey?.trim() in keySet
                 }
                 require(!hasUnselectedSibling) { "配对题组须整组通过，请先修正或一并选择同组全部小题" }

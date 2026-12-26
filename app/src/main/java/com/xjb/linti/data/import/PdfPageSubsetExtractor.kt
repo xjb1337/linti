@@ -4,12 +4,17 @@ import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import java.io.File
 
+data class PdfPageSubset(
+    val file: File,
+    val originalPageIndices: List<Int>,
+)
+
 /**
  * 将混合 PDF 中仅含扫描页（无可用文字层）的页面拆分为临时子 PDF，
  * 以便仅将扫描页发送给多模态 AI，避免为已有文字层的页面重复消耗 Token。
  */
 object PdfPageSubsetExtractor {
-    fun extractPages(sourceFile: File, pageIndices: List<Int>, outputDir: File): File? {
+    fun extractPageSubset(sourceFile: File, pageIndices: List<Int>, outputDir: File): PdfPageSubset? {
         if (pageIndices.isEmpty() || !sourceFile.exists()) return null
         val uniqueSorted = pageIndices.distinct().sorted()
         outputDir.mkdirs()
@@ -26,12 +31,21 @@ object PdfPageSubsetExtractor {
                     target = out
                     dst.save(out)
                     target = null
-                    out
+                    PdfPageSubset(out, validIndices)
                 }
             }
         } catch (_: Exception) {
             target?.delete()
             null
         }
+    }
+
+    fun extractPages(sourceFile: File, pageIndices: List<Int>, outputDir: File): File? =
+        extractPageSubset(sourceFile, pageIndices, outputDir)?.file
+
+    fun pageCount(sourceFile: File): Int? = try {
+        PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { it.numberOfPages }
+    } catch (_: Exception) {
+        null
     }
 }

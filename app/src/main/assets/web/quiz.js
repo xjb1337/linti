@@ -746,7 +746,7 @@ function patchOptionStateDom(optionIndex, { selected, eliminated, optBadge, mult
   return true;
 }
 
-async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
+export async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
   const { state, api, toast } = ctx;
   if (!question || isQuestionSubmitting(state, question.id)) return;
   if (!isExamMode(state) && state.quiz.practiceMode === 'recite') return;
@@ -769,6 +769,7 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
     return;
   }
 
+  const round = state.quiz;
   const submissionId = generateSubmissionId();
   const payload = {
     submissionId,
@@ -786,8 +787,11 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
   setQuestionSubmitting(state, question.id, true);
   notifyStateChange(ctx, { refreshMain: true, refreshCompanion: false });
 
+  let staged = false;
   try {
-    if (ctx.answerOutbox && !ctx.answerOutbox.stage(payload)) {
+    if (ctx.answerOutbox && !ctx.answerOutbox.accepts(payload)) return;
+    staged = Boolean(ctx.answerOutbox?.stage(payload));
+    if (ctx.answerOutbox && !staged && state.connectionStatus === 'disconnected') {
       toast?.('本地暂存空间不足或写入失败，请清理缓存后重试', 'error');
       return;
     }
@@ -795,7 +799,8 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
       throw new ApiError('手机连接中断', 0, 'NETWORK_ERROR');
     }
     const res = await api.submitAnswer(payload);
-    ctx.answerOutbox?.finish(submissionId, true);
+    if (staged) ctx.answerOutbox.finish(submissionId, true);
+    if (state.quiz !== round) return;
 
     if (!question.state) question.state = {};
     const isCorrect = Boolean(res.isCorrect);
@@ -819,13 +824,17 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
     }
     question.recentHistory = [...question.recentHistory, isCorrect].slice(-5);
 
-    if (opts.allowAutoAdvance && isCorrect && (question.type === 'SINGLE' || question.type === 'JUDGE')) {
+    if (opts.allowAutoAdvance && isCorrect && state.route === 'quiz'
+        && currentQuestion(state) === question && (question.type === 'SINGLE' || question.type === 'JUDGE')) {
       scheduleAutoAdvance(ctx);
     }
   } catch (err) {
     const isOfflineErr = err && (err.status === 0 || err.status === 429 || err.status >= 500 || err.code === 'TIMEOUT' || err.code === 'NETWORK_ERROR');
-    ctx.answerOutbox?.finish(submissionId, !isOfflineErr);
-    if (isOfflineErr && ctx.answerOutbox) {
+    if (staged) ctx.answerOutbox.finish(submissionId, !isOfflineErr);
+    // The phone may already have committed the answer. Retry with its original ID.
+    const inMemory = isOfflineErr && !staged && ctx.answerOutbox?.retainInMemory(payload);
+    if (state.quiz !== round || (ctx.answerOutbox && !ctx.answerOutbox.accepts(payload))) return;
+    if (isOfflineErr && (staged || inMemory)) {
       if (!question.state) question.state = {};
       const localCorrect = gradeQuestionLocally(question, rawAnswer);
       question.state.lastAttempt = {
@@ -838,16 +847,18 @@ async function submitAnswer(ctx, question, rawAnswer, opts = {}) {
         question.recentHistory = [];
       }
       question.recentHistory = [...question.recentHistory, localCorrect].slice(-5);
-      toast?.('网络中断，作答已暂存将在恢复后自动同步', 'info');
+      toast?.(inMemory
+        ? '本地存储不可用，作答仅保留在当前页面，请勿刷新或关闭，连接恢复后将自动同步'
+        : '网络中断，作答已暂存将在恢复后自动同步', 'info');
     } else {
       toast?.(err?.message || '提交失败，请重试', 'error');
     }
   } finally {
-    setQuestionSubmitting(state, question.id, false);
-    if (typeof ctx?.onAnswerSubmitted === 'function') {
-      ctx.onAnswerSubmitted(question);
+    setQuestionSubmitting({ quiz: round }, question.id, false);
+    if (state.quiz === round) {
+      if (question.state?.lastAttempt?.submissionId === submissionId) ctx.onAnswerSubmitted?.(question);
+      notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
     }
-    notifyStateChange(ctx, { refreshMain: true, refreshCompanion: true });
   }
 }
 

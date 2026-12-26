@@ -46,6 +46,7 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.QuestionDraftEditor
 import com.xjb.linti.ui.findActivity
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import java.util.UUID
 
 @Composable
 fun QuestionEditScreen(
@@ -55,14 +56,15 @@ fun QuestionEditScreen(
     newBankId: Long? = null,
 ) {
     val sessionKey = questionId to newBankId
+    val sessionToken = rememberSaveable(questionId, newBankId) { UUID.randomUUID().toString() }
     val sessionState by viewModel.questionEditSession.collectAsStateWithLifecycle()
-    val session = sessionState?.takeIf { it.key == sessionKey }
+    val session = sessionState?.takeIf { it.key == sessionKey && it.sessionToken == sessionToken }
     val draft = session?.draft
     val chapterId = session?.chapterId
     val bankId = session?.bankId
     val loading = session?.loading ?: true
     val addingImage = session?.addingImage ?: false
-    val saving = session?.saving ?: false
+    val saveLocked = session?.saving == true || session?.saved == true
 
     var chapters by remember { mutableStateOf<List<Chapter>>(emptyList()) }
     var chapterMenu by remember { mutableStateOf(false) }
@@ -71,22 +73,22 @@ fun QuestionEditScreen(
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
     var cameraReady by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(questionId, newBankId) {
-        viewModel.ensureQuestionEditSession(questionId, newBankId)
+    LaunchedEffect(questionId, newBankId, sessionToken) {
+        viewModel.ensureQuestionEditSession(questionId, newBankId, sessionToken)
     }
 
-    DisposableEffect(questionId, newBankId) {
+    DisposableEffect(questionId, newBankId, sessionToken) {
         onDispose {
             if (context.findActivity()?.isChangingConfigurations != true) {
                 cameraPath?.let { java.io.File(it).delete() }
-                viewModel.closeQuestionEditSession(sessionKey)
+                viewModel.closeQuestionEditSession(sessionKey, sessionToken)
             }
         }
     }
 
     fun addImage(uri: Uri, cameraFile: java.io.File? = null) {
         if (cameraPath == cameraFile?.absolutePath) cameraPath = null
-        viewModel.addQuestionEditImage(sessionKey, uri, cameraFile)
+        viewModel.addQuestionEditImage(sessionKey, sessionToken, uri, cameraFile)
     }
 
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -122,13 +124,13 @@ fun QuestionEditScreen(
     val savedEventToken = session?.savedEventToken ?: 0L
     LaunchedEffect(savedEventToken) {
         if (savedEventToken > 0L) {
-            viewModel.consumeQuestionEditSavedEvent(sessionKey, savedEventToken)
+            viewModel.consumeQuestionEditSavedEvent(sessionKey, sessionToken, savedEventToken)
             onBack()
         }
     }
 
     fun save() {
-        viewModel.saveQuestionEditSession(sessionKey)
+        viewModel.saveQuestionEditSession(sessionKey, sessionToken)
     }
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
@@ -137,15 +139,20 @@ fun QuestionEditScreen(
             title = if (newBankId != null) "新增题目" else "编辑本题",
             onBack = onBack,
             actions = {
-                TextButton(enabled = draft != null && !saving && !addingImage, onClick = { save() }) {
+                TextButton(enabled = draft != null && !saveLocked && !addingImage, onClick = { save() }) {
                     Text("保存", color = LocalLintiPalette.current.primary)
                 }
             },
         )
         when {
-            loading -> {
+            loading || saveLocked -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("加载中…", style = MaterialTheme.typography.bodyMedium, color = LocalLintiPalette.current.textSecondary)
+                    val status = when {
+                        loading -> "加载中…"
+                        session?.saved == true -> "已保存"
+                        else -> "保存中…"
+                    }
+                    Text(status, style = MaterialTheme.typography.bodyMedium, color = LocalLintiPalette.current.textSecondary)
                 }
             }
             draft == null -> {
@@ -178,7 +185,7 @@ fun QuestionEditScreen(
                                     DropdownMenuItem(
                                         text = { Text(bank.name) },
                                         onClick = {
-                                            viewModel.updateQuestionEditLocation(sessionKey, bank.id, null)
+                                            viewModel.updateQuestionEditLocation(sessionKey, sessionToken, bank.id, null)
                                             bankMenu = false
                                         },
                                     )
@@ -196,7 +203,7 @@ fun QuestionEditScreen(
                                 DropdownMenuItem(
                                     text = { Text(name) },
                                     onClick = {
-                                        viewModel.updateQuestionEditLocation(sessionKey, bankId, id)
+                                        viewModel.updateQuestionEditLocation(sessionKey, sessionToken, bankId, id)
                                         chapterMenu = false
                                     },
                                 )
@@ -207,11 +214,11 @@ fun QuestionEditScreen(
                     QuestionDraftEditor(
                         draft = draft,
                         index = 0,
-                        onChange = { viewModel.updateQuestionEditDraft(sessionKey, it) },
+                        onChange = { viewModel.updateQuestionEditDraft(sessionKey, sessionToken, it) },
                         editImages = true,
                         imageControls = {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                val enabled = !addingImage && !saving && draft.images.size < 4
+                                val enabled = !addingImage && draft.images.size < 4
                                 OutlinedButton(enabled = enabled, onClick = {
                                     photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                 }) { Text("相册") }
@@ -229,7 +236,7 @@ fun QuestionEditScreen(
                     PrimaryActionButton(
                         text = "保存修改",
                         modifier = Modifier.fillMaxWidth(),
-                        enabled = !saving && !addingImage,
+                        enabled = !addingImage,
                         onClick = { save() },
                     )
                 }

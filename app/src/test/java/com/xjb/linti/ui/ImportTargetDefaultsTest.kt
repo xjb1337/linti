@@ -14,6 +14,7 @@ import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.domain.ImportStatus
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.ui.screens.ocrSourceLabel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -82,6 +83,30 @@ class ImportTargetDefaultsTest {
         assertFalse(ImportUiState(drafts = listOf(draft)).hasManualEntryContent())
         assertTrue(ImportUiState(drafts = listOf(draft.copy(tags = "重点"))).hasManualEntryContent())
         assertTrue(ImportUiState(drafts = listOf(draft.copy(knowledgePoint = "生理"))).hasManualEntryContent())
+    }
+
+    @Test
+    fun unknownImageSourceNeverFallsBackToTheFirstPreview() {
+        val multiple = ImportUiState(
+            originalPreviewPaths = listOf("/虚构/第一张.png", "/虚构/第二张.png"),
+            sourcePages = mapOf(0 to 2),
+        )
+        assertEquals("/虚构/第二张.png", multiple.originalImagePreviewPathFor(0))
+        assertNull(multiple.originalImagePreviewPathFor(1))
+
+        val single = ImportUiState(originalPreviewPath = "/虚构/唯一一张.png")
+        assertEquals("/虚构/唯一一张.png", single.originalImagePreviewPathFor(0))
+    }
+
+    @Test
+    fun missingPageHintNeverClaimsTheFirstImageOrPage() {
+        assertEquals("来源：未定位原图", ocrSourceLabel(OcrImportSource.IMAGE, null))
+        assertEquals("来源：未定位原页", ocrSourceLabel(OcrImportSource.PDF, null))
+        assertNull(
+            ImportUiState(
+                originalPreviewPaths = listOf("/虚构/第一张.png", "/虚构/第二张.png"),
+            ).originalImagePreviewPathFor(0),
+        )
     }
 
     @Test

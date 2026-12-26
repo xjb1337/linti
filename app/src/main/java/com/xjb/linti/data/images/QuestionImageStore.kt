@@ -5,16 +5,36 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import androidx.exifinterface.media.ExifInterface
 import com.xjb.linti.domain.QuestionImage
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+internal class QuestionImageStoreHooks(
+    val afterCleanupReferencesRead: suspend () -> Unit = {},
+    val beforeCoordinatorWait: suspend () -> Unit = {},
+    val beforeImportPublish: () -> Unit = {},
+    val afterStagedImagesInstalled: suspend () -> Unit = {},
+    val beforeRollback: () -> Unit = {},
+    val beforeRollbackFileOperation: (File) -> Unit = {},
+    val afterStagedTransactionReturned: suspend () -> Unit = {},
+    val afterStagedTransactionCommitted: suspend () -> Unit = {},
+    val afterBackupPayloadRead: suspend () -> Unit = {},
+)
+
 /** Content-addressed, normalized files shared by questions and immutable exam snapshots. */
-class QuestionImageStore(val directory: File) {
+class QuestionImageStore internal constructor(
+    val directory: File,
+    internal val hooks: QuestionImageStoreHooks,
+) {
+    constructor(directory: File) : this(directory, QuestionImageStoreHooks())
+
     private val held = mutableMapOf<String, Int>()
     @Synchronized fun retain(image: QuestionImage) { held[image.fileName] = (held[image.fileName] ?: 0) + 1 }
     @Synchronized fun release(image: QuestionImage) {
@@ -23,7 +43,20 @@ class QuestionImageStore(val directory: File) {
     }
     @Synchronized fun retainedNames(): Set<String> = held.keys.toSet()
 
+    internal suspend fun <T> withDirectoryLock(block: suspend () -> T): T {
+        hooks.beforeCoordinatorWait()
+        return directoryMutex().withLock { block() }
+    }
+
+    private fun directoryMutex(): Mutex {
+        val key = runCatching { directory.canonicalPath }.getOrElse { directory.absolutePath }
+        return directoryMutexes.computeIfAbsent(key) { Mutex() }
+    }
+
+    internal fun isDirectoryLocked(): Boolean = directoryMutex().isLocked
+
     companion object {
+        private val directoryMutexes = ConcurrentHashMap<String, Mutex>()
         const val MAX_IMAGES = 4
         const val MAX_EDGE = 2048
         const val MAX_INPUT_BYTES = 30 * 1024 * 1024
@@ -115,11 +148,16 @@ class QuestionImageStore(val directory: File) {
                 null
             }
             return try {
+                hooks.beforeImportPublish()
                 synchronized(this) {
-                    if (temporary != null &&
-                        (!target.exists() || target.length() != normalized.size.toLong() || sha256(target.readBytes()) != hash)
-                    ) {
-                        check(temporary.renameTo(target) || (target.isFile && target.readBytes().contentEquals(normalized))) { "图片保存失败" }
+                    fun targetMatches(): Boolean =
+                        target.isFile && target.length() == normalized.size.toLong() && sha256(target.readBytes()) == hash
+                    if (!targetMatches()) {
+                        val staged = temporary?.takeIf { it.isFile } ?: File.createTempFile("image-", ".tmp", directory).also {
+                            it.writeBytes(normalized)
+                        }
+                        check(staged.renameTo(target) || targetMatches()) { "图片保存失败" }
+                        staged.delete()
                     }
                     QuestionImage(fileName, width, height).also(::retain)
                 }

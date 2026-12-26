@@ -1,8 +1,10 @@
 package com.xjb.linti.ui
 
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.util.Log
 import com.xjb.linti.data.aigeneration.AiQuestionRepository
+import com.xjb.linti.data.aigeneration.AiQuestionDraftSnapshot
 import com.xjb.linti.data.aigeneration.AiQuestionTarget
 import com.xjb.linti.data.aigeneration.MaterialChunks
 import com.xjb.linti.data.aigeneration.PartialGenerationException
@@ -14,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -33,6 +36,7 @@ internal class AiQuestionCoordinator(
     private val recognizeMaterialPdf: suspend () -> MaterialFileResult,
     private val clearMaterialFile: () -> Unit,
     private val onMessage: (String) -> Unit,
+    private val draftObserver: (Long) -> Flow<AiQuestionDraftSnapshot> = repository::observeState,
 ) {
     private val _generationState = MutableStateFlow(AiQuestionGenerationUiState())
     val generationState: StateFlow<AiQuestionGenerationUiState> = _generationState.asStateFlow()
@@ -40,14 +44,82 @@ internal class AiQuestionCoordinator(
     private val _materialState = MutableStateFlow(MaterialGenerationUiState())
     val materialState: StateFlow<MaterialGenerationUiState> = _materialState.asStateFlow()
 
+    private val _draftState = MutableStateFlow(AiQuestionDraftsUiState())
+    val draftState: StateFlow<AiQuestionDraftsUiState> = _draftState.asStateFlow()
+
     private var activeGenerationJob: Job? = null
     private var activeMaterialJob: Job? = null
+    private var activeDraftJob: Job? = null
     private val generationSeq = AtomicLong(0L)
     private val materialSeq = AtomicLong(0L)
     private val completionSeq = AtomicLong(0L)
+    private val draftSeq = AtomicLong(0L)
 
     val isBusy: Boolean
         get() = _generationState.value.loading || _materialState.value.loading
+
+    fun observeDrafts(bankId: Long?, force: Boolean = false) {
+        if (!force && bankId == _draftState.value.bankId && activeDraftJob?.isActive == true) return
+        draftSeq.incrementAndGet()
+        activeDraftJob?.cancel()
+        activeDraftJob = null
+        val previous = _draftState.value
+        _draftState.value = if (previous.bankId == bankId) {
+            previous.copy(loading = bankId != null, loadError = null)
+        } else {
+            AiQuestionDraftsUiState(bankId = bankId, loading = bankId != null)
+        }
+        if (bankId == null) return
+        val seq = draftSeq.get()
+        val job = scope.launch {
+            try {
+                draftObserver(bankId).collect { snapshot ->
+                    if (draftSeq.get() == seq) {
+                        _draftState.value = AiQuestionDraftsUiState(
+                            bankId = bankId,
+                            drafts = snapshot.drafts,
+                            invalid = snapshot.invalid,
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (draftSeq.get() != seq) return@launch
+                if (!error.isDraftDatabaseFailure()) throw error
+                Log.w(TAG, "AI question draft observation failed", error)
+                _draftState.update { state ->
+                    if (state.bankId == bankId) {
+                        state.copy(loading = false, loadError = "草稿读取失败，请重试")
+                    } else {
+                        state
+                    }
+                }
+            } finally {
+                if (activeDraftJob === coroutineContext[Job] && draftSeq.get() == seq) {
+                    activeDraftJob = null
+                    _draftState.update { state ->
+                        if (state.bankId == bankId && state.loading) state.copy(loading = false) else state
+                    }
+                }
+            }
+        }
+        activeDraftJob = job
+    }
+
+    fun retryDrafts() {
+        val bankId = _draftState.value.bankId ?: return
+        observeDrafts(bankId, force = true)
+    }
+
+    private fun Throwable.isDraftDatabaseFailure(): Boolean =
+        generateSequence(this) { it.cause }.any { cause ->
+            cause is SQLiteException ||
+                cause is java.sql.SQLException ||
+                (cause is IllegalStateException &&
+                    cause.message.orEmpty().contains("connection pool", ignoreCase = true) &&
+                    cause.message.orEmpty().contains("closed", ignoreCase = true))
+        }
 
     fun startGeneration(
         target: AiQuestionTarget,

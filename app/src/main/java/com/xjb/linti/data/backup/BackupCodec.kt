@@ -1,5 +1,7 @@
 package com.xjb.linti.data.backup
 
+import com.xjb.linti.data.aigeneration.AiDraftCodec
+import com.xjb.linti.data.aigeneration.AiDraftDecodeException
 import com.xjb.linti.data.db.AiExplanationEntity
 import com.xjb.linti.data.db.AiQuestionDraftEntity
 import com.xjb.linti.data.db.ChapterEntity
@@ -12,6 +14,7 @@ import com.xjb.linti.data.db.FavoriteEntity
 import com.xjb.linti.data.db.ImportJobEntity
 import com.xjb.linti.data.db.ImportReviewCodec
 import com.xjb.linti.data.db.ImportReviewSnapshot
+import com.xjb.linti.data.db.ImportReviewFormatException
 import com.xjb.linti.data.db.MasteredQuestionEntity
 import com.xjb.linti.data.db.NoteEntity
 import com.xjb.linti.data.db.PastPaperEntity
@@ -30,6 +33,8 @@ import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.ImportStatus
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.StringWriter
+import java.io.Writer
 
 data class BackupPayload(
     val version: Int = BackupCodec.CURRENT_VERSION,
@@ -62,156 +67,523 @@ data class BackupPayload(
 
 data class BackupImportReview(val jobId: Long, val updatedAt: Long, val snapshot: ImportReviewSnapshot)
 
+internal data class BackupRecordLimits(
+    val perSection: Int,
+    val total: Int,
+) {
+    init {
+        require(perSection > 0 && total > 0) { "备份记录上限无效" }
+    }
+
+    companion object {
+        val DEFAULT = BackupRecordLimits(perSection = 250_000, total = 1_000_000)
+    }
+}
+
 object BackupCodec {
     const val CURRENT_VERSION = 17
     const val FIRST_ZIP_VERSION = 12
 
-    fun encode(payload: BackupPayload): String = JSONObject()
-        .put("version", payload.version)
-        .put("exportedAt", payload.exportedAt)
-        .put("banks", JSONArray().apply { payload.banks.forEach { put(bankJson(it)) } })
-        .put("chapters", JSONArray().apply { payload.chapters.forEach { put(chapterJson(it)) } })
-        .put("pastPapers", JSONArray().apply { payload.pastPapers.forEach { put(pastPaperJson(it)) } })
-        .put("pastPaperItems", JSONArray().apply { payload.pastPaperItems.forEach { put(pastPaperItemJson(it)) } })
-        .put("questions", JSONArray().apply { payload.questions.forEach { put(questionJson(it, payload.version)) } })
-        .apply {
-            if (payload.version >= 16) {
-                put("questionGroups", JSONArray().apply {
-                    payload.questionGroups.forEach { put(questionGroupJson(it)) }
-                })
-                put("questionHighlights", JSONArray().apply {
-                    payload.questionHighlights.forEach { put(questionHighlightJson(it)) }
-                })
-            }
-        }
-        .put("questionImages", JSONArray().apply { payload.questionImages.forEach {
-            put(JSONObject().put("questionId", it.questionId).put("position", it.position)
-                .put("fileName", it.fileName).put("width", it.width).put("height", it.height))
-        } })
-        .put("aiExplanations", JSONArray().apply { payload.aiExplanations.forEach { put(aiExplanationJson(it)) } })
-        .apply {
-            if (payload.version >= 17) {
-                put("aiQuestionDrafts", JSONArray().apply {
-                    payload.aiQuestionDrafts.forEach { put(aiQuestionDraftJson(it)) }
-                })
-            }
-        }
-        .put("importJobs", JSONArray().apply { payload.importJobs.forEach { put(importJobJson(it)) } })
-        .apply {
-            if (payload.version >= 13) put("importReviewDrafts", JSONArray().apply {
-                payload.importReviewDrafts.forEach { review ->
-                    val portable = review.snapshot.copy(originalPreviewPath = null, originalPreviewPaths = emptyList(), pdfPreviewPath = null)
-                    put(JSONObject().put("jobId", review.jobId).put("updatedAt", review.updatedAt)
-                        .put("snapshot", JSONObject(ImportReviewCodec.encode(portable))))
-                }
-            })
-        }
-        .put("favorites", JSONArray().apply { payload.favorites.forEach { put(favoriteJson(it)) } })
-        .put("notes", JSONArray().apply { payload.notes.forEach { put(noteJson(it)) } })
-        .put("wrongItems", JSONArray().apply { payload.wrongItems.forEach { put(wrongJson(it, payload.version)) } })
-        .apply {
-            if (payload.version >= 15) {
-                put("masteredQuestions", JSONArray().apply {
-                    payload.masteredQuestions.forEach { put(masteredQuestionJson(it)) }
-                })
-            }
-        }
-        .put("flashcardReviews", JSONArray().apply { payload.flashcardReviews.forEach { put(flashcardJson(it)) } })
-        .put("progress", JSONArray().apply { payload.progress.forEach { put(progressJson(it)) } })
-        .put("sessions", JSONArray().apply { payload.sessions.forEach { put(sessionJson(it)) } })
-        .put("questionAttempts", JSONArray().apply { payload.questionAttempts.forEach { put(attemptJson(it)) } })
-        .put("examPapers", JSONArray().apply { payload.examPapers.forEach { put(examPaperJson(it)) } })
-        .put(
-            "examPaperChunks",
-            JSONArray().apply { payload.examPaperChunks.forEach { put(examPaperChunkJson(it)) } },
-        )
-        .put("examDrafts", JSONArray().apply { payload.examDrafts.forEach { put(examDraftJson(it)) } })
-        .put(
-            "examDraftChunks",
-            JSONArray().apply { payload.examDraftChunks.forEach { put(examDraftChunkJson(it)) } },
-        )
-        .toString()
+    fun encode(payload: BackupPayload): String {
+        val output = StringWriter()
+        write(payload, output)
+        return output.toString()
+    }
 
-    fun decode(json: String): BackupPayload {
+    internal fun write(payload: BackupPayload, output: Writer) {
+        validateRecordLimits(payload, BackupRecordLimits.DEFAULT)
+        val writer = BackupJsonWriter(output)
+        writer.beginObject()
+        writer.name("version").number(payload.version)
+        writer.name("exportedAt").number(payload.exportedAt)
+        writer.name("banks").beginArray().also { array ->
+            payload.banks.forEach { bank ->
+                array.beginObject()
+                    .name("id").number(bank.id)
+                    .name("name").string(bank.name)
+                    .name("createdAt").number(bank.createdAt)
+                    .name("updatedAt").number(bank.updatedAt)
+                    .name("note").nullableString(bank.note)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("chapters").beginArray().also { array ->
+            payload.chapters.forEach { chapter ->
+                array.beginObject()
+                    .name("id").number(chapter.id)
+                    .name("bankId").number(chapter.bankId)
+                    .name("name").string(chapter.name)
+                    .name("sortOrder").number(chapter.sortOrder)
+                    .name("createdAt").number(chapter.createdAt)
+                    .name("updatedAt").number(chapter.updatedAt)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("pastPapers").beginArray().also { array ->
+            payload.pastPapers.forEach { paper ->
+                array.beginObject()
+                    .name("id").number(paper.id)
+                    .name("bankId").number(paper.bankId)
+                    .name("year").number(paper.year)
+                    .name("name").string(paper.name)
+                    .name("sourceCategory").string(paper.sourceCategory)
+                    .name("sourceNote").nullableString(paper.sourceNote)
+                    .name("createdAt").number(paper.createdAt)
+                    .name("updatedAt").number(paper.updatedAt)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("pastPaperItems").beginArray().also { array ->
+            payload.pastPaperItems.forEach { item ->
+                array.beginObject()
+                    .name("paperId").number(item.paperId)
+                    .name("questionId").number(item.questionId)
+                    .name("position").number(item.position)
+                    .name("originalNumber").string(item.originalNumber)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("questions").beginArray().also { array ->
+            payload.questions.forEach { question ->
+                array.beginObject()
+                    .name("id").number(question.id)
+                    .name("bankId").number(question.bankId)
+                    .name("chapterId").nullableNumber(question.chapterId)
+                    .name("sourceNumber").string(question.sourceNumber)
+                    .name("type").string(question.type)
+                    .name("stem").string(question.stem)
+                    .name("optionsJson").string(question.optionsJson)
+                    .name("answer").string(question.answer)
+                    .name("explanation").string(question.explanation)
+                    .name("tags").nullableString(question.tags)
+                    .name("knowledgePoint").nullableString(question.knowledgePoint)
+                    .name("confidence").number(question.confidence)
+                    .name("needsReview").bool(question.needsReview)
+                    .name("reviewReasonsJson").string(question.reviewReasonsJson)
+                    .name("sourceFileName").string(question.sourceFileName)
+                    .name("rawSnippet").nullableString(question.rawSnippet)
+                    .name("createdAt").number(question.createdAt)
+                    .name("updatedAt").number(question.updatedAt)
+                    .name("origin").string(question.origin)
+                    .name("sourceExcerpt").nullableString(question.sourceExcerpt)
+                    .name("acceptedAnswersJson").string(question.acceptedAnswersJson)
+                if (payload.version >= 16) {
+                    array.name("groupId").nullableNumber(question.groupId)
+                        .name("groupOrder").number(question.groupOrder)
+                }
+                array.endObject()
+            }
+        }.endArray()
+        if (payload.version >= 16) {
+            writer.name("questionGroups").beginArray().also { array ->
+                payload.questionGroups.forEach { group ->
+                    array.beginObject()
+                        .name("id").number(group.id)
+                        .name("bankId").number(group.bankId)
+                        .name("groupType").string(group.groupType)
+                        .name("sharedStem").string(group.sharedStem)
+                        .name("sharedOptionsJson").string(group.sharedOptionsJson)
+                        .name("createdAt").number(group.createdAt)
+                        .endObject()
+                }
+            }.endArray()
+            writer.name("questionHighlights").beginArray().also { array ->
+                payload.questionHighlights.forEach { highlight ->
+                    array.beginObject()
+                        .name("questionId").number(highlight.questionId)
+                        .name("spansJson").string(highlight.spansJson)
+                        .name("updatedAt").number(highlight.updatedAt)
+                        .endObject()
+                }
+            }.endArray()
+        }
+        writer.name("questionImages").beginArray().also { array ->
+            payload.questionImages.forEach { image ->
+                array.beginObject()
+                    .name("questionId").number(image.questionId)
+                    .name("position").number(image.position)
+                    .name("fileName").string(image.fileName)
+                    .name("width").number(image.width)
+                    .name("height").number(image.height)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("aiExplanations").beginArray().also { array ->
+            payload.aiExplanations.forEach { explanation ->
+                array.beginObject()
+                    .name("questionId").number(explanation.questionId)
+                    .name("content").string(explanation.content)
+                    .name("model").string(explanation.model)
+                    .name("provider").string(explanation.provider)
+                    .name("questionUpdatedAt").number(explanation.questionUpdatedAt)
+                    .name("createdAt").number(explanation.createdAt)
+                    .endObject()
+            }
+        }.endArray()
+        if (payload.version >= 17) {
+            writer.name("aiQuestionDrafts").beginArray().also { array ->
+                payload.aiQuestionDrafts.forEach { draft ->
+                    array.beginObject()
+                        .name("id").number(draft.id)
+                        .name("bankId").number(draft.bankId)
+                        .name("payload").string(draft.payload)
+                        .name("problemsJson").string(draft.problemsJson)
+                        .name("createdAt").number(draft.createdAt)
+                        .endObject()
+                }
+            }.endArray()
+        }
+        writer.name("importJobs").beginArray().also { array ->
+            payload.importJobs.forEach { job ->
+                array.beginObject()
+                    .name("id").number(job.id)
+                    .name("fileName").string(job.fileName)
+                    .name("mimeType").nullableString(job.mimeType)
+                    .name("kind").string(job.kind)
+                    .name("method").string(job.method)
+                    .name("status").string(job.status)
+                    .name("recognizedCount").number(job.recognizedCount)
+                    .name("confirmedCount").number(job.confirmedCount)
+                    .name("pendingCount").number(job.pendingCount)
+                    .name("failedCount").number(job.failedCount)
+                    .name("createdAt").number(job.createdAt)
+                    .name("targetBankId").nullableNumber(job.targetBankId)
+                    .name("warningsJson").string(job.warningsJson)
+                    .endObject()
+            }
+        }.endArray()
+        if (payload.version >= 13) {
+            writer.name("importReviewDrafts").beginArray().also { array ->
+                payload.importReviewDrafts.forEach { review ->
+                    val portable = review.snapshot.copy(
+                        originalPreviewPath = null,
+                        originalPreviewPaths = emptyList(),
+                        pdfPreviewPath = null,
+                    )
+                    array.beginObject()
+                        .name("jobId").number(review.jobId)
+                        .name("updatedAt").number(review.updatedAt)
+                        .name("snapshot").rawJson(ImportReviewCodec.encode(portable))
+                        .endObject()
+                }
+            }.endArray()
+        }
+        writer.name("favorites").beginArray().also { array ->
+            payload.favorites.forEach { favorite ->
+                array.beginObject()
+                    .name("questionId").number(favorite.questionId)
+                    .name("createdAt").number(favorite.createdAt)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("notes").beginArray().also { array ->
+            payload.notes.forEach { note ->
+                array.beginObject()
+                    .name("questionId").number(note.questionId)
+                    .name("content").string(note.content)
+                    .name("createdAt").number(note.createdAt)
+                    .name("updatedAt").number(note.updatedAt)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("wrongItems").beginArray().also { array ->
+            payload.wrongItems.forEach { item ->
+                array.beginObject()
+                    .name("questionId").number(item.questionId)
+                    .name("bankId").number(item.bankId)
+                    .name("wrongCount").number(item.wrongCount)
+                    .name("lastWrongAt").number(item.lastWrongAt)
+                    .name("corrected").bool(item.corrected)
+                    .name("pendingReview").bool(item.pendingReview)
+                    .name("correctStreak").number(item.correctStreak)
+                    .name("masteredAt").nullableNumber(item.masteredAt)
+                if (payload.version >= 15) {
+                    array.name("mistakeReason").nullableString(item.mistakeReason)
+                }
+                array.endObject()
+            }
+        }.endArray()
+        if (payload.version >= 15) {
+            writer.name("masteredQuestions").beginArray().also { array ->
+                payload.masteredQuestions.forEach { item ->
+                    array.beginObject()
+                        .name("questionId").number(item.questionId)
+                        .name("masteredAt").number(item.masteredAt)
+                        .endObject()
+                }
+            }.endArray()
+        }
+        writer.name("flashcardReviews").beginArray().also { array ->
+            payload.flashcardReviews.forEach { review ->
+                array.beginObject()
+                    .name("questionId").number(review.questionId)
+                    .name("bankId").number(review.bankId)
+                    .name("step").number(review.step)
+                    .name("dueAt").number(review.dueAt)
+                    .name("firstReviewedAt").number(review.firstReviewedAt)
+                    .name("lastReviewedAt").number(review.lastReviewedAt)
+                    .name("reviewCount").number(review.reviewCount)
+                    .name("lapseCount").number(review.lapseCount)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("progress").beginArray().also { array ->
+            payload.progress.forEach { progress ->
+                array.beginObject()
+                    .name("bankId").number(progress.bankId)
+                    .name("mode").string(progress.mode)
+                    .name("currentIndex").number(progress.currentIndex)
+                    .name("answeredCount").number(progress.answeredCount)
+                    .name("lastOpenedAt").number(progress.lastOpenedAt)
+                    .name("roundStartedAt").number(progress.roundStartedAt)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("sessions").beginArray().also { array ->
+            payload.sessions.forEach { session ->
+                array.beginObject()
+                    .name("id").number(session.id)
+                    .name("bankId").nullableNumber(session.bankId)
+                    .name("bankName").string(session.bankName)
+                    .name("mode").string(session.mode)
+                    .name("configJson").string(session.configJson)
+                    .name("questionIdsJson").string(session.questionIdsJson)
+                    .name("answersJson").string(session.answersJson)
+                    .name("flagsJson").string(session.flagsJson)
+                    .name("bookmarksJson").string(session.bookmarksJson)
+                    .name("startedAt").number(session.startedAt)
+                    .name("endedAt").nullableNumber(session.endedAt)
+                    .name("score").nullableNumber(session.score)
+                    .name("passed").nullableBool(session.passed)
+                    .name("statsJson").nullableString(session.statsJson)
+                    .name("status").string(session.status)
+                    .name("answeredCount").number(session.answeredCount)
+                    .name("correctCount").number(session.correctCount)
+                    .name("wrongCount").number(session.wrongCount)
+                    .name("unansweredCount").number(session.unansweredCount)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("questionAttempts").beginArray().also { array ->
+            payload.questionAttempts.forEach { attempt ->
+                array.beginObject()
+                    .name("id").number(attempt.id)
+                    .name("questionId").number(attempt.questionId)
+                    .name("bankId").number(attempt.bankId)
+                    .name("mode").string(attempt.mode)
+                    .name("answer").string(attempt.answer)
+                    .name("isCorrect").bool(attempt.isCorrect)
+                    .name("answerViewed").bool(attempt.answerViewed)
+                    .name("answeredAt").number(attempt.answeredAt)
+                    .name("sessionId").nullableNumber(attempt.sessionId)
+                    .name("submissionId").nullableString(attempt.submissionId)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("examPapers").beginArray().also { array ->
+            payload.examPapers.forEach { paper ->
+                array.beginObject()
+                    .name("sessionId").number(paper.sessionId)
+                    .name("formatVersion").number(paper.formatVersion)
+                    .name("questionCount").number(paper.questionCount)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("examPaperChunks").beginArray().also { array ->
+            payload.examPaperChunks.forEach { chunk ->
+                array.beginObject()
+                    .name("sessionId").number(chunk.sessionId)
+                    .name("kind").string(chunk.kind)
+                    .name("ordinal").number(chunk.ordinal)
+                    .name("part").number(chunk.part)
+                    .name("content").string(chunk.content)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("examDrafts").beginArray().also { array ->
+            payload.examDrafts.forEach { draft ->
+                array.beginObject()
+                    .name("draftId").string(draft.draftId)
+                    .name("bankId").number(draft.bankId)
+                    .name("revision").number(draft.revision)
+                    .endObject()
+            }
+        }.endArray()
+        writer.name("examDraftChunks").beginArray().also { array ->
+            payload.examDraftChunks.forEach { chunk ->
+                array.beginObject()
+                    .name("draftId").string(chunk.draftId)
+                    .name("kind").string(chunk.kind)
+                    .name("ordinal").number(chunk.ordinal)
+                    .name("part").number(chunk.part)
+                    .name("content").string(chunk.content)
+                    .endObject()
+            }
+        }.endArray()
+        writer.endObject()
+        writer.flush()
+    }
+
+    internal fun validateRecordLimits(
+        payload: BackupPayload,
+        limits: BackupRecordLimits = BackupRecordLimits.DEFAULT,
+    ) {
+        var total = 0L
+        listOf(
+            "banks" to payload.banks.size,
+            "chapters" to payload.chapters.size,
+            "pastPapers" to payload.pastPapers.size,
+            "pastPaperItems" to payload.pastPaperItems.size,
+            "questions" to payload.questions.size,
+            "questionGroups" to payload.questionGroups.size,
+            "questionHighlights" to payload.questionHighlights.size,
+            "questionImages" to payload.questionImages.size,
+            "aiExplanations" to payload.aiExplanations.size,
+            "aiQuestionDrafts" to payload.aiQuestionDrafts.size,
+            "importJobs" to payload.importJobs.size,
+            "favorites" to payload.favorites.size,
+            "notes" to payload.notes.size,
+            "wrongItems" to payload.wrongItems.size,
+            "masteredQuestions" to payload.masteredQuestions.size,
+            "flashcardReviews" to payload.flashcardReviews.size,
+            "progress" to payload.progress.size,
+            "sessions" to payload.sessions.size,
+            "questionAttempts" to payload.questionAttempts.size,
+            "examPapers" to payload.examPapers.size,
+            "examPaperChunks" to payload.examPaperChunks.size,
+            "examDrafts" to payload.examDrafts.size,
+            "examDraftChunks" to payload.examDraftChunks.size,
+            "importReviewDrafts" to payload.importReviewDrafts.size,
+        ).forEach { (name, size) ->
+            require(size <= limits.perSection) { "备份的 $name 记录数量超过上限" }
+            total += size
+            require(total <= limits.total) { "备份记录总数量超过上限" }
+        }
+    }
+
+    fun decode(json: String): BackupPayload = decode(json, BackupRecordLimits.DEFAULT)
+
+    internal fun decode(json: String, limits: BackupRecordLimits): BackupPayload {
         val root = JSONObject(json)
         val version = root.optInt("version", -1)
         require(version in 1..CURRENT_VERSION) { "不支持的备份版本：$version" }
-        if (version >= 8) validateCurrentShape(root, version)
-        // v3 起原卷快照必须是显式数组（允许空数组），每个元素必须是 JSON 对象：
-        // null、字符串、数字或嵌套数组一律报错，不跳过；v1/v2 备份没有原卷快照，
-        // 恢复后旧成绩照常可看，没有原卷
-        val papers = if (version >= 3) {
-            root.requiredArray("examPapers").requiredObjects("examPapers").map(::examPaperFromJson)
-        } else {
-            emptyList()
-        }
-        val paperChunks = if (version >= 3) {
-            root.requiredArray("examPaperChunks").requiredObjects("examPaperChunks").map(::examPaperChunkFromJson)
-        } else {
-            emptyList()
-        }
-        val importJobs = root.optJSONArray("importJobs").mapObjects(::importJobFromJson)
-        val importReviews = if (version >= 13) {
-            root.requiredArray("importReviewDrafts").requiredObjects("importReviewDrafts")
-                .map(::importReviewFromJson).also { reviews ->
-                    val jobsById = importJobs.associateBy { it.id }
-                    require(reviews.map { it.jobId }.distinct().size == reviews.size && reviews.all {
-                        val job = jobsById[it.jobId]
-                        job?.status == ImportStatus.REVIEW.name && job.recognizedCount == it.snapshot.drafts.size
-                    }) { "备份校对草稿的导入记录无效" }
+        if (version >= 8) require(root.opt("version") is Number && root.opt("exportedAt") is Number) { "备份头部无效" }
+        return decodeRows(version, limits) { sections ->
+            sections.forEach { (name, consume) ->
+                // v8 以前部分集合允许缺失或包含非对象。原卷快照从 v3 起始终严格检查。
+                val required = version >= 8 || name in setOf("banks", "questions", "examPapers", "examPaperChunks") ||
+                    (name == "wrongItems" && version >= 5) || (name == "questionAttempts" && version >= 7)
+                val array = if (required) root.requiredArray(name) else root.optJSONArray(name) ?: return@forEach
+                for (index in 0 until array.length()) {
+                    val obj = array.optJSONObject(index)
+                    if (obj != null) consume(obj) else require(!required) { "备份的 $name[$index] 不是 JSON 对象" }
                 }
-        } else emptyList()
-        val examDrafts = if (version >= 14) {
-            root.requiredArray("examDrafts").requiredObjects("examDrafts").map(::examDraftFromJson)
-        } else emptyList()
-        val examDraftChunks = if (version >= 14) {
-            root.requiredArray("examDraftChunks").requiredObjects("examDraftChunks").map(::examDraftChunkFromJson)
-        } else emptyList()
-        val masteredQuestions = if (version >= 15) {
-            root.requiredArray("masteredQuestions").requiredObjects("masteredQuestions").map(::masteredQuestionFromJson)
-        } else emptyList()
-        val questionGroups = if (version >= 16) {
-            root.requiredArray("questionGroups").requiredObjects("questionGroups").map(::questionGroupFromJson)
-        } else emptyList()
-        val questionHighlights = if (version >= 16) {
-            root.requiredArray("questionHighlights").requiredObjects("questionHighlights").map(::questionHighlightFromJson)
-        } else emptyList()
-        val aiQuestionDrafts = if (version >= 17) {
-            root.requiredArray("aiQuestionDrafts").requiredObjects("aiQuestionDrafts").map(::aiQuestionDraftFromJson)
-        } else emptyList()
+            }
+            root.optLong("exportedAt", 0)
+        }
+    }
+
+    internal fun decodeArchive(file: java.io.File): BackupPayload =
+        decodeArchive(file, BackupRecordLimits.DEFAULT)
+
+    internal fun decodeArchive(file: java.io.File, limits: BackupRecordLimits): BackupPayload {
+        val reader = BackupJsonReader(file)
+        val version = reader.version()
+        require(version in FIRST_ZIP_VERSION..CURRENT_VERSION) { "不支持的 ZIP 备份版本：$version" }
+        return decodeRows(version, limits) { reader.read(version, it) }
+    }
+
+    // 字符串和 ZIP 共用同一份版本、字段、实体和跨表检查。每条记录转换后即可释放 JSON 对象。
+    private fun decodeRows(
+        version: Int,
+        limits: BackupRecordLimits,
+        read: (Map<String, (JSONObject) -> Unit>) -> Long,
+    ): BackupPayload {
+        val fields = if (version >= 8) currentFields(version) else emptyMap()
+        val sections = linkedMapOf<String, (JSONObject) -> Unit>()
+        val sectionCounts = mutableMapOf<String, Int>()
+        var totalCount = 0
+        fun <T> rows(name: String, since: Int = 1, decode: (JSONObject) -> T): List<T> {
+            if (version < since) return emptyList()
+            val result = mutableListOf<T>()
+            val spec = fields[name]
+            sections[name] = { obj ->
+                val sectionCount = (sectionCounts[name] ?: 0) + 1
+                require(sectionCount <= limits.perSection) { "备份的 $name 记录数量超过上限" }
+                require(totalCount < limits.total) { "备份记录总数量超过上限" }
+                sectionCounts[name] = sectionCount
+                totalCount++
+                if (spec != null) validateRow(name, spec, obj)
+                result.add(decode(obj))
+            }
+            return result
+        }
+
+        val banks = rows("banks", decode = ::bankFromJson)
+        val chapters = rows("chapters", decode = ::chapterFromJson)
+        val pastPapers = rows("pastPapers", 8, decode = ::pastPaperFromJson)
+        val pastPaperItems = rows("pastPaperItems", 8, decode = ::pastPaperItemFromJson)
+        val questions = rows("questions") { obj ->
+            val question = questionFromJson(obj, version)
+            if (version < 4) question.copy(chapterId = null) else question
+        }
+        val questionGroups = rows("questionGroups", 16, decode = ::questionGroupFromJson)
+        val questionHighlights = rows("questionHighlights", 16, decode = ::questionHighlightFromJson)
+        val questionImages = rows("questionImages", 12) {
+            QuestionImageEntity(it.backupLong("questionId"), it.backupInt("position"), it.backupString("fileName"), it.backupInt("width"), it.backupInt("height"))
+        }
+        val aiExplanations = rows("aiExplanations", 9, decode = ::aiExplanationFromJson)
+        val aiQuestionDrafts = rows("aiQuestionDrafts", 17, decode = ::aiQuestionDraftFromJson)
+        val importJobs = rows("importJobs", decode = ::importJobFromJson)
+        val favorites = rows("favorites", decode = ::favoriteFromJson)
+        val notes = rows("notes", decode = ::noteFromJson)
+        val wrongItems = rows("wrongItems") { wrongFromJson(it, version) }
+        val masteredQuestions = rows("masteredQuestions", 15, decode = ::masteredQuestionFromJson)
+        val flashcardReviews = rows("flashcardReviews", 6, decode = ::flashcardFromJson)
+        val progress = rows("progress", decode = ::progressFromJson)
+        val sessions = rows("sessions", decode = ::sessionFromJson)
+        val questionAttempts = rows("questionAttempts") { attemptFromJson(it, version) }
+        val examPapers = rows("examPapers", 3, decode = ::examPaperFromJson)
+        val examPaperChunks = rows("examPaperChunks", 3, decode = ::examPaperChunkFromJson)
+        val examDrafts = rows("examDrafts", 14, decode = ::examDraftFromJson)
+        val examDraftChunks = rows("examDraftChunks", 14, decode = ::examDraftChunkFromJson)
+        val importReviewDrafts = rows("importReviewDrafts", 13, decode = ::importReviewFromJson)
+
+        val exportedAt = read(sections)
+        if (importReviewDrafts.isNotEmpty()) {
+            val jobsById = importJobs.associateBy { it.id }
+            require(importReviewDrafts.map { it.jobId }.distinct().size == importReviewDrafts.size && importReviewDrafts.all {
+                val job = jobsById[it.jobId]
+                job?.status == ImportStatus.REVIEW.name && job.recognizedCount == it.snapshot.drafts.size
+            }) { "备份校对草稿的导入记录无效" }
+        }
         return BackupPayload(
             version = version,
-            exportedAt = root.optLong("exportedAt", 0),
-            banks = root.requiredArray("banks").requiredObjects("banks").map(::bankFromJson),
-            chapters = root.optJSONArray("chapters").mapObjects(::chapterFromJson),
-            pastPapers = if (version >= 8) root.requiredArray("pastPapers").requiredObjects("pastPapers").map(::pastPaperFromJson) else emptyList(),
-            pastPaperItems = if (version >= 8) root.requiredArray("pastPaperItems").requiredObjects("pastPaperItems").map(::pastPaperItemFromJson) else emptyList(),
-            questions = root.requiredArray("questions").requiredObjects("questions").map { questionFromJson(it, version) }.map { if (version < 4) it.copy(chapterId = null) else it },
+            exportedAt = exportedAt,
+            banks = banks,
+            chapters = chapters,
+            pastPapers = pastPapers,
+            pastPaperItems = pastPaperItems,
+            questions = questions,
             questionGroups = questionGroups,
             questionHighlights = questionHighlights,
-            questionImages = if (version >= 12) root.requiredArray("questionImages").requiredObjects("questionImages").map {
-                QuestionImageEntity(it.backupLong("questionId"), it.backupInt("position"), it.backupString("fileName"), it.backupInt("width"), it.backupInt("height"))
-            } else emptyList(),
-            aiExplanations = if (version >= 9) root.requiredArray("aiExplanations").requiredObjects("aiExplanations").map(::aiExplanationFromJson) else emptyList(),
+            questionImages = questionImages,
+            aiExplanations = aiExplanations,
             aiQuestionDrafts = aiQuestionDrafts,
             importJobs = importJobs,
-            favorites = root.optJSONArray("favorites").mapObjects(::favoriteFromJson),
-            notes = root.optJSONArray("notes").mapObjects(::noteFromJson),
-            wrongItems = if (version >= 5) {
-                root.requiredArray("wrongItems").requiredObjects("wrongItems").map { wrongFromJson(it, version) }
-            } else root.optJSONArray("wrongItems").mapObjects { wrongFromJson(it, version) },
-            flashcardReviews = if (version >= 6) root.requiredArray("flashcardReviews").requiredObjects("flashcardReviews").map(::flashcardFromJson) else emptyList(),
-            progress = root.optJSONArray("progress").mapObjects(::progressFromJson),
-            sessions = root.optJSONArray("sessions").mapObjects(::sessionFromJson),
-            questionAttempts = if (version >= 7) {
-                root.requiredArray("questionAttempts").requiredObjects("questionAttempts").map { attemptFromJson(it, version) }
-            } else root.optJSONArray("questionAttempts").mapObjects { attemptFromJson(it, version) },
-            examPapers = papers,
-            examPaperChunks = paperChunks,
+            favorites = favorites,
+            notes = notes,
+            wrongItems = wrongItems,
+            masteredQuestions = masteredQuestions,
+            flashcardReviews = flashcardReviews,
+            progress = progress,
+            sessions = sessions,
+            questionAttempts = questionAttempts,
+            examPapers = examPapers,
+            examPaperChunks = examPaperChunks,
             examDrafts = examDrafts,
             examDraftChunks = examDraftChunks,
-            importReviewDrafts = importReviews,
-            masteredQuestions = masteredQuestions,
+            importReviewDrafts = importReviewDrafts,
         )
     }
 
@@ -221,7 +593,11 @@ object BackupCodec {
         val snapshotJson = requireNotNull(json.optJSONObject("snapshot")) { "备份校对草稿无效" }
         val drafts = snapshotJson.requiredArray("drafts").requiredObjects("drafts")
         require(jobId > 0 && updatedAt >= 0 && drafts.isNotEmpty()) { "备份校对草稿无效" }
-        val snapshot = requireNotNull(ImportReviewCodec.decode(snapshotJson.toString())) { "备份校对草稿无效" }
+        val snapshot = try {
+            ImportReviewCodec.decodeStrict(snapshotJson.toString())
+        } catch (error: ImportReviewFormatException) {
+            throw IllegalArgumentException("备份校对草稿无效", error)
+        }
         require(snapshot.drafts.size == drafts.size) { "备份校对草稿无效" }
         drafts.zip(snapshot.drafts).forEach { (encoded, decoded) ->
             encoded.backupString("stem")
@@ -234,13 +610,19 @@ object BackupCodec {
 
     // v8 是完整备份：缺少集合或字段不能当作空值恢复，否则会静默清除设备上的数据。
     // 旧版本继续使用各自的兼容解码规则。
-    private data class BackupFields(
-        val strings: String = "", val numbers: String = "", val booleans: String = "",
-        val nullableStrings: String = "", val nullableNumbers: String = "", val nullableBooleans: String = "",
-    )
+    private class BackupFields(
+        strings: String = "", numbers: String = "", booleans: String = "",
+        nullableStrings: String = "", nullableNumbers: String = "", nullableBooleans: String = "",
+    ) {
+        val strings = strings.split(' ').filter { it.isNotEmpty() }
+        val numbers = numbers.split(' ').filter { it.isNotEmpty() }
+        val booleans = booleans.split(' ').filter { it.isNotEmpty() }
+        val nullableStrings = nullableStrings.split(' ').filter { it.isNotEmpty() }
+        val nullableNumbers = nullableNumbers.split(' ').filter { it.isNotEmpty() }
+        val nullableBooleans = nullableBooleans.split(' ').filter { it.isNotEmpty() }
+    }
 
-    private fun validateCurrentShape(root: JSONObject, version: Int) {
-        require(root.opt("version") is Number && root.opt("exportedAt") is Number) { "备份头部无效" }
+    private fun currentFields(version: Int): Map<String, BackupFields> {
         val fields = mapOf(
             "banks" to BackupFields(strings = "name", numbers = "id createdAt updatedAt", nullableStrings = "note"),
             "chapters" to BackupFields(strings = "name", numbers = "id bankId sortOrder createdAt updatedAt"),
@@ -299,31 +681,24 @@ object BackupCodec {
                 numbers = "id bankId createdAt",
             )
         }
-        fields.forEach { (arrayName, spec) ->
-            root.requiredArray(arrayName).requiredObjects(arrayName).forEach { obj ->
-                fun checkFields(names: String, nullable: Boolean, valid: (Any?) -> Boolean) {
-                    names.split(' ').filter { it.isNotEmpty() }.forEach { name ->
-                        require(obj.has(name) && ((nullable && obj.isNull(name)) || (!obj.isNull(name) && valid(obj.opt(name))))) {
-                            "备份的 $arrayName.$name 无效"
-                        }
-                    }
-                }
-                checkFields(spec.strings, false) { it is String }
-                checkFields(spec.numbers, false) { it is Number && it.toDouble().isFinite() }
-                checkFields(spec.booleans, false) { it is Boolean }
-                checkFields(spec.nullableStrings, true) { it is String }
-                checkFields(spec.nullableNumbers, true) { it is Number && it.toDouble().isFinite() }
-                checkFields(spec.nullableBooleans, true) { it is Boolean }
-            }
-        }
+        return fields
     }
 
-    private fun aiQuestionDraftJson(item: AiQuestionDraftEntity) = JSONObject()
-        .put("id", item.id)
-        .put("bankId", item.bankId)
-        .put("payload", item.payload)
-        .put("problemsJson", item.problemsJson)
-        .put("createdAt", item.createdAt)
+    private fun validateRow(arrayName: String, spec: BackupFields, obj: JSONObject) {
+        fun checkFields(names: List<String>, nullable: Boolean, valid: (Any?) -> Boolean) {
+            names.forEach { name ->
+                require(obj.has(name) && ((nullable && obj.isNull(name)) || (!obj.isNull(name) && valid(obj.opt(name))))) {
+                    "备份的 $arrayName.$name 无效"
+                }
+            }
+        }
+        checkFields(spec.strings, false) { it is String }
+        checkFields(spec.numbers, false) { it is Number && it.toDouble().isFinite() }
+        checkFields(spec.booleans, false) { it is Boolean }
+        checkFields(spec.nullableStrings, true) { it is String }
+        checkFields(spec.nullableNumbers, true) { it is Number && it.toDouble().isFinite() }
+        checkFields(spec.nullableBooleans, true) { it is Boolean }
+    }
 
     private fun aiQuestionDraftFromJson(json: JSONObject): AiQuestionDraftEntity {
         val item = AiQuestionDraftEntity(
@@ -334,13 +709,13 @@ object BackupCodec {
             createdAt = json.backupLong("createdAt"),
         )
         require(item.id >= 0 && item.bankId > 0 && item.createdAt >= 0) { "备份 AI 出题草稿无效" }
+        try {
+            AiDraftCodec.decodeStored(item.payload, item.problemsJson)
+        } catch (error: AiDraftDecodeException) {
+            throw IllegalArgumentException("备份 AI 出题草稿 #${item.id} ${error.category}", error)
+        }
         return item
     }
-
-    private fun aiExplanationJson(item: AiExplanationEntity) = JSONObject()
-        .put("questionId", item.questionId).put("content", item.content)
-        .put("model", item.model).put("provider", item.provider)
-        .put("questionUpdatedAt", item.questionUpdatedAt).put("createdAt", item.createdAt)
 
     private fun aiExplanationFromJson(json: JSONObject): AiExplanationEntity {
         val item = AiExplanationEntity(
@@ -353,16 +728,6 @@ object BackupCodec {
         return item
     }
 
-    private fun JSONObject.putNullable(key: String, value: Any?): JSONObject =
-        put(key, value ?: JSONObject.NULL)
-
-    private fun bankJson(bank: QuestionBankEntity) = JSONObject()
-        .put("id", bank.id)
-        .put("name", bank.name)
-        .put("createdAt", bank.createdAt)
-        .put("updatedAt", bank.updatedAt)
-        .putNullable("note", bank.note)
-
     private fun bankFromJson(json: JSONObject) = QuestionBankEntity(
         id = json.optLong("id"),
         name = json.optString("name"),
@@ -372,19 +737,10 @@ object BackupCodec {
     )
 
     // id 是备份文件内的引用；恢复时会重新生成并映射。
-    private fun chapterJson(chapter: ChapterEntity) = JSONObject()
-        .put("id", chapter.id).put("bankId", chapter.bankId).put("name", chapter.name)
-        .put("sortOrder", chapter.sortOrder).put("createdAt", chapter.createdAt).put("updatedAt", chapter.updatedAt)
-
     private fun chapterFromJson(json: JSONObject) = ChapterEntity(
         id = json.optLong("id"), bankId = json.optLong("bankId"), name = json.optString("name"),
         sortOrder = json.optInt("sortOrder"), createdAt = json.optLong("createdAt"), updatedAt = json.optLong("updatedAt"),
     )
-
-    private fun pastPaperJson(paper: PastPaperEntity) = JSONObject()
-        .put("id", paper.id).put("bankId", paper.bankId).put("year", paper.year).put("name", paper.name)
-        .put("sourceCategory", paper.sourceCategory).putNullable("sourceNote", paper.sourceNote)
-        .put("createdAt", paper.createdAt).put("updatedAt", paper.updatedAt)
 
     private fun JSONObject.backupLong(key: String): Long {
         val value = opt(key)
@@ -410,42 +766,10 @@ object BackupCodec {
             createdAt = json.backupLong("createdAt"), updatedAt = json.backupLong("updatedAt"),
         )
     }
-    private fun pastPaperItemJson(item: PastPaperItemEntity) = JSONObject()
-        .put("paperId", item.paperId).put("questionId", item.questionId)
-        .put("position", item.position).put("originalNumber", item.originalNumber)
     private fun pastPaperItemFromJson(json: JSONObject) = PastPaperItemEntity(
         paperId = json.backupLong("paperId"), questionId = json.backupLong("questionId"),
         position = json.backupInt("position"), originalNumber = json.backupString("originalNumber"),
     )
-
-    private fun questionJson(question: QuestionEntity, version: Int) = JSONObject()
-        .put("id", question.id)
-        .put("bankId", question.bankId)
-        .putNullable("chapterId", question.chapterId)
-        .put("sourceNumber", question.sourceNumber)
-        .put("type", question.type)
-        .put("stem", question.stem)
-        .put("optionsJson", question.optionsJson)
-        .put("answer", question.answer)
-        .put("explanation", question.explanation)
-        .putNullable("tags", question.tags)
-        .putNullable("knowledgePoint", question.knowledgePoint)
-        .put("confidence", question.confidence)
-        .put("needsReview", question.needsReview)
-        .put("reviewReasonsJson", question.reviewReasonsJson)
-        .put("sourceFileName", question.sourceFileName)
-        .putNullable("rawSnippet", question.rawSnippet)
-        .put("createdAt", question.createdAt)
-        .put("updatedAt", question.updatedAt)
-        .put("origin", question.origin)
-        .putNullable("sourceExcerpt", question.sourceExcerpt)
-        .put("acceptedAnswersJson", question.acceptedAnswersJson)
-        .apply {
-            if (version >= 16) {
-                putNullable("groupId", question.groupId)
-                put("groupOrder", question.groupOrder)
-            }
-        }
 
     private fun questionFromJson(json: JSONObject, version: Int) = QuestionEntity(
         id = json.optLong("id"),
@@ -488,14 +812,6 @@ object BackupCodec {
         groupOrder = if (version >= 16) json.backupInt("groupOrder").also { require(it >= 0) { "备份题组序号无效" } } else 0,
     )
 
-    private fun questionGroupJson(group: QuestionGroupEntity) = JSONObject()
-        .put("id", group.id)
-        .put("bankId", group.bankId)
-        .put("groupType", group.groupType)
-        .put("sharedStem", group.sharedStem)
-        .put("sharedOptionsJson", group.sharedOptionsJson)
-        .put("createdAt", group.createdAt)
-
     private fun questionGroupFromJson(json: JSONObject): QuestionGroupEntity {
         val id = json.backupLong("id")
         val bankId = json.backupLong("bankId")
@@ -515,11 +831,6 @@ object BackupCodec {
         )
     }
 
-    private fun questionHighlightJson(item: QuestionHighlightEntity) = JSONObject()
-        .put("questionId", item.questionId)
-        .put("spansJson", item.spansJson)
-        .put("updatedAt", item.updatedAt)
-
     private fun questionHighlightFromJson(json: JSONObject): QuestionHighlightEntity {
         val questionId = json.backupLong("questionId")
         val spansJson = json.backupString("spansJson").also { JSONArray(it) }
@@ -527,21 +838,6 @@ object BackupCodec {
         require(questionId > 0 && updatedAt >= 0) { "备份题干高亮无效" }
         return QuestionHighlightEntity(questionId = questionId, spansJson = spansJson, updatedAt = updatedAt)
     }
-
-    private fun importJobJson(job: ImportJobEntity) = JSONObject()
-        .put("id", job.id)
-        .put("fileName", job.fileName)
-        .putNullable("mimeType", job.mimeType)
-        .put("kind", job.kind)
-        .put("method", job.method)
-        .put("status", job.status)
-        .put("recognizedCount", job.recognizedCount)
-        .put("confirmedCount", job.confirmedCount)
-        .put("pendingCount", job.pendingCount)
-        .put("failedCount", job.failedCount)
-        .put("createdAt", job.createdAt)
-        .putNullable("targetBankId", job.targetBankId)
-        .put("warningsJson", job.warningsJson)
 
     private fun importJobFromJson(json: JSONObject) = ImportJobEntity(
         id = json.optLong("id"),
@@ -559,20 +855,10 @@ object BackupCodec {
         warningsJson = json.optString("warningsJson", "[]"),
     )
 
-    private fun favoriteJson(favorite: FavoriteEntity) = JSONObject()
-        .put("questionId", favorite.questionId)
-        .put("createdAt", favorite.createdAt)
-
     private fun favoriteFromJson(json: JSONObject) = FavoriteEntity(
         questionId = json.optLong("questionId"),
         createdAt = json.optLong("createdAt"),
     )
-
-    private fun noteJson(note: NoteEntity) = JSONObject()
-        .put("questionId", note.questionId)
-        .put("content", note.content)
-        .put("createdAt", note.createdAt)
-        .put("updatedAt", note.updatedAt)
 
     private fun noteFromJson(json: JSONObject) = NoteEntity(
         questionId = json.optLong("questionId"),
@@ -580,17 +866,6 @@ object BackupCodec {
         createdAt = json.optLong("createdAt"),
         updatedAt = json.optLong("updatedAt"),
     )
-
-    private fun wrongJson(item: WrongItemEntity, version: Int) = JSONObject()
-        .put("questionId", item.questionId)
-        .put("bankId", item.bankId)
-        .put("wrongCount", item.wrongCount)
-        .put("lastWrongAt", item.lastWrongAt)
-        .put("corrected", item.corrected)
-        .put("pendingReview", item.pendingReview)
-        .put("correctStreak", item.correctStreak)
-        .putNullable("masteredAt", item.masteredAt)
-        .apply { if (version >= 15) putNullable("mistakeReason", item.mistakeReason) }
 
     private fun wrongFromJson(json: JSONObject, version: Int): WrongItemEntity {
         if (version < 5) return WrongItemEntity(
@@ -625,22 +900,12 @@ object BackupCodec {
         )
     }
 
-    private fun masteredQuestionJson(item: MasteredQuestionEntity) = JSONObject()
-        .put("questionId", item.questionId)
-        .put("masteredAt", item.masteredAt)
-
     private fun masteredQuestionFromJson(json: JSONObject): MasteredQuestionEntity {
         val questionId = json.backupLong("questionId")
         val masteredAt = json.backupLong("masteredAt")
         require(questionId > 0 && masteredAt >= 0) { "备份已斩题记录无效" }
         return MasteredQuestionEntity(questionId = questionId, masteredAt = masteredAt)
     }
-
-    private fun flashcardJson(review: FlashcardReviewEntity) = JSONObject()
-        .put("questionId", review.questionId).put("bankId", review.bankId)
-        .put("step", review.step).put("dueAt", review.dueAt)
-        .put("firstReviewedAt", review.firstReviewedAt).put("lastReviewedAt", review.lastReviewedAt)
-        .put("reviewCount", review.reviewCount).put("lapseCount", review.lapseCount)
 
     private fun flashcardFromJson(json: JSONObject): FlashcardReviewEntity {
         fun integer(key: String): Long {
@@ -660,14 +925,6 @@ object BackupCodec {
         return FlashcardReviewEntity(questionId, bankId, step.toInt(), dueAt, first, last, count.toInt(), lapses.toInt())
     }
 
-    private fun progressJson(progress: PracticeProgressEntity) = JSONObject()
-        .put("bankId", progress.bankId)
-        .put("mode", progress.mode)
-        .put("currentIndex", progress.currentIndex)
-        .put("answeredCount", progress.answeredCount)
-        .put("lastOpenedAt", progress.lastOpenedAt)
-        .put("roundStartedAt", progress.roundStartedAt)
-
     private fun progressFromJson(json: JSONObject) = PracticeProgressEntity(
         bankId = json.optLong("bankId"),
         mode = json.optString("mode"),
@@ -676,27 +933,6 @@ object BackupCodec {
         lastOpenedAt = json.optLong("lastOpenedAt"),
         roundStartedAt = json.optLong("roundStartedAt", 0),
     )
-
-    private fun sessionJson(session: QuizSessionEntity) = JSONObject()
-        .put("id", session.id)
-        .putNullable("bankId", session.bankId)
-        .put("bankName", session.bankName)
-        .put("mode", session.mode)
-        .put("configJson", session.configJson)
-        .put("questionIdsJson", session.questionIdsJson)
-        .put("answersJson", session.answersJson)
-        .put("flagsJson", session.flagsJson)
-        .put("bookmarksJson", session.bookmarksJson)
-        .put("startedAt", session.startedAt)
-        .putNullable("endedAt", session.endedAt)
-        .putNullable("score", session.score)
-        .putNullable("passed", session.passed)
-        .putNullable("statsJson", session.statsJson)
-        .put("status", session.status)
-        .put("answeredCount", session.answeredCount)
-        .put("correctCount", session.correctCount)
-        .put("wrongCount", session.wrongCount)
-        .put("unansweredCount", session.unansweredCount)
 
     private fun sessionFromJson(json: JSONObject) = QuizSessionEntity(
         id = json.optLong("id"),
@@ -722,23 +958,11 @@ object BackupCodec {
 
     // v3 新增：已交卷模考原卷快照。内容分块原样导出，校验交给 ExamPaperCodec；
     // 字段一律必填，不用默认 0/空字符串补齐缺失
-    private fun examPaperJson(paper: ExamPaperEntity) = JSONObject()
-        .put("sessionId", paper.sessionId)
-        .put("formatVersion", paper.formatVersion)
-        .put("questionCount", paper.questionCount)
-
     private fun examPaperFromJson(json: JSONObject) = ExamPaperEntity(
         sessionId = json.requiredLong("sessionId"),
         formatVersion = json.requiredInt("formatVersion"),
         questionCount = json.requiredInt("questionCount"),
     )
-
-    private fun examPaperChunkJson(chunk: ExamPaperChunkEntity) = JSONObject()
-        .put("sessionId", chunk.sessionId)
-        .put("kind", chunk.kind)
-        .put("ordinal", chunk.ordinal)
-        .put("part", chunk.part)
-        .put("content", chunk.content)
 
     private fun examPaperChunkFromJson(json: JSONObject) = ExamPaperChunkEntity(
         sessionId = json.requiredLong("sessionId"),
@@ -748,23 +972,11 @@ object BackupCodec {
         content = json.requiredString("content"),
     )
 
-    private fun examDraftJson(draft: ExamDraftEntity) = JSONObject()
-        .put("draftId", draft.draftId)
-        .put("bankId", draft.bankId)
-        .put("revision", draft.revision)
-
     private fun examDraftFromJson(json: JSONObject) = ExamDraftEntity(
         draftId = json.requiredString("draftId"),
         bankId = json.requiredLong("bankId"),
         revision = json.requiredLong("revision"),
     )
-
-    private fun examDraftChunkJson(chunk: ExamDraftChunkEntity) = JSONObject()
-        .put("draftId", chunk.draftId)
-        .put("kind", chunk.kind)
-        .put("ordinal", chunk.ordinal)
-        .put("part", chunk.part)
-        .put("content", chunk.content)
 
     private fun examDraftChunkFromJson(json: JSONObject) = ExamDraftChunkEntity(
         draftId = json.requiredString("draftId"),
@@ -773,18 +985,6 @@ object BackupCodec {
         part = json.requiredInt("part"),
         content = json.requiredString("content"),
     )
-
-    private fun attemptJson(attempt: QuestionAttemptEntity) = JSONObject()
-        .put("id", attempt.id)
-        .put("questionId", attempt.questionId)
-        .put("bankId", attempt.bankId)
-        .put("mode", attempt.mode)
-        .put("answer", attempt.answer)
-        .put("isCorrect", attempt.isCorrect)
-        .put("answerViewed", attempt.answerViewed)
-        .put("answeredAt", attempt.answeredAt)
-        .putNullable("sessionId", attempt.sessionId)
-        .putNullable("submissionId", attempt.submissionId)
 
     private fun attemptFromJson(json: JSONObject, version: Int) = QuestionAttemptEntity(
         id = json.optLong("id"),
@@ -849,13 +1049,4 @@ object BackupCodec {
 
     private fun JSONObject.nullableBoolean(key: String): Boolean? =
         if (!has(key) || isNull(key)) null else optBoolean(key)
-
-    private fun <T> JSONArray?.mapObjects(transform: (JSONObject) -> T): List<T> {
-        if (this == null) return emptyList()
-        return buildList {
-            for (index in 0 until length()) {
-                optJSONObject(index)?.let { add(transform(it)) }
-            }
-        }
-    }
 }

@@ -59,7 +59,10 @@ import com.xjb.linti.domain.ThemeColorSource
 import com.xjb.linti.domain.WrongItemState
 import com.xjb.linti.domain.WrongQuestionItem
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -116,6 +119,7 @@ class LintiViewModel(
     private val _questionEditSession = MutableStateFlow<QuestionEditSessionState?>(null)
     internal val questionEditSession: StateFlow<QuestionEditSessionState?> = _questionEditSession.asStateFlow()
     private val questionEditSavedSeq = AtomicLong(0L)
+    private val questionEditSaveWaiters = ConcurrentHashMap<Pair<Long, Long?>, CompletableDeferred<Unit>>()
 
     private val _backupBusy = MutableStateFlow(false)
     val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
@@ -178,6 +182,9 @@ class LintiViewModel(
     )
 
     val pendingImportReviews: StateFlow<List<ImportJob>> = repository.pendingImportReviews.stateIn(
+        viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
+    )
+    val unrecoverableImportReviews: StateFlow<List<ImportJob>> = repository.unrecoverableImportReviews.stateIn(
         viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList(),
     )
     val wrongQuestions: StateFlow<List<WrongQuestionItem>> = repository.wrongQuestions.stateIn(
@@ -934,8 +941,25 @@ class LintiViewModel(
     }
 
     suspend fun exportBackup(uri: Uri) = withContext(Dispatchers.IO) {
-        val output = requireNotNull(getApplication<Application>().contentResolver.openOutputStream(uri)) { "无法写入备份" }
-        output.use { repository.exportBackup(it) }
+        val application = getApplication<Application>()
+        val temporary = java.io.File.createTempFile("linti-backup-", ".zip", application.cacheDir)
+        try {
+            temporary.outputStream().use { repository.exportBackup(it) }
+            val output = requireNotNull(application.contentResolver.openOutputStream(uri)) { "无法写入备份" }
+            output.use { target ->
+                temporary.inputStream().use { input ->
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        target.write(buffer, 0, count)
+                    }
+                }
+            }
+        } finally {
+            temporary.delete()
+        }
     }
 
     fun startExportBackup(uri: Uri) {
@@ -1067,22 +1091,28 @@ class LintiViewModel(
         )
     }
 
-    internal fun ensureQuestionEditSession(questionId: Long, newBankId: Long?) {
+    internal fun ensureQuestionEditSession(
+        questionId: Long,
+        newBankId: Long?,
+        sessionToken: String,
+    ) {
         val key = questionId to newBankId
         val existing = _questionEditSession.value
-        if (existing != null && existing.key == key) return
-        if (existing != null && !existing.saved && existing.importedImages.isNotEmpty()) {
+        if (existing != null && existing.key == key && existing.sessionToken == sessionToken) return
+        if (existing != null && !existing.saved && !existing.saving && existing.importedImages.isNotEmpty()) {
             releaseQuestionImages(existing.importedImages)
         }
-        _questionEditSession.value = QuestionEditSessionState(key = key, loading = true)
+        val pendingSave = questionEditSaveWaiters[key]
+        _questionEditSession.value = QuestionEditSessionState(key = key, sessionToken = sessionToken, loading = true)
         viewModelScope.launch {
+            pendingSave?.await()
             val loaded = if (newBankId != null) {
                 Question(bankId = newBankId, sourceFileName = "手动新增", createdAt = clock.nowMillis())
             } else {
                 questionForEdit(questionId)
             }
             val current = _questionEditSession.value
-            if (current?.key != key) return@launch
+            if (current?.key != key || current.sessionToken != sessionToken) return@launch
             _questionEditSession.value = current.copy(
                 original = loaded,
                 draft = loaded?.let { q ->
@@ -1111,24 +1141,40 @@ class LintiViewModel(
         }
     }
 
-    internal fun updateQuestionEditDraft(key: Pair<Long, Long?>, draft: DraftQuestion) {
-        val current = _questionEditSession.value ?: return
-        if (current.key != key) return
+    private fun editableQuestionSession(
+        key: Pair<Long, Long?>,
+        sessionToken: String,
+    ): QuestionEditSessionState? = _questionEditSession.value?.takeIf {
+        it.key == key && it.sessionToken == sessionToken && !it.saving && !it.saved
+    }
+
+    internal fun updateQuestionEditDraft(
+        key: Pair<Long, Long?>,
+        sessionToken: String,
+        draft: DraftQuestion,
+    ) {
+        val current = editableQuestionSession(key, sessionToken) ?: return
         _questionEditSession.value = current.copy(draft = draft)
     }
 
-    internal fun updateQuestionEditLocation(key: Pair<Long, Long?>, bankId: Long?, chapterId: Long?) {
-        val current = _questionEditSession.value ?: return
-        if (current.key != key) return
+    internal fun updateQuestionEditLocation(
+        key: Pair<Long, Long?>,
+        sessionToken: String,
+        bankId: Long?,
+        chapterId: Long?,
+    ) {
+        val current = editableQuestionSession(key, sessionToken) ?: return
         _questionEditSession.value = current.copy(bankId = bankId, chapterId = chapterId)
     }
 
-    internal fun addQuestionEditImage(key: Pair<Long, Long?>, uri: Uri, cameraFile: java.io.File? = null) {
-        val current = _questionEditSession.value ?: run {
-            cameraFile?.delete()
-            return
-        }
-        if (current.key != key || current.addingImage || (current.draft?.images?.size ?: 4) >= 4) {
+    internal fun addQuestionEditImage(
+        key: Pair<Long, Long?>,
+        sessionToken: String,
+        uri: Uri,
+        cameraFile: java.io.File? = null,
+    ) {
+        val current = editableQuestionSession(key, sessionToken)
+        if (current == null || current.addingImage || (current.draft?.images?.size ?: 4) >= 4) {
             cameraFile?.delete()
             return
         }
@@ -1137,7 +1183,7 @@ class LintiViewModel(
             try {
                 val image = importQuestionImage(uri)
                 val latest = _questionEditSession.value
-                if (latest == null || latest.key != key) {
+                if (latest == null || latest.key != key || latest.sessionToken != sessionToken) {
                     releaseQuestionImages(listOf(image))
                 } else {
                     _questionEditSession.value = latest.copy(
@@ -1150,7 +1196,7 @@ class LintiViewModel(
                 throw cancelled
             } catch (error: Exception) {
                 val latest = _questionEditSession.value
-                if (latest?.key == key) {
+                if (latest?.key == key && latest.sessionToken == sessionToken) {
                     _questionEditSession.value = latest.copy(addingImage = false)
                 }
                 showMessage("添加图片失败：${error.message ?: "无法读取图片"}")
@@ -1162,9 +1208,10 @@ class LintiViewModel(
 
     internal fun saveQuestionEditSession(
         key: Pair<Long, Long?>,
+        sessionToken: String,
     ) {
-        val current = _questionEditSession.value ?: return
-        if (current.key != key || current.saving || current.addingImage) return
+        val current = editableQuestionSession(key, sessionToken) ?: return
+        if (current.addingImage) return
         val currentDraft = current.draft ?: return
         val original = current.original ?: return
         if (currentDraft.stem.isBlank()) {
@@ -1189,6 +1236,9 @@ class LintiViewModel(
             return
         }
         _questionEditSession.value = current.copy(saving = true)
+        val importedImages = current.importedImages
+        val saveCompletion = CompletableDeferred<Unit>()
+        questionEditSaveWaiters[key] = saveCompletion
         viewModelScope.launch {
             var saved = false
             var errorMessage: String? = null
@@ -1219,13 +1269,24 @@ class LintiViewModel(
                 Log.w("AppViewModel", "saveQuestionEditSession failed", error)
                 errorMessage = error.message?.takeIf { it.isNotBlank() }
             } finally {
-                val latest = _questionEditSession.value
-                if (latest?.key == key) {
-                    _questionEditSession.value = latest.copy(
-                        saving = false,
-                        saved = saved || latest.saved,
-                        savedEventToken = if (saved) questionEditSavedSeq.incrementAndGet() else latest.savedEventToken,
-                    )
+                try {
+                    val latest = _questionEditSession.value
+                    if (latest?.key == key && latest.sessionToken == sessionToken) {
+                        _questionEditSession.value = latest.copy(
+                            saving = false,
+                            saved = saved || latest.saved,
+                            savedEventToken = if (saved) questionEditSavedSeq.incrementAndGet() else latest.savedEventToken,
+                        )
+                    }
+                    val sessionStillOpen = _questionEditSession.value?.let {
+                        it.key == key && it.sessionToken == sessionToken
+                    } == true
+                    if (saved || !sessionStillOpen) {
+                        releaseQuestionImages(importedImages)
+                    }
+                } finally {
+                    saveCompletion.complete(Unit)
+                    questionEditSaveWaiters.remove(key, saveCompletion)
                 }
             }
             if (saved) {
@@ -1236,17 +1297,24 @@ class LintiViewModel(
         }
     }
 
-    internal fun consumeQuestionEditSavedEvent(key: Pair<Long, Long?>, token: Long) {
+    internal fun consumeQuestionEditSavedEvent(
+        key: Pair<Long, Long?>,
+        sessionToken: String,
+        token: Long,
+    ) {
         val current = _questionEditSession.value ?: return
-        if (current.key == key && current.savedEventToken == token) {
+        if (current.key == key && current.sessionToken == sessionToken && current.savedEventToken == token) {
             _questionEditSession.value = current.copy(savedEventToken = 0L)
         }
     }
 
-    internal fun closeQuestionEditSession(key: Pair<Long, Long?>) {
+    internal fun closeQuestionEditSession(
+        key: Pair<Long, Long?>,
+        sessionToken: String,
+    ) {
         val current = _questionEditSession.value ?: return
-        if (current.key != key) return
-        if (!current.saved && current.importedImages.isNotEmpty()) {
+        if (current.key != key || current.sessionToken != sessionToken) return
+        if (!current.saved && !current.saving && current.importedImages.isNotEmpty()) {
             releaseQuestionImages(current.importedImages)
         }
         _questionEditSession.value = null

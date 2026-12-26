@@ -131,6 +131,7 @@ fun BanksScreen(
     val context = LocalContext.current
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val pendingReviews by viewModel.pendingImportReviews.collectAsStateWithLifecycle()
+    val unrecoverableReviews by viewModel.unrecoverableImportReviews.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
     val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
@@ -394,6 +395,23 @@ fun BanksScreen(
                     )
                 }
             }
+            if (unrecoverableReviews.isNotEmpty()) {
+                item(key = "banks-unrecoverable-header") {
+                    SectionHeader(title = "历史待校对任务 · ${unrecoverableReviews.size}")
+                }
+                items(
+                    items = unrecoverableReviews,
+                    key = { "banks-unrecoverable-job-${it.id}" },
+                    contentType = { "unrecoverable-job" },
+                ) { job ->
+                    RecentImportCard(
+                        job = job,
+                        onClick = {},
+                        onDelete = { reviewToDeleteId = job.id },
+                        unrecoverable = true,
+                    )
+                }
+            }
             item(contentType = "banks-count-header") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -610,12 +628,16 @@ fun BanksScreen(
         )
     }
 
-    val reviewToDelete = pendingReviews.firstOrNull { it.id == reviewToDeleteId }
+    val reviewToDelete = (pendingReviews + unrecoverableReviews).firstOrNull { it.id == reviewToDeleteId }
     if (reviewToDelete != null) {
         LintiConfirmationSheet(
-            title = "删除待校对草稿？",
-            message = "将删除「${reviewToDelete.fileName}」和这次导入的校对修改。",
-            confirmLabel = "删除草稿",
+            title = if (reviewToDelete in pendingReviews) "删除待校对草稿？" else "删除历史导入记录？",
+            message = if (reviewToDelete in pendingReviews) {
+                "将删除「${reviewToDelete.fileName}」和这次导入的校对修改。"
+            } else {
+                "将删除「${reviewToDelete.fileName}」这条旧导入记录，不会影响题库中的题目。"
+            },
+            confirmLabel = if (reviewToDelete in pendingReviews) "删除草稿" else "删除记录",
             danger = true,
             onDismiss = { reviewToDeleteId = null },
             onConfirm = {

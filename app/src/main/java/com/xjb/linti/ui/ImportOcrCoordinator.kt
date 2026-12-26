@@ -1,15 +1,19 @@
 package com.xjb.linti.ui
 
 import android.app.Application
+import android.database.sqlite.SQLiteException
 import android.net.Uri
 import android.util.Log
 import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.xjb.linti.data.AppContainer
+import com.xjb.linti.data.db.ImportReviewDraftLookup
 import com.xjb.linti.data.db.ImportReviewSnapshot
 import com.xjb.linti.data.import.AiClient
 import com.xjb.linti.data.import.AiConfigurationException
+import com.xjb.linti.data.import.AiParseFailure
+import com.xjb.linti.data.import.AiParseFailureKind
 import com.xjb.linti.data.import.ConfirmImportResult
 import com.xjb.linti.data.import.ConfirmTarget
 import com.xjb.linti.data.import.DocumentKind
@@ -25,6 +29,7 @@ import com.xjb.linti.data.import.SplitDraftProblem
 import com.xjb.linti.data.import.SplitDraftResolver
 import com.xjb.linti.data.import.SplitFileMatcher
 import com.xjb.linti.data.import.SplitImportOutcome
+import com.xjb.linti.data.import.visibilityWarnings
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.ImportJob
@@ -41,6 +46,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -63,6 +69,9 @@ internal class ImportOcrCoordinator(
     private val queryDisplayName: (Uri) -> String?,
     private val releaseQuestionImages: (List<QuestionImage>) -> Unit,
     private val onMessage: (String) -> Unit,
+    private val importReviewDraftLookup: suspend (Long) -> ImportReviewDraftLookup = {
+        container.repository.lookupImportReviewDraft(it)
+    },
 ) {
     private val repository = container.repository
 
@@ -230,29 +239,27 @@ internal class ImportOcrCoordinator(
             activeOcrSource = OcrImportSource.IMAGE,
         )
 
-        val client = try {
-            aiClientProvider()
-        } catch (e: AiConfigurationException) {
-            tempFileToDelete?.let { f -> withContext(Dispatchers.IO) { f.delete() } }
-            val msg = e.message ?: "AI 配置无效，请检查「我的 → AI 服务」"
-            _importProgress.value = ImportProgressUiState(error = msg)
-            onMessage(msg)
-            return false
-        }
-        if (client == null) {
-            tempFileToDelete?.let { f -> withContext(Dispatchers.IO) { f.delete() } }
-            val msg = "图片识图导题需要配置 AI 服务，请先在「我的 → AI 服务」填写支持视觉多模态的模型 API Key"
-            _importProgress.value = ImportProgressUiState(error = msg)
-            onMessage(msg)
-            return false
-        }
-
         val previewFiles = mutableListOf<File>()
         var keepPreviews = false
         var builtState: ImportUiState? = null
         var emptyReason: String? = null
         var recognizedCount = 0
         return try {
+            val client = try {
+                aiClientProvider()
+            } catch (e: AiConfigurationException) {
+                val msg = e.message ?: "AI 配置无效，请检查「我的 → AI 服务」"
+                _importProgress.value = ImportProgressUiState(error = msg)
+                onMessage(msg)
+                return false
+            }
+            if (client == null) {
+                val msg = "图片识图导题需要配置 AI 服务，请先在「我的 → AI 服务」填写支持视觉多模态的模型 API Key"
+                _importProgress.value = ImportProgressUiState(error = msg)
+                onMessage(msg)
+                return false
+            }
+
             withContext(Dispatchers.IO) {
                 _importProgress.update { it.copy(progressText = "正在压缩并预处理图片（共 ${limited.size} 张）…") }
                 val inputs = mutableListOf<MultimodalImageInput>()
@@ -282,6 +289,7 @@ internal class ImportOcrCoordinator(
                     _importProgress.update { it.copy(progressText = progress) }
                 }
                 warnings += aiResult.warnings
+                warnings += aiResult.visibilityWarnings()
                 val drafts = aiResult.questions.map { draft ->
                     val validation = DraftValidator.validate(draft)
                     draft.copy(
@@ -291,7 +299,10 @@ internal class ImportOcrCoordinator(
                 }
                 recognizedCount = drafts.size
                 if (drafts.isEmpty()) {
-                    emptyReason = warnings.firstOrNull() ?: "未能从图片中识别出题目，请确保画面清晰后重试"
+                    emptyReason = preferredImportFailureMessage(
+                        warnings,
+                        "未能从图片中识别出题目，请确保画面清晰后重试",
+                    )
                 } else {
                     val previewPaths = previewFiles.map { it.absolutePath }
                     val job = ImportJob(
@@ -303,7 +314,7 @@ internal class ImportOcrCoordinator(
                         recognizedCount = drafts.size,
                         confirmedCount = 0,
                         pendingCount = drafts.count { it.needsReview },
-                        failedCount = 0,
+                        failedCount = aiResult.failedCount,
                         createdAt = System.currentTimeMillis(),
                         warnings = warnings.distinct(),
                     )
@@ -313,7 +324,7 @@ internal class ImportOcrCoordinator(
                         kind = kind,
                         drafts = drafts,
                         warnings = warnings.distinct(),
-                        failedCount = 0,
+                        failedCount = aiResult.failedCount,
                         targetBankId = null,
                         newBankName = defaultImportBankName(firstName),
                         ocrSource = OcrImportSource.IMAGE,
@@ -321,10 +332,10 @@ internal class ImportOcrCoordinator(
                         sourcePages = aiResult.sourcePages,
                         originalPreviewPath = previewPaths.firstOrNull(),
                         originalPreviewPaths = previewPaths,
+                        aiFailures = aiResult.failures,
+                        aiTruncated = aiResult.truncated,
                     )
-                    val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
-                    builtState = reviewState.copy(jobId = jobId)
-                    keepPreviews = true
+                    builtState = persistReviewWithPreview(job, reviewState) { keepPreviews = true }
                 }
             }
             if (emptyReason != null) {
@@ -355,7 +366,7 @@ internal class ImportOcrCoordinator(
             onMessage(message)
             false
         } finally {
-            withContext(Dispatchers.IO) {
+            withContext(NonCancellable + Dispatchers.IO) {
                 tempFileToDelete?.delete()
                 if (!keepPreviews) {
                     previewFiles.forEach { it.delete() }
@@ -425,7 +436,10 @@ internal class ImportOcrCoordinator(
                     warnings = run.warnings,
                 )
                 emptyReason = if (run.questions.isEmpty()) {
-                    run.warnings.firstOrNull() ?: "未能从文本中识别出题目，请检查格式或切换 AI 解析"
+                    preferredImportFailureMessage(
+                        run.warnings,
+                        "未能从文本中识别出题目，请检查格式或切换 AI 解析",
+                    )
                 } else {
                     null
                 }
@@ -440,6 +454,8 @@ internal class ImportOcrCoordinator(
                         failedCount = run.failedCount,
                         targetBankId = null,
                         newBankName = defaultImportBankName(PASTE_IMPORT_LABEL),
+                        aiFailures = run.aiFailures,
+                        aiTruncated = run.aiTruncated,
                     )
                     val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
                     builtState = reviewState.copy(jobId = jobId)
@@ -482,53 +498,80 @@ internal class ImportOcrCoordinator(
         repository.questionStemsForBank(bankId)
 
     suspend fun openImportJobForReview(jobId: Long): Boolean {
-        val snapshot = draftPersistMutex.withLock {
-            repository.getImportReviewDraft(jobId)
+        return try {
+            val lookup = draftPersistMutex.withLock {
+                importReviewDraftLookup(jobId)
+            }
+            val snapshot = when (lookup) {
+                is ImportReviewDraftLookup.Available -> lookup.snapshot
+                ImportReviewDraftLookup.Missing -> {
+                    onMessage("该待校对记录缺少草稿数据，请重新导入")
+                    return false
+                }
+                is ImportReviewDraftLookup.Corrupt -> {
+                    Log.w(TAG, "Import review draft is corrupt: ${lookup.category}")
+                    onMessage("该待校对草稿数据已损坏（${lookup.category}），请重新导入")
+                    return false
+                }
+            }
+            val validTargetBankId = snapshot.targetBankId?.takeIf { id -> repository.getBank(id) != null }
+            val validTargetChapterId = snapshot.targetChapterId?.takeIf { chapterId ->
+                validTargetBankId != null && repository.getChapters(validTargetBankId).any { it.id == chapterId }
+            }
+            val restoredNewBankName = snapshot.newBankName.ifBlank {
+                if (validTargetBankId == null) defaultImportBankName(snapshot.fileName) else ""
+            }
+            if (snapshot.targetBankId != null && validTargetBankId == null) {
+                onMessage("原目标题库已不存在，已改为新建题库「$restoredNewBankName」")
+            }
+            val ocrSource = snapshot.ocrSourceName?.let { name ->
+                runCatching { OcrImportSource.valueOf(name) }.getOrNull()
+            }
+            val restoredState = ImportUiState(
+                jobId = jobId,
+                fileName = snapshot.fileName,
+                method = snapshot.method,
+                kind = snapshot.kind,
+                drafts = snapshot.drafts,
+                warnings = snapshot.warnings,
+                failedCount = snapshot.failedCount,
+                targetBankId = validTargetBankId,
+                targetChapterId = validTargetChapterId,
+                newBankName = restoredNewBankName,
+                isSplitFile = snapshot.isSplitFile,
+                answerFileName = snapshot.answerFileName,
+                splitProblems = snapshot.splitProblems,
+                ocrSource = ocrSource,
+                requiresValidAnswers = snapshot.requiresValidAnswers,
+                sourcePages = snapshot.sourcePages,
+                originalPreviewPath = snapshot.originalPreviewPath ?: snapshot.originalPreviewPaths.firstOrNull(),
+                originalPreviewPaths = snapshot.originalPreviewPaths.ifEmpty { listOfNotNull(snapshot.originalPreviewPath) },
+                pdfPreviewPath = snapshot.pdfPreviewPath,
+                isManualEntry = snapshot.isManualEntry,
+                aiFailures = snapshot.aiFailures,
+                aiTruncated = snapshot.aiTruncated,
+            )
+            resetDraftLocalIds(snapshot.drafts.size)
+            _importState.value = restoredState
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (!error.isImportDraftDatabaseFailure()) throw error
+            Log.w(TAG, "openImportJobForReview failed while reading the database", error)
+            onMessage("待校对草稿读取失败，请重试")
+            false
         }
-        if (snapshot == null) {
-            onMessage("该待校对记录缺少草稿数据，请重新导入")
-            return false
-        }
-        val validTargetBankId = snapshot.targetBankId?.takeIf { id -> repository.getBank(id) != null }
-        val validTargetChapterId = snapshot.targetChapterId?.takeIf { chapterId ->
-            validTargetBankId != null && runCatching {
-                repository.getChapters(validTargetBankId).any { it.id == chapterId }
-            }.getOrDefault(false)
-        }
-        val restoredNewBankName = snapshot.newBankName.ifBlank {
-            if (validTargetBankId == null) defaultImportBankName(snapshot.fileName) else ""
-        }
-        if (snapshot.targetBankId != null && validTargetBankId == null) {
-            onMessage("原目标题库已不存在，已改为新建题库「$restoredNewBankName」")
-        }
-        val ocrSource = snapshot.ocrSourceName?.let { name ->
-            runCatching { OcrImportSource.valueOf(name) }.getOrNull()
-        }
-        resetDraftLocalIds(snapshot.drafts.size)
-        _importState.value = ImportUiState(
-            jobId = jobId,
-            fileName = snapshot.fileName,
-            method = snapshot.method,
-            kind = snapshot.kind,
-            drafts = snapshot.drafts,
-            warnings = snapshot.warnings,
-            failedCount = snapshot.failedCount,
-            targetBankId = validTargetBankId,
-            targetChapterId = validTargetChapterId,
-            newBankName = restoredNewBankName,
-            isSplitFile = snapshot.isSplitFile,
-            answerFileName = snapshot.answerFileName,
-            splitProblems = snapshot.splitProblems,
-            ocrSource = ocrSource,
-            requiresValidAnswers = snapshot.requiresValidAnswers,
-            sourcePages = snapshot.sourcePages,
-            originalPreviewPath = snapshot.originalPreviewPath ?: snapshot.originalPreviewPaths.firstOrNull(),
-            originalPreviewPaths = snapshot.originalPreviewPaths.ifEmpty { listOfNotNull(snapshot.originalPreviewPath) },
-            pdfPreviewPath = snapshot.pdfPreviewPath,
-            isManualEntry = snapshot.isManualEntry,
-        )
-        return true
     }
+
+    private fun Throwable.isImportDraftDatabaseFailure(): Boolean =
+        generateSequence(this) { it.cause }.any { cause ->
+            cause is SQLiteException ||
+                cause is java.sql.SQLException ||
+                (cause is IllegalStateException &&
+                    cause.message.orEmpty().contains("connection pool", ignoreCase = true) &&
+                    cause.message.orEmpty().contains("closed", ignoreCase = true))
+        }
 
     fun deleteImportJob(jobId: Long) {
         scope.launch(Dispatchers.IO) {
@@ -567,6 +610,8 @@ internal class ImportOcrCoordinator(
         originalPreviewPaths = originalPreviewPaths.ifEmpty { listOfNotNull(originalPreviewPath) },
         pdfPreviewPath = pdfPreviewPath,
         isManualEntry = isManualEntry,
+        aiFailures = aiFailures,
+        aiTruncated = aiTruncated,
     )
 
     private fun schedulePersistReviewDraft() {
@@ -663,7 +708,10 @@ internal class ImportOcrCoordinator(
                     warnings = run.warnings,
                 )
                 emptyReason = if (run.questions.isEmpty()) {
-                    run.warnings.firstOrNull() ?: "未能从文件中识别出题目"
+                    preferredImportFailureMessage(
+                        run.warnings,
+                        "未能从文件中识别出题目",
+                    )
                 } else {
                     null
                 }
@@ -678,6 +726,8 @@ internal class ImportOcrCoordinator(
                         failedCount = run.failedCount,
                         targetBankId = null,
                         newBankName = defaultImportBankName(fileName),
+                        aiFailures = run.aiFailures,
+                        aiTruncated = run.aiTruncated,
                     )
                     val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
                     builtState = reviewState.copy(jobId = jobId)
@@ -748,8 +798,10 @@ internal class ImportOcrCoordinator(
         var tempPdf: File? = null
         var keepTempPdf = false
         return try {
-            val copied = withContext(Dispatchers.IO) { copyUriToPdfTemp(uri) }
-            tempPdf = copied
+            val copied = withContext(Dispatchers.IO) {
+                // Cancellation may discard the return value when switching back to the caller.
+                copyUriToPdfTemp(uri).also { tempPdf = it }
+            }
             val inspection = withContext(Dispatchers.IO) { PdfPageInspector().inspectFile(copied) }
             when (val plan = PdfOcrPlanner.plan(inspection)) {
                 is PdfOcrPlan.AllTextUsable -> {
@@ -773,9 +825,9 @@ internal class ImportOcrCoordinator(
                         usableText = usableText,
                         method = method,
                         navigateOnSuccess = navigateOnSuccess,
+                        onPreviewCommitted = { keepTempPdf = true },
                     )
                     if (ok) {
-                        keepTempPdf = true
                         PdfImportDecision.ProceedLocal
                     } else {
                         PdfImportDecision.Failed(_importProgress.value.error ?: "PDF 识别失败")
@@ -790,7 +842,7 @@ internal class ImportOcrCoordinator(
             failPdf(error.message?.takeIf { it.isNotBlank() } ?: "无法读取 PDF 文件")
         } finally {
             if (!keepTempPdf) {
-                withContext(Dispatchers.IO) { tempPdf?.delete() }
+                withContext(NonCancellable + Dispatchers.IO) { tempPdf?.delete() }
             }
         }
     }
@@ -831,7 +883,10 @@ internal class ImportOcrCoordinator(
                 warnings = run.warnings,
             )
             if (run.questions.isEmpty()) {
-                emptyReason = run.warnings.firstOrNull() ?: "未能从 PDF 文字层中识别出题目"
+                emptyReason = preferredImportFailureMessage(
+                    run.warnings,
+                    "未能从 PDF 文字层中识别出题目",
+                )
                 repository.insertImportJob(job)
             } else {
                 val reviewState = ImportUiState(
@@ -843,6 +898,8 @@ internal class ImportOcrCoordinator(
                     failedCount = run.failedCount,
                     targetBankId = null,
                     newBankName = defaultImportBankName(fileName),
+                    aiFailures = run.aiFailures,
+                    aiTruncated = run.aiTruncated,
                 )
                 val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
                 builtState = reviewState.copy(jobId = jobId)
@@ -858,15 +915,19 @@ internal class ImportOcrCoordinator(
         }
     }
 
-    private suspend fun importScannedOrMixedPdf(
+    internal suspend fun importScannedOrMixedPdf(
         pdfFile: File,
         fileName: String,
         scanPages: List<Int>?,
         usableText: String,
         method: ImportMethod,
         navigateOnSuccess: Boolean,
+        onPreviewCommitted: () -> Unit = {},
     ): Boolean {
         val warnings = mutableListOf<String>()
+        var textLayerFailedCount = 0
+        val textLayerFailures = mutableListOf<AiParseFailure>()
+        var textLayerTruncated = false
         val textLayerDrafts = if (usableText.isNotBlank()) {
             withContext(Dispatchers.IO) {
                 val run = usableText.toByteArray(Charsets.UTF_8).inputStream().use { input ->
@@ -875,6 +936,9 @@ internal class ImportOcrCoordinator(
                     }
                 }
                 warnings += run.warnings
+                textLayerFailedCount += run.failedCount
+                textLayerFailures += run.aiFailures
+                textLayerTruncated = textLayerTruncated || run.aiTruncated
                 run.questions
             }
         } else {
@@ -887,7 +951,22 @@ internal class ImportOcrCoordinator(
             val msg = e.message ?: "AI 配置无效"
             if (textLayerDrafts.isNotEmpty()) {
                 warnings += "扫描页未识别（$msg），已保留文字层识别的 ${textLayerDrafts.size} 道题"
-                return commitPdfReview(pdfFile, fileName, textLayerDrafts, warnings, emptyMap(), method, navigateOnSuccess)
+                return commitPdfReview(
+                    pdfFile,
+                    fileName,
+                    textLayerDrafts,
+                    warnings,
+                    emptyMap(),
+                    method,
+                    navigateOnSuccess,
+                    onPreviewCommitted = onPreviewCommitted,
+                    failedCount = textLayerFailedCount + 1,
+                    aiFailures = textLayerFailures + AiParseFailure(
+                        kind = AiParseFailureKind.BATCH,
+                        reason = "扫描页未识别：$msg",
+                    ),
+                    aiTruncated = textLayerTruncated,
+                )
             }
             _importProgress.value = ImportProgressUiState(error = msg)
             onMessage(msg)
@@ -898,7 +977,22 @@ internal class ImportOcrCoordinator(
             val msg = "当前 PDF 包含扫描页，请先在「我的 → AI 服务」配置支持视觉多模态的模型 API Key"
             if (textLayerDrafts.isNotEmpty()) {
                 warnings += "扫描页未识别（未配置 AI 服务），已保留文字层识别的 ${textLayerDrafts.size} 道题"
-                return commitPdfReview(pdfFile, fileName, textLayerDrafts, warnings, emptyMap(), method, navigateOnSuccess)
+                return commitPdfReview(
+                    pdfFile,
+                    fileName,
+                    textLayerDrafts,
+                    warnings,
+                    emptyMap(),
+                    method,
+                    navigateOnSuccess,
+                    onPreviewCommitted = onPreviewCommitted,
+                    failedCount = textLayerFailedCount + 1,
+                    aiFailures = textLayerFailures + AiParseFailure(
+                        kind = AiParseFailureKind.BATCH,
+                        reason = "扫描页未识别：未配置 AI 服务",
+                    ),
+                    aiTruncated = textLayerTruncated,
+                )
             }
             _importProgress.value = ImportProgressUiState(error = msg)
             onMessage(msg)
@@ -928,7 +1022,22 @@ internal class ImportOcrCoordinator(
             val errMsg = error.message?.takeIf { it.isNotBlank() } ?: "PDF 多模态识别失败"
             if (textLayerDrafts.isNotEmpty()) {
                 warnings += "扫描页 AI 识别失败（$errMsg），已保留文字层识别的 ${textLayerDrafts.size} 道题"
-                return commitPdfReview(pdfFile, fileName, textLayerDrafts, warnings, emptyMap(), method, navigateOnSuccess)
+                return commitPdfReview(
+                    pdfFile,
+                    fileName,
+                    textLayerDrafts,
+                    warnings,
+                    emptyMap(),
+                    method,
+                    navigateOnSuccess,
+                    onPreviewCommitted = onPreviewCommitted,
+                    failedCount = textLayerFailedCount + 1,
+                    aiFailures = textLayerFailures + AiParseFailure(
+                        kind = AiParseFailureKind.BATCH,
+                        reason = "扫描页 AI 识别失败：$errMsg",
+                    ),
+                    aiTruncated = textLayerTruncated,
+                )
             }
             _importProgress.value = ImportProgressUiState(error = errMsg)
             onMessage(errMsg)
@@ -936,6 +1045,7 @@ internal class ImportOcrCoordinator(
         }
 
         warnings += multimodalResult.warnings
+        warnings += multimodalResult.visibilityWarnings()
         val combinedDrafts = textLayerDrafts + multimodalResult.questions.map { draft ->
             val validation = DraftValidator.validate(draft)
             draft.copy(
@@ -945,7 +1055,10 @@ internal class ImportOcrCoordinator(
         }
         val shiftedSourcePages = multimodalResult.sourcePages.mapKeys { (idx, _) -> idx + textLayerDrafts.size }
         if (combinedDrafts.isEmpty()) {
-            val emptyMsg = warnings.firstOrNull() ?: "未能从 PDF 中识别出题目"
+            val emptyMsg = preferredImportFailureMessage(
+                warnings,
+                "未能从 PDF 中识别出题目",
+            )
             _importProgress.value = ImportProgressUiState(error = emptyMsg)
             onMessage(emptyMsg)
             return false
@@ -958,7 +1071,23 @@ internal class ImportOcrCoordinator(
             sourcePages = shiftedSourcePages,
             method = ImportMethod.AI_ONLY,
             navigateOnSuccess = navigateOnSuccess,
+            onPreviewCommitted = onPreviewCommitted,
+            failedCount = textLayerFailedCount + multimodalResult.failedCount,
+            aiFailures = textLayerFailures + multimodalResult.failures,
+            aiTruncated = textLayerTruncated || multimodalResult.truncated,
         )
+    }
+
+    private fun preferredImportFailureMessage(
+        warnings: List<String>,
+        fallback: String,
+    ): String {
+        val actionable = warnings.firstOrNull { it.isNotBlank() && "重复计费" !in it }
+        val billing = warnings.firstOrNull { "重复计费" in it }
+        return listOfNotNull(actionable, billing)
+            .distinct()
+            .joinToString("；")
+            .ifBlank { fallback }
     }
 
     private suspend fun commitPdfReview(
@@ -969,6 +1098,10 @@ internal class ImportOcrCoordinator(
         sourcePages: Map<Int, Int>,
         method: ImportMethod,
         navigateOnSuccess: Boolean,
+        onPreviewCommitted: () -> Unit,
+        failedCount: Int = 0,
+        aiFailures: List<AiParseFailure> = emptyList(),
+        aiTruncated: Boolean = false,
     ): Boolean {
         val builtState = withContext(Dispatchers.IO) {
             val job = ImportJob(
@@ -980,7 +1113,7 @@ internal class ImportOcrCoordinator(
                 recognizedCount = drafts.size,
                 confirmedCount = drafts.count { !it.needsReview },
                 pendingCount = drafts.count { it.needsReview },
-                failedCount = 0,
+                failedCount = failedCount,
                 createdAt = System.currentTimeMillis(),
                 warnings = warnings,
             )
@@ -990,19 +1123,35 @@ internal class ImportOcrCoordinator(
                 kind = DocumentKind.PDF,
                 drafts = drafts,
                 warnings = warnings,
-                failedCount = 0,
+                failedCount = failedCount,
                 targetBankId = null,
                 newBankName = defaultImportBankName(fileName),
                 ocrSource = OcrImportSource.PDF,
                 requiresValidAnswers = false,
                 sourcePages = sourcePages,
                 pdfPreviewPath = pdfFile.absolutePath,
+                aiFailures = aiFailures,
+                aiTruncated = aiTruncated,
             )
-            val jobId = repository.insertImportReview(job, reviewState.toReviewSnapshot())
-            reviewState.copy(jobId = jobId)
+            persistReviewWithPreview(job, reviewState, onPreviewCommitted)
         }
         finishImportSuccess(builtState, fileName, drafts.size, navigateOnSuccess)
         return true
+    }
+
+    private suspend fun persistReviewWithPreview(
+        job: ImportJob,
+        state: ImportUiState,
+        onCommitted: () -> Unit,
+    ): ImportUiState {
+        val snapshot = state.toReviewSnapshot()
+        currentCoroutineContext().ensureActive()
+        // Once the transaction starts, hand off file ownership before cancellation can resume cleanup.
+        val jobId = withContext(NonCancellable) {
+            repository.insertImportReview(job, snapshot).also { onCommitted() }
+        }
+        currentCoroutineContext().ensureActive()
+        return state.copy(jobId = jobId)
     }
 
     private fun finishImportSuccess(
@@ -1640,7 +1789,11 @@ internal class ImportOcrCoordinator(
             }
             val combined = listOf(usablePrefix, result.text.trim()).filter { it.isNotBlank() }.joinToString("\n\n")
             if (combined.isBlank()) {
-                MaterialFileResult.Failed("文件未识别到文字")
+                val reason = result.warnings.firstOrNull {
+                    "未返回" in it || "空内容" in it || "失败" in it
+                } ?: "文件未识别到文字"
+                MaterialFileResult.Failed(listOfNotNull(reason, result.warnings.firstOrNull { "重复计费" in it })
+                    .distinct().joinToString("；"))
             } else {
                 result.warnings.forEach { onMessage(it) }
                 if (materialPdfGeneration.get() == gen) {

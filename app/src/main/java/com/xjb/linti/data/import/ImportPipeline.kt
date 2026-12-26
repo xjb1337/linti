@@ -14,6 +14,8 @@ data class ImportRun(
     val questions: List<DraftQuestion>,
     val warnings: List<String>,
     val failedCount: Int,
+    val aiFailures: List<AiParseFailure> = emptyList(),
+    val aiTruncated: Boolean = false,
 ) {
     val recognizedCount: Int get() = questions.size
     val pendingCount: Int get() = questions.count { it.needsReview }
@@ -47,6 +49,8 @@ class ImportPipeline(
         val cleanText = DocxImages.strip(extraction.text)
 
         var effectiveMethod = method
+        val aiFailures = mutableListOf<AiParseFailure>()
+        var aiTruncated = false
         val questions = when (method) {
             ImportMethod.LOCAL_ONLY -> {
                 if (localWithImages.isNotEmpty() || cleanText.isBlank() || !callAiWhenLocalFailsProvider()) {
@@ -61,21 +65,27 @@ class ImportPipeline(
                         if (aiWarnings.isEmpty()) {
                             aiWarnings += "本地未能切分题目；可在「我的 → AI 服务」配置 Key 后启用 AI 自动兜底"
                         }
+                        aiFailures += AiParseFailure(
+                            kind = AiParseFailureKind.BATCH,
+                            reason = "AI 配置不可用，无法执行自动兜底",
+                        )
                         emptyList()
                     } else {
-                        val aiResolved = runAiImport(
+                        val aiOutcome = runAiImport(
                             cleanText = cleanText,
                             localWithImages = localWithImages,
                             aiWarnings = aiWarnings,
                             imageWarnings = imageWarnings,
+                            aiFailures = aiFailures,
                             onProgress = onProgress,
                             preResolvedClient = fallbackClient,
                         )
-                        if (aiResolved.isNotEmpty()) {
+                        aiTruncated = aiTruncated || aiOutcome.truncated
+                        if (aiOutcome.questions.isNotEmpty()) {
                             effectiveMethod = ImportMethod.AI_ONLY
                             aiWarnings.add(0, "本地规则未能切分题目，已按设置自动转用 AI 整理")
                         }
-                        aiResolved
+                        aiOutcome.questions
                     }
                 }
             }
@@ -86,14 +96,17 @@ class ImportPipeline(
                     }
                     emptyList()
                 } else {
-                    runAiImport(
+                    val aiOutcome = runAiImport(
                         cleanText = cleanText,
                         localWithImages = localWithImages,
                         aiWarnings = aiWarnings,
                         imageWarnings = imageWarnings,
+                        aiFailures = aiFailures,
                         onProgress = onProgress,
                         preResolvedClient = null,
                     )
+                    aiTruncated = aiTruncated || aiOutcome.truncated
+                    aiOutcome.questions
                 }
             }
         }
@@ -106,28 +119,38 @@ class ImportPipeline(
             addAll(aiWarnings)
             addAll(imageWarnings)
         }.distinct()
-        val failedCount = if (questions.isEmpty() && extraction.text.isBlank()) 1 else 0
+        val blankExtractionFailure = if (questions.isEmpty() && extraction.text.isBlank()) 1 else 0
         ImportRun(
             method = effectiveMethod,
             extraction = extraction.copy(text = cleanText, embeddedImages = emptyMap()),
             questions = questions,
             warnings = warnings,
-            failedCount = failedCount,
+            failedCount = maxOf(blankExtractionFailure, aiFailures.size),
+            aiFailures = aiFailures,
+            aiTruncated = aiTruncated,
         )
     }
+
+    private data class AiImportOutcome(
+        val questions: List<DraftQuestion>,
+        val truncated: Boolean,
+    )
 
     private suspend fun runAiImport(
         cleanText: String,
         localWithImages: List<DraftQuestion>,
         aiWarnings: MutableList<String>,
         imageWarnings: MutableList<String>,
+        aiFailures: MutableList<AiParseFailure>,
         onProgress: (String) -> Unit,
         preResolvedClient: AiClient?,
-    ): List<DraftQuestion> {
+    ): AiImportOutcome {
         if (cleanText.length > OpenAiCompatibleAiClient.MAX_INPUT_CHARS) {
             aiWarnings += "文档文字超过 AI 单次处理上限（${OpenAiCompatibleAiClient.MAX_INPUT_CHARS} 字），超出部分未送入识别，建议拆分文档后分批导入"
         }
-        val aiResult = requestAi(cleanText, aiWarnings, onProgress, preResolvedClient)
+        val requestResult = requestAi(cleanText, aiWarnings, onProgress, preResolvedClient)
+        aiFailures += requestResult.failures
+        val aiResult = requestResult.questions
         val used = mutableSetOf<Int>()
         fun normNum(value: String): String =
             value.trim().trimEnd('.', '、', ')', '）', ':', '：')
@@ -143,16 +166,7 @@ class ImportPipeline(
                 qNum.isNotBlank() && aiNumberCounts[qNum] == 1 &&
                     normNum(localWithImages[it].sourceNumber) == qNum
             }
-            val positional = if (
-                aiResult.size == localWithImages.size &&
-                index in available &&
-                localWithImages[index].images.isNotEmpty()
-            ) {
-                index
-            } else {
-                null
-            }
-            val sourceIndex = sameStem.singleOrNull() ?: sameNumber.singleOrNull() ?: positional
+            val sourceIndex = sameStem.singleOrNull() ?: sameNumber.singleOrNull()
             sourceIndex?.let(used::add)
             question.copy(images = sourceIndex?.let { localWithImages[it].images }.orEmpty())
         }
@@ -182,7 +196,7 @@ class ImportPipeline(
         if (resolved.isEmpty() && aiWarnings.isEmpty()) {
             aiWarnings += "AI 未从文档中识别出题目，请检查文件内容或改用本地识别"
         }
-        return resolved
+        return AiImportOutcome(resolved, requestResult.truncated)
     }
 
     private suspend fun requestAi(
@@ -190,33 +204,53 @@ class ImportPipeline(
         warnings: MutableList<String>,
         onProgress: (String) -> Unit,
         preResolvedClient: AiClient?,
-    ): List<DraftQuestion> {
-        if (text.isBlank()) return emptyList()
+    ): AiRequestOutcome {
+        if (text.isBlank()) return AiRequestOutcome(emptyList())
         val client = preResolvedClient ?: runCatching { aiClientProvider() }.getOrElse { error ->
             if (error is CancellationException) throw error
-            warnings += "AI 配置不可用：${error.message ?: "未知错误"}"
-            return emptyList()
+            val message = "AI 配置不可用：${error.message ?: "未知错误"}"
+            warnings += message
+            return AiRequestOutcome(
+                questions = emptyList(),
+                failures = listOf(AiParseFailure(kind = AiParseFailureKind.BATCH, reason = message)),
+            )
         }
         if (client == null) {
-            warnings += "尚未配置 AI 服务，请先在「我的 → AI 服务」中填写并保存 API Key"
-            return emptyList()
+            val message = "尚未配置 AI 服务，请先在「我的 → AI 服务」中填写并保存 API Key"
+            warnings += message
+            return AiRequestOutcome(
+                questions = emptyList(),
+                failures = listOf(AiParseFailure(kind = AiParseFailureKind.BATCH, reason = message)),
+            )
         }
         onProgress("正在调用 AI 识别题目…")
         return try {
             val result = client.parseQuestionsDetailed(text, onProgress)
             warnings += result.warnings
-            result.questions.map { question ->
+            warnings += result.visibilityWarnings()
+            val questions = result.questions.map { question ->
                 val validation = DraftValidator.validate(question)
                 question.copy(
                     needsReview = true,
                     reviewReasons = (validation.reasons + question.reviewReasons + "AI 识别结果，请人工确认").distinct(),
                 )
             }
+            AiRequestOutcome(questions, result.failures, result.truncated)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Exception) {
-            warnings += "AI 识别失败：${error.message ?: "未知错误"}"
-            emptyList()
+            val message = "AI 识别失败：${error.message ?: "未知错误"}"
+            warnings += message
+            AiRequestOutcome(
+                questions = emptyList(),
+                failures = listOf(AiParseFailure(kind = AiParseFailureKind.BATCH, reason = message)),
+            )
         }
     }
+
+    private data class AiRequestOutcome(
+        val questions: List<DraftQuestion>,
+        val failures: List<AiParseFailure> = emptyList(),
+        val truncated: Boolean = false,
+    )
 }

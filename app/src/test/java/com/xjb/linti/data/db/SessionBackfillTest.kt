@@ -27,6 +27,7 @@ class SessionBackfillTest {
         answers: String = """{"1":"A","2":"B"}""",
         startedAt: Long = 1_000L,
         endedAt: Long? = 2_000L,
+        status: String = SessionBackfill.COMPLETED,
     ) = LegacySessionRow(
         id = id,
         mode = mode,
@@ -34,6 +35,7 @@ class SessionBackfillTest {
         endedAt = endedAt,
         questionIdsJson = questionIds,
         answersJson = answers,
+        status = status,
     )
 
     @Test
@@ -169,5 +171,72 @@ class SessionBackfillTest {
         assertEquals(10L to 2, counts.single())
         assertTrue(seeds.any { it.isCorrect })
         assertTrue(seeds.any { !it.isCorrect })
+    }
+
+    @Test
+    fun `legacy answer decoder distinguishes valid empty partial and unreadable`() {
+        val valid = LegacyAnswerDecoder.decode("""{"1":"A","2":"B"}""")
+        assertEquals(LegacyAnswerDecodeStatus.VALID, valid.status)
+        assertEquals(mapOf(1L to "A", 2L to "B"), valid.answers)
+
+        val empty = LegacyAnswerDecoder.decode("{}")
+        assertEquals(LegacyAnswerDecodeStatus.EMPTY, empty.status)
+        assertTrue(empty.answers.isEmpty())
+        assertEquals(LegacyAnswerDecodeStatus.EMPTY, LegacyAnswerDecoder.decode("").status)
+
+        val partial = LegacyAnswerDecoder.decode("""{"1":"A","abc":"B","2":null,"3":7,"4":"  "}""")
+        assertEquals(LegacyAnswerDecodeStatus.PARTIAL, partial.status)
+        assertEquals(mapOf(1L to "A"), partial.answers)
+        assertEquals(1, partial.invalidKeyCount)
+        assertEquals(2, partial.invalidValueCount)
+        assertEquals(1, partial.blankValueCount)
+
+        val unreadable = LegacyAnswerDecoder.decode("""{"1":""")
+        assertEquals(LegacyAnswerDecodeStatus.UNREADABLE, unreadable.status)
+        assertTrue(unreadable.answers.isEmpty())
+    }
+
+    @Test
+    fun `backfill diagnostics count excluded sessions malformed data missing questions and blanks`() {
+        val data = LegacyBackfillData(
+            sessions = listOf(
+                session(
+                    1L,
+                    questionIds = "[1,2,3]",
+                    answers = """{"1":"A","2":null,"abc":"B","3":""}""",
+                ),
+                session(2L, questionIds = "[1]", answers = "{}"),
+                session(3L, questionIds = "[1]", answers = "{broken"),
+                session(4L, mode = "EXAM", questionIds = "[1]", answers = """{"1":"A"}"""),
+                session(5L, status = "IN_PROGRESS", questionIds = "[1]", answers = """{"1":"A"}"""),
+                session(6L, questionIds = "not-json", answers = """{"99":"A","1":"A"}"""),
+            ),
+            questions = listOf(question(1L), question(2L), question(3L)),
+            progress = listOf(LegacyProgressRow(10L, "SEQUENCE", 0L)),
+        )
+
+        val result = SessionBackfill.backfillWithDiagnostics(data)
+        val diagnostics = result.diagnostics
+
+        assertEquals(6, diagnostics.totalSessions)
+        assertEquals(4, diagnostics.completedPracticeSessions)
+        assertEquals(1, diagnostics.excludedExamSessions)
+        assertEquals(1, diagnostics.excludedIncompleteSessions)
+        assertEquals(1, diagnostics.emptyAnswerSessions)
+        assertEquals(1, diagnostics.partialAnswerSessions)
+        assertEquals(1, diagnostics.unreadableAnswerSessions)
+        assertEquals(1, diagnostics.unreadableQuestionIdSessions)
+        assertEquals(1, diagnostics.invalidAnswerKeyCount)
+        assertEquals(1, diagnostics.invalidAnswerValueCount)
+        assertEquals(1, diagnostics.blankAnswerCount)
+        assertEquals(3, diagnostics.validAnswerCount)
+        assertEquals(4, diagnostics.unansweredQuestionCount)
+        assertEquals(1, diagnostics.missingQuestionCount)
+        assertEquals(2, diagnostics.generatedAttemptCount)
+        assertEquals(1, diagnostics.recomputedSequenceBankCount)
+        assertEquals(2, result.attempts.size)
+        assertEquals(listOf(10L to 1), result.sequenceCounts)
+        assertTrue(diagnostics.hasFindings)
+        assertTrue(diagnostics.summary().contains("unreadable=1"))
     }
 }

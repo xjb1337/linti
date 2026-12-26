@@ -1531,25 +1531,13 @@ class LanApiRouter(
         } else {
             null
         }
-        val existing = repository.getSequenceProgress(bankId)
-        if (clientUpdatedAt != null && existing != null && clientUpdatedAt < existing.lastOpenedAt) {
-            return noStoreOkJson(
-                JSONObject()
-                    .put("ok", true)
-                    .put("skippedStale", true)
-                    .put("currentIndex", existing.currentIndex)
-                    .put("lastOpenedAt", existing.lastOpenedAt)
-                    .toString(),
-            )
-        }
-        val effectiveNow = if (clientUpdatedAt != null && clientUpdatedAt > now) clientUpdatedAt else now
-        repository.saveSequencePosition(bankId, currentIndex, effectiveNow)
+        val result = repository.saveSequencePosition(bankId, currentIndex, now, clientUpdatedAt)
         return noStoreOkJson(
             JSONObject()
                 .put("ok", true)
-                .put("skippedStale", false)
-                .put("currentIndex", currentIndex)
-                .put("lastOpenedAt", effectiveNow)
+                .put("skippedStale", result.skippedStale)
+                .put("currentIndex", result.progress.currentIndex)
+                .put("lastOpenedAt", result.progress.lastOpenedAt)
                 .toString(),
         )
     }

@@ -501,6 +501,7 @@ internal fun RecentImportCard(
     job: ImportJob,
     onClick: () -> Unit,
     onDelete: (() -> Unit)? = null,
+    unrecoverable: Boolean = false,
 ) {
     val palette = LocalLintiPalette.current
     val kindColor = when (job.kind) {
@@ -526,7 +527,7 @@ internal fun RecentImportCard(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
-                    .clickable(role = Role.Button, onClick = onClick),
+                    .clickable(enabled = !unrecoverable, role = Role.Button, onClick = onClick),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -563,7 +564,7 @@ internal fun RecentImportCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         StatusPill(
-                            text = job.status.label,
+                            text = if (unrecoverable) "缺少校对内容" else job.status.label,
                             color = statusColor,
                             background = statusBackground,
                         )
@@ -579,6 +580,16 @@ internal fun RecentImportCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary,
                     )
+                    if (unrecoverable) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "旧任务缺少校对内容，请重新导入",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.warning,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                     if (job.status == ImportStatus.FAILED && job.warnings.isNotEmpty()) {
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -590,7 +601,7 @@ internal fun RecentImportCard(
                         )
                     }
                 }
-                if (onDelete == null) {
+                if (onDelete == null && !unrecoverable) {
                     Icon(
                         Icons.Outlined.ChevronRight,
                         contentDescription = null,

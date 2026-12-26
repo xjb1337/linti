@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApiClient } from '../../app/src/main/assets/web/api.js';
 import { createAnswerOutbox, shouldRetryExamSave } from '../../app/src/main/assets/web/state.js';
+import { cleanupQuiz, submitAnswer } from '../../app/src/main/assets/web/quiz.js';
 
 const store = new Map();
 globalThis.window = {
@@ -121,4 +122,134 @@ test('exam PUT and submission retain the active pairing scope and base revision'
   await client.saveExamDraft(1, { baseRevision: 3 });
   await client.submitExam(1, { baseRevision: 3 });
   assert.deepEqual(writes, [['scope', 3], ['scope', 3]]);
+});
+
+function practiceContext() {
+  const questions = [1, 2, 3].map(id => ({ id, type: 'SINGLE', answer: 'A' }));
+  return {
+    state: {
+      route: 'quiz', preferences: { autoAdvanceOnCorrect: true },
+      quiz: { questions, currentIndex: 0, mode: 'SEQUENCE' },
+    },
+    api: { submitAnswer: async () => ({ isCorrect: true }) },
+    saveSnapshot() {},
+  };
+}
+
+test('late correct reply cannot skip the question reached by manual navigation', async t => {
+  const timers = t.mock.method(window, 'setTimeout', () => 1);
+  const ctx = practiceContext();
+  const quiz = ctx.state.quiz;
+  const pending = submitAnswer(ctx, quiz.questions[0], 'A', { allowAutoAdvance: true });
+  quiz.currentIndex = 1;
+  await pending;
+  assert.equal(quiz.questions[0].state.lastAttempt.isCorrect, true);
+  assert.equal(timers.mock.callCount(), 0);
+});
+
+test('a previous round cannot unlock the same question being submitted in a new round', async () => {
+  const ctx = practiceContext();
+  const pending = submitAnswer(ctx, ctx.state.quiz.questions[0], 'A');
+  ctx.state.quiz = { ...practiceContext().state.quiz, submittingIds: new Set([1]), submittingId: 1 };
+  await pending;
+  assert.ok(ctx.state.quiz.submittingIds.has(1));
+  assert.equal(ctx.state.quiz.submittingId, 1);
+});
+
+test('full session storage does not claim offline answers are durable or lock the question', async t => {
+  const ctx = practiceContext();
+  ctx.answerOutbox = createAnswerOutbox('quota');
+  ctx.state.connectionStatus = 'disconnected';
+  const messages = [];
+  ctx.toast = (message, level) => messages.push(level);
+  t.mock.method(window.sessionStorage, 'setItem', () => { throw new Error('quota'); });
+  const question = ctx.state.quiz.questions[0];
+  await submitAnswer(ctx, question, 'A');
+  assert.deepEqual(messages, ['error']);
+  assert.equal(question.state?.lastAttempt, undefined);
+  assert.deepEqual(await ctx.answerOutbox.flush(ctx.api.submitAnswer), []);
+});
+
+for (const [name, response] of [
+  ['service unavailable', () => Response.json({ error: 'busy' }, { status: 503 })],
+  ['missing auth state', () => Response.json({})],
+]) {
+  test('reconnect probe keeps retrying on ' + name, async t => {
+    const client = createApiClient({ getSessionScope: () => 'paired' });
+    t.after(() => client.stopReconnect());
+    t.mock.method(globalThis, 'fetch', response);
+    await assert.rejects(client.retryNow());
+    assert.equal(client.getConnectionStatus(), 'reconnecting');
+  });
+}
+
+test('probe failure cannot invalidate pairing through an error body', async t => {
+  const expired = [];
+  const client = createApiClient({
+    getSessionScope: () => 'paired',
+    onUnauthorized: error => expired.push(error),
+  });
+  t.after(() => client.stopReconnect());
+  for (const authenticated of [false, true]) {
+    const mock = t.mock.method(globalThis, 'fetch', async () => Response.json({ authenticated }, { status: 503 }));
+    await assert.rejects(client.retryNow(), { status: 503 });
+    assert.notEqual(client.getConnectionStatus(), 'connected');
+    assert.deepEqual(expired, []);
+    mock.mock.restore();
+  }
+});
+
+test('lost online reply with full storage retries in memory with the original submission ID', async t => {
+  const ctx = practiceContext();
+  ctx.answerOutbox = createAnswerOutbox('full-online');
+  ctx.state.connectionStatus = 'connected';
+  t.mock.method(window.sessionStorage, 'setItem', () => { throw new Error('quota'); });
+  let sent;
+  ctx.api.submitAnswer = async payload => {
+    sent = payload.submissionId;
+    throw { status: 0 };
+  };
+  const question = ctx.state.quiz.questions[0];
+  await submitAnswer(ctx, question, 'A');
+  assert.ok(sent);
+  assert.equal(question.state?.lastAttempt?.submissionId, sent);
+  const retries = await ctx.answerOutbox.flush(async () => ({ isCorrect: true }));
+  assert.deepEqual(retries.map(({ item }) => item.submissionId), [sent]);
+});
+
+test('replaying an offline answer never sends an obsolete reading position', async t => {
+  const ctx = practiceContext();
+  ctx.sessionScope = 'replay';
+  ctx.answerOutbox = createAnswerOutbox(ctx.sessionScope);
+  ctx.state.connectionStatus = 'disconnected';
+  ctx.state.quiz.currentIndex = 1;
+  await submitAnswer(ctx, ctx.state.quiz.questions[1], 'A');
+  ctx.state.quiz.currentIndex = 2;
+  const client = createApiClient();
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    requests.push(JSON.parse(init.body));
+    return Response.json({ isCorrect: true });
+  });
+  await createAnswerOutbox(ctx.sessionScope).flush(item => client.submitAnswer(item));
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].questionId, 2);
+  assert.equal(requests[0].submissionId, ctx.state.quiz.questions[1].state.lastAttempt.submissionId);
+  assert.equal('currentIndex' in requests[0], false);
+});
+
+test('online answer still saves position and advances once with durable staging', async t => {
+  const ctx = practiceContext();
+  t.after(cleanupQuiz);
+  const timers = t.mock.method(window, 'setTimeout', () => 1);
+  ctx.answerOutbox = createAnswerOutbox('normal');
+  let sent;
+  ctx.api.submitAnswer = async payload => {
+    sent = payload;
+    return { isCorrect: true };
+  };
+  await submitAnswer(ctx, ctx.state.quiz.questions[0], 'A', { allowAutoAdvance: true });
+  assert.equal(sent.currentIndex, 0);
+  assert.equal(timers.mock.callCount(), 1);
+  assert.deepEqual(await createAnswerOutbox('normal').flush(ctx.api.submitAnswer), []);
 });

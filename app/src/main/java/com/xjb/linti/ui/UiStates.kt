@@ -1,6 +1,8 @@
 package com.xjb.linti.ui
 
 import com.xjb.linti.data.aigeneration.AiGenerationProgress
+import com.xjb.linti.data.aigeneration.AiQuestionDraft
+import com.xjb.linti.data.aigeneration.AiQuestionDraftIssue
 import com.xjb.linti.data.aigeneration.AiQuestionTarget
 import com.xjb.linti.data.aigeneration.MaterialBatch
 import com.xjb.linti.data.explanation.AiExplanationConfig
@@ -59,6 +61,14 @@ data class AiQuestionGenerationUiState(
     val createdBankId: Long? = null,
     val createdBankName: String = "",
     val pendingCompletion: AiQuestionGenerationCompletion? = null,
+)
+
+data class AiQuestionDraftsUiState(
+    val bankId: Long? = null,
+    val drafts: List<AiQuestionDraft> = emptyList(),
+    val invalid: List<AiQuestionDraftIssue> = emptyList(),
+    val loading: Boolean = false,
+    val loadError: String? = null,
 )
 
 data class MaterialBatchStatus(
@@ -129,6 +139,8 @@ data class ImportUiState(
     val originalPreviewPaths: List<String> = emptyList(),
     val pdfPreviewPath: String? = null,
     val isManualEntry: Boolean = false,
+    val aiFailures: List<com.xjb.linti.data.import.AiParseFailure> = emptyList(),
+    val aiTruncated: Boolean = false,
 ) {
     val recognizedCount: Int get() = drafts.size
     val pendingCount: Int get() = drafts.count { it.needsReview }
@@ -140,10 +152,11 @@ data class ImportUiState(
 
     fun originalImagePreviewPathFor(index: Int): String? {
         val page = sourcePages[index]
-        if (page != null && page - 1 in originalPreviewPaths.indices) {
-            return originalPreviewPaths[page - 1]
+        if (page != null) {
+            return originalPreviewPaths.getOrNull(page - 1)
         }
-        return originalPreviewPaths.firstOrNull() ?: originalPreviewPath
+        return originalPreviewPaths.singleOrNull()
+            ?: originalPreviewPath?.takeIf { originalPreviewPaths.isEmpty() }
     }
 }
 
@@ -380,6 +393,7 @@ data class ScratchpadSessionState(
 
 internal data class QuestionEditSessionState(
     val key: Pair<Long, Long?>,
+    val sessionToken: String,
     val original: Question? = null,
     val draft: DraftQuestion? = null,
     val chapterId: Long? = null,

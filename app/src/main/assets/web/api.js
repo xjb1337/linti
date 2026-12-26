@@ -193,6 +193,9 @@ export function createApiClient(callbacks = {}) {
         const text = await response.text();
         payload = text ? { raw: text } : null;
       }
+      if (response.ok && path === '/api/auth/status' && typeof payload?.authenticated !== 'boolean') {
+        throw new Error('Missing authentication status');
+      }
       if (response.ok && path === '/api/practice/submit' && typeof payload?.isCorrect !== 'boolean') {
         throw new Error('Missing grading result');
       }
@@ -213,7 +216,7 @@ export function createApiClient(callbacks = {}) {
     }
 
     // Never launch recovery writes before validating the authenticated probe.
-    const expected = path === '/api/auth/status' && callbacks.getSessionScope?.();
+    const expected = response.ok && path === '/api/auth/status' && callbacks.getSessionScope?.();
     if (expected && payload?.authenticated && payload.sessionScope !== expected) {
       const changed = new ApiError('配对已变更，请重新连接', 401, 'SESSION_CHANGED', null);
       onUnauthorized?.(changed);
@@ -222,6 +225,8 @@ export function createApiClient(callbacks = {}) {
     }
     if (response.status === 401 || (expected && payload?.authenticated === false)) {
       clearReconnectTimer();
+    } else if (!silentConnection && path === '/api/auth/status' && !response.ok) {
+      markNetworkFailure();
     } else if (!silentConnection) {
       markSuccess();
     }

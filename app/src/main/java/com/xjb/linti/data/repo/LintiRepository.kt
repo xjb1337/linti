@@ -21,6 +21,8 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.io.PushbackInputStream
 import java.io.File
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
 import com.xjb.linti.data.backup.BackupCodec
 import com.xjb.linti.data.backup.BackupImportReview
 import com.xjb.linti.data.backup.BackupPayload
@@ -36,7 +38,12 @@ import com.xjb.linti.data.db.ExamDraftSnapshot
 import com.xjb.linti.data.db.ExamPaperCodec
 import com.xjb.linti.data.db.ImportJobEntity
 import com.xjb.linti.data.db.ImportReviewCodec
+import com.xjb.linti.data.db.ImportReviewDraftChunkEntity
 import com.xjb.linti.data.db.ImportReviewDraftEntity
+import com.xjb.linti.data.db.ImportReviewDraftLookup
+import com.xjb.linti.data.db.ImportReviewDraftManifestEntity
+import com.xjb.linti.data.db.ImportReviewDraftStorage
+import com.xjb.linti.data.db.ImportReviewFormatException
 import com.xjb.linti.data.db.ImportReviewSnapshot
 import com.xjb.linti.data.db.JsonCodec
 import com.xjb.linti.data.db.LegacyBackfillData
@@ -116,6 +123,10 @@ import java.util.UUID
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -145,6 +156,11 @@ data class SessionSnapshot(
     val startedAt: Long,
     val endedAt: Long,
     val grading: GradingResult,
+)
+
+data class SequencePositionResult(
+    val progress: PracticeProgressEntity,
+    val skippedStale: Boolean,
 )
 
 data class PracticeCommit(
@@ -224,6 +240,9 @@ class LintiRepository(
     private val examDraftDao = database.examDraftDao()
     private val examPaperDao = database.examPaperDao()
 
+    internal var afterImportReviewManifestReadForTest: (suspend () -> Unit)? = null
+    internal var afterImportReviewCommitForTest: (() -> Unit)? = null
+
     private val _syncRevision = MutableStateFlow(0L)
     val syncRevision: StateFlow<Long> = _syncRevision.asStateFlow()
 
@@ -245,6 +264,19 @@ class LintiRepository(
 
         @Synchronized
         fun drain(): List<String> = pendingTopics.toList().also { pendingTopics.clear() }
+    }
+
+    private class ImageReferenceLockScope : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<ImageReferenceLockScope>
+    }
+
+    private suspend fun <T> withImageReferenceLock(block: suspend () -> T): T {
+        if (coroutineContext[ImageReferenceLockScope] != null) return block()
+        val guarded: suspend () -> T = {
+            withContext(ImageReferenceLockScope()) { block() }
+        }
+        val store = imageStore ?: return guarded()
+        return store.withDirectoryLock { guarded() }
     }
 
     private suspend fun emitSync(topic: String) {
@@ -279,6 +311,11 @@ class LintiRepository(
         .flowOn(Dispatchers.IO)
 
     val pendingImportReviews: Flow<List<ImportJob>> = importJobDao.observePendingReviews()
+        .map { rows -> rows.map { it.toDomain() } }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.IO)
+
+    val unrecoverableImportReviews: Flow<List<ImportJob>> = importJobDao.observeUnrecoverableReviews()
         .map { rows -> rows.map { it.toDomain() } }
         .distinctUntilChanged()
         .flowOn(Dispatchers.IO)
@@ -794,7 +831,16 @@ class LintiRepository(
     )
 
     suspend fun saveQuestion(question: Question): Long {
-        val outcome = database.withTransaction { saveQuestionLocked(question) }
+        val store = imageStore
+        val outcome = if (store == null) {
+            database.withTransaction { saveQuestionLocked(question) }
+        } else {
+            store.withDirectoryLock {
+                val missingImage = question.images.firstOrNull { image -> !store.file(image).isFile }
+                require(missingImage == null) { "图片文件不存在或已清理，请重新添加图片" }
+                database.withTransaction { saveQuestionLocked(question) }
+            }
+        }
         emitSync("questions")
         if (outcome.bankChanged) {
             emitSync("banks")
@@ -811,7 +857,11 @@ class LintiRepository(
         question: Question,
         preloadedExistingImages: List<QuestionImageEntity>? = null,
     ): SaveQuestionOutcome {
-        val old = if (question.id != 0L) questionDao.getById(question.id) else null
+        val old = if (question.id != 0L) {
+            requireNotNull(questionDao.getById(question.id)) { "题目已删除，无法保存修改" }
+        } else {
+            null
+        }
         val bankChanged = old != null && old.bankId != question.bankId
         val normalized = if (bankChanged) {
             question.copy(chapterId = null, groupId = null, groupOrder = 0)
@@ -861,79 +911,63 @@ class LintiRepository(
     suspend fun cleanImages() {
         val store = imageStore ?: return
         withContext(Dispatchers.IO) {
-            val hasImageFiles = store.directory.listFiles()?.any { it.isFile && QuestionImageStore.FILE_NAME.matches(it.name) } == true
-            if (!hasImageFiles) return@withContext
-            val references = try {
-                database.withTransaction {
-                    val collected = imageDao.getAll().mapTo(mutableSetOf()) { it.fileName }
-                    val paperChunks = examPaperDao.getAllChunks().groupBy { it.sessionId }
-                    examPaperDao.getAll().forEach { paper ->
-                        scanChunkImageFileNames(
-                            chunks = paperChunks[paper.sessionId].orEmpty().map { Triple(it.kind, it.ordinal, it.part) to it.content },
-                            expectedQuestionCount = paper.questionCount,
-                            output = collected,
-                        )
+            store.withDirectoryLock {
+                val hasImageFiles = store.directory.listFiles()?.any {
+                    it.isFile && QuestionImageStore.FILE_NAME.matches(it.name)
+                } == true
+                if (!hasImageFiles) return@withDirectoryLock
+                val references = try {
+                    database.withTransaction {
+                        val collected = imageDao.getAll().mapTo(mutableSetOf()) { it.fileName }
+                        val paperChunks = examPaperDao.getAllChunks().groupBy { it.sessionId }
+                        examPaperDao.getAll().forEach { paper ->
+                            ExamPaperCodec.decode(
+                                paper,
+                                paperChunks[paper.sessionId].orEmpty(),
+                            ).forEach { question ->
+                                question.images.forEach { image -> collected += image.fileName }
+                            }
+                        }
+                        val draftChunks = examDraftDao.getAllChunks().groupBy { it.draftId }
+                        examDraftDao.getAll().forEach { draft ->
+                            ExamDraftCodec.decode(
+                                draft,
+                                draftChunks[draft.draftId].orEmpty(),
+                            ).questions.forEach { question ->
+                                question.images.forEach { image -> collected += image.fileName }
+                            }
+                        }
+                        importReviewDraftDao.getAll().forEach { draft ->
+                            val manifest = importReviewDraftDao.getManifest(draft.jobId)
+                            val json = if (manifest == null) {
+                                if (ImportReviewDraftStorage.isChunkedPlaceholder(draft.payloadJson)) {
+                                    error("草稿分块清单缺失")
+                                }
+                                draft.payloadJson
+                            } else {
+                                ImportReviewDraftStorage.assemble(
+                                    manifest,
+                                    importReviewDraftDao.getChunks(draft.jobId),
+                                )
+                            }
+                            collected.addAll(ImportReviewCodec.extractImageFileNames(json))
+                        }
+                        collected
                     }
-                    val draftChunks = examDraftDao.getAllChunks().groupBy { it.draftId }
-                    examDraftDao.getAll().forEach { draft ->
-                        scanChunkImageFileNames(
-                            chunks = draftChunks[draft.draftId].orEmpty().map { Triple(it.kind, it.ordinal, it.part) to it.content },
-                            expectedQuestionCount = null,
-                            output = collected,
-                        )
-                    }
-                    importReviewDraftDao.getAll().forEach { draft ->
-                        collected.addAll(ImportReviewCodec.extractImageFileNames(draft.payloadJson))
-                    }
-                    collected
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    // 宁留勿误删：任意引用源解码或分块校验失败时中止本轮清理，避免误删暂存图片或中断保存/删除主流程。
+                    Log.w("LintiRepository", "cleanImages aborted due to reference decode failure", error)
+                    return@withDirectoryLock
                 }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                // 宁留勿误删：任意引用源解码或分块校验失败时中止本轮清理，避免误删暂存图片或中断保存/删除主流程。
-                Log.w("LintiRepository", "cleanImages aborted due to reference decode failure", error)
-                return@withContext
-            }
-            synchronized(store) {
-                references.addAll(store.retainedNames())
-                QuestionImageCleaner(store.directory).clean(references)
+                store.hooks.afterCleanupReferencesRead()
+                synchronized(store) {
+                    references.addAll(store.retainedNames())
+                    QuestionImageCleaner(store.directory).clean(references)
+                }
             }
         }
-    }
-
-    private fun scanChunkImageFileNames(
-        chunks: List<Pair<Triple<String, Int, Int>, String>>,
-        expectedQuestionCount: Int?,
-        output: MutableSet<String>,
-    ) {
-        if (chunks.isEmpty()) error("快照分块缺失")
-        val seenKeys = hashSetOf<Triple<String, Int, Int>>()
-        chunks.forEach { (key, _) ->
-            check(seenKeys.add(key)) { "快照分块重复" }
-        }
-        val grouped = chunks.groupBy({ it.first.first to it.first.second }) { it.first.third to it.second }
-        val metaParts = grouped["metadata" to 0] ?: error("快照 metadata 缺失")
-        val metaText = assembleValidatedParts(metaParts)
-        check(metaText.startsWith("{") && metaText.endsWith("}")) { "快照 metadata 损坏" }
-        val questionEntries = grouped.filterKeys { it.first == "question" }
-        if (expectedQuestionCount != null) {
-            check(expectedQuestionCount > 0 && questionEntries.size == expectedQuestionCount) { "快照题目分块数不一致" }
-        }
-        questionEntries.values.forEach { parts ->
-            val rawQuestion = assembleValidatedParts(parts)
-            check(rawQuestion.startsWith("{") && rawQuestion.endsWith("}")) { "快照题目分块损坏" }
-            IMAGE_FILE_NAME_SCAN.findAll(rawQuestion).forEach { match ->
-                output += match.value
-            }
-        }
-    }
-
-    private fun assembleValidatedParts(parts: List<Pair<Int, String>>): String {
-        val sorted = parts.sortedBy { it.first }
-        sorted.forEachIndexed { expectedPart, (actualPart, _) ->
-            check(actualPart == expectedPart) { "快照分块不连续" }
-        }
-        return sorted.joinToString(separator = "") { it.second }
     }
 
     data class FlashcardSnapshot(val questions: List<Question>, val reviews: List<FlashcardReview>)
@@ -1019,11 +1053,14 @@ class LintiRepository(
     }
 
     suspend fun insertImportReview(job: ImportJob, snapshot: ImportReviewSnapshot): Long {
-        val jobId = database.withTransaction {
-            val id = importJobDao.insert(job.toEntity())
-            saveImportReviewDraftLocked(id, snapshot, System.currentTimeMillis())
-            id
+        val jobId = withImageReferenceLock {
+            database.withTransaction {
+                val id = importJobDao.insert(job.toEntity())
+                saveImportReviewDraftLocked(id, snapshot, System.currentTimeMillis())
+                id
+            }
         }
+        afterImportReviewCommitForTest?.invoke()
         emitSync("imports")
         return jobId
     }
@@ -1058,13 +1095,7 @@ class LintiRepository(
     private suspend fun saveImportReviewDraftLocked(jobId: Long, snapshot: ImportReviewSnapshot, now: Long): Boolean {
         val job = importJobDao.getById(jobId)?.takeIf { it.status == ImportStatus.REVIEW.name }
             ?: return false
-        importReviewDraftDao.upsert(
-            ImportReviewDraftEntity(
-                jobId = jobId,
-                payloadJson = ImportReviewCodec.encode(snapshot),
-                updatedAt = now,
-            ),
-        )
+        writeImportReviewDraftStorageLocked(jobId, snapshot, now)
         importJobDao.update(
             job.copy(
                 recognizedCount = snapshot.drafts.size,
@@ -1075,14 +1106,91 @@ class LintiRepository(
         return true
     }
 
+    private suspend fun writeImportReviewDraftStorageLocked(
+        jobId: Long,
+        snapshot: ImportReviewSnapshot,
+        updatedAt: Long,
+    ) {
+        val chunked = ImportReviewDraftStorage.split(ImportReviewCodec.encode(snapshot))
+        importReviewDraftDao.upsert(
+            ImportReviewDraftEntity(
+                jobId = jobId,
+                payloadJson = ImportReviewDraftStorage.CHUNKED_PLACEHOLDER,
+                updatedAt = updatedAt,
+            ),
+        )
+        importReviewDraftDao.deleteChunks(jobId)
+        importReviewDraftDao.upsertManifest(
+            ImportReviewDraftManifestEntity(
+                jobId = jobId,
+                formatVersion = ImportReviewDraftStorage.FORMAT_VERSION,
+                chunkCount = chunked.chunks.size,
+                totalBytes = chunked.totalBytes,
+                draftCount = snapshot.drafts.size,
+                checksum = chunked.checksum,
+                updatedAt = updatedAt,
+            ),
+        )
+        importReviewDraftDao.insertChunks(
+            chunked.chunks.mapIndexed { index, bytes ->
+                ImportReviewDraftChunkEntity(jobId, index, bytes)
+            },
+        )
+    }
+
     suspend fun saveImportReviewDraft(jobId: Long, snapshot: ImportReviewSnapshot) {
         val now = System.currentTimeMillis()
-        val updated = database.withTransaction { saveImportReviewDraftLocked(jobId, snapshot, now) }
+        val updated = withImageReferenceLock {
+            database.withTransaction { saveImportReviewDraftLocked(jobId, snapshot, now) }
+        }
         if (updated) emitSync("imports")
     }
 
+    suspend fun lookupImportReviewDraft(jobId: Long): ImportReviewDraftLookup {
+        val stored = database.withTransaction {
+            val entity = importReviewDraftDao.getByJobId(jobId) ?: return@withTransaction null
+            val manifest = importReviewDraftDao.getManifest(jobId)
+            afterImportReviewManifestReadForTest?.invoke()
+            val chunks = if (manifest == null) emptyList() else importReviewDraftDao.getChunks(jobId)
+            StoredImportReviewDraft(entity, manifest, chunks)
+        } ?: return ImportReviewDraftLookup.Missing
+        return try {
+            val json = if (stored.manifest == null) {
+                if (ImportReviewDraftStorage.isChunkedPlaceholder(stored.entity.payloadJson)) {
+                    throw ImportReviewFormatException("草稿分块清单缺失")
+                }
+                stored.entity.payloadJson
+            } else {
+                ImportReviewDraftStorage.assemble(stored.manifest, stored.chunks)
+            }
+            val snapshot = ImportReviewCodec.decodeStrict(json)
+            if (
+                stored.manifest != null &&
+                stored.manifest.draftCount >= 0 &&
+                stored.manifest.draftCount != snapshot.drafts.size
+            ) {
+                ImportReviewDraftLookup.Corrupt("草稿题数与清单不一致")
+            } else {
+                ImportReviewDraftLookup.Available(snapshot)
+            }
+        } catch (error: ImportReviewFormatException) {
+            ImportReviewDraftLookup.Corrupt(error.category)
+        }
+    }
+
+    private data class StoredImportReviewDraft(
+        val entity: ImportReviewDraftEntity,
+        val manifest: ImportReviewDraftManifestEntity?,
+        val chunks: List<ImportReviewDraftChunkEntity>,
+    )
+
     suspend fun getImportReviewDraft(jobId: Long): ImportReviewSnapshot? =
-        importReviewDraftDao.getByJobId(jobId)?.let { ImportReviewCodec.decode(it.payloadJson) }
+        when (val lookup = lookupImportReviewDraft(jobId)) {
+            is ImportReviewDraftLookup.Available -> lookup.snapshot
+            ImportReviewDraftLookup.Missing,
+            is ImportReviewDraftLookup.Corrupt,
+            -> null
+        }
 
     suspend fun recordWrong(questionId: Long, bankId: Long, now: Long): WrongItemState {
         val updated = database.withTransaction {
@@ -1283,22 +1391,36 @@ class LintiRepository(
         emitSync("notes")
     }
 
-    suspend fun saveSequencePosition(bankId: Long, currentIndex: Int, now: Long) {
-        database.withTransaction {
+    suspend fun saveSequencePosition(
+        bankId: Long,
+        currentIndex: Int,
+        now: Long,
+        clientUpdatedAt: Long? = null,
+    ): SequencePositionResult {
+        val result = database.withTransaction {
             val existing = progressDao.get(bankId, PracticeMode.SEQUENCE.name)
+            // 比较与保存须处于同一事务。电脑时钟可能超前，不能将它写为手机的进度时间。
+            val eventTime = minOf(now, clientUpdatedAt ?: now)
+            // 旧版可能已记录未来时间。事务内读取手机当前时间，避免误把延迟到达的保存当成时钟回拨。
+            if (existing != null && eventTime < existing.lastOpenedAt &&
+                existing.lastOpenedAt <= System.currentTimeMillis()
+            ) {
+                return@withTransaction SequencePositionResult(existing, skippedStale = true)
+            }
             val roundStartedAt = existing?.roundStartedAt ?: 0L
-            progressDao.upsert(
-                PracticeProgressEntity(
-                    bankId = bankId,
-                    mode = PracticeMode.SEQUENCE.name,
-                    currentIndex = currentIndex.coerceAtLeast(0),
-                    answeredCount = attemptDao.countSequenceAnswered(bankId, roundStartedAt),
-                    lastOpenedAt = maxOf(now, existing?.lastOpenedAt ?: 0L),
-                    roundStartedAt = roundStartedAt,
-                ),
+            val progress = PracticeProgressEntity(
+                bankId = bankId,
+                mode = PracticeMode.SEQUENCE.name,
+                currentIndex = currentIndex.coerceAtLeast(0),
+                answeredCount = attemptDao.countSequenceAnswered(bankId, roundStartedAt),
+                lastOpenedAt = now,
+                roundStartedAt = roundStartedAt,
             )
+            progressDao.upsert(progress)
+            SequencePositionResult(progress, skippedStale = false)
         }
-        emitSync("progress")
+        if (!result.skippedStale) emitSync("progress")
+        return result
     }
 
     suspend fun startNewRound(bankId: Long, now: Long) {
@@ -1528,9 +1650,20 @@ class LintiRepository(
 
     suspend fun createExamDraft(snapshot: ExamDraftSnapshot) {
         val (entity, chunks) = withContext(Dispatchers.Default) { ExamDraftCodec.encodeInitial(snapshot) }
-        database.withTransaction {
+        suspend fun insertDraft() = database.withTransaction {
             examDraftDao.insert(entity)
             examDraftDao.insertChunks(chunks)
+        }
+        val store = imageStore
+        if (store == null || snapshot.questions.none { it.images.isNotEmpty() }) {
+            insertDraft()
+        } else {
+            store.withDirectoryLock {
+                require(snapshot.questions.all { question -> question.images.all { store.file(it).isFile } }) {
+                    "考试题图已丢失，请重新选择题目"
+                }
+                insertDraft()
+            }
         }
         emitSync("exams")
     }
@@ -1799,7 +1932,7 @@ class LintiRepository(
 
     private suspend fun buildBackupPayload(now: Long): BackupPayload = database.withTransaction {
         val examDrafts = examDraftDao.getAll()
-        BackupPayload(
+        val payload = BackupPayload(
             exportedAt = now,
             banks = bankDao.getAll(),
             chapters = chapterDao.getAll(),
@@ -1812,10 +1945,7 @@ class LintiRepository(
             aiExplanations = aiExplanationDao.getAll(),
             aiQuestionDrafts = aiQuestionDraftDao.getAll(),
             importJobs = importJobDao.getAll(),
-            importReviewDrafts = importReviewDraftDao.getAll().map { draft ->
-                val snapshot = requireNotNull(ImportReviewCodec.decode(draft.payloadJson)) { "待校对草稿无法读取" }
-                BackupImportReview(draft.jobId, draft.updatedAt, snapshot)
-            },
+            importReviewDrafts = readImportReviewDraftsForBackupLocked(),
             favorites = favoriteDao.getAll(),
             notes = noteDao.getAll(),
             wrongItems = wrongDao.getAll(),
@@ -1829,6 +1959,51 @@ class LintiRepository(
             examDrafts = examDrafts,
             examDraftChunks = examDraftDao.getAllChunks(),
         )
+        ExamDraftCodec.validateBackup(
+            drafts = payload.examDrafts,
+            chunks = payload.examDraftChunks,
+            bankIds = payload.banks.map { it.id }.toSet(),
+        )
+        payload.aiQuestionDrafts.forEach { draft ->
+            try {
+                com.xjb.linti.data.aigeneration.AiDraftCodec.decodeStored(draft.payload, draft.problemsJson)
+            } catch (error: com.xjb.linti.data.aigeneration.AiDraftDecodeException) {
+                throw IllegalStateException(
+                    "AI 出题草稿 #${draft.id} ${error.category}，无法导出；请先修复或删除该草稿",
+                    error,
+                )
+            }
+        }
+        payload
+    }
+
+    private suspend fun readImportReviewDraftsForBackupLocked(): List<BackupImportReview> {
+        val drafts = importReviewDraftDao.getAll()
+        val manifests = importReviewDraftDao.getAllManifests().associateBy { it.jobId }
+        return drafts.map { draft ->
+            val json = try {
+                val manifest = manifests[draft.jobId]
+                if (manifest == null) {
+                    draft.payloadJson
+                } else {
+                    ImportReviewDraftStorage.assemble(manifest, importReviewDraftDao.getChunks(draft.jobId))
+                }
+            } catch (error: ImportReviewFormatException) {
+                throw IllegalStateException(
+                    "待校对草稿 #${draft.jobId} 无法读取（${error.category}），请先修复或删除该草稿",
+                    error,
+                )
+            }
+            val snapshot = try {
+                ImportReviewCodec.decodeStrict(json)
+            } catch (error: ImportReviewFormatException) {
+                throw IllegalStateException(
+                    "待校对草稿 #${draft.jobId} 无法读取（${error.category}），请先修复或删除该草稿",
+                    error,
+                )
+            }
+            BackupImportReview(draft.jobId, draft.updatedAt, snapshot)
+        }
     }
 
     suspend fun exportBackupJson(now: Long = System.currentTimeMillis()): String {
@@ -1838,10 +2013,12 @@ class LintiRepository(
 
     suspend fun exportBackup(output: OutputStream, now: Long = System.currentTimeMillis()) {
         val store = requireNotNull(imageStore) { "图片存储不可用" }
-        val payload = buildBackupPayload(now)
-        val json = withContext(Dispatchers.Default) { BackupCodec.encode(payload) }
-        withContext(Dispatchers.IO) {
-            BackupArchive.write(output, payload, json, store)
+        store.withDirectoryLock {
+            val payload = buildBackupPayload(now)
+            store.hooks.afterBackupPayloadRead()
+            withContext(Dispatchers.IO) {
+                BackupArchive.write(output, payload, store)
+            }
         }
     }
 
@@ -1851,84 +2028,87 @@ class LintiRepository(
         now: Long = System.currentTimeMillis(),
     ): BankShareExportResult {
         val store = requireNotNull(imageStore) { "图片存储不可用" }
-        val payload = database.withTransaction {
-            val bank = requireNotNull(bankDao.getById(bankId)) { "题库不存在" }
-            val chapters = chapterDao.getByBank(bankId)
-            val chapterRefById = chapters.mapIndexed { idx, ch -> ch.id to (idx + 1) }.toMap()
-            val groupEntities = questionGroupDao.getByBank(bankId)
-            val groupRefById = groupEntities.mapIndexed { idx, g -> g.id to (idx + 1) }.toMap()
-            val questionEntities = questionDao.getByBank(bankId)
-            val questionEntityById = questionEntities.associateBy { it.id }
-            val questions = attachImages(questionEntities)
-            val questionRefById = questions.mapIndexed { idx, q -> q.id to (idx + 1) }.toMap()
-            val paperEntities = pastPaperDao.getByBank(bankId)
-            val itemsByPaperId = if (paperEntities.isEmpty()) {
-                emptyMap()
-            } else {
-                paperEntities.map { it.id }
-                    .chunked(SQL_IN_CHUNK_SIZE)
-                    .flatMap { pastPaperDao.getItemsByPaperIds(it) }
-                    .groupBy { it.paperId }
-            }
-            val pastPapers = paperEntities.map { paper ->
-                val items = itemsByPaperId[paper.id].orEmpty().mapNotNull { item ->
-                    val refId = questionRefById[item.questionId] ?: return@mapNotNull null
-                    SharedPastPaperItem(
-                        questionRefId = refId,
-                        position = item.position,
-                        originalNumber = item.originalNumber,
+        return store.withDirectoryLock {
+            val payload = database.withTransaction {
+                val bank = requireNotNull(bankDao.getById(bankId)) { "题库不存在" }
+                val chapters = chapterDao.getByBank(bankId)
+                val chapterRefById = chapters.mapIndexed { idx, ch -> ch.id to (idx + 1) }.toMap()
+                val groupEntities = questionGroupDao.getByBank(bankId)
+                val groupRefById = groupEntities.mapIndexed { idx, g -> g.id to (idx + 1) }.toMap()
+                val questionEntities = questionDao.getByBank(bankId)
+                val questionEntityById = questionEntities.associateBy { it.id }
+                val questions = attachImages(questionEntities)
+                val questionRefById = questions.mapIndexed { idx, q -> q.id to (idx + 1) }.toMap()
+                val paperEntities = pastPaperDao.getByBank(bankId)
+                val itemsByPaperId = if (paperEntities.isEmpty()) {
+                    emptyMap()
+                } else {
+                    paperEntities.map { it.id }
+                        .chunked(SQL_IN_CHUNK_SIZE)
+                        .flatMap { pastPaperDao.getItemsByPaperIds(it) }
+                        .groupBy { it.paperId }
+                }
+                val pastPapers = paperEntities.map { paper ->
+                    val items = itemsByPaperId[paper.id].orEmpty().mapNotNull { item ->
+                        val refId = questionRefById[item.questionId] ?: return@mapNotNull null
+                        SharedPastPaperItem(
+                            questionRefId = refId,
+                            position = item.position,
+                            originalNumber = item.originalNumber,
+                        )
+                    }
+                    SharedPastPaper(
+                        year = paper.year,
+                        name = paper.name,
+                        sourceCategory = runCatching { PastPaperSource.valueOf(paper.sourceCategory) }.getOrDefault(PastPaperSource.UNVERIFIED),
+                        note = paper.sourceNote,
+                        items = items,
                     )
                 }
-                SharedPastPaper(
-                    year = paper.year,
-                    name = paper.name,
-                    sourceCategory = runCatching { PastPaperSource.valueOf(paper.sourceCategory) }.getOrDefault(PastPaperSource.UNVERIFIED),
-                    note = paper.sourceNote,
-                    items = items,
+                BankSharePayload(
+                    exportedAt = now,
+                    bankName = bank.name,
+                    bankNote = bank.note,
+                    chapters = chapters.mapIndexed { idx, ch ->
+                        SharedChapter(refId = idx + 1, name = ch.name, sortOrder = ch.sortOrder)
+                    },
+                    questionGroups = groupEntities.mapIndexed { idx, g ->
+                        SharedQuestionGroup(
+                            refId = idx + 1,
+                            groupType = runCatching { QuestionGroupType.valueOf(g.groupType) }.getOrDefault(QuestionGroupType.SHARED_STEM),
+                            sharedStem = g.sharedStem,
+                            sharedOptions = JsonCodec.decodeOptions(g.sharedOptionsJson),
+                        )
+                    },
+                    questions = questions.mapIndexed { idx, q ->
+                        val entity = questionEntityById[q.id]
+                        SharedQuestion(
+                            refId = idx + 1,
+                            chapterRefId = q.chapterId?.let { chapterRefById[it] },
+                            groupRefId = entity?.groupId?.let { groupRefById[it] },
+                            groupOrder = entity?.groupOrder ?: 0,
+                            type = q.type,
+                            stem = q.stem,
+                            options = q.options,
+                            answer = q.answer,
+                            explanation = q.explanation,
+                            tags = q.tags,
+                            knowledgePoint = q.knowledgePoint,
+                            sourceNumber = q.sourceNumber,
+                            sourceFileName = q.sourceFileName,
+                            origin = q.origin,
+                            sourceExcerpt = q.sourceExcerpt,
+                            acceptedAnswers = q.acceptedAnswers,
+                            images = q.images,
+                        )
+                    },
+                    pastPapers = pastPapers,
                 )
             }
-            BankSharePayload(
-                exportedAt = now,
-                bankName = bank.name,
-                bankNote = bank.note,
-                chapters = chapters.mapIndexed { idx, ch ->
-                    SharedChapter(refId = idx + 1, name = ch.name, sortOrder = ch.sortOrder)
-                },
-                questionGroups = groupEntities.mapIndexed { idx, g ->
-                    SharedQuestionGroup(
-                        refId = idx + 1,
-                        groupType = runCatching { QuestionGroupType.valueOf(g.groupType) }.getOrDefault(QuestionGroupType.SHARED_STEM),
-                        sharedStem = g.sharedStem,
-                        sharedOptions = JsonCodec.decodeOptions(g.sharedOptionsJson),
-                    )
-                },
-                questions = questions.mapIndexed { idx, q ->
-                    val entity = questionEntityById[q.id]
-                    SharedQuestion(
-                        refId = idx + 1,
-                        chapterRefId = q.chapterId?.let { chapterRefById[it] },
-                        groupRefId = entity?.groupId?.let { groupRefById[it] },
-                        groupOrder = entity?.groupOrder ?: 0,
-                        type = q.type,
-                        stem = q.stem,
-                        options = q.options,
-                        answer = q.answer,
-                        explanation = q.explanation,
-                        tags = q.tags,
-                        knowledgePoint = q.knowledgePoint,
-                        sourceNumber = q.sourceNumber,
-                        sourceFileName = q.sourceFileName,
-                        origin = q.origin,
-                        sourceExcerpt = q.sourceExcerpt,
-                        acceptedAnswers = q.acceptedAnswers,
-                        images = q.images,
-                    )
-                },
-                pastPapers = pastPapers,
-            )
-        }
-        return withContext(Dispatchers.IO) {
-            BankShareArchive.write(output, payload, store)
+            store.hooks.afterBackupPayloadRead()
+            withContext(Dispatchers.IO) {
+                BankShareArchive.write(output, payload, store)
+            }
         }
     }
 
@@ -1942,20 +2122,44 @@ class LintiRepository(
 
     private class RollbackTracker(private val parentDir: File) {
         val installed = mutableListOf<File>()
-        val originals = mutableListOf<Pair<File, File>>()
+        data class Original(val backup: File, val target: File, val sha256: String)
+
+        val originals = mutableListOf<Original>()
         var rollbackDir: File? = null
         var keepRollbackDir = false
 
-        fun backupExisting(target: File, name: String): File {
+        fun backupExisting(target: File, name: String): Original {
             val dir = rollbackDir ?: java.nio.file.Files.createTempDirectory(parentDir.toPath(), "restore-rollback-").toFile().also {
                 rollbackDir = it
+                keepRollbackDir = true
             }
-            return File(dir, "original-$name")
+            val backup = File(dir, "original-$name")
+            val expected = sha256(target)
+            java.nio.file.Files.copy(target.toPath(), backup.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            check(sha256(backup) == expected) { "图片回滚备份校验失败" }
+            return Original(backup, target, expected)
+        }
+
+        fun markConsistent() {
+            keepRollbackDir = false
         }
 
         fun cleanup(stagedDir: File) {
             stagedDir.deleteRecursively()
             if (!keepRollbackDir) rollbackDir?.deleteRecursively()
+        }
+
+        private fun sha256(file: File): String {
+            val digest = MessageDigest.getInstance("SHA-256")
+            file.inputStream().use { input ->
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    digest.update(buffer, 0, count)
+                }
+            }
+            return QuestionImageStore.sha256Hex(digest)
         }
     }
 
@@ -1975,8 +2179,8 @@ class LintiRepository(
                 if (!alreadyValid) {
                     if (target.exists()) {
                         val original = tracker.backupExisting(target, name)
-                        check(target.renameTo(original)) { errorMessage }
-                        tracker.originals += original to target
+                        tracker.originals += original
+                        check(target.delete()) { errorMessage }
                     }
                     check(File(stagedDir, name).renameTo(target)) { errorMessage }
                     tracker.installed += target
@@ -1991,10 +2195,45 @@ class LintiRepository(
         errorLabel: String,
         cause: Throwable,
     ) {
-        val rollbackOk = synchronized(store) {
-            val removed = tracker.installed.map { !it.exists() || it.delete() }.all { it }
-            val restored = tracker.originals.asReversed().map { (original, target) -> original.renameTo(target) }.all { it }
-            removed && restored
+        val rollbackOk = try {
+            synchronized(store) {
+                val retained = runCatching { store.retainedNames() }.getOrNull() ?: return@synchronized false
+                fun retainedFileIsValid(file: File): Boolean = runCatching {
+                    file.isFile && sha256File(file) == file.name.substringBefore('.')
+                }.getOrDefault(false)
+                val removed = tracker.installed.map { target ->
+                    runCatching {
+                        store.hooks.beforeRollbackFileOperation(target)
+                        if (target.name in retained) {
+                            retainedFileIsValid(target)
+                        } else {
+                            !target.exists() || target.delete()
+                        }
+                    }.getOrDefault(false)
+                }.all { it }
+                val restored = tracker.originals.asReversed().map { original ->
+                    runCatching {
+                        store.hooks.beforeRollbackFileOperation(original.target)
+                        if (original.target.name in retained) {
+                            retainedFileIsValid(original.target)
+                        } else {
+                            if (original.target.exists() && !original.target.delete()) {
+                                error("无法移除待回滚的新图片")
+                            }
+                            java.nio.file.Files.copy(
+                                original.backup.toPath(),
+                                original.target.toPath(),
+                                StandardCopyOption.REPLACE_EXISTING,
+                            )
+                            sha256File(original.target) == original.sha256
+                        }
+                    }.getOrDefault(false)
+                }.all { it }
+                removed && restored
+            }
+        } catch (error: Exception) {
+            Log.w("LintiRepository", "回滚图片时发生异常", error)
+            false
         }
         if (!rollbackOk) {
             tracker.keepRollbackDir = tracker.rollbackDir != null
@@ -2002,6 +2241,56 @@ class LintiRepository(
             Log.w("LintiRepository", message, cause)
             throw IllegalStateException(message, cause)
         }
+        tracker.markConsistent()
+    }
+
+    private fun sha256File(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return QuestionImageStore.sha256Hex(digest)
+    }
+
+    private suspend fun <T> commitStagedImageTransaction(
+        store: QuestionImageStore,
+        tracker: RollbackTracker,
+        rollbackErrorLabel: String,
+        block: suspend () -> T,
+    ): T {
+        val callerJob = currentCoroutineContext()[Job]
+        var committed = false
+        val result = try {
+            withContext(NonCancellable) {
+                val value = database.withTransaction {
+                    val blockResult = block()
+                    if (callerJob?.isActive == false) {
+                        throw CancellationException("操作已取消")
+                    }
+                    blockResult
+                }
+                committed = true
+                tracker.markConsistent()
+                value
+            }
+        } catch (error: Throwable) {
+            if (!committed) {
+                withContext(NonCancellable) {
+                    store.hooks.beforeRollback()
+                    rollbackStagedImages(store, tracker, rollbackErrorLabel, error)
+                }
+            }
+            throw error
+        }
+        store.hooks.afterStagedTransactionReturned()
+        store.hooks.afterStagedTransactionCommitted()
+        currentCoroutineContext().ensureActive()
+        return result
     }
 
     suspend fun importBankShare(
@@ -2014,121 +2303,126 @@ class LintiRepository(
             val staged = BankShareArchive.stage(input, parentDir)
             val tracker = RollbackTracker(parentDir)
             try {
-                // 在事务与 store 锁之外预校验本地已存在图片，避免持锁执行流式 SHA-256 与 Bitmap 解码。
-                val validExistingNames = preverifyExistingImages(store, staged.images)
-                database.withTransaction {
-                    val payload = staged.payload
-                    val existingNames = bankDao.getAll().map { it.name }.toSet()
-                    val targetName = resolveSharedBankName(payload.bankName, existingNames)
-                    val newBankId = bankDao.insert(
-                        com.xjb.linti.data.db.QuestionBankEntity(
-                            name = targetName,
-                            note = payload.bankNote,
-                            createdAt = now,
-                            updatedAt = now,
-                        ),
-                    )
-                    val chapterIdByRef = mutableMapOf<Int, Long>()
-                    payload.chapters.sortedBy { it.sortOrder }.forEachIndexed { idx, ch ->
-                        val cid = chapterDao.insert(
-                            ChapterEntity(
-                                bankId = newBankId,
-                                name = ch.name,
-                                sortOrder = idx,
-                                createdAt = now,
-                                updatedAt = now,
-                            ),
-                        )
-                        chapterIdByRef[ch.refId] = cid
-                    }
-                    val groupIdByRef = mutableMapOf<Int, Long>()
-                    payload.questionGroups.forEach { g ->
-                        val gid = questionGroupDao.insert(
-                            QuestionGroupEntity(
-                                bankId = newBankId,
-                                groupType = g.groupType.name,
-                                sharedStem = g.sharedStem,
-                                sharedOptionsJson = JsonCodec.encodeOptions(g.sharedOptions),
-                                createdAt = now,
-                            ),
-                        )
-                        groupIdByRef[g.refId] = gid
-                    }
-                    val questionIdByRef = mutableMapOf<Int, Long>()
-                    val toInsert = payload.questions.map { q ->
-                        Question(
-                            bankId = newBankId,
-                            chapterId = q.chapterRefId?.let { chapterIdByRef[it] },
-                            type = q.type,
-                            stem = q.stem,
-                            options = q.options,
-                            answer = q.answer,
-                            explanation = q.explanation,
-                            tags = q.tags,
-                            knowledgePoint = q.knowledgePoint,
-                            sourceNumber = q.sourceNumber,
-                            sourceFileName = q.sourceFileName.ifBlank { "分享导入" },
-                            origin = q.origin,
-                            sourceExcerpt = q.sourceExcerpt,
-                            acceptedAnswers = q.acceptedAnswers,
-                            images = q.images,
-                            createdAt = now,
-                            updatedAt = now,
-                        ).toEntity().copy(
-                            groupId = q.groupRefId?.let { groupIdByRef[it] },
-                            groupOrder = q.groupOrder,
-                        )
-                    }
-                    val insertedIds = questionDao.insertAll(toInsert)
-                    val imageEntities = mutableListOf<QuestionImageEntity>()
-                    insertedIds.zip(payload.questions).forEach { (newQid, sharedQ) ->
-                        questionIdByRef[sharedQ.refId] = newQid
-                        require(sharedQ.images.size <= QuestionImageStore.MAX_IMAGES) { "每题最多 4 张图片" }
-                        sharedQ.images.forEachIndexed { index, image ->
-                            require(
-                                QuestionImageStore.FILE_NAME.matches(image.fileName) &&
-                                    image.width in 1..QuestionImageStore.MAX_EDGE &&
-                                    image.height in 1..QuestionImageStore.MAX_EDGE,
-                            ) { "图片引用无效" }
-                            imageEntities += QuestionImageEntity(newQid, index, image.fileName, image.width, image.height)
-                        }
-                    }
-                    if (imageEntities.isNotEmpty()) imageDao.insertAll(imageEntities)
-                    payload.pastPapers.forEach { paper ->
-                        val paperId = pastPaperDao.insert(
-                            PastPaperEntity(
-                                bankId = newBankId,
-                                year = paper.year,
-                                name = paper.name,
-                                sourceCategory = paper.sourceCategory.name,
-                                sourceNote = paper.note,
-                                createdAt = now,
-                                updatedAt = now,
-                            ),
-                        )
-                        val items = paper.items.mapIndexed { idx, item ->
-                            PastPaperItemEntity(
-                                paperId = paperId,
-                                questionId = questionIdByRef.getValue(item.questionRefId),
-                                position = idx + 1,
-                                originalNumber = item.originalNumber,
+                store.withDirectoryLock {
+                    try {
+                    // 在目录协调器内、事务外预校验本地已存在图片，避免持事务执行流式 SHA-256 与 Bitmap 解码。
+                    val validExistingNames = preverifyExistingImages(store, staged.images)
+                    commitStagedImageTransaction(store, tracker, "分享图片回滚失败") {
+                            val payload = staged.payload
+                            val existingNames = bankDao.getAll().map { it.name }.toSet()
+                            val targetName = resolveSharedBankName(payload.bankName, existingNames)
+                            val newBankId = bankDao.insert(
+                                com.xjb.linti.data.db.QuestionBankEntity(
+                                    name = targetName,
+                                    note = payload.bankNote,
+                                    createdAt = now,
+                                    updatedAt = now,
+                                ),
                             )
-                        }
-                        if (items.isNotEmpty()) pastPaperDao.insertItems(items)
+                            val chapterIdByRef = mutableMapOf<Int, Long>()
+                            payload.chapters.sortedBy { it.sortOrder }.forEachIndexed { idx, ch ->
+                                val cid = chapterDao.insert(
+                                    ChapterEntity(
+                                        bankId = newBankId,
+                                        name = ch.name,
+                                        sortOrder = idx,
+                                        createdAt = now,
+                                        updatedAt = now,
+                                    ),
+                                )
+                                chapterIdByRef[ch.refId] = cid
+                            }
+                            val groupIdByRef = mutableMapOf<Int, Long>()
+                            payload.questionGroups.forEach { g ->
+                                val gid = questionGroupDao.insert(
+                                    QuestionGroupEntity(
+                                        bankId = newBankId,
+                                        groupType = g.groupType.name,
+                                        sharedStem = g.sharedStem,
+                                        sharedOptionsJson = JsonCodec.encodeOptions(g.sharedOptions),
+                                        createdAt = now,
+                                    ),
+                                )
+                                groupIdByRef[g.refId] = gid
+                            }
+                            val questionIdByRef = mutableMapOf<Int, Long>()
+                            val toInsert = payload.questions.map { q ->
+                                Question(
+                                    bankId = newBankId,
+                                    chapterId = q.chapterRefId?.let { chapterIdByRef[it] },
+                                    type = q.type,
+                                    stem = q.stem,
+                                    options = q.options,
+                                    answer = q.answer,
+                                    explanation = q.explanation,
+                                    tags = q.tags,
+                                    knowledgePoint = q.knowledgePoint,
+                                    sourceNumber = q.sourceNumber,
+                                    sourceFileName = q.sourceFileName.ifBlank { "分享导入" },
+                                    origin = q.origin,
+                                    sourceExcerpt = q.sourceExcerpt,
+                                    acceptedAnswers = q.acceptedAnswers,
+                                    images = q.images,
+                                    createdAt = now,
+                                    updatedAt = now,
+                                ).toEntity().copy(
+                                    groupId = q.groupRefId?.let { groupIdByRef[it] },
+                                    groupOrder = q.groupOrder,
+                                )
+                            }
+                            val insertedIds = questionDao.insertAll(toInsert)
+                            val imageEntities = mutableListOf<QuestionImageEntity>()
+                            insertedIds.zip(payload.questions).forEach { (newQid, sharedQ) ->
+                                questionIdByRef[sharedQ.refId] = newQid
+                                require(sharedQ.images.size <= QuestionImageStore.MAX_IMAGES) { "每题最多 4 张图片" }
+                                sharedQ.images.forEachIndexed { index, image ->
+                                    require(
+                                        QuestionImageStore.FILE_NAME.matches(image.fileName) &&
+                                            image.width in 1..QuestionImageStore.MAX_EDGE &&
+                                            image.height in 1..QuestionImageStore.MAX_EDGE,
+                                    ) { "图片引用无效" }
+                                    imageEntities += QuestionImageEntity(newQid, index, image.fileName, image.width, image.height)
+                                }
+                            }
+                            if (imageEntities.isNotEmpty()) imageDao.insertAll(imageEntities)
+                            payload.pastPapers.forEach { paper ->
+                                val paperId = pastPaperDao.insert(
+                                    PastPaperEntity(
+                                        bankId = newBankId,
+                                        year = paper.year,
+                                        name = paper.name,
+                                        sourceCategory = paper.sourceCategory.name,
+                                        sourceNote = paper.note,
+                                        createdAt = now,
+                                        updatedAt = now,
+                                    ),
+                                )
+                                val items = paper.items.mapIndexed { idx, item ->
+                                    PastPaperItemEntity(
+                                        paperId = paperId,
+                                        questionId = questionIdByRef.getValue(item.questionRefId),
+                                        position = idx + 1,
+                                        originalNumber = item.originalNumber,
+                                    )
+                                }
+                                if (items.isNotEmpty()) pastPaperDao.insertItems(items)
+                            }
+                            installStagedImages(store, staged.directory, staged.images, validExistingNames, tracker, "分享图片导入失败")
+                            store.hooks.afterStagedImagesInstalled()
+                            val imported = BankShareImportResult(
+                                bankId = newBankId,
+                                bankName = targetName,
+                                questionCount = payload.questions.size,
+                                chapterCount = payload.chapters.size,
+                                pastPaperCount = payload.pastPapers.size,
+                                imageCount = staged.images.size,
+                            )
+                            imported
                     }
-                    installStagedImages(store, staged.directory, staged.images, validExistingNames, tracker, "分享图片导入失败")
-                    BankShareImportResult(
-                        bankId = newBankId,
-                        bankName = targetName,
-                        questionCount = payload.questions.size,
-                        chapterCount = payload.chapters.size,
-                        pastPaperCount = payload.pastPapers.size,
-                        imageCount = staged.images.size,
-                    )
+                    } finally {
+                        tracker.cleanup(staged.directory)
+                    }
                 }
-            } catch (error: Throwable) {
-                rollbackStagedImages(store, tracker, "分享图片回滚失败", error)
-                throw error
             } finally {
                 tracker.cleanup(staged.directory)
             }
@@ -2159,15 +2453,19 @@ class LintiRepository(
                     val staged = BackupArchive.stage(source, parentDir)
                     val tracker = RollbackTracker(parentDir)
                     try {
-                        // 在事务与 store 锁之外预校验本地已存在图片，并直接复用 staged.payload / staged.images。
-                        val validExistingNames = preverifyExistingImages(store, staged.images)
-                        database.withTransaction {
-                            restoreBackupPayloadInTransaction(staged.payload, allowImages = true, prevalidatedImageRefs = staged.images)
-                            installStagedImages(store, staged.directory, staged.images, validExistingNames, tracker, "图片恢复失败")
+                        store.withDirectoryLock {
+                            try {
+                                // 在目录协调器内、事务外预校验本地已存在图片，并直接复用 staged.payload / staged.images。
+                                val validExistingNames = preverifyExistingImages(store, staged.images)
+                                commitStagedImageTransaction(store, tracker, "图片回滚失败") {
+                                    restoreBackupPayloadInTransaction(staged.payload, allowImages = true, prevalidatedImageRefs = staged.images)
+                                    installStagedImages(store, staged.directory, staged.images, validExistingNames, tracker, "图片恢复失败")
+                                    store.hooks.afterStagedImagesInstalled()
+                                }
+                            } finally {
+                                tracker.cleanup(staged.directory)
+                            }
                         }
-                    } catch (error: Throwable) {
-                        rollbackStagedImages(store, tracker, "图片回滚失败", error)
-                        throw error
                     } finally {
                         tracker.cleanup(staged.directory)
                     }
@@ -2268,19 +2566,11 @@ class LintiRepository(
         require(payload.aiQuestionDrafts.map { it.id }.distinct().size == payload.aiQuestionDrafts.size &&
             payload.aiQuestionDrafts.all { it.bankId in bankIds && it.createdAt >= 0 }) { "备份 AI 出题草稿引用无效" }
         require(payload.importReviewDrafts.all { it.jobId in importJobIds }) { "备份待校对草稿导入记录引用无效" }
-        val examDraftChunksByDraft = payload.examDraftChunks.groupBy { it.draftId }
-        val examDraftIds = payload.examDrafts.map { it.draftId }.toSet()
-        require(examDraftIds.size == payload.examDrafts.size &&
-            payload.examDrafts.all { it.draftId.isNotBlank() && it.bankId in bankIds && it.revision >= 0 } &&
-            payload.examDrafts.map { it.bankId }.distinct().size == payload.examDrafts.size &&
-            payload.examDraftChunks.all { it.draftId in examDraftIds }) { "备份考试进度无效" }
-        val decodedExamDrafts = payload.examDrafts.map { draft ->
-            val snapshot = ExamDraftCodec.decode(draft, examDraftChunksByDraft[draft.draftId].orEmpty())
-            require(snapshot.questions.all { it.questionId in questionsById && questionsById[it.questionId]?.bankId == draft.bankId }) {
-                "备份考试进度题目引用无效"
-            }
-            snapshot
-        }
+        val decodedExamDrafts = ExamDraftCodec.validateBackup(
+            drafts = payload.examDrafts,
+            chunks = payload.examDraftChunks,
+            bankIds = bankIds,
+        )
         val papersById = payload.pastPapers.associateBy { it.id }
         require(papersById.size == payload.pastPapers.size && payload.pastPapers.all {
             it.id > 0 && it.bankId in bankIds && it.year > 0 &&
@@ -2340,6 +2630,7 @@ class LintiRepository(
             question.copy(chapterId = chapterMapped, groupId = groupMapped)
         }
         val restoredQuestionIds = if (restoredQuestions.isNotEmpty()) questionDao.insertAll(restoredQuestions) else emptyList()
+        require(restoredQuestionIds == restoredQuestions.map { it.id }) { "恢复题目编号冲突" }
         val questionIds = restoredQuestions.map { it.id }.zip(restoredQuestionIds).toMap()
         if (payload.questionHighlights.isNotEmpty()) {
             questionHighlightDao.insertAll(payload.questionHighlights.map { it.copy(questionId = questionIds.getValue(it.questionId)) })
@@ -2374,11 +2665,7 @@ class LintiRepository(
             } else {
                 review.snapshot.copy(targetChapterId = remappedChapterId)
             }
-            importReviewDraftDao.upsert(ImportReviewDraftEntity(
-                jobId = review.jobId,
-                payloadJson = ImportReviewCodec.encode(remappedSnapshot),
-                updatedAt = review.updatedAt,
-            ))
+            writeImportReviewDraftStorageLocked(review.jobId, remappedSnapshot, review.updatedAt)
         }
         if (payload.favorites.isNotEmpty()) favoriteDao.insertAll(payload.favorites.map {
             it.copy(questionId = questionIds.getValue(it.questionId))
@@ -2395,18 +2682,17 @@ class LintiRepository(
 
         val progressRows = if (payload.version < 2) {
             val data = LegacyBackfillData(
-                sessions = payload.sessions
-                    .filter { it.status == SessionBackfill.COMPLETED && it.mode != SessionBackfill.EXAM }
-                    .map {
-                        LegacySessionRow(
-                            id = it.id,
-                            mode = it.mode,
-                            startedAt = it.startedAt,
-                            endedAt = it.endedAt,
-                            questionIdsJson = it.questionIdsJson,
-                            answersJson = it.answersJson,
-                        )
-                    },
+                sessions = payload.sessions.map {
+                    LegacySessionRow(
+                        id = it.id,
+                        mode = it.mode,
+                        startedAt = it.startedAt,
+                        endedAt = it.endedAt,
+                        questionIdsJson = it.questionIdsJson,
+                        answersJson = it.answersJson,
+                        status = it.status,
+                    )
+                },
                 questions = payload.questions.map {
                     LegacyQuestionRow(
                         id = it.id,
@@ -2424,7 +2710,12 @@ class LintiRepository(
                     )
                 },
             )
-            val (seeds, counts) = SessionBackfill.backfill(data)
+            val backfill = SessionBackfill.backfillWithDiagnostics(data)
+            if (backfill.diagnostics.hasFindings) {
+                Log.w("LintiRepository", "v1 备份会话回填诊断: ${backfill.diagnostics.summary()}")
+            }
+            val seeds = backfill.attempts
+            val counts = backfill.sequenceCounts
             if (seeds.isNotEmpty()) {
                 seeds.map { it.toEntity() }.chunked(SQL_IN_CHUNK_SIZE).forEach { attemptDao.insertAll(it) }
             }
@@ -2449,15 +2740,7 @@ class LintiRepository(
         if (payload.examPapers.isNotEmpty()) examPaperDao.insertAll(payload.examPapers)
         if (payload.examPaperChunks.isNotEmpty()) examPaperDao.insertAllChunks(payload.examPaperChunks)
         decodedExamDrafts.forEach { snapshot ->
-            val (entity, rows) = ExamDraftCodec.encodeInitial(
-                snapshot.copy(
-                    questions = snapshot.questions.map { it.copy(questionId = questionIds.getValue(it.questionId)) },
-                    answers = snapshot.answers.mapKeys { (qId, _) -> questionIds.getValue(qId) },
-                    committedIds = snapshot.committedIds.mapTo(linkedSetOf()) { questionIds.getValue(it) },
-                    flaggedIds = snapshot.flaggedIds.mapTo(linkedSetOf()) { questionIds.getValue(it) },
-                    bookmarkedIds = snapshot.bookmarkedIds.mapTo(linkedSetOf()) { questionIds.getValue(it) },
-                ),
-            )
+            val (entity, rows) = ExamDraftCodec.encodeInitial(snapshot)
             examDraftDao.insert(entity)
             examDraftDao.insertChunks(rows)
         }
@@ -2522,8 +2805,10 @@ class LintiRepository(
 
     override suspend fun <T> inImportTransaction(block: suspend () -> T): T {
         val syncCtx = ImportTxSyncContext()
-        val result = withContext(syncCtx) {
-            database.withTransaction { block() }
+        val result = withImageReferenceLock {
+            withContext(syncCtx) {
+                database.withTransaction { block() }
+            }
         }
         syncCtx.drain().forEach(::emitSyncNow)
         return result
@@ -2551,6 +2836,15 @@ class LintiRepository(
     )
 
     override suspend fun insertImportQuestions(questions: List<Question>): List<Long> {
+        if (coroutineContext[ImageReferenceLockScope] == null) {
+            return withImageReferenceLock {
+                database.withTransaction { insertImportQuestionsLocked(questions) }
+            }
+        }
+        return insertImportQuestionsLocked(questions)
+    }
+
+    private suspend fun insertImportQuestionsLocked(questions: List<Question>): List<Long> {
         questions.map { it.bankId to it.chapterId }.distinct().forEach { (bankId, chapterId) ->
             validateChapter(bankId, chapterId)
         }
@@ -2581,6 +2875,8 @@ class LintiRepository(
     override suspend fun updateImportJobForConfirm(job: ImportJob) {
         updateImportJob(job)
         if (job.status != ImportStatus.REVIEW) {
+            importReviewDraftDao.deleteChunks(job.id)
+            importReviewDraftDao.deleteManifest(job.id)
             importReviewDraftDao.deleteByJobId(job.id)
         }
         if (job.status == ImportStatus.CONFIRMED) {
@@ -2590,7 +2886,6 @@ class LintiRepository(
 
     internal companion object {
         const val SQL_IN_CHUNK_SIZE = com.xjb.linti.data.db.SQL_IN_CHUNK_SIZE
-        val IMAGE_FILE_NAME_SCAN = Regex("[0-9a-f]{64}\\.(?:jpg|png)")
     }
 }
 

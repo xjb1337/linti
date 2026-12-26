@@ -103,6 +103,7 @@ import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.findActivity
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.data.import.PdfPageRenderer
+import com.xjb.linti.data.import.PdfPageSubsetExtractor
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -1175,10 +1176,17 @@ private fun TargetBankSection(
     }
 }
 
-private fun ImportUiState.hasOcrOriginal(index: Int): Boolean = when (ocrSource) {
-    OcrImportSource.IMAGE -> originalImagePreviewPathFor(index) != null
-    OcrImportSource.PDF -> pdfPreviewPath != null && sourcePages[index] != null
+internal fun ImportUiState.hasOcrOriginal(index: Int): Boolean = when (ocrSource) {
+    OcrImportSource.IMAGE -> ocrPreviewImages(index).isNotEmpty()
+    OcrImportSource.PDF -> pdfPreviewPath != null
     null -> false
+}
+
+internal fun ImportUiState.ocrPreviewImages(index: Int): List<String> {
+    if (sourcePages[index] != null) {
+        return listOfNotNull(originalImagePreviewPathFor(index))
+    }
+    return originalPreviewPaths.ifEmpty { listOfNotNull(originalPreviewPath) }
 }
 
 @Composable
@@ -1193,10 +1201,7 @@ private fun OcrSourceRow(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = when (source) {
-                        OcrImportSource.IMAGE -> if (page != null && page > 1) "来源：第 $page 张图" else "来源：原图"
-                        OcrImportSource.PDF -> "来源：第 ${page ?: "?"} 页"
-                    },
+                    text = ocrSourceLabel(source, page),
                     style = MaterialTheme.typography.labelMedium,
                     color = LocalLintiPalette.current.textSecondary,
                 )
@@ -1223,6 +1228,15 @@ private fun OcrSourceRow(
     }
 }
 
+internal fun ocrSourceLabel(source: OcrImportSource, page: Int?): String = when (source) {
+    OcrImportSource.IMAGE -> when {
+        page == null -> "来源：未定位原图"
+        page > 1 -> "来源：第 $page 张图"
+        else -> "来源：原图"
+    }
+    OcrImportSource.PDF -> page?.let { "来源：第 $it 页" } ?: "来源：未定位原页"
+}
+
 // 原文对照查看：图片显示上传副本，PDF 用系统 PdfRenderer 渲染指定页（临时文件，不入库）
 // Kotlin 2.0 lint 误报：value 已在 producer 内赋值
 @SuppressLint("ProduceStateDoesNotAssignValue")
@@ -1246,7 +1260,8 @@ private fun OcrSourceViewer(
                     } else {
                         "原图对照 · 第 ${index + 1} 条"
                     }
-                    OcrImportSource.PDF -> "原页对照 · 第 ${index + 1} 条（第 ${page ?: "?"} 页）"
+                    OcrImportSource.PDF -> page?.let { "原页对照 · 第 ${index + 1} 条（第 $it 页）" }
+                        ?: "原页对照 · 第 ${index + 1} 条（未定位原页）"
                 },
             )
         },
@@ -1259,41 +1274,23 @@ private fun OcrSourceViewer(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 when (ocrSource) {
-                    OcrImportSource.IMAGE -> state.originalImagePreviewPathFor(index)?.let { path ->
-                        val decodeContext = LocalImageDecodeContext.current
-                        val cached = remember(path) { ImageBitmaps.peek(path, ImageBitmaps.DIALOG_MAX_EDGE) }
-                        var loading by remember(path) { mutableStateOf(cached == null) }
-                        val bitmap by produceState<android.graphics.Bitmap?>(cached, path) {
-                            if (value == null) {
-                                value = withContext(decodeContext) { ImageBitmaps.decode(path, ImageBitmaps.DIALOG_MAX_EDGE) }
-                            }
-                            loading = false
-                        }
-                        val loaded = bitmap
-                        when {
-                            loading -> Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(Modifier.size(24.dp))
-                            }
-                            loaded != null -> Image(
-                                bitmap = loaded.asImageBitmap(),
-                                contentDescription = "对照原图",
-                                contentScale = ContentScale.FillWidth,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            else -> Text("原图临时文件已清理，无法显示")
-                        }
-                    }
-                    OcrImportSource.PDF -> state.pdfPreviewPath?.let { path ->
-                        page?.let { pageNum ->
+                    OcrImportSource.IMAGE -> {
+                        val previewPaths = remember(
+                            state.originalPreviewPaths,
+                            state.originalPreviewPath,
+                            page,
+                            index,
+                        ) { state.ocrPreviewImages(index) }
+                        if (previewPaths.isNotEmpty()) {
+                            var viewerImage by remember(index, page, previewPaths.size) { mutableStateOf(0) }
+                            val selectedImage = viewerImage.coerceIn(0, previewPaths.lastIndex)
+                            val path = previewPaths[selectedImage]
                             val decodeContext = LocalImageDecodeContext.current
-                            val pageIdx = pageNum - 1
-                            val cached = remember(path, pageIdx) { PdfPageRenderer.peek(path, pageIdx) }
-                            var loading by remember(path, pageIdx) { mutableStateOf(cached == null) }
-                            val bitmap by produceState<android.graphics.Bitmap?>(cached, path, pageIdx) {
+                            val cached = remember(path) { ImageBitmaps.peek(path, ImageBitmaps.DIALOG_MAX_EDGE) }
+                            var loading by remember(path) { mutableStateOf(cached == null) }
+                            val bitmap by produceState<android.graphics.Bitmap?>(cached, path) {
                                 if (value == null) {
-                                    value = withContext(decodeContext) {
-                                        PdfPageRenderer.renderPage(path, pageIdx)
-                                    }
+                                    value = withContext(decodeContext) { ImageBitmaps.decode(path, ImageBitmaps.DIALOG_MAX_EDGE) }
                                 }
                                 loading = false
                             }
@@ -1304,11 +1301,103 @@ private fun OcrSourceViewer(
                                 }
                                 loaded != null -> Image(
                                     bitmap = loaded.asImageBitmap(),
-                                    contentDescription = "对照原页",
+                                    contentDescription = "对照原图",
                                     contentScale = ContentScale.FillWidth,
                                     modifier = Modifier.fillMaxWidth(),
                                 )
-                                else -> Text("原页渲染失败，文件可能已清理或损坏")
+                                else -> Text("原图临时文件已清理，无法显示")
+                            }
+                            if (previewPaths.size > 1) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    TextButton(
+                                        onClick = { viewerImage = (selectedImage - 1).coerceAtLeast(0) },
+                                        enabled = selectedImage > 0,
+                                    ) { Text("上一张") }
+                                    Text(
+                                        text = "未定位原图 · 第 ${selectedImage + 1} / 共 ${previewPaths.size} 张",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = LocalLintiPalette.current.textSecondary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = { viewerImage = (selectedImage + 1).coerceAtMost(previewPaths.lastIndex) },
+                                        enabled = selectedImage < previewPaths.lastIndex,
+                                    ) { Text("下一张") }
+                                }
+                            }
+                        }
+                    }
+                    OcrImportSource.PDF -> state.pdfPreviewPath?.let { path ->
+                        var pageCountResolved by remember(path, page) { mutableStateOf(page != null) }
+                        val pageCount by produceState<Int?>(null, path, page) {
+                            if (page == null) {
+                                value = try {
+                                    withContext(Dispatchers.IO) {
+                                        PdfPageSubsetExtractor.pageCount(java.io.File(path))
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    null
+                                }
+                                pageCountResolved = true
+                            }
+                        }
+                        var viewerPage by remember(path, index, page) { mutableStateOf(page ?: 1) }
+                        val pageIdx = (viewerPage - 1).coerceAtLeast(0)
+                        val decodeContext = LocalImageDecodeContext.current
+                        val cached = remember(path, pageIdx) { PdfPageRenderer.peek(path, pageIdx) }
+                        var loading by remember(path, pageIdx) { mutableStateOf(cached == null) }
+                        val bitmap by produceState<android.graphics.Bitmap?>(cached, path, pageIdx) {
+                            if (value == null) {
+                                value = withContext(decodeContext) {
+                                    PdfPageRenderer.renderPage(path, pageIdx)
+                                }
+                            }
+                            loading = false
+                        }
+                        val loaded = bitmap
+                        when {
+                            loading -> Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(Modifier.size(24.dp))
+                            }
+                            loaded != null -> Image(
+                                bitmap = loaded.asImageBitmap(),
+                                contentDescription = "对照原页",
+                                contentScale = ContentScale.FillWidth,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            else -> Text("原页渲染失败，文件可能已清理或损坏")
+                        }
+                        if (page == null) {
+                            val totalPages = pageCount
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                TextButton(
+                                    onClick = { if (viewerPage > 1) viewerPage -= 1 },
+                                    enabled = viewerPage > 1,
+                                ) { Text("上一页") }
+                                Text(
+                                    text = "未定位原页 · 第 $viewerPage 页" + (pageCount?.let { " / 共 $it 页" } ?: ""),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = LocalLintiPalette.current.textSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = {
+                                        if (pageCountResolved && totalPages != null && viewerPage < totalPages) {
+                                            viewerPage += 1
+                                        }
+                                    },
+                                    enabled = pageCountResolved && totalPages != null && viewerPage < totalPages,
+                                ) { Text("下一页") }
                             }
                         }
                     }

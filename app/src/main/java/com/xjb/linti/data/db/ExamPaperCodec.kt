@@ -157,7 +157,7 @@ object ExamPaperCodec {
             null
         },
         sharedOptions = if (json.has("sharedOptions") && !json.isNull("sharedOptions")) {
-            JsonCodec.decodeOptions(json.getJSONArray("sharedOptions").toString())
+            JsonCodec.decodeOptionsStrict(json.getJSONArray("sharedOptions"))
         } else {
             emptyList()
         },

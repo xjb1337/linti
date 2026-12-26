@@ -242,6 +242,45 @@ data class ImportReviewDraftEntity(
 )
 
 @Entity(
+    tableName = "import_review_draft_manifests",
+    foreignKeys = [
+        ForeignKey(
+            entity = ImportJobEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["job_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+data class ImportReviewDraftManifestEntity(
+    @PrimaryKey @ColumnInfo(name = "job_id") val jobId: Long,
+    @ColumnInfo(name = "format_version") val formatVersion: Int,
+    @ColumnInfo(name = "chunk_count") val chunkCount: Int,
+    @ColumnInfo(name = "total_bytes") val totalBytes: Long,
+    @ColumnInfo(name = "draft_count") val draftCount: Int,
+    @ColumnInfo(name = "checksum") val checksum: String,
+    @ColumnInfo(name = "updated_at") val updatedAt: Long,
+)
+
+@Entity(
+    tableName = "import_review_draft_chunks",
+    primaryKeys = ["job_id", "part"],
+    foreignKeys = [
+        ForeignKey(
+            entity = ImportReviewDraftManifestEntity::class,
+            parentColumns = ["job_id"],
+            childColumns = ["job_id"],
+            onDelete = ForeignKey.CASCADE,
+        ),
+    ],
+)
+class ImportReviewDraftChunkEntity(
+    @ColumnInfo(name = "job_id") val jobId: Long,
+    @ColumnInfo(name = "part") val part: Int,
+    @ColumnInfo(name = "content") val content: ByteArray,
+)
+
+@Entity(
     tableName = "favorites",
     foreignKeys = [
         ForeignKey(

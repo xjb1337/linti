@@ -515,6 +515,32 @@ class LanHttpServerIntegrationTest {
     }
 
     @Test
+    fun sequencePositionRejectsStaleUpdatesAndUsesPhoneClockForFutureUpdates() = runBlocking {
+        val cookie = authenticateViaQr()
+        val path = "/api/banks/$bankId/sequence-position"
+        val now = nowMs.get()
+        repository.saveSequencePosition(bankId, currentIndex = 2, now = now)
+        val stale = JSONObject().put("currentIndex", 1).put("updatedAt", now - 1)
+        putJson(path, stale, cookie).use { res ->
+            assertEquals(200, res.code)
+            val result = JSONObject(res.body!!.string())
+            assertTrue(result.getBoolean("skippedStale"))
+            assertEquals(2, result.getInt("currentIndex"))
+            assertEquals(now, result.getLong("lastOpenedAt"))
+        }
+        val future = JSONObject().put("currentIndex", 3).put("updatedAt", now + 60_000)
+        putJson(path, future, cookie).use { res ->
+            assertEquals(200, res.code)
+            val result = JSONObject(res.body!!.string())
+            assertFalse(result.getBoolean("skippedStale"))
+            assertEquals(3, result.getInt("currentIndex"))
+            assertEquals(now, result.getLong("lastOpenedAt"))
+        }
+        repository.saveSequencePosition(bankId, currentIndex = 4, now = now + 1)
+        assertEquals(4, repository.getSequenceProgress(bankId)?.currentIndex)
+    }
+
+    @Test
     fun allFiveQuestionTypesIdempotencyAndShuffledGrading() = runBlocking {
         val cookie = authenticateViaQr()
 

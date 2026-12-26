@@ -101,8 +101,11 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
 
 internal object LegacySessionBackfill {
     fun apply(store: LegacyBackfillStore) {
-        val (seeds, counts) = SessionBackfill.backfill(store.read())
-        store.write(seeds, counts)
+        val result = SessionBackfill.backfillWithDiagnostics(store.read())
+        if (result.diagnostics.hasFindings) {
+            android.util.Log.w("LintiMigration", "v1 会话回填诊断: ${result.diagnostics.summary()}")
+        }
+        store.write(result.attempts, result.sequenceCounts)
     }
 }
 
@@ -117,7 +120,7 @@ internal class SupportSqliteBackfillStore(
     override fun read(): LegacyBackfillData {
         val sessions = mutableListOf<LegacySessionRow>()
         db.query(
-            "SELECT id, mode, started_at, ended_at, question_ids_json, answers_json FROM quiz_sessions WHERE status = 'COMPLETED' AND mode != 'EXAM'",
+            "SELECT id, mode, started_at, ended_at, question_ids_json, answers_json, status FROM quiz_sessions",
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 sessions += LegacySessionRow(
@@ -127,6 +130,7 @@ internal class SupportSqliteBackfillStore(
                     endedAt = if (cursor.isNull(3)) null else cursor.getLong(3),
                     questionIdsJson = cursor.getString(4) ?: "",
                     answersJson = cursor.getString(5) ?: "",
+                    status = cursor.getString(6) ?: "",
                 )
             }
         }
@@ -243,5 +247,86 @@ val MIGRATION_17_18 = object : Migration(17, 18) {
         db.execSQL("DROP INDEX IF EXISTS `index_question_attempts_bank_id`")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_quiz_sessions_mode_status_ended_at` ON `quiz_sessions` (`mode`, `status`, `ended_at`)")
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_wrong_items_pending_review_bank_id` ON `wrong_items` (`pending_review`, `bank_id`)")
+    }
+}
+
+/**
+ * v19：大校对草稿改为 manifest + BLOB 分块，避免单行超过 CursorWindow。
+ *
+ * 迁移阶段禁止 SELECT * 读取旧大行：先只取 job_id，再按 128 KiB 通过 SQLite
+ * substr(CAST(payload_json AS BLOB), offset, size)（offset 从 1 开始）分片搬运。
+ * 旧行内容即使损坏也原样搬入分块并保留校验和，由读取入口报告为 Corrupt，
+ * 不会让整个升级失败或丢数据。迁移行的题数未知记为 -1，读取解码后不再强校验。
+ */
+val MIGRATION_18_19 = object : Migration(18, 19) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `import_review_draft_manifests` (`job_id` INTEGER NOT NULL, `format_version` INTEGER NOT NULL, `chunk_count` INTEGER NOT NULL, `total_bytes` INTEGER NOT NULL, `draft_count` INTEGER NOT NULL, `checksum` TEXT NOT NULL, `updated_at` INTEGER NOT NULL, PRIMARY KEY(`job_id`), FOREIGN KEY(`job_id`) REFERENCES `import_jobs`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `import_review_draft_chunks` (`job_id` INTEGER NOT NULL, `part` INTEGER NOT NULL, `content` BLOB NOT NULL, PRIMARY KEY(`job_id`, `part`), FOREIGN KEY(`job_id`) REFERENCES `import_review_draft_manifests`(`job_id`) ON UPDATE NO ACTION ON DELETE CASCADE)",
+        )
+        val jobIds = mutableListOf<Long>()
+        db.query(
+            "SELECT d.job_id FROM import_review_drafts d WHERE NOT EXISTS (SELECT 1 FROM import_review_draft_manifests m WHERE m.job_id = d.job_id) ORDER BY d.job_id",
+        ).use { cursor ->
+            while (cursor.moveToNext()) jobIds += cursor.getLong(0)
+        }
+        jobIds.forEach { jobId -> migrateLegacyDraft(db, jobId) }
+    }
+
+    private fun migrateLegacyDraft(db: SupportSQLiteDatabase, jobId: Long) {
+        val chunkSize = ImportReviewDraftStorage.CHUNK_SIZE_BYTES
+        val header = db.query(
+            "SELECT length(CAST(payload_json AS BLOB)), updated_at FROM import_review_drafts WHERE job_id = ?",
+            arrayOf(jobId),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0) to cursor.getLong(1) else return
+        }
+        val totalBytes = header.first
+        val updatedAt = header.second
+        if (totalBytes <= 0L) return
+        val chunkCountLong = (totalBytes + chunkSize - 1) / chunkSize
+        require(chunkCountLong in 1..Int.MAX_VALUE) { "校对草稿迁移分块数量异常" }
+        val chunkCount = chunkCountLong.toInt()
+        // 先建父行以支持立即外键检查。写完分块后只更新校验值，REPLACE 会级联删除分块。
+        db.execSQL(
+            "INSERT INTO `import_review_draft_manifests` (`job_id`, `format_version`, `chunk_count`, `total_bytes`, `draft_count`, `checksum`, `updated_at`) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            arrayOf(
+                jobId,
+                ImportReviewDraftStorage.FORMAT_VERSION,
+                chunkCount,
+                totalBytes,
+                -1,
+                "",
+                updatedAt,
+            ),
+        )
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        for (part in 0 until chunkCount) {
+            val expectedSize = minOf(chunkSize.toLong(), totalBytes - part.toLong() * chunkSize)
+            val offset = part.toLong() * chunkSize + 1
+            val bytes = db.query(
+                "SELECT substr(CAST(payload_json AS BLOB), ?, ?) FROM import_review_drafts WHERE job_id = ?",
+                arrayOf(offset, expectedSize, jobId),
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getBlob(0) else throw IllegalStateException("迁移校对草稿分块读取失败")
+            }
+            check(bytes.size.toLong() == expectedSize) { "迁移校对草稿分块长度异常" }
+            digest.update(bytes)
+            db.execSQL(
+                "INSERT OR REPLACE INTO `import_review_draft_chunks` (`job_id`, `part`, `content`) VALUES (?, ?, ?)",
+                arrayOf(jobId, part, bytes),
+            )
+        }
+        val checksum = digest.digest().joinToString("") { "%02x".format(it) }
+        db.execSQL(
+            "UPDATE `import_review_draft_manifests` SET `checksum` = ? WHERE `job_id` = ?",
+            arrayOf(checksum, jobId),
+        )
+        db.execSQL(
+            "UPDATE `import_review_drafts` SET `payload_json` = ? WHERE `job_id` = ?",
+            arrayOf(ImportReviewDraftStorage.CHUNKED_PLACEHOLDER, jobId),
+        )
     }
 }

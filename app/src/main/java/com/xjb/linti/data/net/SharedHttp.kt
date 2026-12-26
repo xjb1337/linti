@@ -52,8 +52,36 @@ suspend fun <T> OkHttpClient.executeCancellable(
     request: Request,
     block: (Response) -> T,
 ): T {
-    val response = awaitResponse(request)
-    return response.use(block)
+    val call = newCall(request)
+    return suspendCancellableCoroutine { continuation ->
+        continuation.invokeOnCancellation {
+            call.cancel()
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (continuation.isActive) {
+                    continuation.resumeWithException(e)
+                }
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                if (!continuation.isActive) {
+                    response.close()
+                    return
+                }
+                try {
+                    val result = response.use(block)
+                    if (continuation.isActive) {
+                        continuation.resume(result)
+                    }
+                } catch (error: Throwable) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(error)
+                    }
+                }
+            }
+        })
+    }
 }
 
 /** 有界读取响应体，防止异常服务端用超大响应耗尽内存。 */

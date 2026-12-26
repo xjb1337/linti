@@ -62,10 +62,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.aigeneration.AiDraftFields
+import com.xjb.linti.data.aigeneration.AiDraftGroupReference
 import com.xjb.linti.data.aigeneration.AiDraftValidator
 import com.xjb.linti.data.aigeneration.AiGenerationProgress
 import com.xjb.linti.data.aigeneration.AiQuestionBatchPlanner
 import com.xjb.linti.data.aigeneration.AiQuestionDraft
+import com.xjb.linti.data.aigeneration.AiQuestionDraftIssue
 import com.xjb.linti.data.aigeneration.AiQuestionTarget
 import com.xjb.linti.data.aigeneration.OpenAiQuestionClient
 import com.xjb.linti.data.aigeneration.isSharedOptions
@@ -183,7 +185,9 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
     val fallbackName = rememberSaveable { "AI 出题 ${LocalDate.now()}" }
     val activeBankId = selectedBankId ?: newBankId
     val questions by remember(activeBankId) { activeBankId?.let(viewModel::questionsForBank) ?: flowOf(emptyList()) }.collectAsStateWithLifecycle(initialValue = emptyList())
-    val drafts by remember(activeBankId) { activeBankId?.let(repository::observe) ?: flowOf(emptyList()) }.collectAsStateWithLifecycle(initialValue = emptyList())
+    val draftState by coordinator.draftState.collectAsStateWithLifecycle()
+    LaunchedEffect(activeBankId) { coordinator.observeDrafts(activeBankId) }
+    val drafts = draftState.drafts
     var review by rememberSaveable { mutableStateOf(false) }
     var editing by remember { mutableStateOf<AiQuestionDraft?>(null) }
     var topicMode by rememberSaveable { mutableStateOf(true) }
@@ -295,6 +299,22 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
             }
             review -> AiDraftListContent(
                 drafts = drafts,
+                invalidDrafts = draftState.invalid,
+                loading = draftState.loading,
+                loadError = draftState.loadError,
+                onRetry = coordinator::retryDrafts,
+                onDiscardInvalid = { id ->
+                    viewModel.launchTask {
+                        try {
+                            repository.discard(id)
+                            viewModel.showMessage("已删除损坏草稿 #$id")
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (e: Exception) {
+                            viewModel.showMessage(e.message?.takeIf { it.isNotBlank() } ?: "删除失败，请重试")
+                        }
+                    }
+                },
                 onEdit = { editing = it },
                 onApprove = { draft ->
                     viewModel.launchTask {
@@ -309,7 +329,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
                 },
                 onDiscard = { draft -> viewModel.launchTask { repository.discard(draft.id) } },
                 onApproveAll = {
-                    val approvableIds = selectApprovableDraftIds(drafts)
+                    val approvableIds = selectApprovableDraftIds(drafts, draftState.invalid)
                     if (approvableIds.isEmpty()) {
                         viewModel.showMessage("当前没有可整组通过的题目（含问题的配对组已拦截）")
                         return@AiDraftListContent
@@ -1006,7 +1026,20 @@ internal fun AiQuestionFormContent(
     }
 }
 
-internal fun selectApprovableDraftIds(drafts: List<AiQuestionDraft>): List<Long> {
+internal fun selectApprovableDraftIds(
+    drafts: List<AiQuestionDraft>,
+    invalid: List<AiQuestionDraftIssue> = emptyList(),
+): List<Long> {
+    val invalidCachedGroups = invalid
+        .filter { it.bankId != 0L }
+        .mapNotNull { issue ->
+            (issue.groupReference as? AiDraftGroupReference.SharedOptions)?.let { issue.bankId to it.key }
+        }
+        .toSet()
+    val uncertainInvalidBanks = invalid
+        .filter { it.groupReference == AiDraftGroupReference.Unknown }
+        .map { it.bankId }
+        .toSet()
     val invalidGroupKeys = drafts
         .filter { it.fields.isSharedOptions && !it.fields.draftGroupKey.isNullOrBlank() && it.problems.isNotEmpty() }
         .map { it.bankId to it.fields.draftGroupKey!!.trim() }
@@ -1015,7 +1048,12 @@ internal fun selectApprovableDraftIds(drafts: List<AiQuestionDraft>): List<Long>
         .filter { draft ->
             if (draft.problems.isNotEmpty()) return@filter false
             val key = draft.fields.draftGroupKey?.trim()
-            if (draft.fields.isSharedOptions && !key.isNullOrEmpty() && (draft.bankId to key) in invalidGroupKeys) {
+            if (
+                draft.fields.isSharedOptions && !key.isNullOrEmpty() &&
+                ((draft.bankId to key) in invalidGroupKeys ||
+                    (draft.bankId to key) in invalidCachedGroups ||
+                    draft.bankId in uncertainInvalidBanks)
+            ) {
                 return@filter false
             }
             true
@@ -1031,6 +1069,11 @@ internal fun AiDraftListContent(
     onDiscard: (AiQuestionDraft) -> Unit,
     onApproveAll: () -> Unit,
     onApproveGroup: ((String) -> Unit)? = null,
+    invalidDrafts: List<AiQuestionDraftIssue> = emptyList(),
+    loading: Boolean = false,
+    loadError: String? = null,
+    onRetry: (() -> Unit)? = null,
+    onDiscardInvalid: ((Long) -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val (xPairFg, xPairBg) = xPairColors(palette)
@@ -1038,20 +1081,61 @@ internal fun AiDraftListContent(
         drafts.filter { it.fields.isSharedOptions && !it.fields.draftGroupKey.isNullOrBlank() }
             .groupBy { it.fields.draftGroupKey!! }
     }
-    val hasApprovableDrafts = remember(drafts) { selectApprovableDraftIds(drafts).isNotEmpty() }
+    val hasApprovableDrafts = remember(drafts, invalidDrafts) {
+        selectApprovableDraftIds(drafts, invalidDrafts).isNotEmpty()
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("ai-review"),
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(contentType = "ai_draft_header") {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("待校对 ${drafts.size} 题", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                TextButton(enabled = hasApprovableDrafts, onClick = onApproveAll) { Text("通过全部可入库题目") }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("待校对 ${drafts.size} 题", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    TextButton(enabled = hasApprovableDrafts, onClick = onApproveAll) { Text("通过全部可入库题目") }
+                }
+                if (invalidDrafts.isNotEmpty()) {
+                    Text(
+                        "已隔离 ${invalidDrafts.size} 条损坏草稿；可逐条删除，正常草稿不受影响",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.warning,
+                    )
+                }
             }
         }
-        if (drafts.isEmpty()) {
+        if (loadError != null) {
+            item(contentType = "ai_draft_load_error") {
+                LintiCard(containerColor = palette.warningSoft, shapeRadius = 14.dp) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(loadError, color = palette.warning, modifier = Modifier.weight(1f))
+                        if (onRetry != null) TextButton(onClick = onRetry) { Text("重试") }
+                    }
+                }
+            }
+        }
+        if (loading && drafts.isEmpty() && invalidDrafts.isEmpty()) {
+            item(contentType = "ai_draft_loading") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    CircularProgressIndicator(Modifier.size(20.dp))
+                    Text("正在读取草稿…", color = palette.textSecondary)
+                }
+            }
+        } else if (drafts.isEmpty() && invalidDrafts.isEmpty() && loadError == null) {
             item(contentType = "ai_draft_empty") { Text("暂无待校对题目", color = palette.textSecondary) }
+        }
+        items(invalidDrafts, key = { "invalid-${it.id}" }, contentType = { "ai_draft_invalid" }) { issue ->
+            LintiCard(containerColor = palette.warningSoft, shapeRadius = 14.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("草稿 #${issue.id} 无法显示", fontWeight = FontWeight.Medium, color = palette.warning)
+                        Text(issue.category, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
+                    }
+                    if (onDiscardInvalid != null) {
+                        TextButton(onClick = { onDiscardInvalid(issue.id) }) { Text("删除损坏草稿") }
+                    }
+                }
+            }
         }
         items(drafts, key = { it.id }, contentType = { "ai_draft_card" }) { draft ->
             val isSharedOptions = draft.fields.isSharedOptions

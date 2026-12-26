@@ -76,6 +76,64 @@ class ImportPipelineTest {
 
         assertTrue(run.questions.isEmpty())
         assertTrue(run.warnings.any { it.contains("AI 识别失败") })
+        assertEquals(1, run.failedCount)
+    }
+
+    @Test
+    fun `AI detailed response carries rejected item count and warning`() = runTest {
+        val pipeline = pipeline(
+            aiClient = FakeDetailedAiClient {
+                AiParseResult(
+                    questions = listOf(aiQuestion(needsReview = false)),
+                    failures = listOf(
+                        AiParseFailure(
+                            kind = AiParseFailureKind.ITEM,
+                            batchNumber = 1,
+                            itemNumber = 2,
+                            reason = "不是题目对象",
+                        ),
+                        AiParseFailure(
+                            kind = AiParseFailureKind.ITEM,
+                            batchNumber = 1,
+                            itemNumber = 3,
+                            reason = "缺少题干",
+                        ),
+                    ),
+                )
+            },
+        )
+
+        val run = pipeline.run(
+            input = ByteArrayInputStream(localText.toByteArray()),
+            fileName = "questions.txt",
+            method = ImportMethod.AI_ONLY,
+        )
+
+        assertEquals(1, run.questions.size)
+        assertEquals(2, run.failedCount)
+        assertTrue(run.warnings.any { "2 项/批/页" in it })
+    }
+
+    @Test
+    fun `truncated AI response stays visible without inventing a failure count`() = runTest {
+        val pipeline = pipeline(
+            aiClient = FakeDetailedAiClient {
+                AiParseResult(
+                    questions = listOf(aiQuestion(needsReview = false)),
+                    truncated = true,
+                )
+            },
+        )
+
+        val run = pipeline.run(
+            input = ByteArrayInputStream(localText.toByteArray()),
+            fileName = "questions.txt",
+            method = ImportMethod.AI_ONLY,
+        )
+
+        assertEquals(1, run.questions.size)
+        assertEquals(0, run.failedCount)
+        assertTrue(run.warnings.any { "截断" in it && "已恢复 1 题" in it })
     }
 
     @Test
@@ -182,5 +240,17 @@ class ImportPipelineTest {
         private val block: (String) -> List<DraftQuestion>,
     ) : AiClient {
         override suspend fun parseQuestions(text: String): List<DraftQuestion> = block(text)
+    }
+
+    private class FakeDetailedAiClient(
+        private val block: (String) -> AiParseResult,
+    ) : AiClient {
+        override suspend fun parseQuestions(text: String): List<DraftQuestion> =
+            block(text).questions
+
+        override suspend fun parseQuestionsDetailed(
+            text: String,
+            onProgress: (String) -> Unit,
+        ): AiParseResult = block(text)
     }
 }

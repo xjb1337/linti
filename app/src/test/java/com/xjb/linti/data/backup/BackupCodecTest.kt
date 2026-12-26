@@ -464,4 +464,24 @@ class BackupCodecTest {
             .replace("\"score\":10}", "\"score\":\"Infinity\"}")
         assertTrue(runCatching { BackupCodec.decode(badScore) }.isFailure)
     }
+
+    @Test
+    fun `stream writer preserves quotes backslashes controls and supplementary unicode`() {
+        val stem = "引号\" 反斜杠\\ 换行\n 制表\t 控制\u0001 emoji🙂"
+        val payload = BackupPayload(
+            exportedAt = 10,
+            banks = listOf(QuestionBankEntity(1, "题库甲", 1, 1)),
+            questions = listOf(
+                QuestionEntity(
+                    id = 2, bankId = 1, sourceNumber = "1", type = "SINGLE", stem = stem,
+                    optionsJson = "[]", answer = "A", explanation = "", sourceFileName = "a.txt",
+                    createdAt = 1, updatedAt = 1,
+                ),
+            ),
+        )
+
+        val decoded = BackupCodec.decode(BackupCodec.encode(payload))
+
+        assertEquals(stem, decoded.questions.single().stem)
+    }
 }

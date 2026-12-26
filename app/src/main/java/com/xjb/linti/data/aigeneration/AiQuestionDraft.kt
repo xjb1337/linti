@@ -7,6 +7,7 @@ import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import org.json.JSONTokener
 
@@ -35,6 +36,29 @@ val AiDraftFields.isSharedOptions: Boolean
     get() = groupType == QuestionGroupType.SHARED_OPTIONS.name
 
 data class AiQuestionDraft(val id: Long, val bankId: Long, val fields: AiDraftFields, val problems: List<String>, val createdAt: Long)
+
+sealed interface AiDraftGroupReference {
+    data object Unrelated : AiDraftGroupReference
+    data object Unknown : AiDraftGroupReference
+    data class SharedOptions(val key: String) : AiDraftGroupReference
+}
+
+data class AiQuestionDraftIssue(
+    val id: Long,
+    val category: String,
+    val groupReference: AiDraftGroupReference = AiDraftGroupReference.Unknown,
+    val bankId: Long = 0L,
+)
+
+data class AiQuestionDraftSnapshot(
+    val drafts: List<AiQuestionDraft>,
+    val invalid: List<AiQuestionDraftIssue>,
+)
+
+class AiDraftDecodeException(
+    val category: String,
+    cause: Throwable? = null,
+) : IllegalArgumentException(category, cause)
 
 object AiDraftValidator {
     fun validate(draft: AiDraftFields): List<String> = buildList {
@@ -84,6 +108,32 @@ object AiDraftValidator {
 }
 
 object AiDraftCodec {
+    fun groupReference(payload: String): AiDraftGroupReference {
+        try {
+            StrictJson.check(payload)
+        } catch (_: IllegalArgumentException) {
+            return AiDraftGroupReference.Unknown
+        }
+        val value = try {
+            JSONObject(payload)
+        } catch (_: JSONException) {
+            return AiDraftGroupReference.Unknown
+        }
+        if (!value.has("groupType") || value.isNull("groupType")) return AiDraftGroupReference.Unrelated
+        val rawGroupType = value.opt("groupType") as? String ?: return AiDraftGroupReference.Unknown
+        if (rawGroupType.trim().uppercase() != QuestionGroupType.SHARED_OPTIONS.name) {
+            return AiDraftGroupReference.Unrelated
+        }
+        if (!value.has("draftGroupKey") || value.isNull("draftGroupKey")) return AiDraftGroupReference.Unrelated
+        val rawGroupKey = value.opt("draftGroupKey") as? String ?: return AiDraftGroupReference.Unknown
+        val groupKey = rawGroupKey.trim()
+        return if (groupKey.isEmpty()) {
+            AiDraftGroupReference.Unrelated
+        } else {
+            AiDraftGroupReference.SharedOptions(groupKey)
+        }
+    }
+
     private fun encodeOptionsArray(options: List<QuestionOption>): JSONArray = JSONArray().apply {
         options.forEach { put(JSONObject().put("label", it.label).put("text", it.text)) }
     }
@@ -155,6 +205,84 @@ object AiDraftCodec {
         )
     }
 
+    fun decodeStored(payload: String, problemsJson: String): AiDraftFields {
+        try {
+            StrictJson.check(payload)
+        } catch (error: IllegalArgumentException) {
+            throw AiDraftDecodeException("内容不是有效 JSON", error)
+        }
+        val value = try {
+            JSONObject(payload)
+        } catch (error: JSONException) {
+            throw AiDraftDecodeException("内容不是 JSON 对象", error)
+        }
+        validateStoredShape(value)
+        try {
+            StrictJson.check(problemsJson)
+            val problems = JSONArray(problemsJson)
+            require((0 until problems.length()).all { problems.opt(it) is String })
+        } catch (error: IllegalArgumentException) {
+            throw AiDraftDecodeException("问题列表格式无效", error)
+        } catch (error: JSONException) {
+            throw AiDraftDecodeException("问题列表格式无效", error)
+        }
+        return try {
+            decode(payload)
+        } catch (error: RuntimeException) {
+            throw AiDraftDecodeException("内容无法解析", error)
+        }
+    }
+
+    private fun validateStoredShape(value: JSONObject) {
+        fun invalid(name: String): Nothing = throw AiDraftDecodeException("字段 $name 类型无效")
+        fun optionalString(name: String, nullable: Boolean = false) {
+            if (!value.has(name)) return
+            if (value.isNull(name)) {
+                if (!nullable) invalid(name)
+                return
+            }
+            if (value.opt(name) !is String) invalid(name)
+        }
+        fun optionalBoolean(name: String) {
+            if (value.has(name) && !value.isNull(name) && value.opt(name) !is Boolean) invalid(name)
+        }
+        fun optionalOptions(name: String) {
+            if (!value.has(name) || value.isNull(name)) return
+            val array = value.opt(name) as? JSONArray ?: invalid(name)
+            for (index in 0 until array.length()) {
+                val option = array.opt(index) as? JSONObject ?: invalid(name)
+                if (option.opt("label") !is String || option.opt("text") !is String) invalid(name)
+            }
+        }
+
+        listOf(
+            "type", "stem", "answer", "explanation", "_expectedType", "sourceExcerpt", "_materialText",
+            "_generationProblem",
+        ).forEach { optionalString(it) }
+        listOf("draftGroupKey", "groupType", "sharedStem").forEach { optionalString(it, nullable = true) }
+        optionalBoolean("_invalidOptions")
+        optionalBoolean("_material")
+        optionalOptions("options")
+        optionalOptions("sharedOptions")
+        if (value.has("groupOrder") && !value.isNull("groupOrder")) {
+            val raw = value.opt("groupOrder")
+            val number = raw as? Number ?: invalid("groupOrder")
+            val double = number.toDouble()
+            if (!double.isFinite() || double % 1.0 != 0.0 ||
+                double < Int.MIN_VALUE.toDouble() || double > Int.MAX_VALUE.toDouble()
+            ) invalid("groupOrder")
+        }
+        if (value.has("acceptedAnswers") && !value.isNull("acceptedAnswers")) {
+            val answers = value.opt("acceptedAnswers") as? JSONArray ?: invalid("acceptedAnswers")
+            for (index in 0 until answers.length()) {
+                val alternatives = answers.opt(index) as? JSONArray ?: invalid("acceptedAnswers")
+                if ((0 until alternatives.length()).any { alternatives.opt(it) !is String }) {
+                    invalid("acceptedAnswers")
+                }
+            }
+        }
+    }
+
     fun parseResponse(content: String, count: Int): List<AiDraftFields> {
         StrictJson.check(content)
         val tokener = JSONTokener(content)
@@ -169,4 +297,10 @@ object AiDraftCodec {
     }
 }
 
-fun AiQuestionDraftEntity.toDraft(): AiQuestionDraft = AiQuestionDraft(id, bankId, AiDraftCodec.decode(payload), JsonCodec.decodeStrings(problemsJson), createdAt)
+fun AiQuestionDraftEntity.toDraft(): AiQuestionDraft = AiQuestionDraft(
+    id = id,
+    bankId = bankId,
+    fields = AiDraftCodec.decodeStored(payload, problemsJson),
+    problems = JsonCodec.decodeStrings(problemsJson),
+    createdAt = createdAt,
+)

@@ -283,6 +283,44 @@ class Phase2DataIntegrityTest {
     }
 
     @Test
+    fun localPositionRecoversFromLegacyFutureClientClock() = runBlocking {
+        val bankId = repo.createBank("旧版进度", now = 100L)
+        db.practiceProgressDao().upsert(
+            PracticeProgressEntity(
+                bankId = bankId,
+                mode = PracticeMode.SEQUENCE.name,
+                currentIndex = 1,
+                answeredCount = 0,
+                lastOpenedAt = Long.MAX_VALUE,
+                roundStartedAt = 200L,
+            ),
+        )
+        repo.saveSequencePosition(bankId, currentIndex = 2, now = 500L)
+        val progress = requireNotNull(repo.getSequenceProgress(bankId))
+        assertEquals(500L, progress.lastOpenedAt)
+        assertEquals(2, progress.currentIndex)
+        assertEquals(200L, progress.roundStartedAt)
+    }
+
+    @Test
+    fun delayedPositionCannotRewindProgressOrRestorePreviousRound() = runBlocking {
+        val bankId = repo.createBank("顺序练习", now = 100L)
+        repo.saveSequencePosition(bankId, currentIndex = 2, now = 1_000L)
+        val revision = repo.syncRevision.value
+        repo.saveSequencePosition(bankId, currentIndex = 1, now = 500L)
+        assertEquals(2, repo.getSequenceProgress(bankId)?.currentIndex)
+        assertEquals(revision, repo.syncRevision.value)
+
+        repo.saveSequencePosition(bankId, currentIndex = 1, now = 1_000L)
+        assertEquals(1, repo.getSequenceProgress(bankId)?.currentIndex)
+        repo.startNewRound(bankId, now = 2_000L)
+        repo.saveSequencePosition(bankId, currentIndex = 2, now = 1_500L)
+        val progress = requireNotNull(repo.getSequenceProgress(bankId))
+        assertEquals(0, progress.currentIndex)
+        assertEquals(2_000L, progress.roundStartedAt)
+    }
+
+    @Test
     fun crossBankMoveAndDeletePendingReviewAndMonotonicSequenceAndMoveQuestionsGuard() = runBlocking {
         val bankA = repo.createBank("题库A", now = 100L)
         val bankB = repo.createBank("题库B", now = 100L)

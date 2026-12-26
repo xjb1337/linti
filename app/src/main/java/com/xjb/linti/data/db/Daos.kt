@@ -339,8 +339,19 @@ interface ImportJobDao {
     @Query("SELECT * FROM import_jobs ORDER BY created_at DESC, id DESC LIMIT :limit")
     fun observeRecent(limit: Int = 20): Flow<List<ImportJobEntity>>
 
-    @Query("SELECT * FROM import_jobs WHERE status = 'REVIEW' ORDER BY created_at DESC, id DESC")
+    @Query(
+        "SELECT * FROM import_jobs WHERE status = 'REVIEW' AND EXISTS (" +
+            "SELECT 1 FROM import_review_drafts WHERE import_review_drafts.job_id = import_jobs.id" +
+            ") ORDER BY created_at DESC, id DESC",
+    )
     fun observePendingReviews(): Flow<List<ImportJobEntity>>
+
+    @Query(
+        "SELECT * FROM import_jobs WHERE status = 'REVIEW' AND NOT EXISTS (" +
+            "SELECT 1 FROM import_review_drafts WHERE import_review_drafts.job_id = import_jobs.id" +
+            ") ORDER BY created_at DESC, id DESC",
+    )
+    fun observeUnrecoverableReviews(): Flow<List<ImportJobEntity>>
 
     @Query("SELECT * FROM import_jobs ORDER BY created_at DESC, id DESC")
     suspend fun getAll(): List<ImportJobEntity>
@@ -365,6 +376,49 @@ interface ImportReviewDraftDao {
 
     @Query("DELETE FROM import_review_drafts WHERE job_id = :jobId")
     suspend fun deleteByJobId(jobId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertManifest(manifest: ImportReviewDraftManifestEntity)
+
+    @Query("SELECT * FROM import_review_draft_manifests WHERE job_id = :jobId LIMIT 1")
+    suspend fun getManifest(jobId: Long): ImportReviewDraftManifestEntity?
+
+    @Query("SELECT * FROM import_review_draft_manifests")
+    suspend fun getAllManifests(): List<ImportReviewDraftManifestEntity>
+
+    @Query("DELETE FROM import_review_draft_manifests WHERE job_id = :jobId")
+    suspend fun deleteManifest(jobId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChunks(chunks: List<ImportReviewDraftChunkEntity>)
+
+    // 先在 SQLite 内检查完整集合，避免异常 BLOB 进入 CursorWindow。拒绝时返回零行，
+    // 由 assemble 按清单报告损坏。不能仅过滤坏块或 LIMIT，否则额外分块可能被静默忽略。
+    @Query(
+        """
+        SELECT * FROM import_review_draft_chunks
+        WHERE job_id = (
+            SELECT m.job_id FROM import_review_draft_manifests m
+            JOIN import_review_draft_chunks c ON c.job_id = m.job_id
+            WHERE m.job_id = :jobId
+              AND m.format_version = ${ImportReviewDraftStorage.FORMAT_VERSION}
+              AND m.chunk_count BETWEEN 1 AND ${ImportReviewDraftStorage.MAX_CHUNK_COUNT}
+              AND m.total_bytes BETWEEN 1 AND ${ImportReviewDraftStorage.MAX_PAYLOAD_BYTES}
+            GROUP BY m.job_id
+            HAVING COUNT(*) = m.chunk_count
+               AND MIN(c.part) = 0 AND MAX(c.part) = m.chunk_count - 1
+               AND MIN(typeof(c.content) = 'blob') = 1
+               AND MIN(length(c.content)) > 0
+               AND MAX(length(c.content)) <= ${ImportReviewDraftStorage.CHUNK_SIZE_BYTES}
+               AND SUM(length(c.content)) = m.total_bytes
+        )
+        ORDER BY part ASC
+        """,
+    )
+    suspend fun getChunks(jobId: Long): List<ImportReviewDraftChunkEntity>
+
+    @Query("DELETE FROM import_review_draft_chunks WHERE job_id = :jobId")
+    suspend fun deleteChunks(jobId: Long)
 }
 
 @Dao
