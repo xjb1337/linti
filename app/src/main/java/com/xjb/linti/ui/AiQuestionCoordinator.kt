@@ -16,7 +16,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -36,7 +35,6 @@ internal class AiQuestionCoordinator(
     private val recognizeMaterialPdf: suspend () -> MaterialFileResult,
     private val clearMaterialFile: () -> Unit,
     private val onMessage: (String) -> Unit,
-    private val draftObserver: (Long) -> Flow<AiQuestionDraftSnapshot> = repository::observeState,
 ) {
     private val _generationState = MutableStateFlow(AiQuestionGenerationUiState())
     val generationState: StateFlow<AiQuestionGenerationUiState> = _generationState.asStateFlow()
@@ -73,7 +71,7 @@ internal class AiQuestionCoordinator(
         val seq = draftSeq.get()
         val job = scope.launch {
             try {
-                draftObserver(bankId).collect { snapshot ->
+                repository.observeState(bankId).collect { snapshot ->
                     if (draftSeq.get() == seq) {
                         _draftState.value = AiQuestionDraftsUiState(
                             bankId = bankId,

@@ -99,6 +99,9 @@ class LintiViewModel(
     val message: StateFlow<String?> = _message.asStateFlow()
     private val _messages = Channel<String>(Channel.BUFFERED)
     val messages: Flow<String> = _messages.receiveAsFlow()
+    private var importBatchNoticeSeq = 0L
+    private val _importBatchNotice = MutableStateFlow<ImportBatchNotice?>(null)
+    val importBatchNotice: StateFlow<ImportBatchNotice?> = _importBatchNotice.asStateFlow()
 
     private val _settings = MutableStateFlow(container.settingsStore.snapshot())
     val settings: StateFlow<SettingsSnapshot> = _settings.asStateFlow()
@@ -379,6 +382,7 @@ class LintiViewModel(
         importOcr.importFromUri(uri, kind, method)
     suspend fun startManualEntry(): Boolean = importOcr.startManualEntry()
     fun updateImportDraft(index: Int, draft: DraftQuestion) = importOcr.updateImportDraft(index, draft)
+    fun saveImportDraft(index: Int): Boolean = importOcr.saveImportDraft(index)
     fun batchDeleteDrafts(indices: Set<Int>) = importOcr.batchDeleteDrafts(indices)
     fun batchChangeDraftType(indices: Set<Int>, type: QuestionType) = importOcr.batchChangeDraftType(indices, type)
     suspend fun questionStemsForBank(bankId: Long): List<String> = importOcr.questionStemsForBank(bankId)
@@ -406,6 +410,11 @@ class LintiViewModel(
     suspend fun startPastPaperQuiz(paperId: Long): QuizStartResult = quizExam.startPastPaperQuiz(paperId)
     suspend fun startWrongQuiz(bankId: Long? = null, questionId: Long? = null, questionIds: Set<Long>? = null): QuizStartResult =
         quizExam.startWrongQuiz(bankId, questionId, questionIds)
+    suspend fun startWrongQuestionIdsQuiz(
+        bankId: Long?,
+        bankName: String,
+        questionIds: List<Long>,
+    ): QuizStartResult = quizExam.startWrongQuestionIdsQuiz(bankId, bankName, questionIds)
     suspend fun startFavoriteQuiz(bankId: Long? = null, questionId: Long? = null): QuizStartResult =
         quizExam.startFavoriteQuiz(bankId, questionId)
     suspend fun topicSetupData(): TopicSetupData = quizExam.topicSetupData()
@@ -1330,6 +1339,14 @@ class LintiViewModel(
 
     fun consumeMessage() {
         _message.value = null
+    }
+
+    fun publishImportBatchNotice(notice: ImportBatchNotice) {
+        _importBatchNotice.value = notice.copy(id = ++importBatchNoticeSeq)
+    }
+
+    fun consumeImportBatchNotice(id: Long) {
+        if (_importBatchNotice.value?.id == id) _importBatchNotice.value = null
     }
 
     // ===== 局域网 Web 刷题 =====

@@ -3,6 +3,7 @@ package com.xjb.linti.data.import
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.QuestionGroupType
 
 data class DraftValidation(
     val reasons: List<String>,
@@ -45,10 +46,19 @@ object DraftValidator {
         if (answerRaw.isEmpty()) {
             reasons += MISSING_ANSWER
         }
-        val nonEmptyOptions = draft.options.filter { it.text.isNotBlank() }
+        val candidateOptions = if (
+            draft.groupType == QuestionGroupType.SHARED_OPTIONS &&
+            draft.options.isEmpty() &&
+            draft.sharedOptions.isNotEmpty()
+        ) {
+            draft.sharedOptions
+        } else {
+            draft.options
+        }
+        val nonEmptyOptions = candidateOptions.filter { it.text.isNotBlank() }
         val optionLabels = nonEmptyOptions.map { it.label.uppercase() }
         val duplicateLabels = optionLabels.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
-        val emptyOptionLabels = draft.options.filter { it.text.isBlank() }.map { it.label }
+        val emptyOptionLabels = candidateOptions.filter { it.text.isBlank() }.map { it.label }
         if ((draft.type == QuestionType.SINGLE || draft.type == QuestionType.MULTI) &&
             nonEmptyOptions.size < 2
         ) {

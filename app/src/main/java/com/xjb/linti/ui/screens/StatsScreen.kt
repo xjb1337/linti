@@ -85,6 +85,9 @@ fun StatsScreen(
     }
 
     val summary = snapshot?.summary
+    val eligibleWeakChapters = remember(snapshot?.weakChapters) {
+        snapshot?.weakChapters.orEmpty().filter { it.answered >= 1 && it.attemptCount > 0 }
+    }
     val visibleBanks = remember(banks, activeBankId) {
         activeBankId?.let { id -> banks.filter { it.id == id } } ?: banks
     }
@@ -207,6 +210,11 @@ fun StatsScreen(
                             color = palette.textPrimary,
                             modifier = Modifier.padding(bottom = 4.dp),
                         )
+                        Text(
+                            text = "按全部历史答题记录统计；仅对已作答项提供专项练习入口",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                        )
                         if (typeStats.isEmpty()) {
                             Text(
                                 text = "暂无答题记录",
@@ -222,15 +230,19 @@ fun StatsScreen(
                                     detailText = "答 ${stat.answeredCount} 次",
                                     accuracy = stat.accuracy,
                                     modifier = Modifier.testTag("stats-type-row-${stat.type.name}"),
-                                    onClick = {
-                                        scope.launch {
-                                            val result = viewModel.startWeakPointQuiz(
-                                                bankId = activeBankId,
-                                                type = stat.type,
-                                            )
-                                            if (result.started) onQuiz()
-                                            else viewModel.showMessage(result.message ?: "无法发起专项练习")
+                                    onClick = if (stat.answeredCount >= 1) {
+                                        {
+                                            scope.launch {
+                                                val result = viewModel.startWeakPointQuiz(
+                                                    bankId = activeBankId,
+                                                    type = stat.type,
+                                                )
+                                                if (result.started) onQuiz()
+                                                else viewModel.showMessage(result.message ?: "无法发起专项练习")
+                                            }
                                         }
+                                    } else {
+                                        null
                                     },
                                 )
                             }
@@ -238,9 +250,8 @@ fun StatsScreen(
                     }
                 }
             }
-            if (activeBankId != null && !snapshot?.weakChapters.isNullOrEmpty()) {
+            if (activeBankId != null && eligibleWeakChapters.isNotEmpty()) {
                 item(key = "stats-weak-chapters-card") {
-                    val weakChapters = snapshot?.weakChapters.orEmpty()
                     LintiCard(
                         modifier = Modifier.fillMaxWidth().testTag("stats-weak-chapters-card"),
                         shapeRadius = 20.dp,
@@ -254,7 +265,7 @@ fun StatsScreen(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = palette.textPrimary,
                             )
-                            weakChapters.forEachIndexed { index, metric ->
+                            eligibleWeakChapters.forEachIndexed { index, metric ->
                                 if (index > 0) ThinDivider()
                                 Row(
                                     modifier = Modifier.fillMaxWidth().testTag("stats-weak-chapter-${metric.chapterId}"),

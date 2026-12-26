@@ -42,7 +42,6 @@ class OpenAiCompatibleAiClient(
     httpClient: OkHttpClient = defaultHttpClient(),
     private val maxRetriesPerChunk: Int = DEFAULT_CHUNK_RETRIES,
     private val retryDelayMs: Long = DEFAULT_RETRY_DELAY_MS,
-    private val pdfPageBatchRenderer: ((File, List<Int>) -> List<MultimodalImageInput>)? = null,
 ) : AiClient {
     private val normalizedBaseUrl = AiEndpointValidator.normalizeBaseUrl(baseUrl).trimEnd('/')
     private val endpoint: String
@@ -800,14 +799,13 @@ class OpenAiCompatibleAiClient(
     }
 
     private fun renderPageBatchToImages(pdfFile: File, pageIndices: List<Int>): List<MultimodalImageInput> =
-        pdfPageBatchRenderer?.invoke(pdfFile, pageIndices)
-            ?: PdfPageRenderer.renderPagesToJpegBatch(pdfFile, pageIndices).map { (pageIndex, jpeg) ->
-                MultimodalImageInput(
-                    bytes = jpeg,
-                    mimeType = "image/jpeg",
-                    pageNumber = pageIndex + 1,
-                )
-            }
+        PdfPageRenderer.renderPagesToJpegBatch(pdfFile, pageIndices).map { (pageIndex, jpeg) ->
+            MultimodalImageInput(
+                bytes = jpeg,
+                mimeType = "image/jpeg",
+                pageNumber = pageIndex + 1,
+            )
+        }
 
     private suspend fun requestChunkWithRetry(
         chunk: String,

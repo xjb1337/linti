@@ -3,21 +3,20 @@ package com.xjb.linti.ui.screens
 import android.annotation.SuppressLint
 import com.xjb.linti.ui.components.HighlightableStemText
 import com.xjb.linti.ui.components.LintiChoiceCard
+import com.xjb.linti.ui.components.LintiChoiceCardStyle
+import com.xjb.linti.ui.components.LintiChoiceResult
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.LintiMarkdownText
+import com.xjb.linti.ui.components.defaultLintiChoiceResult
 import com.xjb.linti.ui.normalizeEliminationKey
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,8 +43,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BorderColor
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.LocalFireDepartment
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -55,6 +60,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,9 +68,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
@@ -73,6 +80,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.MistakeReason
@@ -95,6 +103,7 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.formatScore
 import com.xjb.linti.ui.theme.LintiMotion
+import kotlinx.coroutines.launch
 
 internal data class QuizPageSlice(
     val mode: PracticeMode,
@@ -133,13 +142,6 @@ internal fun QuizQuestionPage(
     onHighlightClearSheetChange: (Boolean) -> Unit,
     onInputFocusChanged: (Boolean) -> Unit,
     onFollowUpFocusChanged: (Boolean) -> Unit = {},
-    allCommitted: Boolean,
-    isLast: Boolean,
-    correctCount: Int,
-    wrongCount: Int,
-    totalCount: Int,
-    onWrongBook: () -> Unit,
-    onBackToBank: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
@@ -156,133 +158,112 @@ internal fun QuizQuestionPage(
     }
     val isXPair = question.isXPairMatch
     val (xPairFg, xPairBg) = xPairColors(palette)
-    val streakPulse = remember { Animatable(1f) }
-    LaunchedEffect(consecutiveCorrect) {
-        if (consecutiveCorrect >= 3) {
-            streakPulse.snapTo(0.88f)
-            streakPulse.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.55f, stiffness = Spring.StiffnessMedium),
-            )
-        }
+    val showPageNumber = remember(question.stem) { shouldShowQuizQuestionNumber(question.stem) }
+    var highlightMode by rememberSaveable(question.questionId) { mutableStateOf(false) }
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    var viewportTop by remember { mutableStateOf(0f) }
+    var viewportBottom by remember { mutableStateOf(0f) }
+    var feedbackTop by remember { mutableStateOf<Float?>(null) }
+    val hasUserAnswer = currentAnswer.isNotBlank()
+    val isResultOutOfView = feedbackTop?.let { top ->
+        top < viewportTop + 8f || top > viewportBottom - 48f
+    } == true
+    LaunchedEffect(feedbackVisible, question.questionId) {
+        if (!feedbackVisible) feedbackTop = null
     }
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .onGloballyPositioned { coordinates ->
+                val position = coordinates.positionInRoot()
+                viewportTop = position.y
+                viewportBottom = position.y + coordinates.size.height
+            },
     ) {
-        if (isXPair && xPairQuiz != null) {
-            XPairGroupHeader(
-                currentQuestion = question,
-                groupMembers = groupMembersWithIndex,
-                quiz = xPairQuiz,
-                outcomeProvider = viewModel::outcomeFor,
-                fontScale = fontScale,
-                onJumpToIndex = { targetIndex -> viewModel.goToQuestion(targetIndex) },
-            )
-        }
-        FlowRow(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            FlowRow(
-                modifier = Modifier.align(Alignment.CenterVertically),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                StatusPill(
-                    text = if (isXPair) question.displayType.shortLabel else question.type.label,
-                    color = if (isXPair) xPairFg else palette.primary,
-                    background = if (isXPair) xPairBg else palette.primaryPale,
+            if (isXPair && xPairQuiz != null) {
+                XPairGroupHeader(
+                    currentQuestion = question,
+                    groupMembers = groupMembersWithIndex,
+                    quiz = xPairQuiz,
+                    outcomeProvider = viewModel::outcomeFor,
+                    fontScale = fontScale,
+                    onJumpToIndex = { targetIndex -> viewModel.goToQuestion(targetIndex) },
                 )
-                if (!isXPair && question.groupType == QuestionGroupType.SHARED_OPTIONS && question.sharedStem.isNullOrBlank()) {
-                    StatusPill(
-                        text = if (groupPosition != null) "共用备选答案 $groupPosition" else "共用备选答案",
-                        color = palette.primary,
-                        background = palette.primaryPale,
-                    )
-                }
-                if (question.origin == com.xjb.linti.domain.QuestionOrigin.AI_GENERATED) {
-                    StatusPill("AI 出题", color = palette.aiAccent, background = palette.aiSoft)
-                }
-                if (pageState.mode == PracticeMode.EXAM) {
-                    StatusPill(
-                        text = "${formatScore(question.points)} 分",
-                        color = palette.warning,
-                        background = palette.warningSoft,
-                    )
-                }
             }
             Row(
-                modifier = Modifier.align(Alignment.CenterVertically),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                AnimatedVisibility(
-                    visible = consecutiveCorrect >= 3,
-                    enter = fadeIn(tween(LintiMotion.QuickMillis)) + scaleIn(
-                        initialScale = 0.85f,
-                        animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
-                    ),
-                    exit = fadeOut(tween(LintiMotion.QuickMillis)) + scaleOut(targetScale = 0.9f),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .graphicsLayer {
-                                scaleX = streakPulse.value
-                                scaleY = streakPulse.value
-                            }
-                            .clip(CircleShape)
-                            .background(palette.successSoft)
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
-                            .testTag("quiz-streak-pill"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                    ) {
-                        Icon(
-                            Icons.Outlined.LocalFireDepartment,
-                            contentDescription = null,
-                            tint = palette.success,
-                            modifier = Modifier.size(13.dp),
-                        )
-                        Text(
-                            text = "连对 ×$consecutiveCorrect",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.success,
-                            maxLines = 1,
-                        )
-                    }
+                if (!isXPair) {
+                    QuizTypeBadge(
+                        text = question.type.label,
+                        color = if (isXPair) xPairFg else palette.primary,
+                        background = if (isXPair) xPairBg else palette.primaryPale,
+                    )
                 }
-                Text(
-                    text = "$pageNumber / $totalQuestions",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                )
-                RecentHistoryDots(pageState.recentHistory)
-                if (pageState.mode != PracticeMode.EXAM) {
-                    val mastered = pageState.mastered
-                    TextButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            viewModel.toggleMastered(question.questionId)
-                        },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("quiz-mastered-toggle"),
-                    ) {
-                        Text(
-                            text = if (mastered) "已斩" else "斩题",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (mastered) palette.warning else palette.textSecondary,
-                            maxLines = 1,
-                        )
-                    }
+                if (showPageNumber) {
+                    Text(
+                        text = "第 $pageNumber 题",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .semantics {
+                                contentDescription = "第 $pageNumber 题，共 $totalQuestions 题"
+                            },
+                    )
+                }
+                if (!isXPair &&
+                    question.groupType == QuestionGroupType.SHARED_OPTIONS &&
+                    question.sharedStem.isNullOrBlank()
+                ) {
+                    Text(
+                        text = if (groupPosition != null) "共用备选答案 $groupPosition" else "共用备选答案",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primary,
+                        maxLines = 1,
+                    )
+                }
+                if (pageState.mode == PracticeMode.EXAM) {
+                    Text(
+                        text = "${formatScore(question.points)} 分",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.warning,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        highlightMode = !highlightMode
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics {
+                            contentDescription = if (highlightMode) "退出标重点模式" else "标重点"
+                        }
+                        .testTag("quiz-highlight-toggle"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.BorderColor,
+                        contentDescription = null,
+                        tint = if (highlightMode) palette.warning else palette.textSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
             }
-        }
         val highlightsFlow = remember(question.questionId) {
             viewModel.observeQuestionHighlights(question.questionId)
         }
@@ -290,66 +271,117 @@ internal fun QuizQuestionPage(
         HighlightableStemText(
             stem = question.stem,
             spans = stemHighlights,
-            style = scaledTextStyle(MaterialTheme.typography.bodyLarge, fontScale),
+            style = scaledTextStyle(
+                MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp),
+                fontScale,
+            ),
             onAddHighlight = { start, end, color ->
                 viewModel.addQuestionHighlight(question.questionId, question.stem.length, start, end, color)
             },
             onClearHighlights = { viewModel.clearQuestionHighlights(question.questionId) },
             onClearSheetVisibilityChange = onHighlightClearSheetChange,
+            showToolbar = false,
+            highlightMode = highlightMode,
+            onHighlightModeChange = { highlightMode = it },
         )
         QuestionImages(question.images)
         when (question.type) {
             QuestionType.SINGLE, QuestionType.MULTI -> {
                 val selectedLetters = remember(currentAnswer) { AnswerNormalizer.lettersIn(currentAnswer) }
                 val correctLetters = remember(question.correctAnswer) { AnswerNormalizer.lettersIn(question.correctAnswer) }
-                question.options.forEach { option ->
-                    val optionKey = normalizeEliminationKey(option.label)
-                    val upperLabel = option.label.uppercase()
-                    QuizChoiceRow(
-                        badge = option.label,
-                        text = option.text,
-                        selected = upperLabel in selectedLetters,
-                        multiSelect = question.type == QuestionType.MULTI,
-                        reveal = reveal,
-                        correct = upperLabel in correctLetters,
-                        fontScale = fontScale,
-                        onClick = { onSelectOption(option.label) },
-                        eliminated = optionKey in eliminatedKeys,
-                        canEliminate = canEliminate,
-                        onToggleEliminate = { onToggleEliminate(option.label) },
-                        shakeOnWrong = pageState.mode != PracticeMode.EXAM,
-                    )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    question.options.forEach { option ->
+                        val optionKey = normalizeEliminationKey(option.label)
+                        val upperLabel = option.label.uppercase()
+                        val selected = upperLabel in selectedLetters
+                        val correct = upperLabel in correctLetters
+                        val optionMark = quizOptionMark(
+                            selected = selected,
+                            correct = correct,
+                            reveal = reveal,
+                            hasUserAnswer = hasUserAnswer,
+                            reciting = pageState.recitingActive,
+                        )
+                        QuizChoiceRow(
+                            badge = option.label,
+                            text = option.text,
+                            selected = selected,
+                            multiSelect = question.type == QuestionType.MULTI,
+                            reveal = reveal,
+                            correct = correct,
+                            fontScale = fontScale,
+                            onClick = { onSelectOption(option.label) },
+                            eliminated = optionKey in eliminatedKeys,
+                            canEliminate = canEliminate,
+                            onToggleEliminate = { onToggleEliminate(option.label) },
+                            shakeOnWrong = pageState.mode != PracticeMode.EXAM,
+                            quizStyle = true,
+                            optionMark = optionMark,
+                        )
+                    }
                 }
             }
 
             QuestionType.JUDGE -> {
                 val correctIsTrue = AnswerNormalizer.normalizeJudge(question.correctAnswer) == "true"
-                QuizChoiceRow(
-                    badge = "A",
-                    text = "正确",
-                    selected = currentAnswer == "true",
-                    reveal = reveal,
-                    correct = correctIsTrue,
-                    fontScale = fontScale,
-                    onClick = { onSelectOption("true") },
-                    eliminated = "true" in eliminatedKeys,
-                    canEliminate = canEliminate,
-                    onToggleEliminate = { onToggleEliminate("true") },
-                    shakeOnWrong = pageState.mode != PracticeMode.EXAM,
-                )
-                QuizChoiceRow(
-                    badge = "B",
-                    text = "错误",
-                    selected = currentAnswer == "false",
-                    reveal = reveal,
-                    correct = !correctIsTrue,
-                    fontScale = fontScale,
-                    onClick = { onSelectOption("false") },
-                    eliminated = "false" in eliminatedKeys,
-                    canEliminate = canEliminate,
-                    onToggleEliminate = { onToggleEliminate("false") },
-                    shakeOnWrong = pageState.mode != PracticeMode.EXAM,
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val trueSelected = currentAnswer == "true"
+                    val trueMark = quizOptionMark(
+                        selected = trueSelected,
+                        correct = correctIsTrue,
+                        reveal = reveal,
+                        hasUserAnswer = hasUserAnswer,
+                        reciting = pageState.recitingActive,
+                    )
+                    QuizChoiceRow(
+                        badge = "A",
+                        text = "正确",
+                        selected = trueSelected,
+                        reveal = reveal,
+                        correct = correctIsTrue,
+                        fontScale = fontScale,
+                        onClick = { onSelectOption("true") },
+                        eliminated = "true" in eliminatedKeys,
+                        canEliminate = canEliminate,
+                        onToggleEliminate = { onToggleEliminate("true") },
+                        shakeOnWrong = pageState.mode != PracticeMode.EXAM,
+                        quizStyle = true,
+                        optionMark = trueMark,
+                    )
+                    val falseSelected = currentAnswer == "false"
+                    val falseMark = quizOptionMark(
+                        selected = falseSelected,
+                        correct = !correctIsTrue,
+                        reveal = reveal,
+                        hasUserAnswer = hasUserAnswer,
+                        reciting = pageState.recitingActive,
+                    )
+                    QuizChoiceRow(
+                        badge = "B",
+                        text = "错误",
+                        selected = falseSelected,
+                        reveal = reveal,
+                        correct = !correctIsTrue,
+                        fontScale = fontScale,
+                        onClick = { onSelectOption("false") },
+                        eliminated = "false" in eliminatedKeys,
+                        canEliminate = canEliminate,
+                        onToggleEliminate = { onToggleEliminate("false") },
+                        shakeOnWrong = pageState.mode != PracticeMode.EXAM,
+                        quizStyle = true,
+                        optionMark = falseMark,
+                    )
+                }
             }
 
             QuestionType.FILL -> {
@@ -407,16 +439,22 @@ internal fun QuizQuestionPage(
             ),
             exit = ExitTransition.None,
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .onGloballyPositioned { feedbackTop = it.positionInRoot().y },
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 AnswerFeedback(
                     question = question,
                     outcome = outcome,
                     userAnswer = currentAnswer,
+                    reciting = pageState.recitingActive,
+                    consecutiveCorrect = consecutiveCorrect,
+                    recentHistory = pageState.recentHistory,
                     viewModel = viewModel,
                     fontScale = fontScale,
                     noteRefresh = noteRefresh,
                     showAnswerSummary = question.type != QuestionType.ESSAY,
-                    reciting = pageState.recitingActive,
                     mistakeReason = pageState.mistakeReason,
                     onSelectMistakeReason = { reason ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -440,18 +478,24 @@ internal fun QuizQuestionPage(
                 }
             }
         }
-        if (pageState.mode != PracticeMode.EXAM && allCommitted && isLast) {
-            RoundCompleteCard(
-                correct = correctCount,
-                wrong = wrongCount,
-                total = totalCount,
-                onWrongBook = onWrongBook,
-                onBackToBank = onBackToBank,
+        }
+        if (isCurrentPage && feedbackVisible && isResultOutOfView) {
+            OutlinedActionButton(
+                text = "查看结果",
+                onClick = {
+                    feedbackTop?.let { top ->
+                        val delta = top - viewportTop - 16f
+                        val target = (scrollState.value + delta.toInt()).coerceIn(0, scrollState.maxValue)
+                        coroutineScope.launch { scrollState.animateScrollTo(target) }
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 10.dp),
             )
         }
     }
 }
-
 @Composable
 internal fun XPairGroupHeader(
     currentQuestion: QuizQuestion,
@@ -680,7 +724,16 @@ internal fun QuizChoiceRow(
     canEliminate: Boolean = false,
     onToggleEliminate: (() -> Unit)? = null,
     shakeOnWrong: Boolean = false,
+    quizStyle: Boolean = false,
+    optionMark: QuizOptionMark? = null,
 ) {
+    val cardResult = when (optionMark) {
+        QuizOptionMark.CORRECT -> LintiChoiceResult.CorrectSelected
+        QuizOptionMark.WRONG -> LintiChoiceResult.WrongSelected
+        QuizOptionMark.MISSED -> LintiChoiceResult.MissedCorrect
+        QuizOptionMark.REFERENCE -> LintiChoiceResult.Reference
+        QuizOptionMark.NONE, QuizOptionMark.SELECTED, null -> defaultLintiChoiceResult(selected, reveal, correct)
+    }
     LintiChoiceCard(
         label = badge,
         text = text,
@@ -688,13 +741,41 @@ internal fun QuizChoiceRow(
         multiSelect = multiSelect,
         reveal = reveal,
         correct = correct,
-        textStyle = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+        textStyle = scaledTextStyle(
+            if (quizStyle) {
+                MaterialTheme.typography.bodyMedium.copy(fontSize = 17.sp, lineHeight = 26.sp)
+            } else {
+                MaterialTheme.typography.bodyMedium
+            },
+            fontScale,
+        ),
         modifier = Modifier.testTag("quiz-option-$badge"),
         eliminated = eliminated,
         canEliminate = canEliminate,
         onToggleEliminate = onToggleEliminate,
         shakeOnWrong = shakeOnWrong,
+        style = if (quizStyle) LintiChoiceCardStyle.Quiz else LintiChoiceCardStyle.Standard,
+        result = cardResult,
         onClick = onClick,
+    )
+}
+
+@Composable
+private fun QuizTypeBadge(
+    text: String,
+    color: Color,
+    background: Color,
+) {
+    Text(
+        text = text,
+        color = color,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(background)
+            .padding(horizontal = 7.dp, vertical = 3.dp),
     )
 }
 
@@ -738,12 +819,15 @@ private fun AnswerFeedback(
     noteRefresh: Int,
     showAnswerSummary: Boolean = true,
     reciting: Boolean = false,
+    consecutiveCorrect: Int = 0,
+    recentHistory: List<Boolean> = emptyList(),
     mistakeReason: MistakeReason? = null,
     onSelectMistakeReason: (MistakeReason?) -> Unit = {},
     showRelatedQuizButton: Boolean = false,
     onOpenNote: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val haptic = LocalHapticFeedback.current
     val stats = viewModel.attemptStatsFor(question.questionId)
     val note by produceState(
         initialValue = "",
@@ -759,57 +843,170 @@ private fun AnswerFeedback(
     ) {
         value = if (showRelatedQuizButton) viewModel.findRelatedQuestionIds(question.questionId) else emptyList()
     }
-    val accent = when (outcome) {
-        QuestionOutcome.CORRECT -> palette.success
-        QuestionOutcome.WRONG -> palette.error
-        else -> if (reciting) palette.primary else palette.textSecondary
+    val comparison = remember(question, userAnswer, reciting) {
+        buildQuizAnswerComparison(question, userAnswer, reciting)
     }
-    val headerBg = when (outcome) {
-        QuestionOutcome.CORRECT -> palette.successSoft
-        QuestionOutcome.WRONG -> palette.errorSoft
-        else -> if (reciting) palette.primaryPale else palette.surfaceContainer
-    }
-    LintiCard(
-        containerColor = palette.surface,
-        borderColor = accent.copy(alpha = 0.28f),
-        shapeRadius = 20.dp,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            // 顶部清晰语义判分条，窄屏/大字号自动换行不挤压标题
+    var reasonExpanded by rememberSaveable(question.questionId) { mutableStateOf(false) }
+    val noteLines = note.lines().filter { it.isNotBlank() }
+    val notePreview = noteLines.take(4).joinToString("\n")
+    val difference = buildList {
+        if (comparison.missedLabels.isNotEmpty()) add("漏选 ${comparison.missedLabels.joinToString("")}")
+        if (comparison.wrongLabels.isNotEmpty()) add("错选 ${comparison.wrongLabels.joinToString("")}")
+    }.joinToString(" · ")
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        ThinDivider()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             FlowRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(headerBg)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                if (showAnswerSummary || outcome != QuestionOutcome.UNANSWERED) {
+                QuizOutcomeLabel(outcome = outcome, reciting = reciting, fontScale = fontScale)
+                if (showAnswerSummary) {
                     Text(
-                        text = when (outcome) {
-                            QuestionOutcome.CORRECT -> "回答正确"
-                            QuestionOutcome.WRONG -> "回答错误"
-                            else -> if (reciting) "背题参考" else "尚未作答"
-                        },
-                        style = scaledTextStyle(MaterialTheme.typography.titleMedium, fontScale),
-                        fontWeight = FontWeight.Bold,
-                        color = accent,
-                        modifier = Modifier
-                            .align(Alignment.CenterVertically)
-                            .padding(end = 8.dp),
+                        text = "正确答案：${comparison.correctText}",
+                        style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.success,
                     )
+                    if (comparison.showUserAnswer && comparison.userText != null) {
+                        Text(
+                            text = "你的选择：${comparison.userText}",
+                            style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                            fontWeight = FontWeight.SemiBold,
+                            color = when (outcome) {
+                                QuestionOutcome.CORRECT -> palette.success
+                                QuestionOutcome.WRONG -> palette.error
+                                QuestionOutcome.UNANSWERED -> palette.textSecondary
+                            },
+                        )
+                    }
                 }
+            }
+            if (difference.isNotBlank()) {
                 Text(
-                    text = "本人作答 ${stats.total} 次 · 正确率 ${formatPercent(stats.accuracy)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.textSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.align(Alignment.CenterVertically),
+                    text = difference,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.error,
                 )
             }
-            if (outcome == QuestionOutcome.WRONG) {
+            if (stats.total > 0 ||
+                recentHistory.isNotEmpty() ||
+                outcome == QuestionOutcome.CORRECT && consecutiveCorrect >= 3
+            ) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (stats.total > 0) {
+                        Text(
+                            text = "本题累计作答 ${stats.total} 次 · 正确率 ${formatPercent(stats.accuracy)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                        )
+                    }
+                    RecentHistoryDots(recentHistory)
+                    if (outcome == QuestionOutcome.CORRECT && consecutiveCorrect >= 3) {
+                        Row(
+                            modifier = Modifier.testTag("quiz-streak-pill"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.LocalFireDepartment,
+                                contentDescription = null,
+                                tint = palette.success,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "连对 ×$consecutiveCorrect",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.success,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        ThinDivider()
+        Column(
+            modifier = Modifier
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "试题解析",
+                    style = scaledTextStyle(
+                        MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 24.sp),
+                        fontScale,
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                )
+                if (question.origin == com.xjb.linti.domain.QuestionOrigin.AI_GENERATED) {
+                    Text(
+                        text = "AI 生成",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.aiAccent,
+                    )
+                }
+            }
+            SelectionContainer {
+                LintiMarkdownText(
+                    markdown = if (question.explanation.isBlank()) "暂无原题解析" else question.explanation,
+                    style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                    color = palette.textPrimary,
+                )
+            }
+        }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            FlowRow(
+                modifier = Modifier
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (outcome == QuestionOutcome.WRONG) {
+                    TextButton(
+                        onClick = { reasonExpanded = !reasonExpanded },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text(if (mistakeReason == null) "记错因" else "错因：${mistakeReason.label}")
+                    }
+                }
+                TextButton(
+                    onClick = onOpenNote,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp),
+                ) {
+                    Text(if (notePreview.isBlank()) "写笔记" else "编辑笔记")
+                }
+                if (showRelatedQuizButton && relatedIds.isNotEmpty()) {
+                    TextButton(
+                        onClick = { viewModel.startRelatedQuiz(question.bankId, relatedIds) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("quiz-related-button"),
+                    ) {
+                        Text("相似题 (${relatedIds.size})")
+                    }
+                }
+            }
+            if (outcome == QuestionOutcome.WRONG && reasonExpanded) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -821,7 +1018,10 @@ private fun AnswerFeedback(
                         val selected = mistakeReason == reason
                         LintiFilterChip(
                             selected = selected,
-                            onClick = { onSelectMistakeReason(if (selected) null else reason) },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSelectMistakeReason(if (selected) null else reason)
+                            },
                             label = reason.label,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -830,61 +1030,13 @@ private fun AnswerFeedback(
                     }
                 }
             }
-            if (showAnswerSummary) {
+            if (notePreview.isNotBlank()) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "正确答案：" + AnswerNormalizer.displayAnswer(question.type, question.correctAnswer),
-                        style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.success,
-                    )
-                    if (userAnswer.isNotBlank()) {
-                        Text(
-                            text = "你的答案：" + AnswerNormalizer.displayAnswer(question.type, userAnswer),
-                            style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
-                            color = when (outcome) {
-                                QuestionOutcome.CORRECT -> palette.success
-                                QuestionOutcome.WRONG -> palette.error
-                                QuestionOutcome.UNANSWERED -> palette.textSecondary
-                            },
-                        )
-                    }
-                }
-            }
-            ThinDivider()
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "解析",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.textSecondary,
-                )
-                SelectionContainer {
-                    LintiMarkdownText(
-                        markdown = if (question.explanation.isBlank()) "暂无解析" else question.explanation,
-                        style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
-                        color = palette.textPrimary,
-                    )
-                }
-            }
-            ThinDivider()
-            val noteLines = note.lines().filter { it.isNotBlank() }
-            val notePreview = noteLines.take(4).joinToString("\n")
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "笔记",
-                        style = MaterialTheme.typography.labelMedium,
+                        text = "我的笔记",
+                        style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary,
-                        modifier = Modifier.weight(1f),
                     )
-                    TextButton(
-                        onClick = onOpenNote,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(if (notePreview.isBlank()) "添加" else "编辑")
-                    }
-                }
-                if (notePreview.isNotBlank()) {
                     LintiMarkdownText(
                         markdown = if (noteLines.size > 4) "$notePreview\n…" else notePreview,
                         style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale),
@@ -892,93 +1044,46 @@ private fun AnswerFeedback(
                     )
                 }
             }
-            if (showRelatedQuizButton && relatedIds.isNotEmpty()) {
-                OutlinedActionButton(
-                    text = "刷相似题 (${relatedIds.size})",
-                    onClick = { viewModel.startRelatedQuiz(question.bankId, relatedIds) },
-                    modifier = Modifier.fillMaxWidth().testTag("quiz-related-button"),
-                )
-            }
         }
     }
 }
 
 @Composable
-private fun RoundCompleteCard(
-    correct: Int,
-    wrong: Int,
-    total: Int,
-    onWrongBook: () -> Unit,
-    onBackToBank: () -> Unit,
+private fun QuizOutcomeLabel(
+    outcome: QuestionOutcome,
+    reciting: Boolean,
+    fontScale: Float,
 ) {
     val palette = LocalLintiPalette.current
-    val haptic = LocalHapticFeedback.current
-    val accuracy = if (total == 0) 0.0 else correct.toDouble() / total
-    val badgeColor = when {
-        total == 0 -> palette.heroSecondary
-        accuracy >= 0.8 -> palette.heroSuccess
-        accuracy >= 0.6 -> palette.heroWarning
-        else -> palette.heroError
+    val label = when (outcome) {
+        QuestionOutcome.CORRECT -> "回答正确"
+        QuestionOutcome.WRONG -> "回答错误"
+        QuestionOutcome.UNANSWERED -> if (reciting) "背题参考" else "尚未作答"
     }
-    val entryScale = remember { Animatable(0.94f) }
-    val entryAlpha = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        entryAlpha.animateTo(1f, tween(LintiMotion.QuickMillis, easing = LintiMotion.EaseOut))
+    val tint = when (outcome) {
+        QuestionOutcome.CORRECT -> palette.success
+        QuestionOutcome.WRONG -> palette.error
+        QuestionOutcome.UNANSWERED -> if (reciting) palette.primary else palette.textSecondary
     }
-    LaunchedEffect(Unit) {
-        entryScale.animateTo(
-            targetValue = 1f,
-            animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-        )
-    }
-    LintiCard(
-        modifier = Modifier.graphicsLayer {
-            scaleX = entryScale.value
-            scaleY = entryScale.value
-            alpha = entryAlpha.value
-        },
-        containerColor = palette.heroContainer,
-        shapeRadius = 22.dp,
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = "本轮完成",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.onHeroContainer,
-                    )
-                    Text(
-                        text = "对 $correct · 错 $wrong · 正确率 ${formatPercent(accuracy)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.heroSecondary,
-                    )
-                }
-                StatusPill(
-                    text = formatPercent(accuracy),
-                    color = badgeColor,
-                    background = badgeColor.copy(alpha = 0.18f),
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (wrong > 0) {
-                    PrimaryActionButton(
-                        text = "查看错题",
-                        onClick = onWrongBook,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                OutlinedActionButton(
-                    text = "返回题库",
-                    onClick = onBackToBank,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
+        Icon(
+            imageVector = when (outcome) {
+                QuestionOutcome.CORRECT -> Icons.Outlined.Check
+                QuestionOutcome.WRONG -> Icons.Outlined.Close
+                QuestionOutcome.UNANSWERED -> Icons.Outlined.Visibility
+            },
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = label,
+            style = scaledTextStyle(MaterialTheme.typography.labelLarge, fontScale),
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+        )
     }
 }

@@ -69,6 +69,7 @@ import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.domain.ImportJob
 import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.domain.ImportStatus
+import com.xjb.linti.ui.ImportFailureType
 import com.xjb.linti.ui.ImportProgressUiState
 import com.xjb.linti.ui.OcrImportSource
 import com.xjb.linti.ui.components.FeatureTile
@@ -350,6 +351,7 @@ internal fun ImportProgressStatusBlock(
     onCancelActiveImport: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onClearImportError: () -> Unit,
+    onReplaceFile: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     if (importProgress.isImporting) {
@@ -399,9 +401,16 @@ internal fun ImportProgressStatusBlock(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
-                if ("AI" in errorMsg || "Key" in errorMsg || "认证" in errorMsg) {
+                if (importProgress.failureType == ImportFailureType.AI_SETTINGS) {
                     TextButton(onClick = onOpenAiSettings) {
                         Text("前往 AI 设置")
+                    }
+                } else if (
+                    importProgress.failureType == ImportFailureType.EMPTY_CONTENT &&
+                    onReplaceFile != null
+                ) {
+                    TextButton(onClick = onReplaceFile) {
+                        Text("换一个文件")
                     }
                 }
                 TextButton(onClick = onClearImportError) {

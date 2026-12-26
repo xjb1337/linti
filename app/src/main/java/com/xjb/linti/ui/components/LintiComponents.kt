@@ -859,7 +859,7 @@ fun LintiFilterChip(
         selected = selected,
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.heightIn(min = 44.dp),
+        modifier = modifier.heightIn(min = 48.dp),
         shape = CircleShape,
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge) },
         leadingIcon = if (resolvedIcon != null) {

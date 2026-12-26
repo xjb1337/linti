@@ -103,13 +103,33 @@ data class ImportProgressUiState(
     val method: ImportMethod = ImportMethod.LOCAL_ONLY,
     val kind: DocumentKind? = null,
     val error: String? = null,
+    val failureType: ImportFailureType = ImportFailureType.NONE,
     val awaitingPdfDecision: Boolean = false,
     val activeOcrSource: OcrImportSource? = null,
 )
 
+enum class ImportFailureType {
+    NONE,
+    AI_SETTINGS,
+    EMPTY_CONTENT,
+    NETWORK,
+    WRITE,
+    UNKNOWN,
+}
+
 enum class ImportNavigationTarget {
     REVIEW,
 }
+
+data class ImportBatchNotice(
+    val id: Long = 0L,
+    val bankId: Long,
+    val bankName: String,
+    val questionIds: List<Long>,
+    val skippedDuplicates: Int = 0,
+    val pendingCount: Int = 0,
+    val createdBank: Boolean = false,
+)
 
 data class ImportUiState(
     val isImporting: Boolean = false,
@@ -146,8 +166,14 @@ data class ImportUiState(
     val pendingCount: Int get() = drafts.count { it.needsReview }
     val confirmedCount: Int get() = drafts.count { !it.needsReview }
 
-    val blockingDraftCount: Int
-        get() = if (isSplitFile || requiresValidAnswers) drafts.count { it.needsReview || it.answer.isBlank() } else 0
+    internal val blockingAnalysis: ImportBlockingAnalysis
+        get() = analyzeImportBlocking(
+            drafts = drafts,
+            splitProblems = splitProblems,
+            isSplitFile = isSplitFile,
+            requiresValidAnswers = requiresValidAnswers,
+        )
+    internal val blockingDraftCount: Int get() = blockingAnalysis.count
     val saveBlocked: Boolean get() = blockingDraftCount > 0
 
     fun originalImagePreviewPathFor(index: Int): String? {

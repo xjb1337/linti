@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -66,6 +67,30 @@ import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.bestOnColor
 
+enum class LintiChoiceCardStyle {
+    Standard,
+    Quiz,
+}
+
+enum class LintiChoiceResult {
+    None,
+    CorrectSelected,
+    WrongSelected,
+    MissedCorrect,
+    Reference,
+}
+
+internal fun defaultLintiChoiceResult(
+    selected: Boolean,
+    reveal: Boolean,
+    correct: Boolean,
+): LintiChoiceResult = when {
+    reveal && selected && correct -> LintiChoiceResult.CorrectSelected
+    reveal && selected -> LintiChoiceResult.WrongSelected
+    reveal && correct -> LintiChoiceResult.Reference
+    else -> LintiChoiceResult.None
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun LintiChoiceCard(
@@ -81,10 +106,13 @@ fun LintiChoiceCard(
     canEliminate: Boolean = false,
     onToggleEliminate: (() -> Unit)? = null,
     shakeOnWrong: Boolean = false,
+    style: LintiChoiceCardStyle = LintiChoiceCardStyle.Standard,
+    result: LintiChoiceResult = defaultLintiChoiceResult(selected, reveal, correct),
     onClick: () -> Unit,
 ) {
     val p = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
+    val isQuizStyle = style == LintiChoiceCardStyle.Quiz
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -98,7 +126,7 @@ fun LintiChoiceCard(
         animationSpec = tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut),
         label = "choice alpha",
     )
-    val isWrongRevealed = reveal && selected && !correct
+    val isWrongRevealed = result == LintiChoiceResult.WrongSelected
     var wasWrongRevealed by remember { mutableStateOf(isWrongRevealed) }
     val shakeOffset = remember { Animatable(0f) }
     LaunchedEffect(isWrongRevealed, shakeOnWrong) {
@@ -112,23 +140,40 @@ fun LintiChoiceCard(
         wasWrongRevealed = isWrongRevealed
     }
 
-    val highlighted = selected || (reveal && correct)
-    val targetBg = when {
-        reveal && correct -> p.successSoft
-        reveal && selected -> p.errorSoft
-        selected -> p.primarySoft
-        isEliminatedVisual -> p.surfaceContainer.copy(alpha = 0.7f)
-        else -> p.surface
+    val highlighted = selected || result != LintiChoiceResult.None
+    val targetBg = if (isQuizStyle) {
+        when {
+            result == LintiChoiceResult.WrongSelected -> p.errorSoft
+            result == LintiChoiceResult.CorrectSelected -> p.successSoft
+            result == LintiChoiceResult.MissedCorrect -> p.successSoft.copy(alpha = 0.55f)
+            result == LintiChoiceResult.Reference -> p.successSoft.copy(alpha = 0.7f)
+            selected -> p.primarySoft
+            isEliminatedVisual -> Color.Transparent
+            else -> Color.Transparent
+        }
+    } else {
+        when {
+            result == LintiChoiceResult.CorrectSelected || result == LintiChoiceResult.Reference -> p.successSoft
+            result == LintiChoiceResult.MissedCorrect -> p.successSoft.copy(alpha = 0.65f)
+            result == LintiChoiceResult.WrongSelected -> p.errorSoft
+            selected -> p.primarySoft
+            isEliminatedVisual -> p.surfaceContainer.copy(alpha = 0.7f)
+            else -> p.surface
+        }
     }
     val targetBorder = when {
-        reveal && correct -> p.success.copy(alpha = 0.72f)
-        reveal && selected -> p.error.copy(alpha = 0.72f)
+        result == LintiChoiceResult.CorrectSelected || result == LintiChoiceResult.Reference ->
+            p.success.copy(alpha = 0.72f)
+        result == LintiChoiceResult.MissedCorrect -> p.success.copy(alpha = 0.72f)
+        result == LintiChoiceResult.WrongSelected -> p.error.copy(alpha = 0.72f)
         selected -> p.primary.copy(alpha = 0.8f)
         else -> p.line.copy(alpha = 0.42f)
     }
     val ink = when {
-        reveal && correct -> p.success
-        reveal && selected -> p.error
+        result == LintiChoiceResult.CorrectSelected ||
+            result == LintiChoiceResult.MissedCorrect ||
+            result == LintiChoiceResult.Reference -> p.success
+        result == LintiChoiceResult.WrongSelected -> p.error
         selected -> p.primary
         else -> p.textSecondary
     }
@@ -142,16 +187,32 @@ fun LintiChoiceCard(
         tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut),
         label = "choice border",
     )
+    val targetBadgeBg = if (isQuizStyle) {
+        when {
+            result == LintiChoiceResult.CorrectSelected -> p.success
+            result == LintiChoiceResult.WrongSelected -> p.error
+            result == LintiChoiceResult.MissedCorrect || result == LintiChoiceResult.Reference -> Color.Transparent
+            selected -> p.primary
+            else -> p.surface
+        }
+    } else {
+        if (highlighted) ink else p.surfaceContainer
+    }
     val badgeBg by animateColorAsState(
-        if (highlighted) ink else p.surfaceContainer,
+        targetBadgeBg,
         tween(LintiMotion.TransitionMillis, easing = LintiMotion.EaseOut),
         label = "choice badge bg",
     )
-    val badgeText = if (highlighted) bestOnColor(ink) else p.textPrimary
+    val badgeText = if (targetBadgeBg == Color.Transparent) ink else bestOnColor(targetBadgeBg)
     val description = buildString {
         append(label); append("，"); append(text)
-        if (reveal && correct) append("，正确选项") else if (reveal && selected) append("，错误选项")
-        if (selected) append("，已选")
+        when (result) {
+            LintiChoiceResult.CorrectSelected -> append("，已选，正确")
+            LintiChoiceResult.WrongSelected -> append("，已选，错选")
+            LintiChoiceResult.MissedCorrect -> append("，漏选")
+            LintiChoiceResult.Reference -> append("，正确")
+            LintiChoiceResult.None -> if (selected) append("，已选")
+        }
         if (isEliminatedVisual) append("，已排除")
     }
     val displayTextStyle = if (isEliminatedVisual) {
@@ -159,7 +220,7 @@ fun LintiChoiceCard(
     } else {
         textStyle
     }
-    val shape = RoundedCornerShape(18.dp)
+    val shape = RoundedCornerShape(if (isQuizStyle) 8.dp else 18.dp)
     val handleTap = {
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onClick()
@@ -222,13 +283,19 @@ fun LintiChoiceCard(
                 scaleX = scale
                 scaleY = scale
             }
-            .heightIn(min = 60.dp)
+            .heightIn(min = if (isQuizStyle) 56.dp else 60.dp)
             .clip(shape)
             .background(bg)
-            .border(
-                width = if (highlighted) LintiBorders.selected else LintiBorders.hairline,
-                color = border,
-                shape = shape,
+            .then(
+                if (isQuizStyle) {
+                    Modifier
+                } else {
+                    Modifier.border(
+                        width = if (highlighted) LintiBorders.selected else LintiBorders.hairline,
+                        color = border,
+                        shape = shape,
+                    )
+                },
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -238,17 +305,40 @@ fun LintiChoiceCard(
                 .then(choiceModifier)
                 .graphicsLayer { alpha = contentAlpha }
                 .padding(
-                    start = 16.dp,
-                    end = if (showEliminateAction) 4.dp else 16.dp,
-                    top = 14.dp,
-                    bottom = 14.dp,
+                    start = if (isQuizStyle) 8.dp else 16.dp,
+                    end = if (isQuizStyle) 6.dp else if (showEliminateAction) 4.dp else 16.dp,
+                    top = if (isQuizStyle) 12.dp else 14.dp,
+                    bottom = if (isQuizStyle) 12.dp else 14.dp,
                 ),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalAlignment = if (isQuizStyle) Alignment.Top else Alignment.CenterVertically,
         ) {
+            val badgeShape = if (multiSelect) RoundedCornerShape(if (isQuizStyle) 6.dp else 10.dp) else CircleShape
+            val badgeOutline = isQuizStyle && (
+                result == LintiChoiceResult.MissedCorrect ||
+                    result == LintiChoiceResult.Reference ||
+                    (!highlighted && !isEliminatedVisual)
+                )
             Box(
                 Modifier
-                    .size(32.dp)
-                    .clip(if (multiSelect) RoundedCornerShape(10.dp) else CircleShape)
+                    .size(if (isQuizStyle) 30.dp else 32.dp)
+                    .clip(badgeShape)
+                    .then(
+                        if (badgeOutline) {
+                            Modifier.border(
+                                width = LintiBorders.hairline,
+                                color = if (result == LintiChoiceResult.MissedCorrect ||
+                                    result == LintiChoiceResult.Reference
+                                ) {
+                                    p.success
+                                } else {
+                                    p.line.copy(alpha = 0.72f)
+                                },
+                                shape = badgeShape,
+                            )
+                        } else {
+                            Modifier
+                        },
+                    )
                     .background(badgeBg),
                 contentAlignment = Alignment.Center,
             ) {
@@ -259,41 +349,73 @@ fun LintiChoiceCard(
                     color = badgeText,
                 )
             }
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(if (isQuizStyle) 10.dp else 14.dp))
             Text(
                 text = text,
                 modifier = Modifier.weight(1f),
                 style = displayTextStyle,
-                color = if (isEliminatedVisual) p.textSecondary else p.textPrimary,
+                color = when {
+                    isEliminatedVisual -> p.textSecondary
+                    isQuizStyle && result == LintiChoiceResult.WrongSelected -> p.error
+                    isQuizStyle && result == LintiChoiceResult.CorrectSelected -> p.success
+                    isQuizStyle && result == LintiChoiceResult.MissedCorrect -> p.success
+                    else -> p.textPrimary
+                },
             )
-            AnimatedVisibility(
-                visible = highlighted,
-                enter = fadeIn(tween(LintiMotion.QuickMillis)) + scaleIn(
-                    initialScale = 0.65f,
-                    animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
-                ),
-                exit = fadeOut(tween(LintiMotion.QuickMillis)),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Spacer(Modifier.width(10.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(ink.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            if (reveal && selected && !correct) Icons.Outlined.Close else Icons.Outlined.Check,
-                            contentDescription = null,
-                            tint = ink,
-                            modifier = Modifier.size(16.dp),
-                        )
+            if (!isQuizStyle) {
+                AnimatedVisibility(
+                    visible = highlighted,
+                    enter = fadeIn(tween(LintiMotion.QuickMillis)) + scaleIn(
+                        initialScale = 0.65f,
+                        animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium),
+                    ),
+                    exit = fadeOut(tween(LintiMotion.QuickMillis)),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(ink.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                if (result == LintiChoiceResult.WrongSelected) Icons.Outlined.Close else Icons.Outlined.Check,
+                                contentDescription = null,
+                                tint = ink,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
                     }
                 }
             }
         }
-        if (showEliminateAction) {
+        if (isQuizStyle) {
+            Box(
+                modifier = Modifier
+                    .width(52.dp)
+                    .heightIn(min = 48.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    showEliminateAction -> IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleEliminate()
+                        },
+                    ) {
+                        Icon(
+                            imageVector = if (eliminated) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
+                            contentDescription = if (eliminated) "恢复选项 $label" else "排除选项 $label",
+                            tint = if (eliminated) p.primary else p.textTertiary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    result != LintiChoiceResult.None -> QuizChoiceResultLabel(result, ink)
+                }
+            }
+        } else if (showEliminateAction) {
             IconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -308,5 +430,52 @@ fun LintiChoiceCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun QuizChoiceResultLabel(
+    result: LintiChoiceResult,
+    tint: androidx.compose.ui.graphics.Color,
+) {
+    val label = when (result) {
+        LintiChoiceResult.CorrectSelected -> "选对"
+        LintiChoiceResult.WrongSelected -> "错选"
+        LintiChoiceResult.MissedCorrect -> "漏选"
+        LintiChoiceResult.Reference -> "正确"
+        LintiChoiceResult.None -> return
+    }
+    Row(
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp),
+    ) {
+        when (result) {
+            LintiChoiceResult.CorrectSelected, LintiChoiceResult.Reference -> Icon(
+                Icons.Outlined.Check,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(14.dp),
+            )
+            LintiChoiceResult.WrongSelected -> Icon(
+                Icons.Outlined.Close,
+                contentDescription = null,
+                tint = tint,
+                modifier = Modifier.size(14.dp),
+            )
+            LintiChoiceResult.MissedCorrect -> Box(
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .size(10.dp)
+                    .border(1.5.dp, tint, CircleShape),
+            )
+            LintiChoiceResult.None -> Unit
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 2,
+        )
     }
 }

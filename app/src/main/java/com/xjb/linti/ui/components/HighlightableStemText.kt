@@ -53,9 +53,17 @@ fun HighlightableStemText(
     onClearHighlights: () -> Unit,
     onClearSheetVisibilityChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
+    showToolbar: Boolean = true,
+    highlightMode: Boolean? = null,
+    onHighlightModeChange: ((Boolean) -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
-    var highlightMode by remember { mutableStateOf(false) }
+    var internalHighlightMode by remember { mutableStateOf(false) }
+    val resolvedHighlightMode = highlightMode ?: internalHighlightMode
+    val updateHighlightMode: (Boolean) -> Unit = { next ->
+        if (highlightMode == null) internalHighlightMode = next
+        onHighlightModeChange?.invoke(next)
+    }
     var selectedColor by remember { mutableStateOf(HighlightColor.YELLOW) }
     var activeStart by remember { mutableStateOf<Int?>(null) }
     var activeEnd by remember { mutableStateOf<Int?>(null) }
@@ -95,63 +103,67 @@ fun HighlightableStemText(
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (highlightMode) {
-                Text(
-                    text = "拖动标记重点",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = palette.warning,
-                    modifier = Modifier.weight(1f),
-                )
-                HighlightColor.entries.forEach { colorOption ->
-                    val swatch = when (colorOption) {
-                        HighlightColor.YELLOW -> palette.warning
-                        HighlightColor.GREEN -> palette.success
-                        HighlightColor.BLUE -> palette.primary
-                    }
-                    val chosen = selectedColor == colorOption
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable { selectedColor = colorOption }
-                            .semantics {
-                                contentDescription = "高亮颜色 ${colorOption.name}"
-                                role = Role.Button
-                            }
-                            .testTag("quiz-highlight-color-${colorOption.name.lowercase()}"),
-                        contentAlignment = Alignment.Center,
-                    ) {
+        if (showToolbar || resolvedHighlightMode) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (resolvedHighlightMode) {
+                    Text(
+                        text = "拖动标记重点",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.warning,
+                        modifier = Modifier.weight(1f),
+                    )
+                    HighlightColor.entries.forEach { colorOption ->
+                        val swatch = when (colorOption) {
+                            HighlightColor.YELLOW -> palette.warning
+                            HighlightColor.GREEN -> palette.success
+                            HighlightColor.BLUE -> palette.primary
+                        }
+                        val chosen = selectedColor == colorOption
                         Box(
                             modifier = Modifier
-                                .size(if (chosen) 20.dp else 14.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(swatch.copy(alpha = if (chosen) 0.9f else 0.45f)),
+                                .clickable { selectedColor = colorOption }
+                                .semantics {
+                                    contentDescription = "高亮颜色 ${colorOption.name}"
+                                    role = Role.Button
+                                }
+                                .testTag("quiz-highlight-color-${colorOption.name.lowercase()}"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(if (chosen) 20.dp else 14.dp)
+                                    .clip(CircleShape)
+                                    .background(swatch.copy(alpha = if (chosen) 0.9f else 0.45f)),
+                            )
+                        }
+                    }
+                }
+                if (showToolbar) {
+                    IconButton(
+                        onClick = { updateHighlightMode(!resolvedHighlightMode) },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .semantics {
+                                contentDescription = if (resolvedHighlightMode) "退出标重点模式" else "标重点"
+                            }
+                            .testTag("quiz-highlight-toggle"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BorderColor,
+                            contentDescription = null,
+                            tint = if (resolvedHighlightMode) palette.warning else palette.textSecondary,
                         )
                     }
                 }
             }
-            IconButton(
-                onClick = { highlightMode = !highlightMode },
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics {
-                        contentDescription = if (highlightMode) "退出标重点模式" else "标重点"
-                    }
-                    .testTag("quiz-highlight-toggle"),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.BorderColor,
-                    contentDescription = null,
-                    tint = if (highlightMode) palette.warning else palette.textSecondary,
-                )
-            }
         }
-        val textModifier = if (highlightMode) {
+        val textModifier = if (resolvedHighlightMode) {
             Modifier
                 .fillMaxWidth()
                 .pointerInput(stem, selectedColor) {
@@ -195,7 +207,7 @@ fun HighlightableStemText(
                 }
         }
         Box(modifier = Modifier.fillMaxWidth()) {
-            if (highlightMode) {
+            if (resolvedHighlightMode) {
                 Text(
                     text = annotated,
                     style = style,

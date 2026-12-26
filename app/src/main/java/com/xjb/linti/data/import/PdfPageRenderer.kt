@@ -130,39 +130,25 @@ object PdfPageRenderer {
         maxSide: Int = PdfLimits.UPLOAD_MAX_DIMENSION_PX,
         quality: Int = PdfLimits.UPLOAD_JPEG_QUALITY,
         maxBytes: Int = PdfLimits.MAX_UPLOAD_IMAGE_BYTES,
-    ): List<Pair<Int, ByteArray>> = renderPagesToJpegBatch(
-        file = file,
-        pageIndices = pageIndices,
-        maxSide = maxSide,
-        quality = quality,
-        maxBytes = maxBytes,
-        beforePageForTest = null,
-    )
-
-    internal fun renderPagesToJpegBatch(
-        file: File,
-        pageIndices: List<Int>,
-        maxSide: Int,
-        quality: Int,
-        maxBytes: Int,
-        beforePageForTest: ((Int) -> Unit)?,
     ): List<Pair<Int, ByteArray>> {
         if (pageIndices.isEmpty() || !file.exists()) return emptyList()
         return try {
             ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { descriptor ->
                 PdfRenderer(descriptor).use { renderer ->
                     buildList {
-                        addAll(
-                            renderPagesIndependently(
-                                pageIndices = pageIndices,
-                                renderPage = { pageIndex -> renderPageFromRenderer(renderer, pageIndex, maxSide) },
-                                encodePage = { bitmap -> compressBitmapToJpeg(bitmap, quality, maxBytes) },
-                                recyclePage = { bitmap ->
-                                    if (!bitmap.isRecycled) bitmap.recycle()
-                                },
-                                beforePage = beforePageForTest,
-                            ),
-                        )
+                        pageIndices.forEach { pageIndex ->
+                            var rendered: Bitmap? = null
+                            try {
+                                rendered = renderPageFromRenderer(renderer, pageIndex, maxSide) ?: return@forEach
+                                add(pageIndex to compressBitmapToJpeg(rendered, quality, maxBytes))
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (error: Exception) {
+                                Log.w("PdfPageRenderer", "Failed to render PDF page $pageIndex", error)
+                            } finally {
+                                rendered?.let { if (!it.isRecycled) it.recycle() }
+                            }
+                        }
                     }
                 }
             }
@@ -171,29 +157,6 @@ object PdfPageRenderer {
         } catch (error: Exception) {
             Log.w("PdfPageRenderer", "Failed to open PDF for batch rendering", error)
             emptyList()
-        }
-    }
-
-    internal fun <T> renderPagesIndependently(
-        pageIndices: List<Int>,
-        renderPage: (Int) -> T?,
-        encodePage: (T) -> ByteArray,
-        recyclePage: (T) -> Unit,
-        beforePage: ((Int) -> Unit)? = null,
-    ): List<Pair<Int, ByteArray>> = buildList {
-        pageIndices.forEach { pageIndex ->
-            var rendered: T? = null
-            try {
-                beforePage?.invoke(pageIndex)
-                rendered = renderPage(pageIndex) ?: return@forEach
-                add(pageIndex to encodePage(rendered))
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w("PdfPageRenderer", "Failed to render PDF page $pageIndex", error)
-            } finally {
-                rendered?.let(recyclePage)
-            }
         }
     }
 

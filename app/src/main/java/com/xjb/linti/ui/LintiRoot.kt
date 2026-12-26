@@ -26,6 +26,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -44,6 +46,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -52,12 +55,16 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
@@ -84,6 +91,7 @@ import com.xjb.linti.ui.nav.LintiBottomBar
 import com.xjb.linti.ui.nav.Routes
 import com.xjb.linti.ui.nav.topLevelDestinations
 import com.xjb.linti.ui.components.UpdateDialog
+import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LocalAiExplanationSettings
 import com.xjb.linti.ui.components.LocalAiFollowUpCoordinator
 import com.xjb.linti.ui.screens.AboutSettingsScreen
@@ -97,6 +105,7 @@ import com.xjb.linti.ui.screens.LanWebScreen
 import com.xjb.linti.ui.screens.PastPapersScreen
 import com.xjb.linti.ui.screens.PasteImportScreen
 import com.xjb.linti.ui.screens.BankHomeScreen
+import com.xjb.linti.ui.screens.BankImportSuccessCard
 import com.xjb.linti.ui.screens.BanksScreen
 import com.xjb.linti.ui.screens.ExamHistoryDetailScreen
 import com.xjb.linti.ui.screens.ExamHistoryScreen
@@ -357,7 +366,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onSearch = { navController.navigate(Routes.search(null)) },
                     onExamSetup = { navController.navigate(Routes.examSetup(it)) },
                     onOpenBanks = { navController.navigateTopLevel(Routes.Banks) },
-                    onWrongBook = { navController.navigate(Routes.wrongBook(null)) },
+                    onWrongBook = { bankId -> navController.navigate(Routes.wrongBook(bankId)) },
                     onOpenAiSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
                     onFlashcards = { navController.navigate(Routes.flashcards(null)) },
                     onStats = { navController.navigate(Routes.SettingsStats) },
@@ -477,7 +486,39 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 val chapters by chaptersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
                 val allBanks by viewModel.banks.collectAsStateWithLifecycle()
                 val masteredIds by viewModel.masteredQuestionIds.collectAsStateWithLifecycle()
+                val pendingImportNotice by viewModel.importBatchNotice.collectAsStateWithLifecycle()
+                val lastPractice by viewModel.lastPracticeSession.collectAsStateWithLifecycle()
+                var importNotice by remember(bankId) { mutableStateOf<ImportBatchNotice?>(null) }
+                var importBatchOnly by rememberSaveable(bankId) { mutableStateOf(false) }
+                var pendingImportPractice by remember { mutableStateOf<ImportBatchNotice?>(null) }
                 val bankScope = rememberCoroutineScope()
+                LaunchedEffect(pendingImportNotice?.id, bankId) {
+                    val notice = pendingImportNotice
+                    if (notice != null && notice.bankId == bankId) {
+                        importNotice = notice
+                        importBatchOnly = false
+                        viewModel.consumeImportBatchNotice(notice.id)
+                    }
+                }
+                fun startImportBatchPractice(notice: ImportBatchNotice) {
+                    viewModel.launchTask {
+                        val result = viewModel.startFilteredBankQuiz(bankId, notice.questionIds)
+                        if (result.started) {
+                            importNotice = null
+                            importBatchOnly = false
+                            navController.navigate(Routes.Quiz)
+                        } else {
+                            viewModel.showMessage(result.message ?: "本批题目无法开始练习")
+                        }
+                    }
+                }
+                val importNoticeValue = importNotice
+                val visibleQuestionSummaries = if (importBatchOnly && importNoticeValue != null) {
+                    val batchIds = importNoticeValue.questionIds.toSet()
+                    questionSummaries.filter { it.id in batchIds }
+                } else {
+                    questionSummaries
+                }
                 BankHomeScreen(
                     viewModel = viewModel,
                     bankId = bankId,
@@ -496,41 +537,93 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onSearch = { navController.navigate(Routes.search(bankId)) },
                     onFlashcards = { navController.navigate(Routes.flashcards(bankId)) },
                     onRecite = { navController.navigate(Routes.recite(bankId)) },
-                    batchSectionSlot = {
-                        BankDetailBatchSection(
-                            questions = questionSummaries,
-                            chapters = chapters,
-                            onPracticeFiltered = { ids ->
-                                bankScope.launch(Dispatchers.Main.immediate) {
-                                    val result = viewModel.startFilteredBankQuiz(bankId, ids)
-                                    if (result.started) {
-                                        navController.navigate(Routes.Quiz)
+                    importSuccessSlot = if (importNoticeValue != null) {
+                        {
+                            BankImportSuccessCard(
+                                notice = importNoticeValue,
+                                onPractice = {
+                                    if (lastPractice != null) {
+                                        pendingImportPractice = importNoticeValue
                                     } else {
-                                        viewModel.showMessage(result.message ?: "当前筛选没有可练题")
+                                        startImportBatchPractice(importNoticeValue)
+                                    }
+                                },
+                                onViewBatch = { importBatchOnly = true },
+                                onDismiss = {
+                                    importNotice = null
+                                    importBatchOnly = false
+                                },
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    batchSectionSlot = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (importBatchOnly && importNoticeValue != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = "仅查看本批 ${importNoticeValue.questionIds.size} 题",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = LocalLintiPalette.current.primary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(onClick = { importBatchOnly = false }) {
+                                        Text("显示全部")
                                     }
                                 }
-                            },
-                            onMoveToChapter = { ids, chapterId ->
-                                viewModel.moveQuestionsToChapterBatch(ids, chapterId)
-                            },
-                            onDeleteQuestions = { ids ->
-                                viewModel.deleteQuestionsBatch(ids)
-                            },
-                            onMoveToBank = { ids, targetBankId ->
-                                viewModel.moveQuestionsToBankBatch(ids, targetBankId)
-                            },
-                            availableBanks = allBanks.map { it.id to it.name },
-                            currentBankId = bankId,
-                            masteredIds = masteredIds,
-                            onRestoreMastered = { ids ->
-                                viewModel.restoreMasteredQuestionsBatch(ids)
-                            },
-                            onQuestionClick = { questionId ->
-                                navController.navigate(Routes.questionEdit(questionId))
-                            },
-                        )
+                            }
+                            BankDetailBatchSection(
+                                questions = visibleQuestionSummaries,
+                                chapters = chapters,
+                                onPracticeFiltered = { ids ->
+                                    bankScope.launch(Dispatchers.Main.immediate) {
+                                        val result = viewModel.startFilteredBankQuiz(bankId, ids)
+                                        if (result.started) {
+                                            navController.navigate(Routes.Quiz)
+                                        } else {
+                                            viewModel.showMessage(result.message ?: "当前筛选没有可练题")
+                                        }
+                                    }
+                                },
+                                onMoveToChapter = { ids, chapterId ->
+                                    viewModel.moveQuestionsToChapterBatch(ids, chapterId)
+                                },
+                                onDeleteQuestions = { ids ->
+                                    viewModel.deleteQuestionsBatch(ids)
+                                },
+                                onMoveToBank = { ids, targetBankId ->
+                                    viewModel.moveQuestionsToBankBatch(ids, targetBankId)
+                                },
+                                availableBanks = allBanks.map { it.id to it.name },
+                                currentBankId = bankId,
+                                masteredIds = masteredIds,
+                                onRestoreMastered = { ids ->
+                                    viewModel.restoreMasteredQuestionsBatch(ids)
+                                },
+                                onQuestionClick = { questionId ->
+                                    navController.navigate(Routes.questionEdit(questionId))
+                                },
+                            )
+                        }
                     },
                 )
+                pendingImportPractice?.let { notice ->
+                    LintiConfirmationSheet(
+                        title = "开始本批练习？",
+                        message = "将替换当前可恢复的「${lastPractice?.bankName.orEmpty()} · ${lastPractice?.mode?.label.orEmpty()}」练习入口；题库的顺序练习进度不受影响。",
+                        confirmLabel = "开始本批",
+                        dismissLabel = "保留原进度",
+                        onConfirm = {
+                            pendingImportPractice = null
+                            startImportBatchPractice(notice)
+                        },
+                        onDismiss = { pendingImportPractice = null },
+                    )
+                }
             }
             page(route = Routes.QuestionAddPattern, arguments = listOf(navArgument("bankId") { type = NavType.LongType })) { entry ->
                 val bankId = entry.arguments?.getLong("bankId") ?: return@page
@@ -680,6 +773,11 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onReviewPaper = { sessionId, wrongOnly ->
                         navController.navigate(Routes.examPaperReview(sessionId, wrongOnly))
                     },
+                    onReviewUnanswered = { sessionId ->
+                        navController.navigate(
+                            Routes.examPaperReview(sessionId, unansweredOnly = true),
+                        )
+                    },
                     onRetryExam = { bankId ->
                         navController.navigate(Routes.examSetup(bankId)) {
                             popUpTo(Routes.Home)
@@ -720,11 +818,13 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     },
                 ),
             ) { entry ->
+                val reviewFilter = entry.arguments?.getString("filter") ?: "all"
                 ExamPaperReviewScreen(
                     viewModel = viewModel,
                     sessionId = entry.arguments?.getLong("sessionId") ?: 0L,
-                    initialWrongOnly = entry.arguments?.getString("filter") == "wrong",
+                    initialWrongOnly = reviewFilter == "wrong",
                     onBack = { navController.popBackStack() },
+                    initialUnansweredOnly = reviewFilter == "unanswered",
                 )
             }
             page(

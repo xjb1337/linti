@@ -62,9 +62,11 @@ fun ResultScreen(
     onClose: () -> Unit,
     onOpenBank: (Long) -> Unit,
     onReviewPaper: (sessionId: Long, wrongOnly: Boolean) -> Unit = { _, _ -> },
+    onReviewUnanswered: (sessionId: Long) -> Unit = {},
     onRetryExam: (Long) -> Unit,
 ) {
     val result by viewModel.lastResult.collectAsStateWithLifecycle()
+    val banks by viewModel.banks.collectAsStateWithLifecycle()
     val data = result
 
     if (data == null) {
@@ -80,6 +82,7 @@ fun ResultScreen(
         }
         return
     }
+    val availableBankId = data.bankId?.takeIf { id -> banks.any { it.id == id } }
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("成绩报告", pageListState, onBack = onClose) {
@@ -222,6 +225,48 @@ fun ResultScreen(
                 }
             }
             item {
+                val wrong = data.grading.wrongCount
+                val unanswered = data.grading.unansweredCount
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (wrong > 0 || unanswered > 0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            if (wrong > 0) {
+                                OutlinedActionButton(
+                                    text = "错 $wrong 道",
+                                    onClick = { onReviewPaper(data.sessionId, true) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (unanswered > 0) {
+                                OutlinedActionButton(
+                                    text = "漏答 $unanswered 道",
+                                    onClick = { onReviewUnanswered(data.sessionId) },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                    PrimaryActionButton(
+                        text = when {
+                            wrong > 0 -> "回看错题 $wrong 道"
+                            unanswered > 0 -> "回看漏答 $unanswered 道"
+                            else -> "查看原卷"
+                        },
+                        onClick = {
+                            when {
+                                wrong > 0 -> onReviewPaper(data.sessionId, true)
+                                unanswered > 0 -> onReviewUnanswered(data.sessionId)
+                                else -> onReviewPaper(data.sessionId, false)
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+            item {
                 MetricStrip(
                     items = listOf(
                         MetricItem("${data.grading.correctCount}", "正确", LocalLintiPalette.current.success),
@@ -252,11 +297,11 @@ fun ResultScreen(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                    if (data.bankId != null) {
-                        PrimaryActionButton(
+                    if (availableBankId != null) {
+                        OutlinedActionButton(
                             text = "再考一次",
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { onRetryExam(data.bankId) },
+                            onClick = { onRetryExam(availableBankId) },
                         )
                     }
                     // 模考走本场原卷回看，不再跳题库错题本：
@@ -273,11 +318,11 @@ fun ResultScreen(
                             onClick = { onReviewPaper(data.sessionId, true) },
                         )
                     }
-                    if (data.bankId != null) {
+                    if (availableBankId != null) {
                         OutlinedActionButton(
                             text = "返回题库",
                             modifier = Modifier.fillMaxWidth(),
-                            onClick = { onOpenBank(data.bankId) },
+                            onClick = { onOpenBank(availableBankId) },
                         )
                     } else {
                         OutlinedActionButton(

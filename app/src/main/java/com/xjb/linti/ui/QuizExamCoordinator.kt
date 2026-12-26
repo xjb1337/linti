@@ -378,6 +378,36 @@ internal class QuizExamCoordinator(
         return QuizStartResult(true)
     }
 
+    suspend fun startWrongQuestionIdsQuiz(
+        bankId: Long?,
+        bankName: String,
+        questionIds: List<Long>,
+    ): QuizStartResult {
+        val orderedIds = questionIds.distinct()
+        if (orderedIds.isEmpty()) return QuizStartResult(false, "本轮没有需要重练的错题")
+        val byId = repository.getQuestionsByIds(orderedIds).associateBy { it.id }
+        val questions = orderedIds.mapNotNull { byId[it] }
+        val skipped = orderedIds.size - questions.size
+        if (questions.isEmpty()) {
+            return QuizStartResult(false, "本轮错题对应的题目已失效")
+        }
+        val masteredIds = repository.getMasteredQuestionIds()
+        val resolvedBankName = bankName.takeIf { it.isNotBlank() }
+            ?: bankId?.let { repository.getBank(it)?.name }
+            ?: "本轮错题"
+        launchPracticeQuiz(
+            bankId = bankId,
+            bankName = resolvedBankName,
+            mode = PracticeMode.WRONG,
+            questions = questions,
+            masteredIds = masteredIds,
+        )
+        return QuizStartResult(
+            started = true,
+            message = if (skipped > 0) "已跳过 $skipped 道已失效题目" else null,
+        )
+    }
+
     suspend fun startFavoriteQuiz(
         bankId: Long? = null,
         questionId: Long? = null,

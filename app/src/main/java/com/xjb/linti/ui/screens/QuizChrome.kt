@@ -13,6 +13,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -31,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -67,6 +69,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
@@ -120,6 +123,7 @@ internal fun QuizScratchpadLayer(
 private fun QuizModeTab(
     label: String,
     selected: Boolean,
+    compact: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -139,21 +143,29 @@ private fun QuizModeTab(
     )
     Box(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(CircleShape)
-            .background(bg)
             .selectable(selected = selected, role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(vertical = 4.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = fg,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(bg)
+                .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                color = fg,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
@@ -167,6 +179,7 @@ internal fun QuizHeader(
     onToggleBookmark: () -> Unit,
     onOpenSettings: () -> Unit,
     onWarningChange: (Boolean) -> Unit,
+    onOpenNote: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val filledIcons = LocalLintiFilledIcons.current
@@ -208,122 +221,151 @@ internal fun QuizHeader(
         animationSpec = tween(LintiMotion.QuickMillis, easing = LintiMotion.EaseOut),
         label = "quiz-bookmark-tint",
     )
-    Row(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 54.dp)
+            .heightIn(min = 56.dp)
             .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
     ) {
+        val wideEnoughForNote = maxWidth >= 420.dp
+        val compactTabs = maxWidth < 360.dp || LocalDensity.current.fontScale >= 1.35f
         IconButton(
             onClick = onBack,
-            modifier = Modifier.size(48.dp),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .size(48.dp),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(palette.surface),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "返回", tint = palette.textPrimary, modifier = Modifier.size(19.dp))
-            }
+            Icon(
+                Icons.AutoMirrored.Outlined.ArrowBack,
+                contentDescription = "返回",
+                tint = palette.textPrimary,
+                modifier = Modifier.size(20.dp),
+            )
         }
-        Spacer(Modifier.width(4.dp))
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (quiz.canSwitchRecite) {
-                Row(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(palette.surfaceContainer)
-                        .border(0.75.dp, palette.line.copy(alpha = 0.7f), CircleShape)
-                        .padding(3.dp),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    QuizModeTab(
-                        label = "答题",
-                        selected = !quiz.reciting,
-                        onClick = {
-                            if (quiz.reciting) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSetReciting(false)
-                        },
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    QuizModeTab(
-                        label = "背题",
-                        selected = quiz.reciting,
-                        onClick = {
-                            if (!quiz.reciting) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSetReciting(true)
-                        },
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                }
-            } else {
-                Column {
+        if (quiz.canSwitchRecite) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .clip(CircleShape)
+                    .background(palette.surfaceContainer)
+                    .border(0.75.dp, palette.line.copy(alpha = 0.7f), CircleShape)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                QuizModeTab(
+                    label = "答题",
+                    selected = !quiz.reciting,
+                    compact = compactTabs,
+                    onClick = {
+                        if (quiz.reciting) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSetReciting(false)
+                    },
+                )
+                QuizModeTab(
+                    label = "背题",
+                    selected = quiz.reciting,
+                    compact = compactTabs,
+                    onClick = {
+                        if (!quiz.reciting) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSetReciting(true)
+                    },
+                )
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        start = 52.dp,
+                        end = if (wideEnoughForNote && onOpenNote != null) 148.dp else 100.dp,
+                    ),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = if (timedExam && !countdown.unlimited) countdown.display else quiz.mode.label,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (timedExam && countdown.warning && !countdown.unlimited) palette.warning else palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (quiz.bankName.isNotBlank()) {
                     Text(
-                        text = if (timedExam && !countdown.unlimited) countdown.display else quiz.mode.label,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (timedExam && countdown.warning && !countdown.unlimited) palette.warning else palette.textPrimary,
+                        text = quiz.bankName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (quiz.bankName.isNotBlank()) {
-                        Text(
-                            text = quiz.bankName,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
         }
-        IconButton(
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onToggleBookmark()
-            },
-            modifier = Modifier.size(48.dp),
+        Row(
+            modifier = Modifier.align(Alignment.CenterEnd),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(0.dp),
         ) {
-            Icon(
-                imageVector = if (quiz.currentBookmarked || filledIcons) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                contentDescription = if (quiz.currentBookmarked) "取消收藏" else "收藏",
-                tint = bookmarkTint,
-                modifier = Modifier.graphicsLayer {
-                    scaleX = bookmarkScale.value
-                    scaleY = bookmarkScale.value
+            IconButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleBookmark()
                 },
-            )
-        }
-        IconButton(
-            onClick = onOpenSettings,
-            modifier = Modifier
-                .size(48.dp)
-                .semantics {
-                    if (hasNote) stateDescription = "当前题目有笔记"
-                },
-        ) {
-            Box(contentAlignment = Alignment.TopEnd) {
+                modifier = Modifier.size(48.dp),
+            ) {
                 Icon(
-                    imageVector = if (filledIcons) Icons.Filled.MoreHoriz else Icons.Outlined.MoreHoriz,
-                    contentDescription = "更多设置",
-                    tint = if (hasNote) palette.textPrimary else palette.textSecondary,
+                    imageVector = if (quiz.currentBookmarked || filledIcons) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                    contentDescription = if (quiz.currentBookmarked) "取消收藏" else "收藏",
+                    tint = bookmarkTint,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = bookmarkScale.value
+                        scaleY = bookmarkScale.value
+                    },
                 )
-                if (hasNote) {
-                    Box(
-                        modifier = Modifier
-                            .offset(x = 2.dp, y = (-1).dp)
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(palette.aiAccent)
-                            .testTag("quiz-note-indicator"),
+            }
+            if (wideEnoughForNote && onOpenNote != null) {
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenNote()
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics {
+                            if (hasNote) stateDescription = "当前题目有笔记"
+                        },
+                ) {
+                    Icon(
+                        imageVector = if (filledIcons) Icons.Filled.EditNote else Icons.Outlined.EditNote,
+                        contentDescription = if (hasNote) "编辑笔记" else "添加笔记",
+                        tint = if (hasNote) palette.aiAccent else palette.textSecondary,
                     )
+                }
+            }
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier
+                    .size(48.dp)
+                    .semantics {
+                        if (hasNote) stateDescription = "当前题目有笔记"
+                    },
+            ) {
+                Box(contentAlignment = Alignment.TopEnd) {
+                    Icon(
+                        imageVector = if (filledIcons) Icons.Filled.MoreHoriz else Icons.Outlined.MoreHoriz,
+                        contentDescription = "更多设置",
+                        tint = if (hasNote) palette.textPrimary else palette.textSecondary,
+                    )
+                    if (hasNote) {
+                        Box(
+                            modifier = Modifier
+                                .offset(x = 2.dp, y = (-1).dp)
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(palette.aiAccent)
+                                .testTag("quiz-note-indicator"),
+                        )
+                    }
                 }
             }
         }
@@ -347,6 +389,7 @@ internal fun QuizSettingsSheet(
     onToggleEyeCarePaper: (() -> Unit)?,
     onEditQuestion: (Long) -> Unit,
     onRetry: () -> Unit,
+    onToggleMastered: () -> Unit = {},
     onToggleFlag: () -> Unit,
     onFontScale: (FontScale) -> Unit,
     onAutoNext: (Boolean) -> Unit,
@@ -368,6 +411,12 @@ internal fun QuizSettingsSheet(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (currentId != null) {
+            Text(
+                text = "本题工具",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -443,9 +492,47 @@ internal fun QuizSettingsSheet(
                     color = if (hasNote) palette.aiAccent else palette.primary,
                 )
             }
+            if (!isExam) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("斩题", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                        Text(
+                            text = if (quiz.currentMastered) "已标记掌握" else "标记已掌握，移出待复习错题",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                        )
+                    }
+                    Switch(
+                        checked = quiz.currentMastered,
+                        onCheckedChange = { onToggleMastered() },
+                        modifier = Modifier
+                            .semantics { contentDescription = "斩题" }
+                            .testTag("quiz-mastered-toggle"),
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("标记本题", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = quiz.currentFlagged,
+                    onCheckedChange = { onToggleFlag() },
+                )
+            }
             ThinDivider()
         }
         if (!isExam && currentId != null) {
+            Text(
+                text = "题目操作",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -474,15 +561,14 @@ internal fun QuizSettingsSheet(
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) { Text("重练") }
             }
+            ThinDivider()
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("标记本题", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            Switch(
-                checked = quiz.currentFlagged,
-                onCheckedChange = { onToggleFlag() },
+        if (!isExam || onToggleEyeCarePaper != null) {
+            Text(
+                text = "练习偏好",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
             )
         }
         if (onToggleEyeCarePaper != null) {

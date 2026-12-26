@@ -49,8 +49,15 @@ object Routes {
     fun examSetup(bankId: Long) = "exam_setup/$bankId"
     fun topicSetup(bankId: Long?) = "topic_setup/${bankId ?: -1L}"
     fun examHistoryDetail(sessionId: Long) = "exam_history/$sessionId"
-    fun examPaperReview(sessionId: Long, wrongOnly: Boolean = false) =
-        "exam_paper/$sessionId?filter=" + if (wrongOnly) "wrong" else "all"
+    fun examPaperReview(
+        sessionId: Long,
+        wrongOnly: Boolean = false,
+        unansweredOnly: Boolean = false,
+    ) = "exam_paper/$sessionId?filter=" + when {
+        wrongOnly -> "wrong"
+        unansweredOnly -> "unanswered"
+        else -> "all"
+    }
     fun flashcards(bankId: Long?) = "flashcards/${bankId ?: -1L}"
     fun recite(bankId: Long?) = "recite/${bankId ?: -1L}"
     fun favorites(bankId: Long?) = "favorites/${bankId ?: -1L}"

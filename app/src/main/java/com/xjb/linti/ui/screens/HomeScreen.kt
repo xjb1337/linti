@@ -8,6 +8,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -75,11 +77,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.import.DocumentKind
+import com.xjb.linti.data.repo.ExamDraftSummary
 import com.xjb.linti.domain.BankSummary
 import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.PracticeSessionDescriptor
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.TodayReviewSummary
 import com.xjb.linti.ui.ImportNavigationTarget
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.OcrImportSource
@@ -127,6 +131,7 @@ internal fun resolveActiveBank(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
     viewModel: LintiViewModel,
@@ -139,7 +144,7 @@ fun HomeScreen(
     onSearch: () -> Unit = {},
     onExamSetup: (Long) -> Unit = {},
     onOpenBanks: () -> Unit = {},
-    onWrongBook: () -> Unit = {},
+    onWrongBook: (Long?) -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onFlashcards: () -> Unit = {},
     onStats: () -> Unit = {},
@@ -161,6 +166,7 @@ fun HomeScreen(
     val pendingReviews by viewModel.pendingImportReviews.collectAsStateWithLifecycle()
     val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
     val lastPractice by viewModel.lastPracticeSession.collectAsStateWithLifecycle()
+    val examDrafts by viewModel.examDrafts.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val dailyNewCards by viewModel.dailyNewCards.collectAsStateWithLifecycle()
     val reviewClockTicker = remember {
@@ -176,17 +182,26 @@ fun HomeScreen(
     val todayReviewFlow = remember(dailyNewCards) {
         viewModel.observeTodayReviewSummary(dailyNewCards, reviewClockTicker)
     }
-    val todayReview by todayReviewFlow.collectAsStateWithLifecycle(
-        initialValue = com.xjb.linti.domain.TodayReviewSummary(),
-    )
+    val todayReview by todayReviewFlow.collectAsStateWithLifecycle(initialValue = null)
     val dailyStudyGoal by viewModel.dailyStudyGoal.collectAsStateWithLifecycle()
     val attemptCount by viewModel.attemptCount.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
 
     var localActiveBankId by rememberSaveable { mutableStateOf<Long?>(null) }
     var importMethod by rememberSaveable { mutableStateOf(ImportMethod.LOCAL_ONLY) }
-    val activeBank = remember(banks, activeBankId, localActiveBankId) {
-        resolveActiveBank(banks, activeBankId ?: localActiveBankId)
+    val requestedBankId = localActiveBankId ?: activeBankId
+    val activeBank = remember(banks, requestedBankId) {
+        if (requestedBankId != null) {
+            banks.firstOrNull { it.id == requestedBankId }
+        } else {
+            resolveActiveBank(banks, null)
+        }
+    }
+    LaunchedEffect(banks, localActiveBankId) {
+        val selected = localActiveBankId
+        if (selected != null && banks.none { it.id == selected }) {
+            localActiveBankId = null
+        }
     }
 
     var showBankPicker by rememberSaveable { mutableStateOf(false) }
@@ -194,7 +209,8 @@ fun HomeScreen(
     var pendingKind by rememberSaveable { mutableStateOf(DocumentKind.TXT) }
     var restartBankId by rememberSaveable { mutableStateOf<Long?>(null) }
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
-    val flashcardDueCount = if (banks.isEmpty()) 0 else todayReview.dueFlashcardIds.size
+    val loadedTodayReview = todayReview
+    val flashcardDueCount = if (banks.isEmpty() || loadedTodayReview == null) 0 else loadedTodayReview.dueFlashcardIds.size
     var studySummary by remember { mutableStateOf<StudySummary?>(null) }
     val importTilesPerRow = if (LocalConfiguration.current.screenWidthDp < 340 || LocalDensity.current.fontScale >= 1.25f) 2 else 3
 
@@ -371,6 +387,7 @@ fun HomeScreen(
         val session = lastPractice ?: return@remember null
         if (activeBank != null && session.bankId == activeBank.id) session else null
     }
+    val activeExamDrafts = examDrafts.orEmpty()
 
     LazyColumn(
         modifier = Modifier
@@ -388,6 +405,21 @@ fun HomeScreen(
                 onImport = { showImportSheet = true },
             )
         }
+        if (activeExamDrafts.isNotEmpty()) {
+            item(key = "home-active-exams") {
+                ActiveExamDraftsCard(
+                    drafts = activeExamDrafts,
+                    banks = banks,
+                    onResume = { bankId ->
+                        viewModel.launchTask {
+                            val result = viewModel.resumeExam(bankId)
+                            if (result.started) onQuiz()
+                            else viewModel.showMessage(result.message ?: "无法继续考试")
+                        }
+                    },
+                )
+            }
+        }
 
         // 条件待处理提醒条：仅在存在导入中 / 待校对草稿时出现
         if (importProgress.isImporting && importProgress.isBackgrounded) {
@@ -398,6 +430,7 @@ fun HomeScreen(
                     onCancelActiveImport = viewModel::cancelActiveImport,
                     onOpenAiSettings = onOpenAiSettings,
                     onClearImportError = viewModel::clearImportProgressError,
+                    onReplaceFile = { showImportSheet = true },
                 )
             }
         }
@@ -472,41 +505,69 @@ fun HomeScreen(
                 )
             }
 
-            if (todayReview.distinctTotal > 0) {
+            if (loadedTodayReview != null && loadedTodayReview.distinctTotal > 0) {
                 item(key = "home-today-review") {
                     LintiCard(
                         shapeRadius = 16.dp,
-                        onClick = {
-                            if (todayReview.pendingWrongIds.isNotEmpty()) {
-                                viewModel.launchTask {
-                                    val result = viewModel.startWrongQuiz(questionIds = todayReview.pendingWrongIds)
-                                    if (result.started) onQuiz()
-                                    else viewModel.showMessage(result.message ?: "暂无可复习错题")
-                                }
-                            } else {
-                                onFlashcards()
-                            }
-                        },
                         modifier = Modifier.fillMaxWidth().testTag("home-today-review-card"),
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            Text(
-                                text = "今日待复习 ${todayReview.distinctTotal} 题 · 错题 ${todayReview.pendingWrongIds.size} / 闪卡 ${todayReview.dueFlashcardIds.size}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.textPrimary,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = if (todayReview.pendingWrongIds.isNotEmpty()) "去复习" else "看闪卡",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.primary,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "今日复习 · 全部题库",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = palette.textPrimary,
+                                )
+                                val overlapHint = if (loadedTodayReview.overlapCount > 0) {
+                                    " · 同一题只计一次"
+                                } else {
+                                    ""
+                                }
+                                Text(
+                                    text = "去重后 ${loadedTodayReview.distinctTotal} 题$overlapHint",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                )
+                            }
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                OutlinedActionButton(
+                                    text = "错题 ${loadedTodayReview.pendingWrongIds.size} 道",
+                                    onClick = {
+                                        if (loadedTodayReview.pendingWrongIds.isNotEmpty()) {
+                                            viewModel.launchTask {
+                                                val result = viewModel.startWrongQuiz(
+                                                    questionIds = loadedTodayReview.pendingWrongIds,
+                                                )
+                                                if (result.started) onQuiz()
+                                                else viewModel.showMessage(result.message ?: "暂无可复习错题")
+                                            }
+                                        }
+                                    },
+                                    enabled = loadedTodayReview.pendingWrongIds.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                )
+                                OutlinedActionButton(
+                                    text = "到期闪卡 ${loadedTodayReview.dueFlashcardIds.size} 张",
+                                    onClick = onFlashcards,
+                                    enabled = loadedTodayReview.dueFlashcardIds.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                )
+                            }
+                            if (loadedTodayReview.overlapCount > 0) {
+                                Text(
+                                    text = "有 ${loadedTodayReview.overlapCount} 题同时是错题和到期闪卡",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                )
+                            }
                         }
                     }
                 }
@@ -520,7 +581,7 @@ fun HomeScreen(
                     onChapters = { onChapters(activeBank.id) },
                     onExam = { onExamSetup(activeBank.id) },
                     onFlashcards = onFlashcards,
-                    onWrongBook = onWrongBook,
+                    onWrongBook = { onWrongBook(activeBank.id) },
                 )
             }
 
@@ -826,6 +887,62 @@ private fun HomeTopBar(
 }
 
 @Composable
+private fun ActiveExamDraftsCard(
+    drafts: List<ExamDraftSummary>,
+    banks: List<BankSummary>,
+    onResume: (Long) -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    LintiCard(
+        modifier = Modifier
+            .fillMaxWidth(),
+        containerColor = palette.warningSoft,
+        borderColor = palette.warning.copy(alpha = 0.35f),
+        shapeRadius = 16.dp,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "模拟考试进行中",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.textPrimary,
+            )
+            drafts.forEach { draft ->
+                val bankName = banks.firstOrNull { it.id == draft.bankId }?.name ?: "题库"
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = bankName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = "计时中，退出后仍会继续计时",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                        )
+                    }
+                    OutlinedActionButton(
+                        text = "继续考试",
+                        onClick = { onResume(draft.bankId) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ActiveBankHeroCard(
     bank: BankSummary,
     resumeSession: PracticeSessionDescriptor?,
@@ -840,12 +957,35 @@ private fun ActiveBankHeroCard(
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
     val isDark = palette.background.luminance() < 0.25f
-    val progress = if (bank.questionCount > 0) {
+    val sequenceProgress = if (bank.questionCount > 0) {
         (bank.sequenceAnsweredCount.toFloat() / bank.questionCount).coerceIn(0f, 1f)
     } else {
         0f
     }
-    val completed = bank.questionCount > 0 && bank.sequenceAnsweredCount >= bank.questionCount
+    val completed = resumeSession == null &&
+        bank.questionCount > 0 &&
+        bank.sequenceAnsweredCount >= bank.questionCount
+    val resumeTotal = resumeSession?.let { session ->
+        if (session.mode == PracticeMode.SEQUENCE) bank.questionCount else session.totalCount
+    } ?: 0
+    val resumeNumber = resumeSession?.let { session ->
+        if (resumeTotal > 0) {
+            (session.currentIndex + 1).coerceIn(1, resumeTotal)
+        } else {
+            session.currentIndex + 1
+        }
+    } ?: 0
+    val resumeHasTotal = resumeSession != null && resumeTotal > 0
+    val progress = if (resumeSession != null) {
+        if (resumeTotal > 0) {
+            (resumeNumber.toFloat() / resumeTotal).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+    } else {
+        sequenceProgress
+    }
+    val ringVisible = resumeSession == null || resumeHasTotal
     val primaryLabel = when {
         resumeSession != null -> "继续上次练习"
         completed -> "重新开始一轮"
@@ -874,14 +1014,16 @@ private fun ActiveBankHeroCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (resumeSession != null) {
-                        val total = if (resumeSession.mode == PracticeMode.SEQUENCE) bank.questionCount else resumeSession.totalCount
-                        val number = (resumeSession.currentIndex + 1).coerceIn(0, total)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = if (total > 0) "${resumeSession.mode.label} · 第 $number/$total 题" else resumeSession.mode.label,
+                                text = if (resumeHasTotal) {
+                                    "${resumeSession.mode.label} · 第 $resumeNumber/$resumeTotal 题"
+                                } else {
+                                    "${resumeSession.mode.label} · 第 $resumeNumber 题"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.heroAccent,
                                 maxLines = 1,
@@ -902,39 +1044,63 @@ private fun ActiveBankHeroCard(
                         }
                     } else {
                         Text(
-                            text = if (completed) "本轮已完成" else "当前题库进度",
+                            text = if (completed) "顺序练习 · 本轮已完成" else "顺序练习 · 当前题库进度",
                             style = MaterialTheme.typography.labelMedium,
                             color = if (completed) palette.heroSuccess else palette.heroSecondary,
                         )
                     }
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = bank.sequenceAnsweredCount.toString(),
+                            text = if (resumeSession != null) {
+                                resumeNumber.toString()
+                            } else {
+                                bank.sequenceAnsweredCount.toString()
+                            },
                             style = MaterialTheme.typography.displaySmall,
                             color = palette.onHeroContainer,
                         )
-                        Text(
-                            text = " / ${bank.questionCount} 题",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Normal,
-                            color = palette.heroSecondary,
-                            modifier = Modifier.padding(bottom = 5.dp),
-                        )
+                        if (resumeSession == null || resumeHasTotal) {
+                            Text(
+                                text = " / ${if (resumeSession != null) resumeTotal else bank.questionCount} 题",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Normal,
+                                color = palette.heroSecondary,
+                                modifier = Modifier.padding(bottom = 5.dp),
+                            )
+                        } else {
+                            Text(
+                                text = " 题",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Normal,
+                                color = palette.heroSecondary,
+                                modifier = Modifier.padding(bottom = 5.dp),
+                            )
+                        }
                     }
                 }
-                Spacer(Modifier.width(12.dp))
-                LintiProgressRing(
-                    progress = progress,
-                    centerText = "${(progress * 100).toInt()}%",
-                    size = 72.dp,
-                    strokeWidth = 6.5.dp,
-                    trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
-                    progressColor = if (completed) palette.heroSuccess else palette.heroAccent,
-                    centerTextColor = palette.onHeroContainer,
-                    progressDescription = "当前题库进度 ${(progress * 100).toInt()}%",
-                    animateOnEnter = true,
-                    modifier = Modifier.testTag("home-progress-ring"),
-                )
+                if (ringVisible) {
+                    Spacer(Modifier.width(12.dp))
+                    LintiProgressRing(
+                        progress = progress,
+                        centerText = if (resumeSession != null) {
+                            "$resumeNumber/$resumeTotal"
+                        } else {
+                            "${(progress * 100).toInt()}%"
+                        },
+                        size = 72.dp,
+                        strokeWidth = 6.5.dp,
+                        trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
+                        progressColor = if (completed) palette.heroSuccess else palette.heroAccent,
+                        centerTextColor = palette.onHeroContainer,
+                        progressDescription = if (resumeSession != null) {
+                            "当前练习进度第 $resumeNumber/$resumeTotal 题"
+                        } else {
+                            "当前题库顺序进度 ${(progress * 100).toInt()}%"
+                        },
+                        animateOnEnter = true,
+                        modifier = Modifier.testTag("home-progress-ring"),
+                    )
+                }
             }
 
             // 今日目标与学习状态整合条（无套娃卡片）
@@ -1125,7 +1291,7 @@ private fun CorePracticeBentoGrid(
             CoreBentoCard(
                 icon = StudyFeature.WRONG_BOOK.icon,
                 title = "错题本",
-                caption = if (bank.pendingWrongCount > 0) "${bank.pendingWrongCount} 题待攻克" else "错题已清空",
+                caption = if (bank.pendingWrongCount > 0) "${bank.pendingWrongCount} 题待攻克" else "本库暂无待复习错题",
                 iconColor = StudyFeature.WRONG_BOOK.iconColor(palette),
                 iconBackground = StudyFeature.WRONG_BOOK.iconBackground(palette),
                 badge = bank.pendingWrongCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
@@ -1441,7 +1607,7 @@ private fun EmptyWorkbenchOnboardingCard(
                     color = palette.textPrimary,
                 )
                 Text(
-                    text = "粘贴文本、上传文档或一键体验示例",
+                    text = "无需配置 AI 即可粘贴或导入可解析文本；扫描图片/PDF 需要识图服务",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary,
                 )
@@ -1463,7 +1629,7 @@ private fun EmptyWorkbenchOnboardingCard(
                     onClick = onFileImport,
                 )
                 OutlinedActionButton(
-                    text = "体验示例题库",
+                    text = "体验示例题库（示例）",
                     modifier = Modifier.weight(1f),
                     onClick = onLoadSample,
                 )

@@ -9,8 +9,6 @@ import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.OutputStreamWriter
-import java.io.StringReader
-import java.io.Writer
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -51,35 +49,7 @@ object BackupArchive {
 
     data class Staged(val directory: File, val payload: BackupPayload, val images: Map<String, QuestionImage>)
 
-    fun write(output: OutputStream, json: String, store: QuestionImageStore) {
-        write(output, BackupCodec.decode(json), json, store)
-    }
-
     fun write(output: OutputStream, payload: BackupPayload, store: QuestionImageStore) {
-        writeChecked(output, payload, store) { writer ->
-            BackupCodec.write(payload, writer)
-        }
-    }
-
-    fun write(output: OutputStream, payload: BackupPayload, json: String, store: QuestionImageStore) {
-        writeChecked(output, payload, store) { writer ->
-            val buffer = CharArray(8192)
-            StringReader(json).use { reader ->
-                while (true) {
-                    val count = reader.read(buffer)
-                    if (count < 0) break
-                    writer.write(buffer, 0, count)
-                }
-            }
-        }
-    }
-
-    private fun writeChecked(
-        output: OutputStream,
-        payload: BackupPayload,
-        store: QuestionImageStore,
-        writeJson: (Writer) -> Unit,
-    ) {
         BackupCodec.validateRecordLimits(payload)
         val refs = backupImageReferences(payload)
         require(refs.size + 1 <= MAX_ENTRIES) { "备份内容过大" }
@@ -95,7 +65,7 @@ object BackupArchive {
             zip.putNextEntry(ZipEntry("backup.json"))
             val limited = SizeLimitedOutputStream(zip, jsonLimit)
             val writer = OutputStreamWriter(limited, Charsets.UTF_8)
-            writeJson(writer)
+            BackupCodec.write(payload, writer)
             writer.flush()
             zip.closeEntry()
             refs.forEach { (name, image) ->

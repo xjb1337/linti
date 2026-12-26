@@ -891,6 +891,7 @@ fun BankHomeScreen(
     onFlashcards: () -> Unit,
     onRecite: () -> Unit,
     batchSectionSlot: (@Composable () -> Unit)? = null,
+    importSuccessSlot: (@Composable () -> Unit)? = null,
 ) {
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
@@ -1064,6 +1065,11 @@ fun BankHomeScreen(
                     onBack = onBack,
                     actions = deleteActions,
                 )
+            }
+            if (importSuccessSlot != null) {
+                item(key = "bank-import-success-slot") {
+                    importSuccessSlot()
+                }
             }
             item {
                 SearchEntry(onClick = onSearch)

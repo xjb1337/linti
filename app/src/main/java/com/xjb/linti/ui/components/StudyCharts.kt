@@ -319,7 +319,7 @@ fun AccuracyDistributionRow(
     title: String,
     detailText: String,
     accuracy: Double,
-    onClick: () -> Unit,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
@@ -334,7 +334,13 @@ fun AccuracyDistributionRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                },
+            )
             .padding(vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -365,12 +371,14 @@ fun AccuracyDistributionRow(
                 color = statusColor,
             )
             Spacer(Modifier.width(2.dp))
-            Icon(
-                Icons.Outlined.ChevronRight,
-                contentDescription = null,
-                tint = palette.textTertiary,
-                modifier = Modifier.size(15.dp),
-            )
+            if (onClick != null) {
+                Icon(
+                    Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = palette.textTertiary,
+                    modifier = Modifier.size(15.dp),
+                )
+            }
         }
         Canvas(
             modifier = Modifier

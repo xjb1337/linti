@@ -69,9 +69,6 @@ internal class ImportOcrCoordinator(
     private val queryDisplayName: (Uri) -> String?,
     private val releaseQuestionImages: (List<QuestionImage>) -> Unit,
     private val onMessage: (String) -> Unit,
-    private val importReviewDraftLookup: suspend (Long) -> ImportReviewDraftLookup = {
-        container.repository.lookupImportReviewDraft(it)
-    },
 ) {
     private val repository = container.repository
 
@@ -249,13 +246,19 @@ internal class ImportOcrCoordinator(
                 aiClientProvider()
             } catch (e: AiConfigurationException) {
                 val msg = e.message ?: "AI 配置无效，请检查「我的 → AI 服务」"
-                _importProgress.value = ImportProgressUiState(error = msg)
+                _importProgress.value = ImportProgressUiState(
+                    error = msg,
+                    failureType = ImportFailureType.AI_SETTINGS,
+                )
                 onMessage(msg)
                 return false
             }
             if (client == null) {
                 val msg = "图片识图导题需要配置 AI 服务，请先在「我的 → AI 服务」填写支持视觉多模态的模型 API Key"
-                _importProgress.value = ImportProgressUiState(error = msg)
+                _importProgress.value = ImportProgressUiState(
+                    error = msg,
+                    failureType = ImportFailureType.AI_SETTINGS,
+                )
                 onMessage(msg)
                 return false
             }
@@ -339,7 +342,10 @@ internal class ImportOcrCoordinator(
                 }
             }
             if (emptyReason != null) {
-                _importProgress.value = ImportProgressUiState(error = emptyReason)
+                _importProgress.value = ImportProgressUiState(
+                    error = emptyReason,
+                    failureType = ImportFailureType.EMPTY_CONTENT,
+                )
                 onMessage(emptyReason.orEmpty())
                 false
             } else {
@@ -362,7 +368,10 @@ internal class ImportOcrCoordinator(
         } catch (error: Exception) {
             Log.w(TAG, "importImagesFromUris failed", error)
             val message = error.message?.takeIf { it.isNotBlank() } ?: "图片识别失败，请重试"
-            _importProgress.value = ImportProgressUiState(error = message)
+            _importProgress.value = ImportProgressUiState(
+                error = message,
+                failureType = importFailureType(error),
+            )
             onMessage(message)
             false
         } finally {
@@ -464,7 +473,10 @@ internal class ImportOcrCoordinator(
                 }
             }
             if (emptyReason != null) {
-                _importProgress.value = ImportProgressUiState(error = emptyReason)
+                _importProgress.value = ImportProgressUiState(
+                    error = emptyReason,
+                    failureType = ImportFailureType.EMPTY_CONTENT,
+                )
                 onMessage(emptyReason.orEmpty())
                 false
             } else {
@@ -488,7 +500,10 @@ internal class ImportOcrCoordinator(
         } catch (error: Exception) {
             Log.w(TAG, "importFromText failed", error)
             val message = "解析失败：${error.message ?: "未知错误"}"
-            _importProgress.value = ImportProgressUiState(error = message)
+            _importProgress.value = ImportProgressUiState(
+                error = message,
+                failureType = importFailureType(error),
+            )
             onMessage(message)
             false
         }
@@ -500,7 +515,7 @@ internal class ImportOcrCoordinator(
     suspend fun openImportJobForReview(jobId: Long): Boolean {
         return try {
             val lookup = draftPersistMutex.withLock {
-                importReviewDraftLookup(jobId)
+                repository.lookupImportReviewDraft(jobId)
             }
             val snapshot = when (lookup) {
                 is ImportReviewDraftLookup.Available -> lookup.snapshot
@@ -736,7 +751,10 @@ internal class ImportOcrCoordinator(
                 }
             }
             if (emptyReason != null) {
-                _importProgress.value = ImportProgressUiState(error = emptyReason)
+                _importProgress.value = ImportProgressUiState(
+                    error = emptyReason,
+                    failureType = ImportFailureType.EMPTY_CONTENT,
+                )
                 onMessage(emptyReason.orEmpty())
                 false
             } else {
@@ -759,7 +777,10 @@ internal class ImportOcrCoordinator(
         } catch (error: Exception) {
             Log.w(TAG, "importFromUri failed", error)
             val message = "导入失败：${error.message ?: "未知错误"}"
-            _importProgress.value = ImportProgressUiState(error = message)
+            _importProgress.value = ImportProgressUiState(
+                error = message,
+                failureType = importFailureType(error),
+            )
             onMessage(message)
             false
         } finally {
@@ -809,7 +830,7 @@ internal class ImportOcrCoordinator(
                     if (ok) PdfImportDecision.ProceedLocal else PdfImportDecision.Failed(_importProgress.value.error ?: "PDF 解析失败")
                 }
                 is PdfOcrPlan.Encrypted -> failPdf(plan.message)
-                is PdfOcrPlan.Empty -> failPdf(plan.message)
+                is PdfOcrPlan.Empty -> failPdf(plan.message, ImportFailureType.EMPTY_CONTENT)
                 is PdfOcrPlan.TooManyPages -> failPdf("PDF 共 ${plan.pageCount} 页，超过上限（${PdfLimits.MAX_PAGES} 页），请拆分后重试")
                 is PdfOcrPlan.NeedsOcr, is PdfOcrPlan.LoadFailed -> {
                     val scanPages = if (plan is PdfOcrPlan.NeedsOcr) plan.scanPages else null
@@ -839,7 +860,10 @@ internal class ImportOcrCoordinator(
             throw cancelled
         } catch (error: Exception) {
             Log.w(TAG, "importPdfFromUri failed", error)
-            failPdf(error.message?.takeIf { it.isNotBlank() } ?: "无法读取 PDF 文件")
+            failPdf(
+                error.message?.takeIf { it.isNotBlank() } ?: "无法读取 PDF 文件",
+                importFailureType(error),
+            )
         } finally {
             if (!keepTempPdf) {
                 withContext(NonCancellable + Dispatchers.IO) { tempPdf?.delete() }
@@ -847,8 +871,11 @@ internal class ImportOcrCoordinator(
         }
     }
 
-    private fun failPdf(message: String): PdfImportDecision.Failed {
-        _importProgress.value = ImportProgressUiState(error = message)
+    private fun failPdf(
+        message: String,
+        failureType: ImportFailureType = ImportFailureType.UNKNOWN,
+    ): PdfImportDecision.Failed {
+        _importProgress.value = ImportProgressUiState(error = message, failureType = failureType)
         onMessage(message)
         return PdfImportDecision.Failed(message)
     }
@@ -906,7 +933,10 @@ internal class ImportOcrCoordinator(
             }
         }
         return if (emptyReason != null) {
-            _importProgress.value = ImportProgressUiState(error = emptyReason)
+            _importProgress.value = ImportProgressUiState(
+                error = emptyReason,
+                failureType = ImportFailureType.EMPTY_CONTENT,
+            )
             onMessage(emptyReason.orEmpty())
             false
         } else {
@@ -968,7 +998,10 @@ internal class ImportOcrCoordinator(
                     aiTruncated = textLayerTruncated,
                 )
             }
-            _importProgress.value = ImportProgressUiState(error = msg)
+            _importProgress.value = ImportProgressUiState(
+                error = msg,
+                failureType = ImportFailureType.AI_SETTINGS,
+            )
             onMessage(msg)
             return false
         }
@@ -994,7 +1027,10 @@ internal class ImportOcrCoordinator(
                     aiTruncated = textLayerTruncated,
                 )
             }
-            _importProgress.value = ImportProgressUiState(error = msg)
+            _importProgress.value = ImportProgressUiState(
+                error = msg,
+                failureType = ImportFailureType.AI_SETTINGS,
+            )
             onMessage(msg)
             return false
         }
@@ -1039,7 +1075,10 @@ internal class ImportOcrCoordinator(
                     aiTruncated = textLayerTruncated,
                 )
             }
-            _importProgress.value = ImportProgressUiState(error = errMsg)
+            _importProgress.value = ImportProgressUiState(
+                error = errMsg,
+                failureType = importFailureType(error),
+            )
             onMessage(errMsg)
             return false
         }
@@ -1059,7 +1098,10 @@ internal class ImportOcrCoordinator(
                 warnings,
                 "未能从 PDF 中识别出题目",
             )
-            _importProgress.value = ImportProgressUiState(error = emptyMsg)
+            _importProgress.value = ImportProgressUiState(
+                error = emptyMsg,
+                failureType = ImportFailureType.EMPTY_CONTENT,
+            )
             onMessage(emptyMsg)
             return false
         }
@@ -1237,6 +1279,28 @@ internal class ImportOcrCoordinator(
             )
         }
         if (changed) schedulePersistReviewDraft()
+    }
+
+    fun saveImportDraft(index: Int): Boolean {
+        var saved = false
+        _importState.update { state ->
+            if (state.isConfirming || state.confirmedBankId != null) return@update state
+            val draft = state.drafts.getOrNull(index) ?: return@update state
+            if (index in state.splitProblems) return@update state
+            if (DraftValidator.validate(draft).reasons.isNotEmpty()) return@update state
+            saved = true
+            state.copy(
+                drafts = state.drafts.toMutableList().also { drafts ->
+                    drafts[index] = draft.copy(
+                        needsReview = false,
+                        reviewReasons = emptyList(),
+                        confidence = 1.0,
+                    )
+                },
+            )
+        }
+        if (saved) schedulePersistReviewDraft()
+        return saved
     }
 
     fun batchDeleteDrafts(indices: Set<Int>) {
@@ -1907,6 +1971,12 @@ internal class ImportOcrCoordinator(
             file.delete()
             throw error
         }
+    }
+
+    private fun importFailureType(error: Throwable): ImportFailureType = when (error) {
+        is java.io.IOException -> ImportFailureType.NETWORK
+        is android.database.sqlite.SQLiteException -> ImportFailureType.WRITE
+        else -> ImportFailureType.UNKNOWN
     }
 
     private companion object {

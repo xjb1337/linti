@@ -6,7 +6,9 @@
 
 **2026-12-26 继续接手完成。** 已在上轮暂停工作区上完成二次复核、lint 复现检查、17 项审查风险修复和最终门禁。当前所有改动仍在工作区，**未提交、推送或发布**。Room 仍为 **schema v19**，备份协议仍为 **v17**；后续批次表格保留历史背景，冲突时以本节为准。
 
-### 最新验证结果
+后续已按最新 `AGENTS.md` 的最小改动规则清理新增重型/压测测试、测试专用生产钩子和冗余代码；功能修复、v19 迁移回归与 Web 回归保留。下文中的 TDD、完整门禁、20 次重复和压测命令仅作历史记录，不再作为执行要求。
+
+### 清理前验证记录（历史）
 
 - 强制重跑完整门禁成功：`testDebugUnitTest testReleaseUnitTest lintDebug --rerun-tasks --no-daemon --stacktrace`，72 个任务全部执行，日志 `/tmp/linti-final-gate3-20261226-131929.log`。
 - 最终 XML：Debug **895 项**、Release **895 项**，失败、错误、跳过均为 0；lint **0 error、34 warning**；Web 语法检查与 **49 项**测试通过；`git diff --check` 通过。
@@ -113,7 +115,7 @@ GRADLE=./.gradle/tools/gradle-8.9/bin/gradle
   --tests '*OpenAiCompatibleAiClientTest'
 ```
 
-3. 运行最终完整门禁：
+3. 历史完整门禁命令（不再作为当前要求）：
 
 ```bash
 for f in app/src/main/assets/web/*.js; do node --check "$f" || exit 1; done

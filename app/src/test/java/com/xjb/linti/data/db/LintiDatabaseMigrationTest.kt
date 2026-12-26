@@ -7,11 +7,6 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.xjb.linti.data.import.DocumentKind
-import com.xjb.linti.domain.DraftQuestion
-import com.xjb.linti.domain.ImportMethod
-import com.xjb.linti.domain.QuestionOption
-import com.xjb.linti.domain.QuestionType
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -94,51 +89,6 @@ class LintiDatabaseMigrationTest {
             }
             migrated.query("SELECT current_index, answered_count, round_started_at FROM practice_progress WHERE bank_id = 1 AND mode = 'SEQUENCE'").use { c ->
                 assertTrue(c.moveToFirst()); assertEquals(7, c.getInt(0)); assertEquals(2, c.getInt(1)); assertEquals(0L, c.getLong(2))
-            }
-        }
-    }
-
-    @Test
-    fun migrate1To2KeepsSessionsWithCorruptLegacyAnswersWithoutCrashing() {
-        val name = "linti-migration-1-2-corrupt-answers.db"
-        helper.createDatabase(name, 1).use { db ->
-            db.execSQL("INSERT INTO question_banks (id, name, created_at, updated_at, note) VALUES (1, '题库甲', 10, 20, NULL)")
-            listOf(1L, 2L).forEach { id ->
-                db.execSQL(
-                    "INSERT INTO questions (id, bank_id, source_number, type, stem, options_json, answer, explanation, tags, knowledge_point, confidence, needs_review, review_reasons_json, source_file_name, raw_snippet, created_at, updated_at) " +
-                        "VALUES ($id, 1, '$id', 'SINGLE', '题干$id', '[{\"label\":\"A\",\"text\":\"甲\"}]', 'A', '', NULL, NULL, 1.0, 0, '[]', 'a.txt', NULL, 1, 2)",
-                )
-            }
-            db.execSQL("INSERT INTO practice_progress (bank_id, mode, current_index, answered_count, last_opened_at) VALUES (1, 'SEQUENCE', 0, 0, 1)")
-            fun insertSession(
-                id: Long,
-                mode: String,
-                status: String,
-                questionIds: String,
-                answers: String,
-            ) {
-                db.execSQL(
-                    "INSERT INTO quiz_sessions (id, bank_id, bank_name, mode, config_json, question_ids_json, answers_json, flags_json, bookmarks_json, started_at, ended_at, score, passed, stats_json, status, answered_count, correct_count, wrong_count, unanswered_count) " +
-                        "VALUES ($id, 1, '题库甲', '$mode', '{}', '$questionIds', '$answers', '[]', '[]', 1000, 2000, 0.0, 0, '[]', '$status', 0, 0, 0, 0)",
-                )
-            }
-            insertSession(200, "SEQUENCE", "COMPLETED", "[1,2]", "{broken")
-            insertSession(201, "SEQUENCE", "COMPLETED", "[1,2]", """{"1":"A","2":null,"abc":"B","3":""}""")
-            insertSession(202, "EXAM", "COMPLETED", "[1]", """{"1":"A"}""")
-            insertSession(203, "SEQUENCE", "IN_PROGRESS", "[1]", """{"1":"A"}""")
-            insertSession(204, "SEQUENCE", "COMPLETED", "[1]", "{}")
-        }
-
-        helper.runMigrationsAndValidate(name, 2, true, MIGRATION_1_2).use { migrated ->
-            migrated.query("SELECT COUNT(*) FROM quiz_sessions").use { c -> assertTrue(c.moveToFirst()); assertEquals(5, c.getInt(0)) }
-            migrated.query("SELECT question_id, session_id FROM question_attempts ORDER BY id").use { c ->
-                val rows = buildList {
-                    while (c.moveToNext()) add(c.getLong(0) to c.getLong(1))
-                }
-                assertEquals(listOf(1L to 201L), rows)
-            }
-            migrated.query("SELECT current_index, answered_count FROM practice_progress WHERE bank_id = 1 AND mode = 'SEQUENCE'").use { c ->
-                assertTrue(c.moveToFirst()); assertEquals(0, c.getInt(0)); assertEquals(1, c.getInt(1))
             }
         }
     }
@@ -245,93 +195,6 @@ class LintiDatabaseMigrationTest {
             db.query("SELECT COUNT(*) FROM import_review_draft_chunks WHERE job_id = 1").use { c ->
                 assertTrue(c.moveToFirst())
                 assertEquals(2, c.getInt(0))
-            }
-        }
-    }
-
-    @Test
-    fun migrate18To19ChunksLegacyReviewDraftsWithoutCursorWindowRead() {
-        val name = "linti-migration-18-19.db"
-        val bigStem = "题干🙂中文".repeat(140_000)
-        val bigSnapshot = ImportReviewSnapshot(
-            fileName = "大草稿.pdf",
-            method = ImportMethod.AI_ONLY,
-            kind = DocumentKind.PDF,
-            drafts = listOf(
-                DraftQuestion(
-                    sourceNumber = "1",
-                    type = QuestionType.SINGLE,
-                    stem = bigStem,
-                    options = listOf(QuestionOption("A", "甲"), QuestionOption("B", "乙")),
-                    answer = "A",
-                    sourceFileName = "大草稿.pdf",
-                ),
-            ),
-            warnings = listOf("提示"),
-            failedCount = 0,
-            targetBankId = null,
-            newBankName = "大草稿题库",
-        )
-        val bigJson = ImportReviewCodec.encode(bigSnapshot)
-        val bigBytes = bigJson.toByteArray(Charsets.UTF_8)
-        assertTrue(bigBytes.size > 2 * 1024 * 1024)
-        helper.createDatabase(name, 18).use { db ->
-            db.execSQL(
-                "INSERT INTO import_jobs (id, file_name, kind, method, status, recognized_count, confirmed_count, pending_count, failed_count, created_at, warnings_json) " +
-                    "VALUES (1, 'a.docx', 'docx', 'AI', 'REVIEW', 1, 0, 1, 0, 100, '[]')",
-            )
-            db.execSQL(
-                "INSERT INTO import_jobs (id, file_name, kind, method, status, recognized_count, confirmed_count, pending_count, failed_count, created_at, warnings_json) " +
-                    "VALUES (2, 'b.docx', 'docx', 'AI', 'REVIEW', 1, 0, 1, 0, 100, '[]')",
-            )
-            db.execSQL(
-                "INSERT INTO import_review_drafts (job_id, payload_json, updated_at) VALUES (?, ?, ?)",
-                arrayOf<Any>(1L, bigJson, 200L),
-            )
-            db.execSQL(
-                "INSERT INTO import_review_drafts (job_id, payload_json, updated_at) VALUES (?, ?, ?)",
-                arrayOf<Any>(2L, "{broken", 201L),
-            )
-        }
-        helper.runMigrationsAndValidate(name, 19, true, MIGRATION_18_19).use { db ->
-            db.execSQL("PRAGMA foreign_keys = ON")
-            db.query("SELECT payload_json FROM import_review_drafts WHERE job_id = 1").use { c ->
-                assertTrue(c.moveToFirst())
-                assertEquals(ImportReviewDraftStorage.CHUNKED_PLACEHOLDER, c.getString(0))
-            }
-            db.query(
-                "SELECT format_version, chunk_count, total_bytes, draft_count, checksum FROM import_review_draft_manifests WHERE job_id = 1",
-            ).use { c ->
-                assertTrue(c.moveToFirst())
-                assertEquals(ImportReviewDraftStorage.FORMAT_VERSION, c.getInt(0))
-                assertEquals((bigBytes.size + ImportReviewDraftStorage.CHUNK_SIZE_BYTES - 1) / ImportReviewDraftStorage.CHUNK_SIZE_BYTES, c.getInt(1))
-                assertEquals(bigBytes.size.toLong(), c.getLong(2))
-                assertEquals(-1, c.getInt(3))
-                assertEquals(ImportReviewDraftStorage.sha256Hex(bigBytes), c.getString(4))
-            }
-            val assembled = java.io.ByteArrayOutputStream()
-            db.query("SELECT part, content FROM import_review_draft_chunks WHERE job_id = 1 ORDER BY part ASC").use { c ->
-                var expectedPart = 0
-                while (c.moveToNext()) {
-                    assertEquals(expectedPart, c.getInt(0))
-                    val content = c.getBlob(1)
-                    assertTrue(content.size <= ImportReviewDraftStorage.CHUNK_SIZE_BYTES)
-                    assembled.write(content)
-                    expectedPart++
-                }
-            }
-            assertTrue(java.util.Arrays.equals(bigBytes, assembled.toByteArray()))
-            assertEquals(bigSnapshot, ImportReviewCodec.decodeStrict(assembled.toString(Charsets.UTF_8.name())))
-            db.query("SELECT COUNT(*) FROM import_review_draft_chunks WHERE job_id = 2").use { c ->
-                assertTrue(c.moveToFirst()); assertEquals(1, c.getInt(0))
-            }
-            db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
-            db.execSQL("DELETE FROM import_jobs WHERE id = 1")
-            db.query("SELECT COUNT(*) FROM import_review_draft_manifests WHERE job_id = 1").use { c ->
-                assertTrue(c.moveToFirst()); assertEquals(0, c.getInt(0))
-            }
-            db.query("SELECT COUNT(*) FROM import_review_draft_chunks WHERE job_id = 1").use { c ->
-                assertTrue(c.moveToFirst()); assertEquals(0, c.getInt(0))
             }
         }
     }

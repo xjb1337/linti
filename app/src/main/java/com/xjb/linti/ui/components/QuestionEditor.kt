@@ -28,12 +28,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
@@ -44,6 +47,14 @@ import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.displayType
 import com.xjb.linti.domain.isXPairMatch
+import com.xjb.linti.data.import.DraftValidator
+
+internal enum class DraftEditorFocusTarget {
+    NONE,
+    STEM,
+    ANSWER,
+    OPTIONS,
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -53,8 +64,31 @@ internal fun QuestionDraftEditor(
     onChange: (DraftQuestion) -> Unit,
     imageControls: @Composable () -> Unit = {},
     editImages: Boolean = false,
+    focusTarget: DraftEditorFocusTarget = DraftEditorFocusTarget.NONE,
+    focusRequestId: Int = 0,
+    showConfirmActions: Boolean = true,
 ) {
     var acceptedText by remember { mutableStateOf(draft.acceptedAnswers.joinToString("\n") { it.joinToString(" | ") }) }
+    val stemFocusRequester = remember { FocusRequester() }
+    val answerFocusRequester = remember { FocusRequester() }
+    val optionFocusRequester = remember { FocusRequester() }
+    val targetOptionIndex = remember(draft.options) {
+        draft.options.indexOfFirst { it.text.isBlank() }.let { if (it >= 0) it else 0 }
+    }
+    LaunchedEffect(focusTarget, focusRequestId, draft.type) {
+        if (focusRequestId <= 0 || focusTarget == DraftEditorFocusTarget.NONE) return@LaunchedEffect
+        val target = when (focusTarget) {
+            DraftEditorFocusTarget.STEM -> stemFocusRequester
+            DraftEditorFocusTarget.ANSWER -> {
+                if (draft.type == QuestionType.JUDGE) stemFocusRequester else answerFocusRequester
+            }
+            DraftEditorFocusTarget.OPTIONS -> {
+                if (draft.options.isEmpty()) stemFocusRequester else optionFocusRequester
+            }
+            DraftEditorFocusTarget.NONE -> return@LaunchedEffect
+        }
+        target.requestFocus()
+    }
     LintiCard(
         shapeRadius = 14.dp,
     ) {
@@ -144,7 +178,9 @@ internal fun QuestionDraftEditor(
             OutlinedTextField(
                 value = draft.stem,
                 onValueChange = { onChange(draft.copy(stem = it)) },
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusRequester(stemFocusRequester),
                 label = { Text("题干") },
                 minLines = 2,
                 maxLines = 6,
@@ -176,7 +212,15 @@ internal fun QuestionDraftEditor(
                                 options[optionIndex] = option.copy(text = text)
                                 onChange(draft.copy(options = options))
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (optionIndex == targetOptionIndex) {
+                                        Modifier.focusRequester(optionFocusRequester)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
                             placeholder = { Text("选项内容", style = MaterialTheme.typography.bodySmall) },
                             singleLine = false,
                             maxLines = 3,
@@ -235,7 +279,16 @@ internal fun QuestionDraftEditor(
                         val answers = value.lines().filter { it.isNotBlank() }.map { it.split("|").map(String::trim) }
                         onChange(draft.copy(acceptedAnswers = answers, answer = answers.joinToString("；") { it.firstOrNull().orEmpty() }))
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (acceptedText.isNotBlank()) {
+                                Modifier
+                                    .focusRequester(answerFocusRequester)
+                            } else {
+                                Modifier
+                            },
+                        ),
                     label = { Text("每空一行，同义写法用 | 分隔") },
                 )
             }
@@ -256,7 +309,9 @@ internal fun QuestionDraftEditor(
                 OutlinedTextField(
                     value = draft.answer,
                     onValueChange = { onChange(draft.copy(answer = it)) },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(answerFocusRequester),
                     label = {
                         Text(when (draft.type) { QuestionType.FILL -> "标准答案"; QuestionType.ESSAY -> "参考答案"; else -> "答案" })
                     },
@@ -300,16 +355,29 @@ internal fun QuestionDraftEditor(
                 textStyle = MaterialTheme.typography.bodySmall,
                 shape = RoundedCornerShape(10.dp),
             )
-            if (draft.needsReview) {
+            if (showConfirmActions && draft.needsReview) {
                 Button(
                     onClick = {
-                        onChange(
-                            draft.copy(
-                                needsReview = false,
-                                reviewReasons = emptyList(),
-                                confidence = 1.0,
-                            ),
-                        )
+                        val validation = DraftValidator.validate(draft)
+                        if (validation.reasons.isEmpty()) {
+                            onChange(
+                                draft.copy(
+                                    needsReview = false,
+                                    reviewReasons = emptyList(),
+                                    confidence = 1.0,
+                                ),
+                            )
+                        } else {
+                            onChange(
+                                draft.copy(
+                                    needsReview = true,
+                                    reviewReasons = DraftValidator.mergeReasons(
+                                        existing = draft.reviewReasons,
+                                        validation = validation,
+                                    ),
+                                ),
+                            )
+                        }
                     },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -326,7 +394,7 @@ internal fun QuestionDraftEditor(
                     Spacer(Modifier.width(6.dp))
                     Text("确认此题")
                 }
-            } else {
+            } else if (showConfirmActions) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         Icons.Outlined.CheckCircle,

@@ -240,9 +240,6 @@ class LintiRepository(
     private val examDraftDao = database.examDraftDao()
     private val examPaperDao = database.examPaperDao()
 
-    internal var afterImportReviewManifestReadForTest: (suspend () -> Unit)? = null
-    internal var afterImportReviewCommitForTest: (() -> Unit)? = null
-
     private val _syncRevision = MutableStateFlow(0L)
     val syncRevision: StateFlow<Long> = _syncRevision.asStateFlow()
 
@@ -961,7 +958,6 @@ class LintiRepository(
                     Log.w("LintiRepository", "cleanImages aborted due to reference decode failure", error)
                     return@withDirectoryLock
                 }
-                store.hooks.afterCleanupReferencesRead()
                 synchronized(store) {
                     references.addAll(store.retainedNames())
                     QuestionImageCleaner(store.directory).clean(references)
@@ -1060,7 +1056,6 @@ class LintiRepository(
                 id
             }
         }
-        afterImportReviewCommitForTest?.invoke()
         emitSync("imports")
         return jobId
     }
@@ -1150,7 +1145,6 @@ class LintiRepository(
         val stored = database.withTransaction {
             val entity = importReviewDraftDao.getByJobId(jobId) ?: return@withTransaction null
             val manifest = importReviewDraftDao.getManifest(jobId)
-            afterImportReviewManifestReadForTest?.invoke()
             val chunks = if (manifest == null) emptyList() else importReviewDraftDao.getChunks(jobId)
             StoredImportReviewDraft(entity, manifest, chunks)
         } ?: return ImportReviewDraftLookup.Missing
@@ -2015,7 +2009,6 @@ class LintiRepository(
         val store = requireNotNull(imageStore) { "图片存储不可用" }
         store.withDirectoryLock {
             val payload = buildBackupPayload(now)
-            store.hooks.afterBackupPayloadRead()
             withContext(Dispatchers.IO) {
                 BackupArchive.write(output, payload, store)
             }
@@ -2105,7 +2098,6 @@ class LintiRepository(
                     pastPapers = pastPapers,
                 )
             }
-            store.hooks.afterBackupPayloadRead()
             withContext(Dispatchers.IO) {
                 BankShareArchive.write(output, payload, store)
             }
@@ -2203,7 +2195,6 @@ class LintiRepository(
                 }.getOrDefault(false)
                 val removed = tracker.installed.map { target ->
                     runCatching {
-                        store.hooks.beforeRollbackFileOperation(target)
                         if (target.name in retained) {
                             retainedFileIsValid(target)
                         } else {
@@ -2213,7 +2204,6 @@ class LintiRepository(
                 }.all { it }
                 val restored = tracker.originals.asReversed().map { original ->
                     runCatching {
-                        store.hooks.beforeRollbackFileOperation(original.target)
                         if (original.target.name in retained) {
                             retainedFileIsValid(original.target)
                         } else {
@@ -2281,14 +2271,11 @@ class LintiRepository(
         } catch (error: Throwable) {
             if (!committed) {
                 withContext(NonCancellable) {
-                    store.hooks.beforeRollback()
                     rollbackStagedImages(store, tracker, rollbackErrorLabel, error)
                 }
             }
             throw error
         }
-        store.hooks.afterStagedTransactionReturned()
-        store.hooks.afterStagedTransactionCommitted()
         currentCoroutineContext().ensureActive()
         return result
     }
@@ -2408,7 +2395,6 @@ class LintiRepository(
                                 if (items.isNotEmpty()) pastPaperDao.insertItems(items)
                             }
                             installStagedImages(store, staged.directory, staged.images, validExistingNames, tracker, "分享图片导入失败")
-                            store.hooks.afterStagedImagesInstalled()
                             val imported = BankShareImportResult(
                                 bankId = newBankId,
                                 bankName = targetName,
@@ -2460,7 +2446,6 @@ class LintiRepository(
                                 commitStagedImageTransaction(store, tracker, "图片回滚失败") {
                                     restoreBackupPayloadInTransaction(staged.payload, allowImages = true, prevalidatedImageRefs = staged.images)
                                     installStagedImages(store, staged.directory, staged.images, validExistingNames, tracker, "图片恢复失败")
-                                    store.hooks.afterStagedImagesInstalled()
                                 }
                             } finally {
                                 tracker.cleanup(staged.directory)

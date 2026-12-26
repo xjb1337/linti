@@ -16,24 +16,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-internal class QuestionImageStoreHooks(
-    val afterCleanupReferencesRead: suspend () -> Unit = {},
-    val beforeCoordinatorWait: suspend () -> Unit = {},
-    val beforeImportPublish: () -> Unit = {},
-    val afterStagedImagesInstalled: suspend () -> Unit = {},
-    val beforeRollback: () -> Unit = {},
-    val beforeRollbackFileOperation: (File) -> Unit = {},
-    val afterStagedTransactionReturned: suspend () -> Unit = {},
-    val afterStagedTransactionCommitted: suspend () -> Unit = {},
-    val afterBackupPayloadRead: suspend () -> Unit = {},
-)
-
 /** Content-addressed, normalized files shared by questions and immutable exam snapshots. */
-class QuestionImageStore internal constructor(
-    val directory: File,
-    internal val hooks: QuestionImageStoreHooks,
-) {
-    constructor(directory: File) : this(directory, QuestionImageStoreHooks())
+class QuestionImageStore(val directory: File) {
 
     private val held = mutableMapOf<String, Int>()
     @Synchronized fun retain(image: QuestionImage) { held[image.fileName] = (held[image.fileName] ?: 0) + 1 }
@@ -44,7 +28,6 @@ class QuestionImageStore internal constructor(
     @Synchronized fun retainedNames(): Set<String> = held.keys.toSet()
 
     internal suspend fun <T> withDirectoryLock(block: suspend () -> T): T {
-        hooks.beforeCoordinatorWait()
         return directoryMutex().withLock { block() }
     }
 
@@ -52,8 +35,6 @@ class QuestionImageStore internal constructor(
         val key = runCatching { directory.canonicalPath }.getOrElse { directory.absolutePath }
         return directoryMutexes.computeIfAbsent(key) { Mutex() }
     }
-
-    internal fun isDirectoryLocked(): Boolean = directoryMutex().isLocked
 
     companion object {
         private val directoryMutexes = ConcurrentHashMap<String, Mutex>()
@@ -148,7 +129,6 @@ class QuestionImageStore internal constructor(
                 null
             }
             return try {
-                hooks.beforeImportPublish()
                 synchronized(this) {
                     fun targetMatches(): Boolean =
                         target.isFile && target.length() == normalized.size.toLong() && sha256(target.readBytes()) == hash

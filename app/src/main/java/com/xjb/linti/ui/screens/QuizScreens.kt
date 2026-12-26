@@ -87,6 +87,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.activity.compose.BackHandler
+import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.QuestionGroupType
 import com.xjb.linti.domain.QuestionOutcome
@@ -159,6 +160,9 @@ fun QuizScreen(
     var loadedNoteKey by remember { mutableStateOf<Pair<Long, Int>?>(null) }
     var showNoteDiscardConfirm by rememberSaveable { mutableStateOf(false) }
     var showScratchpad by rememberSaveable { mutableStateOf(false) }
+    var showRoundSummary by rememberSaveable(quiz.sessionToken) { mutableStateOf(false) }
+    var replayStarting by remember(quiz.sessionToken) { mutableStateOf(false) }
+    var completionNotified by rememberSaveable(quiz.sessionToken) { mutableStateOf(false) }
     var highlightClearSheetOpen by remember { mutableStateOf(false) }
     var hasInputFocus by remember { mutableStateOf(false) }
     var hasFollowUpFocus by remember { mutableStateOf(false) }
@@ -170,12 +174,12 @@ fun QuizScreen(
     val hasOpenOverlay = showSettings || showAnswerSheet || showSubmitConfirm ||
         showExitConfirm || showRetryConfirm || noteDialogFor != null ||
         showNoteDiscardConfirm || showScratchpad || highlightClearSheetOpen ||
-        hasInputFocus || hasFollowUpFocus
+        showRoundSummary || hasInputFocus || hasFollowUpFocus
     val latestReciting by rememberUpdatedState(quiz.reciting)
     val latestHasOverlay by rememberUpdatedState(
         showSettings || showAnswerSheet || showSubmitConfirm ||
             showExitConfirm || showRetryConfirm || noteDialogFor != null ||
-            showNoteDiscardConfirm || showScratchpad || highlightClearSheetOpen,
+            showNoteDiscardConfirm || showScratchpad || highlightClearSheetOpen || showRoundSummary,
     )
     val volumeNavEnabled = quiz.active && quiz.currentQuestion != null && volumeKeyNavigation && !hasOpenOverlay
     val keyboardNavEnabled = quiz.active && quiz.currentQuestion != null && !hasOpenOverlay
@@ -277,6 +281,10 @@ fun QuizScreen(
 
     fun handleBack() {
         autoNextCancelToken++
+        if (showRoundSummary) {
+            showRoundSummary = false
+            return
+        }
         if (quiz.mode == PracticeMode.EXAM) {
             showExitConfirm = true
         } else {
@@ -484,35 +492,72 @@ fun QuizScreen(
         currentHasNote = if (questionId == null) false else viewModel.loadNote(questionId).isNotBlank()
     }
 
-    val missingCommittedAnswers = remember(quiz.committedIds, quiz.outcomesByQuestionId, quiz.answers) {
-        val missing = quiz.committedIds.filter { it !in quiz.outcomesByQuestionId }
-        if (missing.isEmpty()) emptyMap() else missing.associateWith { quiz.answers[it] }
-    }
-    val (correctCount, wrongCount) = remember(
-        quiz.committedIds,
-        quiz.outcomesByQuestionId,
-        quiz.answerViewedIds,
-        quiz.questionById,
+    val roundSummary = remember(
         quiz.questions,
-        missingCommittedAnswers,
-        quiz.config.multiSelectRule,
+        quiz.committedIds,
+        quiz.answerViewedIds,
+        quiz.outcomesByQuestionId,
     ) {
-        var c = 0
-        var w = 0
-        val byId = quiz.questionById.ifEmpty { quiz.questions.associateBy { it.questionId } }
-        quiz.committedIds.forEach { id ->
-            val outcome = quiz.outcomesByQuestionId[id] ?: run {
-                val q = byId[id] ?: return@forEach
-                com.xjb.linti.domain.Grader.gradeQuestion(
-                    question = q,
-                    answer = missingCommittedAnswers[id],
-                    multiSelectRule = quiz.config.multiSelectRule,
-                ).outcome
-            }
-            if (outcome == QuestionOutcome.CORRECT && id !in quiz.answerViewedIds) c++
-            else if (outcome == QuestionOutcome.WRONG) w++
+        buildQuizRoundSummary(
+            questions = quiz.questions,
+            committedIds = quiz.committedIds,
+            answerViewedIds = quiz.answerViewedIds,
+            outcomes = quiz.outcomesByQuestionId,
+        )
+    }
+    val summaryEligible = quiz.mode != PracticeMode.EXAM &&
+        quiz.mode != PracticeMode.RECITE &&
+        quiz.mode != PracticeMode.FLASHCARD &&
+        !quiz.reciting
+    val primaryNavigation = remember(
+        quiz.questions,
+        quiz.committedIds,
+        quiz.currentIndex,
+        quiz.mode,
+        quiz.reciting,
+    ) {
+        resolveQuizPrimaryNavigation(
+            questions = quiz.questions,
+            committedIds = quiz.committedIds,
+            currentIndex = quiz.currentIndex,
+            mode = quiz.mode,
+            reciting = quiz.reciting,
+        )
+    }
+    LaunchedEffect(quiz.sessionToken, summaryEligible, roundSummary.completed) {
+        if (!summaryEligible) {
+            showRoundSummary = false
+        } else if (roundSummary.completed && !completionNotified) {
+            completionNotified = true
+            viewModel.showMessage("本轮已完成，可查看总结")
         }
-        c to w
+    }
+    fun replayRoundWrongs() {
+        val wrongIds = roundSummary.wrongQuestionIds
+        if (replayStarting || wrongIds.isEmpty()) return
+        val token = quiz.sessionToken
+        val bankId = quiz.bankId
+        val bankName = quiz.bankName
+        replayStarting = true
+        viewModel.launchTask {
+            try {
+                val result = viewModel.startWrongQuestionIdsQuiz(
+                    bankId = bankId,
+                    bankName = bankName,
+                    questionIds = wrongIds,
+                )
+                if (result.started) {
+                    showRoundSummary = false
+                    result.message?.takeIf { it.isNotBlank() }?.let(viewModel::showMessage)
+                } else {
+                    viewModel.showMessage(result.message ?: "无法开始本轮错题重练")
+                }
+            } finally {
+                if (viewModel.quizState.value.sessionToken == token) {
+                    replayStarting = false
+                }
+            }
+        }
     }
     val groupMembersByGroupId = remember(quiz.questions) {
         quiz.questions.mapIndexedNotNull { idx, q ->
@@ -538,6 +583,10 @@ fun QuizScreen(
             onOpenSettings = {
                 autoNextCancelToken++
                 showSettings = true
+            },
+            onOpenNote = {
+                autoNextCancelToken++
+                quiz.currentQuestion?.questionId?.let { noteDialogFor = it }
             },
             onWarningChange = { countdownWarning = it },
         )
@@ -695,13 +744,6 @@ fun QuizScreen(
                             onHighlightClearSheetChange = { open -> highlightClearSheetOpen = open },
                             onInputFocusChanged = { focused -> hasInputFocus = focused },
                             onFollowUpFocusChanged = { focused -> hasFollowUpFocus = focused },
-                            allCommitted = quiz.committedIds.size == questions.size,
-                            isLast = page == questions.lastIndex,
-                            correctCount = correctCount,
-                            wrongCount = wrongCount,
-                            totalCount = quiz.committedIds.size,
-                            onWrongBook = { onWrongBook(quiz.bankId) },
-                            onBackToBank = { handleBack() },
                         )
                     }
                 }
@@ -819,6 +861,25 @@ fun QuizScreen(
                 )
             }
         }
+        AnimatedVisibility(
+            visible = summaryEligible && roundSummary.completed && showRoundSummary,
+            enter = fadeIn(tween(LintiMotion.QuickMillis)) + expandVertically(tween(LintiMotion.QuickMillis)),
+            exit = fadeOut(tween(LintiMotion.QuickMillis)) + shrinkVertically(tween(LintiMotion.QuickMillis)),
+        ) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                PracticeRoundSummaryPanel(
+                    summary = roundSummary,
+                    replaying = replayStarting,
+                    onReplayWrong = ::replayRoundWrongs,
+                    onComplete = {
+                        showRoundSummary = false
+                        handleBack()
+                    },
+                    onClose = { showRoundSummary = false },
+                    onWrongBook = { onWrongBook(quiz.bankId) },
+                )
+            }
+        }
         val activeQuestion = quiz.currentQuestion
         val showBottomConfirm = (quiz.mode != PracticeMode.EXAM || quiz.config.showAnswerAfterAnswer) &&
             activeQuestion != null &&
@@ -832,6 +893,12 @@ fun QuizScreen(
                     exit = fadeOut(tween(LintiMotion.QuickMillis)) + shrinkVertically(tween(LintiMotion.QuickMillis)),
                 ) {
                     if (activeQuestion != null) {
+                        val confirmLabel = if (activeQuestion.type == QuestionType.MULTI) {
+                            val selectedCount = AnswerNormalizer.lettersIn(quiz.answers[activeQuestion.questionId]).size
+                            if (selectedCount > 0) "确认答案 · 已选 $selectedCount 项" else "确认答案"
+                        } else {
+                            "确认答案"
+                        }
                         Column {
                             ThinDivider()
                             Box(
@@ -840,7 +907,7 @@ fun QuizScreen(
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                             ) {
                                 PrimaryActionButton(
-                                    text = "确认答案",
+                                    text = confirmLabel,
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         viewModel.commitAnswer(activeQuestion.questionId)
@@ -894,7 +961,6 @@ fun QuizScreen(
                             )
                         } else {
                             val hasPrev = quiz.currentIndex > 0
-                            val hasNext = quiz.currentIndex < questions.lastIndex
                             Row(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -929,75 +995,100 @@ fun QuizScreen(
                                     )
                                 }
                             }
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
+                            BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                                val showCounts = maxWidth >= 180.dp && fontScaleFactor < 1.35f
                                 Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.surfaceContainer)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showAnswerSheet = true
+                                        }
+                                        .padding(horizontal = 8.dp)
+                                        .testTag("quiz-answer-sheet-button")
+                                        .semantics {
+                                            contentDescription =
+                                                "答题卡，已做 ${quiz.committedIds.size}/${questions.size} 题"
+                                            role = Role.Button
+                                        },
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    horizontalArrangement = Arrangement.Center,
                                 ) {
-                                    Icon(Icons.Outlined.Check, contentDescription = null, tint = palette.success, modifier = Modifier.size(14.dp))
+                                    Icon(
+                                        Icons.Outlined.GridView,
+                                        contentDescription = null,
+                                        tint = palette.primary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
                                     Text(
-                                        text = "对 $correctCount",
+                                        text = "已做 ${quiz.committedIds.size}/${questions.size}",
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = palette.success,
+                                        color = palette.primary,
                                         maxLines = 1,
                                         softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
                                     )
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Icon(Icons.Outlined.Close, contentDescription = null, tint = palette.error, modifier = Modifier.size(14.dp))
-                                    Text(
-                                        text = "错 $wrongCount",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = palette.error,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.surfaceContainer)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showAnswerSheet = true
+                                    if (showCounts) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Check,
+                                                contentDescription = null,
+                                                tint = palette.success,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = "对 ${roundSummary.correct}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.success,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(5.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Close,
+                                                contentDescription = null,
+                                                tint = palette.error,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = "错 ${roundSummary.wrong}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.error,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
-                                    .padding(horizontal = 8.dp)
-                                    .testTag("quiz-answer-sheet-button")
-                                    .semantics {
-                                        contentDescription = "答题卡，已做 ${quiz.committedIds.size}/${questions.size}"
-                                        role = Role.Button
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(Icons.Outlined.GridView, contentDescription = null, tint = palette.primary, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(3.dp))
-                                Text(
-                                    text = "${quiz.committedIds.size}/${questions.size}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = palette.primary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                                }
                             }
                             val isDark = palette.background.luminance() < 0.25f
+                            val primaryAction = primaryNavigation
+                            val primaryEnabled = primaryAction != QuizPrimaryNavigationAction.Disabled
+                            val primaryLabel = when (primaryAction) {
+                                is QuizPrimaryNavigationAction.CatchUp -> "补做剩余 ${primaryAction.remaining} 题"
+                                QuizPrimaryNavigationAction.Summary -> "本轮总结"
+                                QuizPrimaryNavigationAction.Next,
+                                QuizPrimaryNavigationAction.Disabled -> "下一题"
+                            }
+                            val showPrimaryLabel = !compactNavLabels ||
+                                primaryAction !is QuizPrimaryNavigationAction.Next
                             val nextBg = when {
-                                !hasNext -> palette.surfaceContainer
+                                !primaryEnabled -> palette.surfaceContainer
                                 isDark -> palette.primarySoft
                                 else -> palette.heroContainer
                             }
                             val nextFg = when {
-                                !hasNext -> palette.textTertiary
+                                !primaryEnabled -> palette.textTertiary
                                 isDark -> palette.primary
                                 else -> palette.onHeroContainer
                             }
@@ -1007,24 +1098,34 @@ fun QuizScreen(
                                     .widthIn(min = 48.dp)
                                     .clip(CircleShape)
                                     .background(nextBg)
-                                    .clickable(enabled = hasNext) {
+                                    .clickable(enabled = primaryEnabled) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        viewModel.goToQuestion(quiz.currentIndex + 1)
+                                        when (primaryAction) {
+                                            is QuizPrimaryNavigationAction.CatchUp ->
+                                                viewModel.goToQuestion(primaryAction.targetIndex)
+                                            QuizPrimaryNavigationAction.Summary -> {
+                                                autoNextCancelToken++
+                                                showRoundSummary = true
+                                            }
+                                            QuizPrimaryNavigationAction.Next ->
+                                                viewModel.goToQuestion(quiz.currentIndex + 1)
+                                            QuizPrimaryNavigationAction.Disabled -> Unit
+                                        }
                                     }
                                     .padding(
                                         start = if (compactNavLabels) 12.dp else 10.dp,
                                         end = if (compactNavLabels) 12.dp else 6.dp,
                                     )
                                     .semantics {
-                                        contentDescription = "下一题"
+                                        contentDescription = primaryLabel
                                         role = Role.Button
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.Center,
                             ) {
-                                if (!compactNavLabels) {
+                                if (showPrimaryLabel) {
                                     Text(
-                                        text = "下一题",
+                                        text = primaryLabel,
                                         style = MaterialTheme.typography.labelLarge,
                                         color = nextFg,
                                         maxLines = 1,
@@ -1089,6 +1190,9 @@ fun QuizScreen(
                 onRetry = {
                     showSettings = false
                     showRetryConfirm = true
+                },
+                onToggleMastered = {
+                    quiz.currentQuestion?.questionId?.let(viewModel::toggleMastered)
                 },
                 onToggleFlag = viewModel::toggleCurrentFlag,
                 onFontScale = viewModel::setFontScale,

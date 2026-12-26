@@ -48,8 +48,8 @@ class QuizToggleContentTest {
         compose.onNodeWithContentDescription("B，虚构选项乙，已选").assertExists()
         compose.onNodeWithText("背题").performClick()
         compose.onNodeWithText("背题").assertIsSelected()
-        compose.onNodeWithContentDescription("A，虚构选项甲，正确选项").assertExists()
-        compose.onNodeWithContentDescription("B，虚构选项乙，错误选项，已选").assertExists()
+        compose.onNodeWithContentDescription("A，虚构选项甲，漏选").assertExists()
+        compose.onNodeWithContentDescription("B，虚构选项乙，已选，错选").assertExists()
         compose.onNodeWithText("正确答案：AC").assertExists()
         compose.onNodeWithText("虚构解析 1").assertExists()
         compose.onRoot().performTouchInput { swipeLeft() }
@@ -102,9 +102,9 @@ class QuizToggleContentTest {
         viewModel.selectAnswer(3, "C")
         viewModel.commitAnswer(3)
         showQuiz()
-        compose.onNodeWithText("对 1").assertExists()
-        compose.onNodeWithText("错 1").assertExists()
-        compose.onNodeWithText("对 1 · 错 1 · 正确率 33%").assertExists()
+        compose.onNodeWithText("本轮总结").performClick()
+        compose.onNodeWithText("本轮 3 题 · 答对 1 · 答错 1 · 未计分 1").assertExists()
+        compose.onNodeWithText("正确率 33%（1 / 3）").assertExists()
         Unit
     }
 
@@ -139,15 +139,15 @@ class QuizToggleContentTest {
         val rightActionLeft = compose.onNodeWithContentDescription("收藏").getUnclippedBoundsInRoot().left
         val availableWidth = rightActionLeft - backRight
         assertTrue("header left too little width for mode tabs at 360dp: $availableWidth", availableWidth.value >= 140f)
-        val answerTab = compose.onNodeWithText("答题").getUnclippedBoundsInRoot()
-        val reciteTab = compose.onNodeWithText("背题").getUnclippedBoundsInRoot()
+        val answerTab = compose.onNodeWithText("答题", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val reciteTab = compose.onNodeWithText("背题", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue("答题 and 背题 tabs overlap: answer=$answerTab recite=$reciteTab", answerTab.right <= reciteTab.left)
         assertTrue("背题 tab overflows into bookmark button: tab=$reciteTab rightActionLeft=$rightActionLeft", reciteTab.right <= rightActionLeft)
         assertTrue("答题 tab wrapped vertically: $answerTab", (answerTab.bottom - answerTab.top).value <= 36f)
         assertTrue("背题 tab wrapped vertically: $reciteTab", (reciteTab.bottom - reciteTab.top).value <= 36f)
         compose.onNodeWithText("背题").performClick()
         compose.waitForIdle()
-        val selectedReciteTab = compose.onNodeWithText("背题").getUnclippedBoundsInRoot()
+        val selectedReciteTab = compose.onNodeWithText("背题", useUnmergedTree = true).getUnclippedBoundsInRoot()
         assertTrue("selected 背题 tab overflows: tab=$selectedReciteTab rightActionLeft=$rightActionLeft", selectedReciteTab.right <= rightActionLeft)
         assertTrue("selected 背题 tab wrapped vertically: $selectedReciteTab", (selectedReciteTab.bottom - selectedReciteTab.top).value <= 36f)
     }

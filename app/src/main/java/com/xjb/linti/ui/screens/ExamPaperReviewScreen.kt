@@ -83,6 +83,7 @@ fun ExamPaperReviewScreen(
     sessionId: Long,
     initialWrongOnly: Boolean,
     onBack: () -> Unit,
+    initialUnansweredOnly: Boolean = false,
 ) {
     DisposableEffect(viewModel) {
         viewModel.setExamPaperReviewVisible(true)
@@ -95,15 +96,27 @@ fun ExamPaperReviewScreen(
     val fontScaleState by viewModel.fontScale.collectAsStateWithLifecycle()
     val fontScale = fontScaleState.factor
 
-    var wrongOnly by rememberSaveable { mutableStateOf(initialWrongOnly) }
+    var reviewFilter by rememberSaveable {
+        mutableStateOf(
+            when {
+                initialUnansweredOnly -> "unanswered"
+                initialWrongOnly -> "wrong"
+                else -> "all"
+            },
+        )
+    }
+    val unansweredQuestions = review?.questions
+        ?.filter { it.outcome == QuestionOutcome.UNANSWERED }
+        .orEmpty()
     val visible = when {
         review == null -> emptyList()
-        wrongOnly -> review.wrongQuestions
+        reviewFilter == "wrong" -> review.wrongQuestions
+        reviewFilter == "unanswered" -> unansweredQuestions
         else -> review.questions
     }
     val pagerState = rememberPagerState(initialPage = 0) { visible.size }
     // 切换筛选从头看起；本场序号始终按整卷计，不因筛选重新编号
-    LaunchedEffect(wrongOnly, sessionId) {
+    LaunchedEffect(reviewFilter, sessionId) {
         if (pagerState.currentPage > 0) pagerState.scrollToPage(0)
     }
     val scope = rememberCoroutineScope()
@@ -150,11 +163,11 @@ fun ExamPaperReviewScreen(
                 )
             }
             visible.isEmpty() -> {
-                if (wrongOnly) {
+                if (reviewFilter != "all") {
                     ReviewStatusCard(
-                        title = "本场无错题",
+                        title = if (reviewFilter == "unanswered") "本场无漏答" else "本场无错题",
                         action = {
-                            OutlinedActionButton(text = "看全部试题", onClick = { wrongOnly = false })
+                            OutlinedActionButton(text = "看全部试题", onClick = { reviewFilter = "all" })
                         },
                     )
                 } else {
@@ -170,13 +183,18 @@ fun ExamPaperReviewScreen(
                 ) {
                     ReviewFilterTab(
                         text = "全部试题 ${review.questions.size}",
-                        selected = !wrongOnly,
-                        onClick = { wrongOnly = false },
+                        selected = reviewFilter == "all",
+                        onClick = { reviewFilter = "all" },
                     )
                     ReviewFilterTab(
                         text = "本场错题 ${review.wrongQuestions.size}",
-                        selected = wrongOnly,
-                        onClick = { wrongOnly = true },
+                        selected = reviewFilter == "wrong",
+                        onClick = { reviewFilter = "wrong" },
+                    )
+                    ReviewFilterTab(
+                        text = "漏答 ${unansweredQuestions.size}",
+                        selected = reviewFilter == "unanswered",
+                        onClick = { reviewFilter = "unanswered" },
                     )
                 }
                 Spacer(Modifier.height(10.dp))
@@ -254,7 +272,11 @@ fun ExamPaperReviewScreen(
 
     if (showJumpSheet && review != null && visible.isNotEmpty()) {
         LintiSheet(
-            title = if (wrongOnly) "本场错题（本场序号）" else "全部试题（本场序号）",
+            title = when (reviewFilter) {
+                "wrong" -> "本场错题（本场序号）"
+                "unanswered" -> "本场漏答（本场序号）"
+                else -> "全部试题（本场序号）"
+            },
             onDismiss = { showJumpSheet = false },
         ) {
             Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {

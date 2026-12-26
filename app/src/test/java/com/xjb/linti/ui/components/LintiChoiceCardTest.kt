@@ -31,7 +31,7 @@ class LintiChoiceCardTest {
         compose.setContent { LintiTheme { LintiChoiceCard(label = "A", text = "虚构选项", selected = selected, multiSelect = false, reveal = reveal, correct = false) { selected = !selected } } }
         compose.onNodeWithContentDescription("A，虚构选项").performClick()
         compose.runOnIdle { assertTrue(selected); reveal = true }
-        compose.onNodeWithContentDescription("A，虚构选项，错误选项，已选").assertExists()
+        compose.onNodeWithContentDescription("A，虚构选项，已选，错选").assertExists()
     }
 
     @Test fun roleAndSelectedStateSurviveSemanticsMerge() {
