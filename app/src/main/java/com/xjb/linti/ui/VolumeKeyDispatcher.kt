@@ -157,7 +157,4 @@ object VolumeKeyDispatcher {
         }
     }
 
-    internal fun clearForTest() {
-        synchronized(lock) { stack.clear() }
-    }
 }

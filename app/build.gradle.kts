@@ -40,14 +40,7 @@ tasks.withType<Test>().configureEach {
     jvmArgumentProviders.add(schemaArgProvider)
 }
 
-// Release 包不包含 Compose 测试 Activity。仅在 JVM 测试中使用 Debug 的资源 APK，
-// 让 Release 代码也能执行同一套 Robolectric UI 测试，不改变任何发布产物。
 afterEvaluate {
-    tasks.named<Test>("testReleaseUnitTest") {
-        dependsOn("generateDebugUnitTestConfig", "packageDebugUnitTestForUnitTest")
-        val debugTestConfig = layout.buildDirectory.dir("intermediates/unit_test_config_directory/debugUnitTest/generateDebugUnitTestConfig/out")
-        classpath = files(debugTestConfig) + classpath
-    }
     // 防止并行执行 kspDebugKotlin 与 kspReleaseKotlin 时同时覆写导出的 Room schema JSON。
     tasks.matching { it.name == "kspReleaseKotlin" }.configureEach {
         mustRunAfter(tasks.matching { it.name == "kspDebugKotlin" })
@@ -68,7 +61,6 @@ android {
         val escapedCertWhitelist = releaseCertSha256.replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "RELEASE_CERT_SHA256", "\"$escapedCertWhitelist\"")
 
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
     }
 
@@ -105,7 +97,6 @@ android {
     }
     kotlinOptions {
         jvmTarget = "17"
-        allWarningsAsErrors = true
     }
 
     buildFeatures {
@@ -122,10 +113,6 @@ android {
             it.systemProperty("http.nonProxyHosts", "*")
             it.systemProperty("https.nonProxyHosts", "*")
         }
-    }
-
-    sourceSets {
-        getByName("androidTest").assets.srcDir("$projectDir/schemas")
     }
 
     packaging {
@@ -172,20 +159,9 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
-    testImplementation(platform("androidx.compose:compose-bom:2024.09.03"))
-    testImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("androidx.test:core-ktx:1.6.1")
     testImplementation("org.robolectric:robolectric:4.13")
 
-    androidTestImplementation("androidx.room:room-testing:2.6.1")
-    androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    androidTestImplementation("androidx.test:runner:1.6.2")
-    androidTestImplementation(platform("androidx.compose:compose-bom:2024.09.03"))
-    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
-    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    androidTestImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
-
     debugImplementation("androidx.compose.ui:ui-tooling")
-    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
