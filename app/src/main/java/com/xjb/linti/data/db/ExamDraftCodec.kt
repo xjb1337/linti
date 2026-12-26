@@ -24,6 +24,8 @@ data class ExamDraftSnapshot(
     val currentIndex: Int,
     val startedAt: Long,
     val revision: Long,
+    val lockedAt: Long? = null,
+    val autoSubmitted: Boolean = false,
 )
 
 object ExamDraftCodec {
@@ -80,6 +82,8 @@ object ExamDraftCodec {
         val answers = JSONObject()
         snapshot.answers.forEach { (id, answer) -> answers.put(id.toString(), answer) }
         val json = JSONObject()
+            .put("lockedAt", snapshot.lockedAt)
+            .put("autoSubmitted", snapshot.autoSubmitted)
             .put("answers", answers)
             .put("committedIds", JSONArray(JsonCodec.encodeLongSet(snapshot.committedIds)))
             .put("flaggedIds", JSONArray(JsonCodec.encodeLongSet(snapshot.flaggedIds)))
@@ -198,6 +202,8 @@ object ExamDraftCodec {
             currentIndex = currentIndex,
             startedAt = metadata.getLong("startedAt"),
             revision = entity.revision,
+            lockedAt = if (progress.isNull("lockedAt")) null else progress.getLong("lockedAt"),
+            autoSubmitted = progress.optBoolean("autoSubmitted"),
         )
         validateSnapshot(snapshot)
         return snapshot
@@ -229,6 +235,7 @@ object ExamDraftCodec {
         require(snapshot.questions.isNotEmpty() && snapshot.currentIndex in snapshot.questions.indices) {
             "考试题目或位置无效"
         }
+        require(snapshot.lockedAt == null || snapshot.lockedAt >= snapshot.startedAt) { "收卷时间无效" }
         val questionIds = snapshot.questions.map { it.questionId }
         require(
             questionIds.size == questionIds.distinct().size &&

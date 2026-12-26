@@ -388,6 +388,13 @@ fun HomeScreen(
         if (activeBank != null && session.bankId == activeBank.id) session else null
     }
     val activeExamDrafts = examDrafts.orEmpty()
+    var canUndoDismiss by remember { mutableStateOf(false) }
+    LaunchedEffect(canUndoDismiss, lastPractice) {
+        if (canUndoDismiss && lastPractice == null) {
+            kotlinx.coroutines.delay(6000)
+            canUndoDismiss = false
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -404,6 +411,31 @@ fun HomeScreen(
                 onSearch = onSearch,
                 onImport = { showImportSheet = true },
             )
+        }
+        if (canUndoDismiss && lastPractice == null) {
+            item(key = "undo-resume", contentType = "notice") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("已移除续练入口", Modifier.weight(1f))
+                    OutlinedActionButton("撤销", onClick = {
+                        viewModel.undoDismissPractice()
+                        canUndoDismiss = false
+                    }, compact = true)
+                }
+            }
+        }
+        if (lastPractice != null && resumeForActiveBank == null) {
+            item(key = "other-bank-resume", contentType = "resume") {
+                OutlinedActionButton(
+                    "继续上次练习 · " + lastPractice?.bankName.orEmpty(),
+                    onClick = {
+                        viewModel.launchTask {
+                            val result = viewModel.resumeLastPractice()
+                            if (result.started) onQuiz() else viewModel.showMessage(result.message ?: "无法继续练习")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
         if (activeExamDrafts.isNotEmpty()) {
             item(key = "home-active-exams") {
@@ -422,7 +454,7 @@ fun HomeScreen(
         }
 
         // 条件待处理提醒条：仅在存在导入中 / 待校对草稿时出现
-        if (importProgress.isImporting && importProgress.isBackgrounded) {
+        if ((importProgress.isImporting && importProgress.isBackgrounded) || (importProgress.error != null && !showImportSheet)) {
             item(key = "background-import-banner") {
                 ImportProgressStatusBlock(
                     importProgress = importProgress,
@@ -430,6 +462,7 @@ fun HomeScreen(
                     onCancelActiveImport = viewModel::cancelActiveImport,
                     onOpenAiSettings = onOpenAiSettings,
                     onClearImportError = viewModel::clearImportProgressError,
+                    onRetryFile = viewModel::retryFileImport,
                     onReplaceFile = { showImportSheet = true },
                 )
             }
@@ -488,7 +521,7 @@ fun HomeScreen(
                     todayAnswered = todayAnswered,
                     dailyGoal = dailyStudyGoal,
                     streakDays = streakDays,
-                    onDismissResume = viewModel::dismissLastPractice,
+                    onDismissResume = { viewModel.dismissLastPractice(); canUndoDismiss = true },
                     onPrimaryAction = {
                         if (resumeForActiveBank != null) {
                             viewModel.launchTask {
@@ -704,6 +737,7 @@ fun HomeScreen(
                     onOpenOcrSource = {},
                     onCancelActiveImport = viewModel::cancelActiveImport,
                     onClearImportError = viewModel::clearImportProgressError,
+                    onRetryFile = viewModel::retryFileImport,
                     onPasteImport = {
                         showImportSheet = false
                         onPasteImport()
@@ -949,7 +983,7 @@ private fun ActiveExamDraftsCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "计时中，退出后仍会继续计时",
+                            text = "可继续作答或完成自评，限时考试收卷前持续计时",
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary,
                         )
@@ -1010,7 +1044,7 @@ private fun ActiveBankHeroCard(
         bank.questionCount > 0 &&
         bank.sequenceAnsweredCount >= bank.questionCount
     val resumeTotal = resumeSession?.let { session ->
-        if (session.mode == PracticeMode.SEQUENCE) bank.questionCount else session.totalCount
+        if (session.mode == PracticeMode.SEQUENCE) session.versions.size.takeIf { it > 0 } ?: bank.questionCount else session.totalCount
     } ?: 0
     val resumeNumber = resumeSession?.let { session ->
         if (resumeTotal > 0) {
@@ -1020,16 +1054,22 @@ private fun ActiveBankHeroCard(
         }
     } ?: 0
     val resumeHasTotal = resumeSession != null && resumeTotal > 0
+    val completedCount = when {
+        resumeSession == null -> bank.sequenceAnsweredCount
+        resumeSession.versions.isNotEmpty() -> resumeSession.committedIds.size
+        resumeSession.mode == PracticeMode.SEQUENCE -> bank.sequenceAnsweredCount
+        else -> null
+    }
     val progress = if (resumeSession != null) {
         if (resumeTotal > 0) {
-            (resumeNumber.toFloat() / resumeTotal).coerceIn(0f, 1f)
+            ((completedCount ?: 0).toFloat() / resumeTotal).coerceIn(0f, 1f)
         } else {
             0f
         }
     } else {
         sequenceProgress
     }
-    val ringVisible = resumeSession == null || resumeHasTotal
+    val ringVisible = resumeSession == null
     val primaryLabel = when {
         resumeSession != null -> "继续上次练习"
         completed -> "重新开始一轮"
@@ -1095,17 +1135,13 @@ private fun ActiveBankHeroCard(
                     }
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = if (resumeSession != null) {
-                                resumeNumber.toString()
-                            } else {
-                                bank.sequenceAnsweredCount.toString()
-                            },
+                            text = completedCount?.toString() ?: "—",
                             style = MaterialTheme.typography.displaySmall,
                             color = palette.onHeroContainer,
                         )
                         if (resumeSession == null || resumeHasTotal) {
                             Text(
-                                text = " / ${if (resumeSession != null) resumeTotal else bank.questionCount} 题",
+                                text = " / ${if (resumeSession != null) resumeTotal else bank.questionCount} 题已做",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Normal,
                                 color = palette.heroSecondary,
@@ -1126,27 +1162,23 @@ private fun ActiveBankHeroCard(
                     Spacer(Modifier.width(12.dp))
                     LintiProgressRing(
                         progress = progress,
-                        centerText = if (resumeSession != null) {
-                            "$resumeNumber/$resumeTotal"
-                        } else {
-                            "${(progress * 100).toInt()}%"
-                        },
+                        centerText = (progress * 100).toInt().toString() + "%",
                         size = 72.dp,
                         strokeWidth = 6.5.dp,
                         trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
                         progressColor = if (completed) palette.heroSuccess else palette.heroAccent,
                         centerTextColor = palette.onHeroContainer,
-                        progressDescription = if (resumeSession != null) {
-                            "当前练习进度第 $resumeNumber/$resumeTotal 题"
-                        } else {
-                            "当前题库顺序进度 ${(progress * 100).toInt()}%"
-                        },
+                        progressDescription = "当前题库顺序进度 " + (progress * 100).toInt() + "%",
                         animateOnEnter = true,
                         modifier = Modifier.testTag("home-progress-ring"),
                     )
                 }
             }
 
+            if (resumeSession != null && completedCount != null) {
+                SimpleProgressBar(progress = progress, height = 5.dp, progressColor = palette.heroAccent,
+                    trackColor = palette.onHeroContainer.copy(alpha = 0.14f))
+            }
             // 今日目标与学习状态整合条（无套娃卡片）
             Row(
                 modifier = Modifier

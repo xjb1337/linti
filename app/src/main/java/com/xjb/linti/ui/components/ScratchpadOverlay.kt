@@ -1,5 +1,6 @@
 package com.xjb.linti.ui.components
 
+import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -245,6 +246,7 @@ fun ScratchpadOverlay(
     var widthDp by remember { mutableFloatStateOf(3f) }
     var colorIndex by remember { mutableIntStateOf(0) }
     var eraserMode by remember { mutableStateOf(false) }
+    val redo = remember { androidx.compose.runtime.mutableStateListOf<StrokePath>() }
     var showClearConfirm by remember { mutableStateOf(false) }
     val activePointBuffer = remember { ArrayList<StrokePoint>() }
     val activePath = remember { Path() }
@@ -279,7 +281,10 @@ fun ScratchpadOverlay(
         }
     }
     val latestStrokes by androidx.compose.runtime.rememberUpdatedState(strokes)
-    val latestOnStrokesChange by androidx.compose.runtime.rememberUpdatedState(onStrokesChange)
+    val latestOnStrokesChange by androidx.compose.runtime.rememberUpdatedState<(List<StrokePath>) -> Unit> {
+        redo.clear()
+        onStrokesChange(it)
+    }
     val hitRadiusPx = with(density) { 18.dp.toPx() }
     val colors = remember(palette.textPrimary, palette.primary, palette.error) {
         listOf(palette.textPrimary, palette.primary, palette.error)
@@ -498,7 +503,10 @@ fun ScratchpadOverlay(
                         )
                     }
                     IconButton(
-                        onClick = { onStrokesChange(undoLastStroke(strokes)) },
+                        onClick = {
+                            strokes.lastOrNull()?.let { redo.add(it) }
+                            onStrokesChange(undoLastStroke(strokes))
+                        },
                         enabled = strokes.isNotEmpty(),
                         modifier = Modifier.size(48.dp).testTag("quiz-scratchpad-undo"),
                     ) {
@@ -507,6 +515,15 @@ fun ScratchpadOverlay(
                             contentDescription = "撤销一笔",
                             tint = if (strokes.isNotEmpty()) palette.textPrimary else palette.textTertiary,
                         )
+                    }
+                    IconButton(
+                        onClick = {
+                            if (redo.isNotEmpty()) onStrokesChange(strokes + redo.removeAt(redo.lastIndex))
+                        },
+                        enabled = redo.isNotEmpty(),
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = "恢复一笔")
                     }
                     IconButton(
                         onClick = { showClearConfirm = true },
@@ -537,6 +554,7 @@ fun ScratchpadOverlay(
                 danger = true,
                 onConfirm = {
                     showClearConfirm = false
+                    redo.clear()
                     onStrokesChange(emptyList())
                 },
                 onDismiss = { showClearConfirm = false },

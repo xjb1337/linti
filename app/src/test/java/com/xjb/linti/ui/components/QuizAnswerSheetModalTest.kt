@@ -32,8 +32,10 @@ class QuizAnswerSheetModalTest {
             listOf(
                 AnswerSheetFilter.ALL,
                 AnswerSheetFilter.UNANSWERED,
+                AnswerSheetFilter.PENDING,
                 AnswerSheetFilter.WRONG,
                 AnswerSheetFilter.FLAGGED,
+                AnswerSheetFilter.BOOKMARKED,
             ),
             availableAnswerSheetFilters(isExam = false),
         )
@@ -67,8 +69,10 @@ class QuizAnswerSheetModalTest {
         assertEquals(4, countAnswerSheetFilter(entries, AnswerSheetFilter.ALL))
         assertEquals(listOf(4L), filterAnswerSheetEntries(entries, AnswerSheetFilter.UNANSWERED).map { it.questionId })
         assertEquals(listOf(2L), filterAnswerSheetEntries(entries, AnswerSheetFilter.WRONG).map { it.questionId })
-        // 练习模式已标星/标记同时包含 flagged 和 bookmarked
-        assertEquals(listOf(2L, 4L), filterAnswerSheetEntries(entries, AnswerSheetFilter.FLAGGED).map { it.questionId })
+        assertEquals(listOf(2L), filterAnswerSheetEntries(entries, AnswerSheetFilter.FLAGGED).map { it.questionId })
+        assertEquals(listOf(4L), filterAnswerSheetEntries(entries, AnswerSheetFilter.BOOKMARKED).map { it.questionId })
+        val pending = buildAnswerSheetEntries(quiz.copy(committedIds = setOf(1L, 3L))) { outcomes.getValue(it) }
+        assertEquals(listOf(2L), filterAnswerSheetEntries(pending, AnswerSheetFilter.PENDING).map { it.questionId })
     }
 
     @Test
@@ -202,8 +206,7 @@ class QuizAnswerSheetModalTest {
         val flaggedSections = groupAnswerSheetEntriesByType(
             filterAnswerSheetEntries(entries, AnswerSheetFilter.FLAGGED),
         )
-        assertEquals(listOf(QuestionType.SINGLE, QuestionType.FILL), flaggedSections.map { it.type })
+        assertEquals(listOf(QuestionType.SINGLE), flaggedSections.map { it.type })
         assertEquals(listOf(1), flaggedSections[0].entries.map { it.index })
-        assertEquals(listOf(4), flaggedSections[1].entries.map { it.index })
     }
 }

@@ -144,6 +144,12 @@ class AiFollowUpCoordinator(
         }
     }
 
+    private val drafts = ConcurrentHashMap<Long, String>()
+    fun draftFor(id: Long): String = drafts[id].orEmpty()
+    fun updateDraft(id: Long, text: String) {
+        if (text.isBlank()) drafts.remove(id) else drafts[id] = text
+    }
+
     private val messageIdSeq = AtomicLong(0L)
     private val requestSeqGen = AtomicLong(0L)
     private val activeRequestSeq = ConcurrentHashMap<Long, Long>()
@@ -274,6 +280,7 @@ class AiFollowUpCoordinator(
     }
 
     fun clear(questionId: Long) {
+        drafts.remove(questionId)
         if (_threads.value[questionId]?.loading == true) return
         _threads.update { it - questionId }
     }

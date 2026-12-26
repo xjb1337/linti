@@ -46,7 +46,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -444,7 +443,12 @@ private fun AiFollowUpPanel(
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
-    var draft by rememberSaveable(questionId) { mutableStateOf("") }
+    val coordinator = LocalAiFollowUpCoordinator.current
+    var draft by remember(questionId, coordinator) { mutableStateOf(coordinator?.draftFor(questionId).orEmpty()) }
+    fun changeDraft(text: String) {
+        draft = text
+        coordinator?.updateDraft(questionId, text)
+    }
     var confirmClear by remember(questionId) { mutableStateOf(false) }
 
     fun submitDraft() {
@@ -452,7 +456,7 @@ private fun AiFollowUpPanel(
         if (text.isEmpty() || disabled) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         onSend(text)
-        draft = ""
+        changeDraft("")
     }
 
     Column(
@@ -514,6 +518,7 @@ private fun AiFollowUpPanel(
                 onDismiss = { confirmClear = false },
                 onConfirm = {
                     confirmClear = false
+                    changeDraft("")
                     onClear()
                 },
             )
@@ -534,7 +539,7 @@ private fun AiFollowUpPanel(
             }
         }
 
-        if (state.loading) {
+        if (state.loading && state.messages.lastOrNull()?.isStreaming != true) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.testTag("ai-followup-loading"),
@@ -589,7 +594,7 @@ private fun AiFollowUpPanel(
         ) {
             OutlinedTextField(
                 value = draft,
-                onValueChange = { draft = it },
+                onValueChange = ::changeDraft,
                 modifier = Modifier
                     .weight(1f)
                     .testTag("ai-followup-input"),

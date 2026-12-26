@@ -1,5 +1,11 @@
 package com.xjb.linti.ui.components
 
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -69,13 +75,16 @@ enum class AnswerSheetFilter(val label: String) {
     ALL("全部"),
     UNANSWERED("未做"),
     WRONG("错题"),
-    FLAGGED("已标星"),
+    PENDING("待确认"),
+    FLAGGED("标疑"),
+    BOOKMARKED("收藏"),
     EXAM_UNANSWERED("未答"),
     EXAM_ANSWERED("已答"),
-    EXAM_FLAGGED("标记"),
+    EXAM_FLAGGED("标疑"),
 }
 
 enum class AnswerSheetCellState {
+    PENDING,
     CORRECT,
     WRONG,
     ANSWERED,
@@ -91,9 +100,7 @@ data class AnswerSheetEntry(
     val bookmarked: Boolean,
     val type: QuestionType = QuestionType.SINGLE,
     val displayType: QuestionDisplayType = QuestionDisplayType.fromBase(type),
-) {
-    val marked: Boolean get() = flagged || bookmarked
-}
+)
 
 data class AnswerSheetTypeSection(
     val type: QuestionType,
@@ -140,8 +147,10 @@ fun availableAnswerSheetFilters(isExam: Boolean): List<AnswerSheetFilter> =
         listOf(
             AnswerSheetFilter.ALL,
             AnswerSheetFilter.UNANSWERED,
+            AnswerSheetFilter.PENDING,
             AnswerSheetFilter.WRONG,
             AnswerSheetFilter.FLAGGED,
+            AnswerSheetFilter.BOOKMARKED,
         )
     }
 
@@ -152,9 +161,7 @@ fun buildAnswerSheetEntries(
     val revealCorrectness = quiz.mode != PracticeMode.EXAM || quiz.config.showAnswerAfterAnswer
     return quiz.questions.mapIndexed { index, question ->
         val questionId = question.questionId
-        val rawAnswer = quiz.answers[questionId].orEmpty()
-        val answered = rawAnswer.isNotBlank() &&
-            (question.type != QuestionType.ESSAY || EssayAnswer.isAssessed(rawAnswer))
+        val answered = quiz.hasResponse(question)
         val revealed = questionId in quiz.committedIds && quiz.revealed(questionId)
         val cellState = when {
             revealed && revealCorrectness -> when (outcomeProvider(questionId)) {
@@ -166,6 +173,8 @@ fun buildAnswerSheetEntries(
                 QuestionOutcome.WRONG -> AnswerSheetCellState.WRONG
                 QuestionOutcome.UNANSWERED -> if (answered) AnswerSheetCellState.ANSWERED else AnswerSheetCellState.UNANSWERED
             }
+            quiz.mode != PracticeMode.EXAM && questionId !in quiz.committedIds &&
+                (answered || questionId in quiz.essayRevealedIds) -> AnswerSheetCellState.PENDING
             answered -> AnswerSheetCellState.ANSWERED
             else -> AnswerSheetCellState.UNANSWERED
         }
@@ -192,7 +201,9 @@ fun filterAnswerSheetEntries(
     AnswerSheetFilter.WRONG ->
         entries.filter { it.state == AnswerSheetCellState.WRONG }
     AnswerSheetFilter.FLAGGED ->
-        entries.filter { it.marked }
+        entries.filter { it.flagged }
+    AnswerSheetFilter.BOOKMARKED -> entries.filter { it.bookmarked }
+    AnswerSheetFilter.PENDING -> entries.filter { it.state == AnswerSheetCellState.PENDING }
     AnswerSheetFilter.EXAM_ANSWERED ->
         entries.filter { it.state != AnswerSheetCellState.UNANSWERED }
     AnswerSheetFilter.EXAM_FLAGGED ->
@@ -214,7 +225,10 @@ fun QuizAnswerSheetModal(
     onSubmitExam: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberModalBottomSheetState(
+        skipPartiallyExpanded = LocalConfiguration.current.screenHeightDp < 660 ||
+            androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f,
+    )
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -257,15 +271,31 @@ internal fun QuizAnswerSheetModalContent(
     val sections = remember(filteredEntries) { groupAnswerSheetEntriesByType(filteredEntries) }
     val correctCount = entries.count { it.state == AnswerSheetCellState.CORRECT }
     val wrongCount = entries.count { it.state == AnswerSheetCellState.WRONG }
-    val answeredTotal = entries.count { it.state != AnswerSheetCellState.UNANSWERED }
-    val revealCorrectness = !isExam || quiz.config.showAnswerAfterAnswer
+    val answeredTotal = if (isExam) quiz.answeredCount else quiz.committedIds.size
+    val grid = rememberLazyGridState()
+    var jumping by remember { mutableStateOf(false) }
+    var number by remember { mutableStateOf("") }
+    val destination = number.toIntOrNull()?.takeIf { it in 1..entries.size }
+    val nextMissing = entries.firstOrNull { it.index > quiz.currentIndex && it.state == AnswerSheetCellState.UNANSWERED }
+        ?: entries.firstOrNull { it.state == AnswerSheetCellState.UNANSWERED }
+    LaunchedEffect(selectedFilter, quiz.currentIndex) {
+        var item = 0
+        for (section in sections) {
+            val index = section.entries.indexOfFirst { it.current }
+            if (index >= 0) {
+                grid.scrollToItem(if (index == 0) item else item + 1 + index)
+                return@LaunchedEffect
+            }
+            item += section.entries.size + 1
+        }
+        if (filteredEntries.isNotEmpty()) grid.scrollToItem(0)
+    }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .navigationBarsPadding()
             .padding(horizontal = 20.dp)
-            .padding(bottom = 16.dp)
+            .padding(bottom = 12.dp)
             .testTag("quiz-answer-sheet-modal"),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -275,7 +305,7 @@ internal fun QuizAnswerSheetModalContent(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "答题卡",
+                    text = "答题卡 · 第 " + (quiz.currentIndex + 1) + " 题",
                     style = MaterialTheme.typography.titleLarge,
                     color = palette.textPrimary,
                 )
@@ -283,7 +313,7 @@ internal fun QuizAnswerSheetModalContent(
                     text = if (isExam) {
                         "已答 $answeredTotal / ${entries.size}"
                     } else {
-                        "对 $correctCount · 错 $wrongCount · 未做 ${entries.size - answeredTotal}"
+                        "已做 $answeredTotal / " + entries.size + " · 对 $correctCount · 错 $wrongCount"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary,
@@ -302,19 +332,29 @@ internal fun QuizAnswerSheetModalContent(
         )
 
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ModalLegendDot(label = "当前", color = palette.primary, outlined = true)
-            if (revealCorrectness) {
-                ModalLegendDot(label = "对", color = palette.success)
-                ModalLegendDot(label = "错", color = palette.error)
+            if (jumping) {
+                OutlinedTextField(
+                    number, { number = it.filter(Char::isDigit).take(7) },
+                    label = { Text("1–" + entries.size) }, singleLine = true,
+                    modifier = Modifier.width(112.dp),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                TextButton(enabled = destination != null, onClick = { destination?.let { onSelectQuestion(it - 1) } }) {
+                    Text("跳转")
+                }
+                TextButton(onClick = { jumping = false }) { Text("取消") }
             } else {
-                ModalLegendDot(label = "已答", color = palette.primary)
+                TextButton(onClick = { jumping = true }) { Text("跳转题号") }
+                TextButton(enabled = nextMissing != null, onClick = { nextMissing?.let { onSelectQuestion(it.index) } }) {
+                    Text("下一道未做 →")
+                }
+                if (isExam) {
+                    TextButton(enabled = !isSubmitting, onClick = onSubmitExam) { Text("交卷") }
+                }
             }
-            ModalLegendDot(label = "未做", color = palette.textTertiary)
-            ModalLegendDot(label = "标记", color = palette.warning)
         }
 
         if (filteredEntries.isEmpty()) {
@@ -332,12 +372,13 @@ internal fun QuizAnswerSheetModalContent(
                 )
             }
         } else {
-            val sheetMaxGridHeight = (LocalConfiguration.current.screenHeightDp * 0.52f).dp.coerceIn(220.dp, 520.dp)
+            val sheetMaxGridHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).dp.coerceIn(220.dp, 600.dp)
             LazyVerticalGrid(
+                state = grid,
                 columns = GridCells.Adaptive(minSize = 48.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 120.dp, max = sheetMaxGridHeight)
+                    .heightIn(min = 96.dp, max = sheetMaxGridHeight)
                     .testTag("answer-sheet-grid"),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -357,7 +398,7 @@ internal fun QuizAnswerSheetModalContent(
                     items(section.entries, key = { it.questionId }, contentType = { "answer_sheet_cell" }) { entry ->
                         ModalAnswerCell(
                             entry = entry,
-                            showDot = if (isExam) entry.flagged else entry.marked,
+                            showDot = entry.flagged,
                             onClick = { onSelectQuestion(entry.index) },
                         )
                     }
@@ -365,17 +406,6 @@ internal fun QuizAnswerSheetModalContent(
             }
         }
 
-        if (isExam) {
-            ThinDivider()
-            PrimaryActionButton(
-                text = if (isSubmitting) "正在判分…" else "立即交卷",
-                enabled = !isSubmitting,
-                onClick = onSubmitExam,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("answer-sheet-submit-exam"),
-            )
-        }
     }
 }
 
@@ -471,34 +501,6 @@ internal fun AnswerSheetSectionHeader(
 }
 
 @Composable
-private fun ModalLegendDot(
-    label: String,
-    color: Color,
-    outlined: Boolean = false,
-) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .then(
-                    if (outlined) {
-                        Modifier.border(1.5.dp, color, CircleShape)
-                    } else {
-                        Modifier.background(color)
-                    },
-                ),
-        )
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = LocalLintiPalette.current.textSecondary,
-        )
-    }
-}
-
-@Composable
 private fun ModalAnswerCell(
     entry: AnswerSheetEntry,
     showDot: Boolean,
@@ -506,12 +508,14 @@ private fun ModalAnswerCell(
 ) {
     val palette = LocalLintiPalette.current
     val background = when (entry.state) {
+        AnswerSheetCellState.PENDING -> palette.warning.copy(alpha = 0.13f)
         AnswerSheetCellState.CORRECT -> palette.successSoft
         AnswerSheetCellState.WRONG -> palette.errorSoft
         AnswerSheetCellState.ANSWERED -> palette.primarySoft
         AnswerSheetCellState.UNANSWERED -> palette.surfaceContainer
     }
     val textColor = when (entry.state) {
+        AnswerSheetCellState.PENDING -> palette.warning
         AnswerSheetCellState.CORRECT -> palette.success
         AnswerSheetCellState.WRONG -> palette.error
         AnswerSheetCellState.ANSWERED -> palette.primary
@@ -531,6 +535,7 @@ private fun ModalAnswerCell(
                     append("第"); append(number); append("题")
                     append(
                         when (entry.state) {
+                            AnswerSheetCellState.PENDING -> "，待确认"
                             AnswerSheetCellState.CORRECT -> "，答对"
                             AnswerSheetCellState.WRONG -> "，答错"
                             AnswerSheetCellState.ANSWERED -> "，已答"
@@ -564,6 +569,13 @@ private fun ModalAnswerCell(
                 color = textColor,
             )
         }
+        val mark = when (entry.state) {
+            AnswerSheetCellState.PENDING -> "…"
+            AnswerSheetCellState.CORRECT -> "✓"
+            AnswerSheetCellState.WRONG -> "×"
+            else -> ""
+        }
+        if (mark.isNotEmpty()) Text(mark, Modifier.align(Alignment.BottomCenter), color = textColor, style = MaterialTheme.typography.labelSmall)
         if (showDot) {
             Box(
                 modifier = Modifier

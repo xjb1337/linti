@@ -144,7 +144,9 @@ fun BanksScreen(
     val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
     val palette = LocalLintiPalette.current
 
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
+    val pinned by viewModel.pinnedBanks.collectAsStateWithLifecycle()
+    var bankMenuId by rememberSaveable { mutableStateOf<Long?>(null) }
     var restartBankId by remember { mutableStateOf<Long?>(null) }
     var showImportSheet by rememberSaveable { mutableStateOf(false) }
     var showCreateBankDialog by rememberSaveable { mutableStateOf(false) }
@@ -297,12 +299,27 @@ fun BanksScreen(
         }
     }
 
-    val filtered = if (query.isBlank()) {
-        banks
-    } else {
+    val filtered = remember(query, banks, pinned) {
         banks.filter {
             it.name.contains(query.trim(), ignoreCase = true) ||
                 it.note.orEmpty().contains(query.trim(), ignoreCase = true)
+        }.sortedWith(compareByDescending<BankSummary> { it.id in pinned }.thenByDescending { it.lastOpenedAt })
+    }
+    banks.firstOrNull { it.id == bankMenuId }?.let { bank ->
+        LintiSheet(title = bank.name, onDismiss = { bankMenuId = null }) {
+            OutlinedActionButton(if (bank.id in pinned) "取消置顶" else "置顶题库", onClick = {
+                viewModel.togglePinnedBank(bank.id)
+                bankMenuId = null
+            }, modifier = Modifier.fillMaxWidth())
+            OutlinedActionButton("设为当前题库", onClick = {
+                localActiveBankId = bank.id
+                onSelectActiveBank(bank.id)
+                bankMenuId = null
+            }, modifier = Modifier.fillMaxWidth())
+            OutlinedActionButton("管理题库", onClick = {
+                bankMenuId = null
+                onOpenBank(bank.id)
+            }, modifier = Modifier.fillMaxWidth())
         }
     }
 
@@ -336,7 +353,7 @@ fun BanksScreen(
                     placeholder = "搜索题库名称或备注",
                 )
             }
-            if (importProgress.isImporting && importProgress.isBackgrounded) {
+            if ((importProgress.isImporting && importProgress.isBackgrounded) || (importProgress.error != null && !showImportSheet)) {
                 item(key = "banks-import-progress") {
                     ImportProgressStatusBlock(
                         importProgress = importProgress,
@@ -344,6 +361,7 @@ fun BanksScreen(
                         onCancelActiveImport = viewModel::cancelActiveImport,
                         onOpenAiSettings = onOpenAiSettings,
                         onClearImportError = viewModel::clearImportProgressError,
+                        onRetryFile = viewModel::retryFileImport,
                     )
                 }
             }
@@ -491,6 +509,8 @@ fun BanksScreen(
                     BankCard(
                         bank = bank,
                         isActive = isActive,
+                        pinned = bank.id in pinned,
+                        onLongClick = { bankMenuId = bank.id },
                         onClick = { onOpenBank(bank.id) },
                         onSetActive = {
                             localActiveBankId = bank.id
@@ -574,6 +594,7 @@ fun BanksScreen(
                     onOpenOcrSource = {},
                     onCancelActiveImport = viewModel::cancelActiveImport,
                     onClearImportError = viewModel::clearImportProgressError,
+                    onRetryFile = viewModel::retryFileImport,
                 )
                 ThinDivider()
                 Row(
@@ -720,6 +741,8 @@ fun BanksScreen(
 private fun BankCard(
     bank: BankSummary,
     isActive: Boolean,
+    pinned: Boolean,
+    onLongClick: () -> Unit,
     onClick: () -> Unit,
     onSetActive: () -> Unit,
     onContinue: () -> Unit,
@@ -741,6 +764,7 @@ private fun BankCard(
         shapeRadius = 22.dp,
         borderColor = if (isActive) palette.primary.copy(alpha = 0.42f) else Color.Unspecified,
         onClick = onClick,
+        onLongClick = onLongClick,
         modifier = Modifier.testTag("bank-card-${bank.id}"),
     ) {
         Column {
@@ -771,7 +795,7 @@ private fun BankCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = bank.name,
+                            text = if (pinned) "置顶 · " + bank.name else bank.name,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.textPrimary,

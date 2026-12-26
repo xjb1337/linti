@@ -32,7 +32,7 @@ class PrefsPracticeSessionStore(
         return runCatching {
             val raw = prefs.getString(KEY_SESSION, null) ?: return null
             decode(raw)
-        }.getOrNull()
+        }.onFailure { android.util.Log.w("PracticeSession", "无法读取上次练习", it) }.getOrNull()
     }
 
     override fun save(descriptor: PracticeSessionDescriptor) {
@@ -67,7 +67,8 @@ class PrefsPracticeSessionStore(
             }
             val descriptor = op.descriptor
             if (descriptor != null) {
-                val encoded = runCatching { encode(descriptor) }.getOrNull()
+                val encoded = runCatching { encode(descriptor) }
+                    .onFailure { android.util.Log.w("PracticeSession", "无法保存练习进度", it) }.getOrNull()
                 if (encoded != null) {
                     prefs.edit().putString(KEY_SESSION, encoded).apply()
                 }
@@ -102,6 +103,17 @@ class PrefsPracticeSessionStore(
             .put("questionIds", JSONArray(descriptor.questionIds))
             .put("currentIndex", descriptor.currentIndex)
             .put("updatedAt", descriptor.updatedAt)
+            .put("seed", descriptor.shuffleSeed)
+            .put("currentId", descriptor.currentId)
+            .put("round", descriptor.roundStartedAt)
+            .put("answers", JSONObject(descriptor.answers.mapKeys { it.key.toString() }))
+            .put("versions", JSONObject(descriptor.versions.mapKeys { it.key.toString() }))
+            .put("committed", JSONArray(descriptor.committedIds))
+            .put("viewed", JSONArray(descriptor.viewedIds))
+            .put("flags", JSONArray(descriptor.flaggedIds))
+            .put("eliminated", JSONObject().apply {
+                descriptor.eliminated.forEach { (id, keys) -> put(id.toString(), JSONArray(keys)) }
+            })
             .toString()
 
         fun decode(raw: String): PracticeSessionDescriptor {
@@ -124,7 +136,27 @@ class PrefsPracticeSessionStore(
                 require(questionIds.isNotEmpty()) { "练习会话题目列表为空" }
                 require(currentIndex in questionIds.indices) { "练习会话位置越界：$currentIndex" }
             }
+            fun idSet(key: String): Set<Long> {
+                val array = json.optJSONArray(key) ?: return emptySet()
+                return List(array.length()) { array.getLong(it) }.toSet()
+            }
+            fun <T> values(key: String, read: (JSONObject, String) -> T): Map<Long, T> {
+                val obj = json.optJSONObject(key) ?: return emptyMap()
+                return obj.keys().asSequence().associate { it.toLong() to read(obj, it) }
+            }
             return PracticeSessionDescriptor(
+                shuffleSeed = if (json.isNull("seed")) null else json.getLong("seed"),
+                currentId = if (json.isNull("currentId")) null else json.getLong("currentId"),
+                roundStartedAt = json.optLong("round"),
+                answers = values("answers") { obj, key -> obj.getString(key) },
+                versions = values("versions") { obj, key -> obj.getInt(key) },
+                committedIds = idSet("committed"),
+                viewedIds = idSet("viewed"),
+                flaggedIds = idSet("flags"),
+                eliminated = values("eliminated") { obj, key ->
+                    val array = obj.getJSONArray(key)
+                    List(array.length()) { array.getString(it) }.toSet()
+                },
                 mode = mode,
                 bankId = if (json.isNull("bankId")) null else json.getLong("bankId"),
                 bankName = json.getString("bankName"),

@@ -137,12 +137,31 @@ internal class ImportOcrCoordinator(
         _importProgress.value = ImportProgressUiState()
     }
 
+    // 仅在当前进程保留可重新打开的来源，拍照临时文件可能已被清理。
+    private var retryFile: (() -> Unit)? = null
+
+    fun retryFileImport() {
+        if (importGuard.get()) return
+        val retry = retryFile
+        if (retry == null) onMessage("请重新选择源文件") else retry()
+    }
+
+    private fun offerFileRetry(action: () -> Unit) {
+        val failure = _importProgress.value
+        if (failure.error != null && failure.failureType == ImportFailureType.NETWORK) {
+            retryFile = action
+            _importProgress.value = failure.copy(canRetryFile = true)
+        }
+    }
+
     fun clearImportProgressError() {
-        _importProgress.update { it.copy(error = null) }
+        retryFile = null
+        _importProgress.update { it.copy(error = null, canRetryFile = false) }
     }
 
     fun startImport(uri: Uri, kind: DocumentKind, method: ImportMethod) {
         if (!importGuard.compareAndSet(false, true)) return
+        retryFile = null
         activeImportJob = scope.launch {
             try {
                 when (kind) {
@@ -150,6 +169,7 @@ internal class ImportOcrCoordinator(
                     DocumentKind.IMAGE, DocumentKind.CAMERA -> importImagesFromUris(listOf(uri), kind)
                     else -> importFromUriInternal(uri, kind, method, navigateOnSuccess = true)
                 }
+                if (kind != DocumentKind.CAMERA) offerFileRetry { startImport(uri, kind, method) }
             } catch (cancelled: CancellationException) {
                 _importProgress.value = ImportProgressUiState()
                 throw cancelled
@@ -175,9 +195,13 @@ internal class ImportOcrCoordinator(
             tempFileToDelete?.let { f -> scope.launch(Dispatchers.IO) { f.delete() } }
             return
         }
+        retryFile = null
         activeImportJob = scope.launch {
             try {
                 importImagesFromUris(uris, kind, tempFileToDelete)
+                if (tempFileToDelete == null && kind != DocumentKind.CAMERA) {
+                    offerFileRetry { startImageImportBatch(uris, kind) }
+                }
             } catch (cancelled: CancellationException) {
                 _importProgress.value = ImportProgressUiState()
                 throw cancelled
@@ -196,6 +220,7 @@ internal class ImportOcrCoordinator(
             return
         }
         if (!importGuard.compareAndSet(false, true)) return
+        retryFile = null
         activeImportJob = scope.launch {
             try {
                 importFromTextInternal(rawText, method, navigateOnSuccess = true)

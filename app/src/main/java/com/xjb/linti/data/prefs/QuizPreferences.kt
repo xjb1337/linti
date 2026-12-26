@@ -86,11 +86,33 @@ class QuizPreferences(
     private val _appearanceConfig = MutableStateFlow(readAppearanceConfig())
     val appearanceConfig: StateFlow<AppearanceConfig> = _appearanceConfig
 
+    private val _pinnedBanks = MutableStateFlow(
+        prefs.getStringSet("pinned_banks", emptySet()).orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
+    )
+    val pinnedBanks: StateFlow<Set<Long>> = _pinnedBanks
+
+    fun togglePinnedBank(id: Long) {
+        val current = _pinnedBanks.value
+        val next = if (id in current) current - id else current + id
+        prefs.edit().putStringSet("pinned_banks", next.map { it.toString() }.toSet()).apply()
+        _pinnedBanks.value = next
+    }
+
     private val _activeBankId = MutableStateFlow(readActiveBankId())
     val activeBankId: StateFlow<Long?> = _activeBankId
 
     private val _autoCheckUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true))
     val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates
+
+    var hideReciteAnswers: Boolean
+        get() = prefs.getBoolean("hide_recite_answers", false)
+        set(value) { prefs.edit().putBoolean("hide_recite_answers", value).apply() }
+
+    fun consumeEliminationHint(): Boolean {
+        if (prefs.getBoolean("elimination_hint_seen", false)) return false
+        prefs.edit().putBoolean("elimination_hint_seen", true).apply()
+        return true
+    }
 
     fun setAutoNextOnCorrect(value: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_NEXT, value).apply()

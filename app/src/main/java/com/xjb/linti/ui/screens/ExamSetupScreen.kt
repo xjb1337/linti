@@ -202,6 +202,32 @@ fun ExamSetupScreen(
                     )
                 }
             }
+            item(key = "exam-presets", contentType = "presets") {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(10 to 10, 30 to 30, 60 to 90).forEach { (size, minutes) ->
+                        LintiFilterChip(
+                            label = "$size 题 · $minutes 分",
+                            selected = availableQuestionCount == size && currentConfig.durationMinutes == minutes,
+                            enabled = available.values.sum() >= size,
+                            onClick = {
+                                val requested = available.mapValues { 0 }.toMutableMap()
+                                repeat(size) {
+                                    val type = available.keys.filter { requested.getValue(it) < available.getValue(it) }
+                                        .minBy { requested.getValue(it).toDouble() / available.getValue(it) }
+                                    requested[type] = requested.getValue(type) + 1
+                                }
+                                countInputs = requested.mapValues { it.value.toString() }
+                                val total = requested.entries.sumOf { (type, n) ->
+                                    n * (ExamInputValidation.points(pointsInputs[type].orEmpty()) ?: 0.0)
+                                }
+                                passScoreText = formatScore(total * 0.6)
+                                config = currentConfig.copy(durationMinutes = minutes)
+                            },
+                        )
+                    }
+                }
+                Text("按可用题量分配，预设及格线为总分的 60%", style = MaterialTheme.typography.labelSmall)
+            }
             item {
                 SectionHeader(title = "题型与分值", trailing = "共 ${availableQuestionCount ?: "—"} 题")
             }
@@ -371,6 +397,12 @@ fun ExamSetupScreen(
                                 config = currentConfig.copy(showAnswerAfterAnswer = it)
                             },
                         )
+                        Text(
+                            if (currentConfig.showAnswerAfterAnswer) "即时反馈 · 提交后可查看解析"
+                            else "严格模考 · 交卷后查看答案，已填写的简答题需自评",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = LocalLintiPalette.current.textSecondary,
+                        )
                         Spacer(Modifier.height(10.dp))
                         Text(
                             text = "多选计分",
@@ -401,7 +433,7 @@ fun ExamSetupScreen(
                 ThinDivider()
                 val focusManager = LocalFocusManager.current
                 PrimaryActionButton(
-                    text = if (starting) "正在组卷…" else "开始考试",
+                    text = if (starting) "正在组卷…" else "开始考试 · " + (availableQuestionCount ?: "—") + " 题",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp, vertical = 11.dp),

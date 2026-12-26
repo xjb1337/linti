@@ -714,6 +714,8 @@ fun ImportReviewScreen(
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.textPrimary,
                                 )
+                                Text("尚有 " + blockingAnalysis.issues.size + " 题需修正 · 共 " + state.drafts.size + " 题",
+                                    style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                                 focusedBlockingReason?.takeIf { it.isNotBlank() }?.let { reason ->
                                     Text(
                                         text = reason,
@@ -775,7 +777,7 @@ fun ImportReviewScreen(
                                 },
                             )
                             PrimaryActionButton(
-                                text = "保存并处理下一题",
+                                text = if (blockingAnalysis.issues.none { it.index != index }) "保存并完成校对" else "保存并处理下一题",
                                 onClick = ::saveFocusedDraftAndNext,
                                 modifier = Modifier.weight(1f),
                             )

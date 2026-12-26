@@ -1,5 +1,13 @@
 package com.xjb.linti.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -209,6 +217,7 @@ fun SectionHeader(
     }
 }
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 fun LintiCard(
     modifier: Modifier = Modifier,
@@ -216,6 +225,7 @@ fun LintiCard(
     borderColor: Color = Color.Unspecified,
     shapeRadius: Dp = LintiCorners.card,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
@@ -226,7 +236,12 @@ fun LintiCard(
         tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
         label = "card press",
     )
-    val clickModifier = if (onClick != null) {
+    val clickModifier = if (onClick != null && onLongClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = interaction, indication = ripple(), onClick = onClick,
+            onLongClick = onLongClick, onLongClickLabel = "更多操作",
+        )
+    } else if (onClick != null) {
         Modifier.clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
     } else {
         Modifier
@@ -920,6 +935,64 @@ fun LintiMenuRow(
             tint = palette.textTertiary,
             modifier = Modifier.size(18.dp),
         )
+    }
+}
+
+/** 36dp 轨道与 30dp 滑块独立绘制，点击目标至少 48dp 高。 */
+@Composable
+internal fun LintiSegmentPair(
+    first: String,
+    second: String,
+    secondSelected: Boolean,
+    modifier: Modifier = Modifier,
+    firstTag: String? = null,
+    secondTag: String? = null,
+    onSelect: (Boolean) -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    val dark = palette.background.luminance() < 0.25f
+    val activeBg = if (dark) palette.primary else palette.heroContainer
+    val activeFg = if (dark) palette.onPrimary else palette.onHeroContainer
+    val slide by animateFloatAsState(
+        if (secondSelected) 1f else 0f, tween(160, easing = LintiMotion.EaseOut), label = "segment-slide",
+    )
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
+    val trackHeight = maxOf(36.dp, 22.dp * LocalDensity.current.fontScale + 10.dp)
+    Box(modifier.selectableGroup(), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxWidth().height(trackHeight).clip(CircleShape)
+                .background(palette.surfaceContainer).padding(3.dp),
+        ) {
+            Box(
+                Modifier.fillMaxWidth(0.5f).fillMaxHeight()
+                    .graphicsLayer { translationX = direction * size.width * slide }
+                    .background(activeBg, CircleShape),
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            repeat(2) { index ->
+                val right = index == 1
+                val selected = secondSelected == right
+                val tag = if (right) secondTag else firstTag
+                val ink by animateColorAsState(
+                    if (selected) activeFg else palette.textSecondary, tween(LintiMotion.QuickMillis),
+                    label = "segment-ink",
+                )
+                Box(
+                    Modifier.weight(1f).heightIn(min = maxOf(48.dp, trackHeight))
+                        .clip(CircleShape)
+                        .selectable(selected, role = Role.Tab, onClick = { onSelect(right) })
+                        .then(if (tag == null) Modifier else Modifier.testTag(tag)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (right) second else first, style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -13,6 +13,15 @@ data class PracticeSessionDescriptor(
     val questionIds: List<Long>,
     val currentIndex: Int,
     val updatedAt: Long,
+    val shuffleSeed: Long? = null,
+    val answers: Map<Long, String> = emptyMap(),
+    val committedIds: Set<Long> = emptySet(),
+    val viewedIds: Set<Long> = emptySet(),
+    val flaggedIds: Set<Long> = emptySet(),
+    val eliminated: Map<Long, Set<String>> = emptyMap(),
+    val versions: Map<Long, Int> = emptyMap(),
+    val roundStartedAt: Long = 0,
+    val currentId: Long? = null,
 ) {
     val totalCount: Int get() = questionIds.size
 }

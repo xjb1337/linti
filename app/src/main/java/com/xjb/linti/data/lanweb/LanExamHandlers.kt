@@ -353,6 +353,9 @@ internal class LanExamHandlers(
                     now = now,
                 )
 
+            if (existing.lockedAt != null) {
+                return@withDraftLock HttpResponse.error(409, "Conflict", "EXAM_LOCKED", "已收卷，请在手机端完成自评")
+            }
             if (existing.draftId != draftId) {
                 return@withDraftLock revisionConflictResponse(
                     reason = "DRAFT_MISMATCH",
@@ -529,6 +532,9 @@ internal class LanExamHandlers(
                     now = now,
                 )
 
+            if (existing.lockedAt != null) {
+                return@withDraftLock HttpResponse.error(409, "Conflict", "EXAM_LOCKED", "已收卷，请在手机端完成自评")
+            }
             if (existing.draftId != draftId) {
                 return@withDraftLock revisionConflictResponse(
                     reason = "DRAFT_MISMATCH",

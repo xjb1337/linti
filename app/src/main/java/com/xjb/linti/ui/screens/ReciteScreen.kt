@@ -82,7 +82,7 @@ fun ReciteScreen(
     var selectedBankId by rememberSaveable(bankId) { mutableStateOf<Long?>(null) }
     val effectiveBankId = bankId ?: selectedBankId
     var typeFilter by rememberSaveable { mutableStateOf<QuestionType?>(null) }
-    var hideAnswers by rememberSaveable { mutableStateOf(false) }
+    var hideAnswers by rememberSaveable { mutableStateOf(viewModel.hideReciteAnswers) }
     var revealedIds by rememberSaveable(
         effectiveBankId,
         hideAnswers,
@@ -168,11 +168,17 @@ fun ReciteScreen(
                 ) {
                     LintiFilterChip(
                         selected = hideAnswers,
-                        onClick = { hideAnswers = !hideAnswers },
+                        onClick = {
+                            hideAnswers = !hideAnswers
+                            viewModel.hideReciteAnswers = hideAnswers
+                        },
                         label = "默背模式",
                         leadingIcon = if (hideAnswers) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                         modifier = Modifier.testTag("recite-hide-answer-toggle"),
                     )
+                    if (hideAnswers && revealedIds.isNotEmpty()) {
+                        OutlinedActionButton("全部收起", onClick = { revealedIds = emptySet() }, compact = true)
+                    }
                     if (availableTypes.size > 1) {
                         LintiFilterChip(
                             selected = typeFilter == null,

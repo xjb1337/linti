@@ -1,5 +1,9 @@
 package com.xjb.linti.ui.screens
 
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.unit.sp
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -559,8 +563,16 @@ private fun FlashcardCardBody(
     val scrollState = rememberScrollState()
     val correctLabels = (answer as? FlashcardAnswer.Resolved)?.highlightedLabels.orEmpty()
 
+    val answerMargin = with(LocalDensity.current) { 64.dp.roundToPx() }
+    var answerY by remember(question.id) { mutableIntStateOf(0) }
     LaunchedEffect(question.id, showAnswer) {
-        scrollState.scrollTo(0)
+        if (!showAnswer) scrollState.scrollTo(0)
+        else {
+            androidx.compose.runtime.withFrameNanos { }
+            if (answerY > scrollState.value + scrollState.viewportSize - answerMargin) {
+                scrollState.animateScrollTo(answerY.coerceAtMost(scrollState.maxValue))
+            }
+        }
     }
 
     Column(
@@ -585,7 +597,7 @@ private fun FlashcardCardBody(
         SelectionContainer {
             Text(
                 text = question.stem,
-                style = scaledTextStyle(MaterialTheme.typography.headlineMedium, fontScale.factor),
+                style = scaledTextStyle(if (question.stem.length > 60) MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp) else MaterialTheme.typography.headlineMedium, fontScale.factor),
                 color = palette.textPrimary,
             )
         }
@@ -602,6 +614,7 @@ private fun FlashcardCardBody(
                 Spacer(Modifier.height(8.dp))
             }
         }
+        Spacer(Modifier.height(1.dp).onGloballyPositioned { answerY = it.positionInParent().y.toInt() })
         AnimatedVisibility(
             visible = showAnswer,
             enter = fadeIn(tween(LintiMotion.QuickMillis)) + expandVertically(

@@ -98,6 +98,33 @@ class PracticeResumeTest {
         assertEquals(2, state.currentIndex)
     }
 
+    @Test fun resumeRestoresPendingOptionsFlagsAndShuffledGrading() = runBlocking {
+        viewModel.setShufflePracticeOptions(true)
+        assertTrue(viewModel.startTopicQuiz(setOf(1L), setOf(QuestionType.MULTI), 3).started)
+        val original = viewModel.quizState.value.questions
+        val first = original.first()
+        first.correctAnswer.forEach { viewModel.selectAnswer(first.questionId, it.toString()) }
+        viewModel.commitAnswer(first.questionId)
+        viewModel.goToQuestion(1)
+        val second = original[1].questionId
+        viewModel.selectAnswer(second, "A")
+        viewModel.selectAnswer(second, "B")
+        viewModel.toggleEliminated(second, "A")
+        assertEquals("B", viewModel.quizState.value.answers[second])
+        viewModel.toggleCurrentFlag()
+        viewModel.setShufflePracticeOptions(false)
+        now += 10_000
+        val recreated = recreatedViewModel()
+        assertTrue(recreated.resumeLastPractice().started)
+        val restored = recreated.quizState.value
+        assertEquals(original.map { it.labelMap }, restored.questions.map { it.labelMap })
+        assertEquals(setOf(first.questionId), restored.committedIds)
+        assertEquals(com.xjb.linti.domain.QuestionOutcome.CORRECT, restored.outcomesByQuestionId[first.questionId])
+        assertEquals("B", restored.answers[second])
+        assertTrue(restored.currentFlagged)
+        assertEquals(setOf("A"), recreated.eliminatedOptions.value[second])
+    }
+
     @Test fun sequenceSessionRestoresPositionAfterRecreation() = runBlocking {
         assertTrue(viewModel.startSequenceQuiz(1).started)
         viewModel.selectAnswer(1, "A")

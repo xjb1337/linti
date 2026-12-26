@@ -5,7 +5,7 @@ import androidx.compose.animation.core.Easing
 import androidx.compose.ui.unit.dp
 
 object LintiCorners {
-    val card = 20.dp
+    val card = 18.dp
     val group = 22.dp
     val sheet = 28.dp
 }
@@ -25,7 +25,7 @@ object LintiElevation {
 object LintiMotion {
     const val PressScale = 0.975f
     const val ButtonPressScale = 0.965f
-    const val PressMillis = 110
+    const val PressMillis = 120
     const val QuickMillis = 150
     const val TransitionMillis = 220
     const val NavSlideMillis = 280

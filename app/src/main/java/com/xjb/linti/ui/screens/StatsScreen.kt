@@ -1,5 +1,8 @@
 package com.xjb.linti.ui.screens
 
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.width
+import com.xjb.linti.ui.components.LintiSegmentPair
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -128,11 +131,17 @@ fun StatsScreen(
             item {
                 MetricStrip(
                     items = listOf(
-                        MetricItem("${summary?.totalAnswered ?: 0}", "累计答题"),
+                        MetricItem("${summary?.totalAnswered ?: 0}", "累计作答次数"),
                         MetricItem(summary?.accuracy?.let(::formatPercent) ?: "0%", "练习正确率"),
                         MetricItem("${summary?.streakDays ?: 0}", "连续学习 / 天"),
                     ),
                 )
+            }
+            item(key = "stats-review", contentType = "review") {
+                val scope = wrongQuestions.filter { activeBankId == null || it.wrongItem.bankId == activeBankId }
+                Text("错题复习 · 待复习 " + scope.count { it.wrongItem.pendingReview } +
+                    " 题 · 已掌握 " + scope.count { !it.wrongItem.pendingReview } + " 题",
+                    style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
             }
             item(key = "stats-trend-card") {
                 LintiCard(
@@ -150,37 +159,11 @@ fun StatsScreen(
                                 color = palette.textPrimary,
                                 modifier = Modifier.weight(1f),
                             )
-                            val isDark = palette.background.luminance() < 0.25f
-                            val activeBg = if (isDark) palette.primary else palette.heroContainer
-                            val activeFg = if (isDark) palette.onPrimary else palette.onHeroContainer
-                            Row(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(palette.surfaceContainer)
-                                    .padding(3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            ) {
-                                listOf(14 to "stats-range-14", 30 to "stats-range-30").forEach { (days, tag) ->
-                                    val selected = trendDays == days
-                                    Box(
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .clip(CircleShape)
-                                            .background(if (selected) activeBg else Color.Transparent)
-                                            .selectable(selected = selected, role = Role.Tab) { trendDays = days }
-                                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                                            .testTag(tag),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = "$days 天",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (selected) activeFg else palette.textSecondary,
-                                        )
-                                    }
-                                }
-                            }
+                            LintiSegmentPair(
+                                "14 天", "30 天", trendDays == 30,
+                                Modifier.width(136.dp * LocalDensity.current.fontScale.coerceIn(1f, 1.4f)),
+                                firstTag = "stats-range-14", secondTag = "stats-range-30",
+                            ) { month -> trendDays = if (month) 30 else 14 }
                         }
                         val points = if (trendDays == 30) {
                             snapshot?.trend30Days.orEmpty()
@@ -378,8 +361,6 @@ fun StatsScreen(
                 LintiCard(shapeRadius = 20.dp) {
                     Column {
                         StatsRow("今日答题", "${summary?.todayAnswered ?: 0} 次")
-                        ThinDivider()
-                        StatsRow("待复习错题", "${summary?.pendingWrong ?: 0} 题")
                         ThinDivider()
                         StatsRow("题库总题量", "${summary?.totalQuestions ?: 0} 题")
                         ThinDivider()

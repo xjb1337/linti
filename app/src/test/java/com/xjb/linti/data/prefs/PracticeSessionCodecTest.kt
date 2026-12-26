@@ -16,6 +16,14 @@ class PracticeSessionCodecTest {
             questionIds = listOf(3L, 1L, 2L),
             currentIndex = 2,
             updatedAt = 123_456L,
+            currentId = 2L,
+            shuffleSeed = -198765432123456789L,
+            answers = mapOf(3L to "AC", 1L to "待确认"),
+            committedIds = setOf(3L),
+            viewedIds = setOf(2L),
+            flaggedIds = setOf(1L),
+            eliminated = mapOf(1L to setOf("A", "B")),
+            versions = mapOf(3L to 117, 1L to 123, 2L to 456),
         )
         assertEquals(descriptor, PrefsPracticeSessionStore.decode(PrefsPracticeSessionStore.encode(descriptor)))
     }

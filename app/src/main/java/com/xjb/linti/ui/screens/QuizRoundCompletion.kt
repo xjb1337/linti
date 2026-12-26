@@ -13,7 +13,7 @@ internal data class QuizRoundSummary(
     val completed: Boolean,
 ) {
     val gradedTotal: Int get() = correct + wrong
-    val accuracy: Double? get() = if (gradedTotal == 0 || total == 0) null else correct.toDouble() / total
+    val accuracy: Double? get() = if (gradedTotal == 0 || total == 0) null else correct.toDouble() / gradedTotal
 }
 
 internal sealed interface QuizPrimaryNavigationAction {

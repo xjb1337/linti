@@ -1,5 +1,6 @@
 package com.xjb.linti.ui
 
+import com.xjb.linti.domain.AnswerNormalizer
 import com.xjb.linti.data.aigeneration.AiGenerationProgress
 import com.xjb.linti.data.aigeneration.AiQuestionDraft
 import com.xjb.linti.data.aigeneration.AiQuestionDraftIssue
@@ -104,6 +105,7 @@ data class ImportProgressUiState(
     val kind: DocumentKind? = null,
     val error: String? = null,
     val failureType: ImportFailureType = ImportFailureType.NONE,
+    val canRetryFile: Boolean = false,
     val awaitingPdfDecision: Boolean = false,
     val activeOcrSource: OcrImportSource? = null,
 )
@@ -244,6 +246,7 @@ data class QuizUiState(
     val reciting: Boolean = false,
     val attemptStats: Map<Long, AttemptStats> = emptyMap(),
     val autoSubmitted: Boolean = false,
+    val lockedAt: Long? = null,
     val currentIndex: Int = 0,
     val startedAt: Long = 0,
     val roundStartedAt: Long = 0,
@@ -258,12 +261,27 @@ data class QuizUiState(
     val currentQuestion: QuizQuestion?
         get() = questions.getOrNull(currentIndex)
 
-    val answeredCount: Int
-        get() = answers.count { (questionId, value) ->
-            val question = questionById[questionId]
-            value.isNotBlank() && question != null &&
-                (question.type != QuestionType.ESSAY || EssayAnswer.isAssessed(value))
+    val strictExam: Boolean get() = mode == PracticeMode.EXAM && !config.showAnswerAfterAnswer
+
+    val pendingEssays: List<QuizQuestion>
+        get() = questions.filter { q ->
+            val raw = answers[q.questionId].orEmpty()
+            q.type == QuestionType.ESSAY && !EssayAnswer.isAssessed(raw) && EssayAnswer.text(raw).isNotBlank()
         }
+
+    fun hasResponse(question: QuizQuestion): Boolean {
+        val raw = answers[question.questionId].orEmpty()
+        return when (question.type) {
+            QuestionType.ESSAY -> EssayAnswer.isAssessed(raw) || EssayAnswer.text(raw).isNotBlank()
+            QuestionType.FILL -> if (question.acceptedAnswers.size > 1) {
+                AnswerNormalizer.fillParts(raw).any { it.isNotBlank() }
+            } else raw.isNotBlank()
+            else -> raw.isNotBlank()
+        }
+    }
+
+    val answeredCount: Int
+        get() = questions.count(::hasResponse)
 
     val currentFlagged: Boolean
         get() = currentQuestion?.questionId in flaggedIds

@@ -65,7 +65,7 @@ internal fun PracticeRoundSummaryPanel(
                     text = if (accuracy == null) {
                         "暂无可计分作答"
                     } else {
-                        "正确率 ${(accuracy * 100).roundToInt()}%（${summary.correct} / ${summary.total}）"
+                        "正确率 ${(accuracy * 100).roundToInt()}%（${summary.correct} / ${summary.gradedTotal} 道计分题）"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = palette.textSecondary,

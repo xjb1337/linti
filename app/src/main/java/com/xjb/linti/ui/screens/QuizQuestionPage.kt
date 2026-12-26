@@ -1,5 +1,13 @@
 package com.xjb.linti.ui.screens
 
+import kotlinx.coroutines.flow.collectLatest
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
 import android.annotation.SuppressLint
 import com.xjb.linti.ui.components.HighlightableStemText
 import com.xjb.linti.ui.components.LintiChoiceCard
@@ -112,6 +120,7 @@ internal data class QuizPageSlice(
     val canEliminate: Boolean,
     val currentAnswer: String,
     val committed: Boolean,
+    val strictExam: Boolean,
     val essayShown: Boolean,
     val feedbackVisible: Boolean,
     val outcome: QuestionOutcome,
@@ -160,7 +169,6 @@ internal fun QuizQuestionPage(
     }
     val isXPair = question.isXPairMatch
     val (xPairFg, xPairBg) = xPairColors(palette)
-    val showPageNumber = remember(question.stem) { shouldShowQuizQuestionNumber(question.stem) }
     var localHighlightMode by rememberSaveable(question.questionId) { mutableStateOf(false) }
     val resolvedHighlightMode = highlightMode ?: localHighlightMode
     val updateHighlightMode: (Boolean) -> Unit = { next ->
@@ -169,12 +177,30 @@ internal fun QuizQuestionPage(
     }
     val scrollState = rememberScrollState()
     val coroutineScope = rememberCoroutineScope()
+    val scrolling by scrollState.interactionSource.collectIsDraggedAsState()
+    val ai = com.xjb.linti.ui.components.LocalAiFollowUpCoordinator.current
+    // 只跟随已经读到底部的用户，向上翻阅时保留阅读位置。
+    LaunchedEffect(question.questionId, isCurrentPage, feedbackVisible) {
+        if (isCurrentPage && feedbackVisible) {
+            var lastMax = scrollState.maxValue
+            snapshotFlow { scrollState.maxValue }.collectLatest { end ->
+                val wasAtEnd = lastMax in 1 until Int.MAX_VALUE && scrollState.value >= lastMax - 2
+                lastMax = end
+                if (wasAtEnd && end > scrollState.value && !scrolling && !scrollState.isScrollInProgress &&
+                    ai?.stateFor(question.questionId)?.loading == true
+                ) {
+                    scrollState.scrollTo(end)
+                }
+            }
+        }
+    }
     var viewportTop by remember { mutableStateOf(0f) }
     var viewportBottom by remember { mutableStateOf(0f) }
     var feedbackTop by remember { mutableStateOf<Float?>(null) }
     val hasUserAnswer = currentAnswer.isNotBlank()
+    val density = androidx.compose.ui.platform.LocalDensity.current
     val isResultOutOfView = feedbackTop?.let { top ->
-        top < viewportTop + 8f || top > viewportBottom - 48f
+        top > viewportBottom - with(density) { 48.dp.toPx() }
     } == true
     LaunchedEffect(feedbackVisible, question.questionId) {
         if (!feedbackVisible) feedbackTop = null
@@ -192,8 +218,8 @@ internal fun QuizQuestionPage(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(scrollState)
-                .padding(start = 18.dp, end = 18.dp, top = 10.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(start = 18.dp, end = 18.dp, top = 2.dp, bottom = if (feedbackVisible) 76.dp else 24.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             if (isXPair && xPairQuiz != null) {
                 XPairGroupHeader(
@@ -219,18 +245,17 @@ internal fun QuizQuestionPage(
                         background = if (isXPair) xPairBg else palette.primaryPale,
                     )
                 }
-                if (showPageNumber) {
-                    Text(
-                        text = "第 $pageNumber 题",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.textSecondary,
-                        maxLines = 1,
-                        modifier = Modifier
-                            .semantics {
-                                contentDescription = "第 $pageNumber 题，共 $totalQuestions 题"
-                            },
-                    )
-                }
+                Text(
+                    text = if (shouldShowQuizQuestionNumber(question.stem)) "第 $pageNumber / $totalQuestions 题"
+                        else "本轮 $pageNumber / $totalQuestions",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .semantics {
+                            contentDescription = "第 $pageNumber 题，共 $totalQuestions 题"
+                        },
+                )
                 if (!isXPair &&
                     question.groupType == QuestionGroupType.SHARED_OPTIONS &&
                     question.sharedStem.isNullOrBlank()
@@ -251,7 +276,7 @@ internal fun QuizQuestionPage(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                IconButton(
+                if (pageState.mode != PracticeMode.EXAM) IconButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         updateHighlightMode(!resolvedHighlightMode)
@@ -274,12 +299,21 @@ internal fun QuizQuestionPage(
         val highlightsFlow = remember(question.questionId) {
             viewModel.observeQuestionHighlights(question.questionId)
         }
-        val stemHighlights by highlightsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-        HighlightableStemText(
+        val savedHighlights by highlightsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+        val stemHighlights = if (pageState.mode == PracticeMode.EXAM) emptyList() else savedHighlights
+        val multiBlank = question.type == QuestionType.FILL && question.acceptedAnswers.size > 1
+        val segments = remember(question.stem, question.acceptedAnswers.size) {
+            if (multiBlank) question.stem.split(Regex("[_＿]{2,}|[（(] *[)）]"))
+                .takeIf { it.size == question.acceptedAnswers.size + 1 && question.stem.length <= 160 }
+            else null
+        }
+        val inline = segments != null && !resolvedHighlightMode && stemHighlights.isEmpty() &&
+            LocalDensity.current.fontScale < 1.35f && !reveal && question.images.isEmpty()
+        if (!inline) HighlightableStemText(
             stem = question.stem,
             spans = stemHighlights,
             style = scaledTextStyle(
-                MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp),
+                MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp, lineBreak = androidx.compose.ui.text.style.LineBreak.Paragraph),
                 fontScale,
             ),
             onAddHighlight = { start, end, color ->
@@ -392,10 +426,19 @@ internal fun QuizQuestionPage(
             }
 
             QuestionType.FILL -> {
-                OutlinedTextField(
+                if (multiBlank) {
+                    FillFields(
+                        question, currentAnswer, if (inline) segments else null, reveal, fontScale,
+                        onInputFocusChanged,
+                        onChange = { viewModel.setFillAnswer(question.questionId, it) },
+                        onDone = {
+                            if (viewModel.canCommit(question.questionId)) viewModel.commitAnswer(question.questionId)
+                        },
+                    )
+                } else OutlinedTextField(
                     value = currentAnswer,
                     onValueChange = { viewModel.setFillAnswer(question.questionId, it) },
-                    label = { Text(if (question.acceptedAnswers.size > 1) "填写答案（每空用分号分隔）" else "填写答案") },
+                    label = { Text("填写答案") },
                     minLines = 1,
                     maxLines = 4,
                     readOnly = reveal,
@@ -420,6 +463,7 @@ internal fun QuizQuestionPage(
                     answer = com.xjb.linti.domain.EssayAnswer.text(currentAnswer),
                     reference = question.correctAnswer,
                     shown = essayShown,
+                    allowReveal = !pageState.strictExam,
                     assessed = assessed,
                     correct = assessed && com.xjb.linti.domain.EssayAnswer.isCorrect(currentAnswer),
                     reciting = pageState.recitingActive,
@@ -461,7 +505,7 @@ internal fun QuizQuestionPage(
                     viewModel = viewModel,
                     fontScale = fontScale,
                     noteRefresh = noteRefresh,
-                    showAnswerSummary = question.type != QuestionType.ESSAY,
+                    showAnswerSummary = question.type != QuestionType.ESSAY && !multiBlank,
                     mistakeReason = pageState.mistakeReason,
                     onSelectMistakeReason = { reason ->
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -491,7 +535,7 @@ internal fun QuizQuestionPage(
                 text = "查看结果",
                 onClick = {
                     feedbackTop?.let { top ->
-                        val delta = top - viewportTop - 16f
+                        val delta = top - viewportTop - with(density) { 16.dp.toPx() }
                         val target = (scrollState.value + delta.toInt()).coerceIn(0, scrollState.maxValue)
                         coroutineScope.launch { scrollState.animateScrollTo(target) }
                     }
@@ -656,11 +700,87 @@ internal fun XPairGroupHeader(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FillFields(
+    question: QuizQuestion,
+    answer: String,
+    segments: List<String>?,
+    reveal: Boolean,
+    fontScale: Float,
+    onFocus: (Boolean) -> Unit,
+    onChange: (String) -> Unit,
+    onDone: () -> Unit,
+) {
+    val count = question.acceptedAnswers.size
+    val parts = AnswerNormalizer.fillParts(answer)
+    val fields = List(count) { parts.getOrNull(it).orEmpty() }
+    val focus = remember(question.questionId, count) { List(count) { FocusRequester() } }
+    val manager = LocalFocusManager.current
+    val palette = LocalLintiPalette.current
+    var pasteError by remember { mutableStateOf(false) }
+    val stemStyle = scaledTextStyle(MaterialTheme.typography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 28.sp, lineBreak = androidx.compose.ui.text.style.LineBreak.Paragraph), fontScale)
+    FlowRow(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        fields.forEachIndexed { i, part ->
+            if (segments != null && segments[i].isNotEmpty()) {
+                Text(segments[i], style = stemStyle, color = palette.textPrimary, modifier = Modifier.align(Alignment.CenterVertically))
+            }
+            val alternatives = question.acceptedAnswers[i]
+            if (reveal) {
+                val right = AnswerNormalizer.fillMatches(part, "", listOf(alternatives))
+                val prefix = if (part.isBlank()) "未填" else part
+                Text(
+                    "第 " + (i + 1) + " 空  " + prefix + if (right) "  ✓" else "  ·  参考 " + alternatives.joinToString(" / "),
+                    color = if (right) palette.success else if (answer.isBlank()) palette.textPrimary else palette.error,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                val last = i == count - 1
+                OutlinedTextField(
+                    value = part,
+                    onValueChange = { text ->
+                        val incoming = AnswerNormalizer.fillParts(text.replace("\r\n", "\n"))
+                        pasteError = incoming.size > count - i
+                        if (!pasteError) {
+                            val copy = fields.toMutableList()
+                            incoming.forEachIndexed { offset, value -> copy[i + offset] = value }
+                            onChange(if (copy.all { it.isBlank() }) "" else copy.joinToString(";"))
+                        }
+                    },
+                    modifier = (if (segments == null) Modifier.fillMaxWidth() else Modifier.width(132.dp))
+                        .focusRequester(focus[i]).onFocusChanged { onFocus(it.isFocused) },
+                    label = { Text("第 " + (i + 1) + " 空") },
+                    singleLine = true,
+                    textStyle = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                    keyboardOptions = KeyboardOptions(imeAction = if (last) ImeAction.Done else ImeAction.Next),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focus.getOrNull(i + 1)?.requestFocus() },
+                        onDone = {
+                            val empty = fields.indexOfFirst { it.isBlank() }
+                            if (empty >= 0) focus[empty].requestFocus() else {
+                                manager.clearFocus()
+                                onDone()
+                            }
+                        },
+                    ),
+                )
+            }
+        }
+        if (segments != null) Text(segments.last(), style = stemStyle, color = palette.textPrimary, modifier = Modifier.align(Alignment.CenterVertically))
+    }
+    if (pasteError) Text("粘贴内容超过剩余空数，请核对分号或换行。", color = palette.error)
+}
+
 @Composable
 internal fun EssayAnswerContent(
     answer: String, reference: String, shown: Boolean, assessed: Boolean, reciting: Boolean, correct: Boolean = false,
     fontScale: Float = 1f,
     onAnswer: (String) -> Unit, onReveal: () -> Unit, onAssess: (Boolean) -> Unit,
+    allowReveal: Boolean = true,
     onInputFocusChanged: (Boolean) -> Unit = {},
 ) {
     val palette = LocalLintiPalette.current
@@ -668,7 +788,7 @@ internal fun EssayAnswerContent(
         OutlinedTextField(
             value = answer,
             onValueChange = onAnswer,
-            label = { Text("你的答案（可不填）") },
+            label = { Text(if (allowReveal) "你的答案（可不填）" else "你的答案") },
             readOnly = shown,
             minLines = 2,
             shape = RoundedCornerShape(14.dp),
@@ -678,7 +798,9 @@ internal fun EssayAnswerContent(
             textStyle = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
         )
     }
-    if (!shown) {
+    if (!allowReveal) {
+        Text("收卷后对照参考答案自评，留空按未答处理。", color = palette.textSecondary, style = MaterialTheme.typography.labelMedium)
+    } else if (!shown) {
         PrimaryActionButton(text = "看参考答案", onClick = onReveal, modifier = Modifier.fillMaxWidth())
     } else {
         LintiCard(
@@ -750,7 +872,7 @@ internal fun QuizChoiceRow(
         correct = correct,
         textStyle = scaledTextStyle(
             if (quizStyle) {
-                MaterialTheme.typography.bodyMedium.copy(fontSize = 17.sp, lineHeight = 26.sp)
+                MaterialTheme.typography.bodyMedium.copy(fontSize = 17.sp, lineHeight = 26.sp, lineBreak = androidx.compose.ui.text.style.LineBreak.Paragraph)
             } else {
                 MaterialTheme.typography.bodyMedium
             },
@@ -971,7 +1093,7 @@ private fun AnswerFeedback(
             SelectionContainer {
                 LintiMarkdownText(
                     markdown = if (question.explanation.isBlank()) "暂无原题解析" else question.explanation,
-                    style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                    style = scaledTextStyle(MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 26.sp), fontScale),
                     color = palette.textPrimary,
                 )
             }

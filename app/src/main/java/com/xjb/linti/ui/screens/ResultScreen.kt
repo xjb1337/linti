@@ -1,5 +1,7 @@
 package com.xjb.linti.ui.screens
 
+import com.xjb.linti.domain.QuestionOutcome
+import com.xjb.linti.domain.parseKnowledgeTags
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.theme.LintiMotion
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
@@ -64,6 +66,7 @@ fun ResultScreen(
     onReviewPaper: (sessionId: Long, wrongOnly: Boolean) -> Unit = { _, _ -> },
     onReviewUnanswered: (sessionId: Long) -> Unit = {},
     onRetryExam: (Long) -> Unit,
+    onPractice: () -> Unit = {},
 ) {
     val result by viewModel.lastResult.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
@@ -84,6 +87,12 @@ fun ResultScreen(
     }
     val availableBankId = data.bankId?.takeIf { id -> banks.any { it.id == id } }
 
+    val focusTags = remember(data) {
+        data.questions.filter { q -> data.grading.outcomes[q.questionId]?.let { it.score < it.maxScore } == true }
+            .flatMap { parseKnowledgeTags(null, it.tags) }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(4)
+    }
+    var replaying by remember(data.sessionId) { mutableStateOf(false) }
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("成绩报告", pageListState, onBack = onClose) {
         LazyColumn(
@@ -243,6 +252,28 @@ fun ResultScreen(
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (wrong > 0 && availableBankId != null) {
+                        OutlinedActionButton(
+                            text = if (replaying) "正在准备…" else "用当前题库重练本场错题",
+                            enabled = !replaying,
+                            modifier = Modifier.fillMaxWidth(),
+                            onClick = {
+                                replaying = true
+                                viewModel.launchTask {
+                                    try {
+                                        val ids = data.questions.map { it.questionId }.filter {
+                                            data.grading.outcomes[it]?.outcome == QuestionOutcome.WRONG
+                                        }
+                                        val result = viewModel.startWrongQuestionIdsQuiz(availableBankId, data.bankName, ids)
+                                        result.message?.let(viewModel::showMessage)
+                                        if (result.started) onPractice()
+                                    } finally {
+                                        replaying = false
+                                    }
+                                }
+                            },
+                        )
+                    }
                     if (wrong > 0 && unanswered > 0) {
                         OutlinedActionButton(
                             text = "回看漏答 $unanswered 道",
@@ -262,13 +293,20 @@ fun ResultScreen(
                     ),
                 )
             }
+            if (focusTags.isNotEmpty()) {
+                item(key = "review-tags", contentType = "review-tags") {
+                    SectionHeader(title = "失分题目涉及的标签")
+                    Text(focusTags.joinToString("  ·  ") { it.key + " " + it.value + " 题" },
+                        style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             item {
                 SectionHeader(title = "分题型统计", trailing = "完全答对 / 题数")
             }
             item {
                 LintiCard {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        data.grading.typeStats.filter { it.total > 0 }.forEach { stats ->
+                        data.grading.typeStats.filter { it.total > 0 }.sortedByDescending { it.maxScore - it.score }.forEach { stats ->
                             TypeStatsRow(stats)
                         }
                         if (data.grading.typeStats.all { it.total == 0 }) {

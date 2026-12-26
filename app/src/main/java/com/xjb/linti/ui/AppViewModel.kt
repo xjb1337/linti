@@ -274,6 +274,14 @@ class LintiViewModel(
 
     // ===== 偏好设置与版本更新 =====
 
+    var hideReciteAnswers: Boolean
+        get() = container.quizPreferences.hideReciteAnswers
+        set(value) { container.quizPreferences.hideReciteAnswers = value }
+
+    fun showEliminationHintOnce() {
+        if (container.quizPreferences.consumeEliminationHint()) showMessage("长按选项可排除，点恢复图标即可撤销")
+    }
+
     fun setFontScale(value: FontScale) = container.quizPreferences.setFontScale(value)
     fun setAppearanceMode(value: AppearanceMode) = container.quizPreferences.setAppearanceMode(value)
     fun setColorTheme(value: ColorTheme) = container.quizPreferences.setColorTheme(value)
@@ -319,6 +327,9 @@ class LintiViewModel(
             showMessage("已移除自定义字体")
         }
     }
+
+    val pinnedBanks = container.quizPreferences.pinnedBanks
+    fun togglePinnedBank(id: Long) = container.quizPreferences.togglePinnedBank(id)
 
     fun setActiveBankId(bankId: Long?) = container.quizPreferences.setActiveBankId(bankId)
     fun setAutoNextOnCorrect(value: Boolean) = container.quizPreferences.setAutoNextOnCorrect(value)
@@ -369,6 +380,7 @@ class LintiViewModel(
 
     fun backgroundImport() = importOcr.backgroundImport()
     fun cancelActiveImport() = importOcr.cancelActiveImport()
+    fun retryFileImport() = importOcr.retryFileImport()
     fun clearImportProgressError() = importOcr.clearImportProgressError()
     fun startImport(uri: Uri, kind: DocumentKind, method: ImportMethod) = importOcr.startImport(uri, kind, method)
     fun startImageImport(uri: Uri, kind: DocumentKind, tempFileToDelete: java.io.File? = null) =
@@ -494,6 +506,7 @@ class LintiViewModel(
     fun replaceQuestionInSession(question: Question) = quizExam.replaceQuestionInSession(question)
     fun leaveQuiz() = quizExam.leaveQuiz()
     fun dismissLastPractice() = quizExam.dismissLastPractice()
+    fun undoDismissPractice() = quizExam.undoDismissPractice()
     suspend fun resumeLastPractice(): QuizStartResult = quizExam.resumeLastPractice()
     suspend fun sequenceRoundComplete(bankId: Long): Boolean = quizExam.sequenceRoundComplete(bankId)
     suspend fun restartSequenceRound(bankId: Long) = quizExam.restartSequenceRound(bankId)

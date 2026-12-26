@@ -1,5 +1,6 @@
 package com.xjb.linti.ui.screens
 
+import com.xjb.linti.ui.components.LintiSegmentPair
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -149,6 +150,7 @@ internal fun HomeImportCard(
     onOpenOcrSource: (OcrImportSource) -> Unit,
     onCancelActiveImport: () -> Unit,
     onClearImportError: () -> Unit,
+    onRetryFile: (() -> Unit)? = null,
     onPasteImport: () -> Unit = {},
     onAiQuestions: (() -> Unit)? = null,
 ) {
@@ -170,6 +172,7 @@ internal fun HomeImportCard(
         onOpenOcrSource = onOpenOcrSource,
         onCancelActiveImport = onCancelActiveImport,
         onClearImportError = onClearImportError,
+        onRetryFile = onRetryFile,
     )
 }
 
@@ -193,6 +196,7 @@ private fun UnifiedImportPanelContent(
     onOpenOcrSource: (OcrImportSource) -> Unit,
     onCancelActiveImport: () -> Unit,
     onClearImportError: () -> Unit,
+    onRetryFile: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     var showFormatPills by rememberSaveable { mutableStateOf(false) }
@@ -341,6 +345,7 @@ private fun UnifiedImportPanelContent(
             onCancelActiveImport = onCancelActiveImport,
             onOpenAiSettings = onOpenAiSettings,
             onClearImportError = onClearImportError,
+            onRetryFile = onRetryFile,
         )
     }
 }
@@ -352,6 +357,7 @@ internal fun ImportProgressStatusBlock(
     onCancelActiveImport: () -> Unit,
     onOpenAiSettings: () -> Unit,
     onClearImportError: () -> Unit,
+    onRetryFile: (() -> Unit)? = null,
     onReplaceFile: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
@@ -402,7 +408,9 @@ internal fun ImportProgressStatusBlock(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
             ) {
-                if (importProgress.failureType == ImportFailureType.AI_SETTINGS) {
+                if (importProgress.canRetryFile && onRetryFile != null) {
+                    TextButton(onClick = onRetryFile) { Text("重试导入") }
+                } else if (importProgress.failureType == ImportFailureType.AI_SETTINGS) {
                     TextButton(onClick = onOpenAiSettings) {
                         Text("前往 AI 设置")
                     }
@@ -427,68 +435,8 @@ internal fun RecognitionSegment(
     method: ImportMethod,
     onMethodChange: (ImportMethod) -> Unit,
 ) {
-    val palette = LocalLintiPalette.current
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(palette.surfaceContainer)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        RecognitionOption(
-            text = "本地识别",
-            selected = method == ImportMethod.LOCAL_ONLY,
-            modifier = Modifier.weight(1f),
-            onClick = { onMethodChange(ImportMethod.LOCAL_ONLY) },
-        )
-        RecognitionOption(
-            text = "AI 识别",
-            selected = method == ImportMethod.AI_ONLY,
-            modifier = Modifier.weight(1f),
-            onClick = { onMethodChange(ImportMethod.AI_ONLY) },
-        )
-    }
-}
-
-@Composable
-private fun RecognitionOption(
-    text: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val palette = LocalLintiPalette.current
-    Box(
-        modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(9.dp))
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 38.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(if (selected) palette.surface else Color.Transparent)
-                .border(
-                    width = if (selected) com.xjb.linti.ui.theme.LintiBorders.hairline else 0.dp,
-                    color = if (selected) palette.line else Color.Transparent,
-                    shape = RoundedCornerShape(9.dp),
-                )
-                .padding(vertical = 8.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (selected) palette.primary else palette.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+    LintiSegmentPair("本地识别", "AI 识别", method == ImportMethod.AI_ONLY, Modifier.fillMaxWidth()) { ai ->
+        onMethodChange(if (ai) ImportMethod.AI_ONLY else ImportMethod.LOCAL_ONLY)
     }
 }
 

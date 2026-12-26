@@ -1,5 +1,6 @@
 package com.xjb.linti.ui.components
 
+import androidx.compose.foundation.layout.Column
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -245,8 +246,8 @@ fun LintiChoiceCard(
                 interactionSource = interaction,
                 indication = ripple(),
                 onClick = handleTap,
+                onLongClickLabel = if (eliminated) "恢复选项" else "排除选项",
                 onLongClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     onToggleEliminate()
                 },
             )
@@ -365,18 +366,24 @@ fun LintiChoiceCard(
                 )
             }
             Spacer(Modifier.width(if (isQuizStyle) 10.dp else 14.dp))
-            Text(
-                text = text,
-                modifier = Modifier.weight(1f),
-                style = displayTextStyle,
-                color = when {
-                    isEliminatedVisual -> p.textSecondary
-                    isQuizStyle && result == LintiChoiceResult.WrongSelected -> p.error
-                    isQuizStyle && result == LintiChoiceResult.CorrectSelected -> p.success
-                    isQuizStyle && result == LintiChoiceResult.MissedCorrect -> p.success
-                    else -> p.textPrimary
-                },
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = text,
+                    style = displayTextStyle,
+                    color = when {
+                        isEliminatedVisual -> p.textSecondary
+                        isQuizStyle && result == LintiChoiceResult.WrongSelected -> p.error
+                        isQuizStyle && result == LintiChoiceResult.CorrectSelected -> p.success
+                        isQuizStyle && result == LintiChoiceResult.MissedCorrect -> p.success
+                        else -> p.textPrimary
+                    },
+                )
+                if (isQuizStyle && result != LintiChoiceResult.None) {
+                    Box(Modifier.align(Alignment.End).padding(top = 2.dp)) {
+                        QuizChoiceResultLabel(result, ink)
+                    }
+                }
+            }
             if (!isQuizStyle) {
                 AnimatedVisibility(
                     visible = highlighted,
@@ -406,31 +413,7 @@ fun LintiChoiceCard(
                 }
             }
         }
-        if (isQuizStyle) {
-            Box(
-                modifier = Modifier
-                    .width(52.dp)
-                    .heightIn(min = 48.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                when {
-                    showEliminateAction -> IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onToggleEliminate()
-                        },
-                    ) {
-                        Icon(
-                            imageVector = if (eliminated) Icons.Outlined.Visibility else Icons.Outlined.VisibilityOff,
-                            contentDescription = if (eliminated) "恢复选项 $label" else "排除选项 $label",
-                            tint = if (eliminated) p.primary else p.textTertiary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    result != LintiChoiceResult.None -> QuizChoiceResultLabel(result, ink)
-                }
-            }
-        } else if (showEliminateAction) {
+        if (showEliminateAction && (!isQuizStyle || isEliminatedVisual)) {
             IconButton(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)

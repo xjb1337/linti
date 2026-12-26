@@ -1,5 +1,6 @@
 package com.xjb.linti.ui.screens
 
+import com.xjb.linti.ui.components.LintiSegmentPair
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -1124,36 +1125,10 @@ private fun TextScaleSection(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(CircleShape)
-                .background(palette.surfaceContainer)
-                .padding(3.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            TextScaleMode.entries.forEach { mode ->
-                val active = config.textScaleMode == mode
-                val tag = if (mode == TextScaleMode.SYSTEM) "appearance-text-scale-system" else "appearance-text-scale-custom"
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .clip(CircleShape)
-                        .background(if (active) palette.primary else Color.Transparent)
-                        .selectable(selected = active, role = Role.Tab) { onSelectMode(mode) }
-                        .testTag(tag)
-                        .padding(vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        mode.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = if (active) palette.onPrimary else palette.textSecondary,
-                    )
-                }
-            }
-        }
+        LintiSegmentPair(
+            TextScaleMode.SYSTEM.label, TextScaleMode.CUSTOM.label, isCustom, Modifier.fillMaxWidth(),
+            firstTag = "appearance-text-scale-system", secondTag = "appearance-text-scale-custom",
+        ) { custom -> onSelectMode(if (custom) TextScaleMode.CUSTOM else TextScaleMode.SYSTEM) }
 
         CompositionLocalProvider(LocalDensity provides Density(baseDensity.density, fontScale = 1f)) {
             LintiCard(

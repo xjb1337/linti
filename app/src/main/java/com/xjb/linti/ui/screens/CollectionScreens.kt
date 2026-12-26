@@ -512,9 +512,22 @@ fun SearchScreen(
     val wrongIds = remember(wrongQuestions) { wrongQuestions.map { it.wrongItem.questionId }.toSet() }
     val favoriteIds = remember(favoriteQuestions) { favoriteQuestions.map { it.questionId }.toSet() }
     val rawResults = collection?.questions.orEmpty()
-    val results = remember(rawResults, selectedType, wrongOnly, favoriteOnly, wrongIds, favoriteIds) {
+    var searchScope by rememberSaveable(bankId) { mutableStateOf("全部") }
+    val scoped = remember(rawResults, query, searchScope) {
+        val term = query.trim()
+        if (term.isBlank() || searchScope == "全部") rawResults else rawResults.filter { q ->
+            val text = when (searchScope) {
+                "题干" -> q.stem
+                "解析" -> q.explanation
+                "答案" -> q.answer
+                else -> listOfNotNull(q.knowledgePoint, q.tags).joinToString(" ")
+            }
+            text.contains(term, ignoreCase = true)
+        }
+    }
+    val results = remember(scoped, selectedType, wrongOnly, favoriteOnly, wrongIds, favoriteIds) {
         filterSearchQuestions(
-            questions = rawResults,
+            questions = scoped,
             selectedType = selectedType,
             wrongOnly = wrongOnly,
             favoriteOnly = favoriteOnly,
@@ -522,7 +535,7 @@ fun SearchScreen(
             favoriteIds = favoriteIds,
         )
     }
-    val hasActiveFilter = selectedType != null || wrongOnly || favoriteOnly
+    val hasActiveFilter = selectedType != null || wrongOnly || favoriteOnly || searchScope != "全部"
 
     LaunchedEffect(bankId, query) {
         if (query.isNotBlank()) {
@@ -566,6 +579,13 @@ fun SearchScreen(
                     placeholder = "搜索题干、答案、解析或知识点",
                     modifier = Modifier.testTag("search-input"),
                 )
+            }
+            if (query.isNotBlank()) item(key = "search-scope", contentType = "filter") {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("全部", "题干", "知识点", "答案", "解析").forEach { field ->
+                        LintiFilterChip(searchScope == field, { searchScope = field }, field)
+                    }
+                }
             }
             item(key = "search-filters") {
                 Row(
@@ -713,6 +733,7 @@ fun SearchScreen(
                                         text = "重置筛选",
                                         compact = true,
                                         onClick = {
+                                            searchScope = "全部"
                                             selectedTypeName = null
                                             wrongOnly = false
                                             favoriteOnly = false
@@ -824,6 +845,12 @@ private fun SearchResultRow(
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (query.isNotBlank() && question.explanation.contains(query.trim(), ignoreCase = true)) {
+                val start = (question.explanation.indexOf(query.trim(), ignoreCase = true) - 16).coerceAtLeast(0)
+                Text(buildHighlightedText("解析 · " + question.explanation.drop(start).take(120), query, highlightColor, highlightBg),
+                    style = MaterialTheme.typography.bodySmall, color = palette.textSecondary, maxLines = 3,
+                    overflow = TextOverflow.Ellipsis)
+            }
             QuestionImages(question.images)
             if (question.options.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))

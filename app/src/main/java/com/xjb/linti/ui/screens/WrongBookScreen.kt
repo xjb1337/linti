@@ -1,5 +1,8 @@
 package com.xjb.linti.ui.screens
 
+import androidx.compose.foundation.layout.heightIn
+import com.xjb.linti.ui.components.PrimaryActionButton
+import com.xjb.linti.ui.components.LintiSheet
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -213,170 +216,206 @@ internal fun WrongBookContent(
     }
     val selectedBankName = banks.firstOrNull { it.id == bankFilter }?.name
 
+    var filtersOpen by rememberSaveable { mutableStateOf(false) }
+    val hasFilter = bankFilter != null || timeFilter != WrongTimeFilter.ALL ||
+        typeFilter != null || tagFilter != null || mistakeReasonFilter != null
+    fun clearFilters() {
+        bankFilter = null
+        timeFilter = WrongTimeFilter.ALL
+        typeFilter = null
+        tagFilter = null
+        mistakeReasonFilter = null
+        sortOrder = WrongSortOrder.RECENT
+    }
+    if (filtersOpen) {
+        LintiSheet("筛选错题", onDismiss = { filtersOpen = false }) {
+            LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                if (banks.isNotEmpty()) {
+                    item(contentType = "filter") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            LintiFilterChip(selected = bankFilter == null, onClick = { bankFilter = null }, label = "全部题库")
+                            banks.forEach { bank ->
+                                LintiFilterChip(
+                                    selected = bankFilter == bank.id,
+                                    onClick = { bankFilter = bank.id },
+                                    label = bank.name,
+                                )
+                            }
+                        }
+                    }
+                }
+                item(contentType = "filter") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        WrongTimeFilter.entries.forEach { filter ->
+                            LintiFilterChip(
+                                selected = timeFilter == filter,
+                                onClick = { timeFilter = filter },
+                                label = filter.label,
+                            )
+                        }
+                        WrongSortOrder.entries.forEach { order ->
+                            LintiFilterChip(
+                                selected = sortOrder == order,
+                                onClick = { sortOrder = order },
+                                label = order.label,
+                                modifier = Modifier.testTag(
+                                    when (order) {
+                                        WrongSortOrder.RECENT -> "wrong-sort-recent"
+                                        WrongSortOrder.HIGH_FREQUENCY -> "wrong-sort-frequency"
+                                    },
+                                ),
+                            )
+                        }
+                    }
+                }
+                if (availableTypes.size > 1) {
+                    item(contentType = "filter") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            LintiFilterChip(
+                                selected = typeFilter == null,
+                                onClick = { typeFilter = null },
+                                label = "全部题型",
+                                modifier = Modifier.testTag("wrong-type-all"),
+                            )
+                            availableTypes.forEach { type ->
+                                LintiFilterChip(
+                                    selected = typeFilter == type,
+                                    onClick = { typeFilter = type },
+                                    label = type.label,
+                                    modifier = Modifier.testTag("wrong-type-${type.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (availableTags.isNotEmpty()) {
+                    item(contentType = "filter") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            LintiFilterChip(
+                                selected = tagFilter == null,
+                                onClick = { tagFilter = null },
+                                label = "全部知识点",
+                                modifier = Modifier.testTag("wrong-tag-all"),
+                            )
+                            availableTags.forEach { tag ->
+                                LintiFilterChip(
+                                    selected = tagFilter == tag,
+                                    onClick = { tagFilter = tag },
+                                    label = tag,
+                                    modifier = Modifier.testTag("wrong-tag-$tag"),
+                                )
+                            }
+                        }
+                    }
+                }
+                if (availableReasons.isNotEmpty()) {
+                    item(contentType = "filter") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            LintiFilterChip(
+                                selected = mistakeReasonFilter == null,
+                                onClick = { mistakeReasonFilter = null },
+                                label = "全部错因",
+                                modifier = Modifier.testTag("wrong-reason-all"),
+                            )
+                            availableReasons.forEach { reason ->
+                                LintiFilterChip(
+                                    selected = mistakeReasonFilter == reason,
+                                    onClick = { mistakeReasonFilter = reason },
+                                    label = reason.label,
+                                    modifier = Modifier.testTag("wrong-reason-${reason.name.lowercase()}"),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedActionButton("清空筛选", onClick = ::clearFilters, modifier = Modifier.weight(1f))
+                PrimaryActionButton("查看 " + filtered.size + " 题", onClick = { filtersOpen = false }, modifier = Modifier.weight(1f))
+            }
+        }
+    }
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("错题本", pageListState, onBack = onBack) {
-        LazyColumn(
-            state = pageListState,
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            item { LintiPageHeader(title = "错题本", subtitle = selectedBankName ?: "全部题库", onBack = onBack) }
-            if (banks.isNotEmpty()) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        LintiFilterChip(selected = bankFilter == null, onClick = { bankFilter = null }, label = "全部题库")
-                        banks.forEach { bank ->
-                            LintiFilterChip(
-                                selected = bankFilter == bank.id,
-                                onClick = { bankFilter = bank.id },
-                                label = bank.name,
-                            )
-                        }
+        Column(Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier.weight(1f),
+                state = pageListState,
+                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item { LintiPageHeader(title = "错题本", subtitle = selectedBankName ?: "全部题库", onBack = onBack) }
+                item(key = "wrong-filter-summary", contentType = "controls") {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedActionButton("筛选 · " + sortOrder.label, onClick = { filtersOpen = true }, compact = true)
+                        fun removeLabel(text: String) = "$text ×"
+                        selectedBankName?.let { LintiFilterChip(true, { bankFilter = null }, removeLabel(it)) }
+                        if (timeFilter != WrongTimeFilter.ALL) LintiFilterChip(true, { timeFilter = WrongTimeFilter.ALL }, removeLabel(timeFilter.label))
+                        typeFilter?.let { LintiFilterChip(true, { typeFilter = null }, removeLabel(it.label)) }
+                        tagFilter?.let { LintiFilterChip(true, { tagFilter = null }, removeLabel(it)) }
+                        mistakeReasonFilter?.let { LintiFilterChip(true, { mistakeReasonFilter = null }, removeLabel(it.label)) }
                     }
                 }
-            }
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    WrongTimeFilter.entries.forEach { filter ->
-                        LintiFilterChip(
-                            selected = timeFilter == filter,
-                            onClick = { timeFilter = filter },
-                            label = filter.label,
-                        )
-                    }
-                    WrongSortOrder.entries.forEach { order ->
-                        LintiFilterChip(
-                            selected = sortOrder == order,
-                            onClick = { sortOrder = order },
-                            label = order.label,
-                            modifier = Modifier.testTag(
-                                when (order) {
-                                    WrongSortOrder.RECENT -> "wrong-sort-recent"
-                                    WrongSortOrder.HIGH_FREQUENCY -> "wrong-sort-frequency"
-                                },
-                            ),
-                        )
-                    }
-                }
-            }
-            if (availableTypes.size > 1) {
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         LintiFilterChip(
-                            selected = typeFilter == null,
-                            onClick = { typeFilter = null },
-                            label = "全部题型",
-                            modifier = Modifier.testTag("wrong-type-all"),
+                            selected = !showMastered,
+                            onClick = { showMastered = false },
+                            label = "待复习 ${inScope.count { it.wrongItem.pendingReview }}",
                         )
-                        availableTypes.forEach { type ->
-                            LintiFilterChip(
-                                selected = typeFilter == type,
-                                onClick = { typeFilter = type },
-                                label = type.label,
-                                modifier = Modifier.testTag("wrong-type-${type.name.lowercase()}"),
-                            )
-                        }
-                    }
-                }
-            }
-            if (availableTags.isNotEmpty()) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
                         LintiFilterChip(
-                            selected = tagFilter == null,
-                            onClick = { tagFilter = null },
-                            label = "全部知识点",
-                            modifier = Modifier.testTag("wrong-tag-all"),
+                            selected = showMastered,
+                            onClick = { showMastered = true },
+                            label = "已掌握 ${inScope.count { !it.wrongItem.pendingReview }}",
                         )
-                        availableTags.forEach { tag ->
-                            LintiFilterChip(
-                                selected = tagFilter == tag,
-                                onClick = { tagFilter = tag },
-                                label = tag,
-                                modifier = Modifier.testTag("wrong-tag-$tag"),
-                            )
-                        }
                     }
                 }
-            }
-            if (availableReasons.isNotEmpty()) {
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        LintiFilterChip(
-                            selected = mistakeReasonFilter == null,
-                            onClick = { mistakeReasonFilter = null },
-                            label = "全部错因",
-                            modifier = Modifier.testTag("wrong-reason-all"),
+                if (filtered.isEmpty()) {
+                    item(contentType = "empty") {
+                        EmptyState(
+                            title = if (hasFilter) "当前筛选没有匹配题目" else if (showMastered) "暂无已掌握题目" else "暂无待复习题目",
+                            action = {
+                                if (hasFilter) OutlinedActionButton("清空筛选", onClick = ::clearFilters, compact = true)
+                                else OutlinedActionButton("返回练习", compact = true, onClick = onBack)
+                            },
                         )
-                        availableReasons.forEach { reason ->
-                            LintiFilterChip(
-                                selected = mistakeReasonFilter == reason,
-                                onClick = { mistakeReasonFilter = reason },
-                                label = reason.label,
-                                modifier = Modifier.testTag("wrong-reason-${reason.name.lowercase()}"),
-                            )
-                        }
                     }
-                }
-            }
-            item {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    LintiFilterChip(
-                        selected = !showMastered,
-                        onClick = { showMastered = false },
-                        label = "待复习 ${inScope.count { it.wrongItem.pendingReview }}",
-                    )
-                    LintiFilterChip(
-                        selected = showMastered,
-                        onClick = { showMastered = true },
-                        label = "已掌握 ${inScope.count { !it.wrongItem.pendingReview }}",
-                    )
-                    if (!showMastered) {
-                        OutlinedActionButton(
-                            text = "一键重练",
-                            compact = true,
-                            enabled = filtered.isNotEmpty(),
-                            onClick = { onPractice(filtered.map { it.wrongItem.questionId }.toSet()) },
+                } else {
+                    items(filtered, key = { it.wrongItem.questionId }, contentType = { "wrong-row" }) { item ->
+                        WrongRow(
+                            item = item,
+                            threshold = threshold,
+                            onPractice = { onPractice(setOf(item.wrongItem.questionId)) },
+                            onRemove = { onRemove(item.wrongItem.questionId) },
+                            onDetail = { onDetail(item.wrongItem.questionId) },
                         )
                     }
                 }
             }
-            if (filtered.isEmpty()) {
-                item(contentType = "empty") {
-                    EmptyState(
-                        title = if (showMastered) "暂无已掌握题目" else "暂无待复习题目",
-                        action = { OutlinedActionButton(text = "返回练习", compact = true, onClick = onBack) },
-                    )
-                }
-            } else {
-                items(filtered, key = { it.wrongItem.questionId }, contentType = { "wrong-row" }) { item ->
-                    WrongRow(
-                        item = item,
-                        threshold = threshold,
-                        onPractice = { onPractice(setOf(item.wrongItem.questionId)) },
-                        onRemove = { onRemove(item.wrongItem.questionId) },
-                        onDetail = { onDetail(item.wrongItem.questionId) },
-                    )
-                }
+            if (!showMastered && filtered.isNotEmpty()) {
+                PrimaryActionButton("重练当前 " + filtered.size + " 道题",
+                    onClick = { onPractice(filtered.map { it.wrongItem.questionId }.toSet()) },
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp))
             }
         }
     }

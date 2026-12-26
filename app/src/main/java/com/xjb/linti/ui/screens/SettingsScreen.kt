@@ -172,7 +172,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SectionHeader(title = "偏好设置")
+                    SectionHeader(title = "学习与外观")
                     LintiCard(shapeRadius = 20.dp) {
                         Column {
                             LintiMenuRow(
@@ -194,7 +194,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SectionHeader(title = "智能服务")
+                    SectionHeader(title = "AI 与识题")
                     LintiCard(shapeRadius = 20.dp) {
                         Column {
                             LintiMenuRow(
@@ -209,7 +209,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SectionHeader(title = "工具与关于")
+                    SectionHeader(title = "数据、连接与关于")
                     LintiCard(shapeRadius = 20.dp) {
                         Column {
                             LintiMenuRow(

@@ -752,11 +752,13 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     },
                     eyeCarePaper = appearanceConfig.eyeCarePaper,
                     onToggleEyeCarePaper = { viewModel.setEyeCarePaperMode(!appearanceConfig.eyeCarePaper) },
+                    onStudySettings = { navController.navigate(Routes.SettingsStudy) },
                 )
             }
             page(Routes.Result, edgeToEdgeTop = true) {
                 ResultScreen(
                     viewModel = viewModel,
+                    onPractice = { navController.navigate(Routes.Quiz) },
                     onClose = {
                         viewModel.clearLastResult()
                         navController.popBackStack()

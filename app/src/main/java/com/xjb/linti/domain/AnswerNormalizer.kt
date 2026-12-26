@@ -88,6 +88,8 @@ object AnswerNormalizer {
         return user == correct
     }
 
+    fun fillParts(raw: String): List<String> = raw.split(';', '；', '\n')
+
     fun fillMatches(userAnswer: String?, correctAnswer: String, acceptedAnswers: List<List<String>> = emptyList()): Boolean {
         if (acceptedAnswers.isEmpty()) {
             val expected = normalizeFillForComparison(correctAnswer)
@@ -96,7 +98,7 @@ object AnswerNormalizer {
         val parts = if (acceptedAnswers.size == 1) {
             listOf(userAnswer.orEmpty())
         } else {
-            userAnswer.orEmpty().split(Regex("[；;\\n]")).dropLastWhile { it.isBlank() }
+            fillParts(userAnswer.orEmpty()).dropLastWhile { it.isBlank() }
         }
         return parts.size == acceptedAnswers.size && parts.zip(acceptedAnswers).all { (actual, alternatives) ->
             val normalized = normalizeFillForComparison(actual)

@@ -1,5 +1,10 @@
 package com.xjb.linti.ui.components
 
+import androidx.compose.runtime.key
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.height
 import android.annotation.SuppressLint
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -80,30 +85,73 @@ internal fun QuestionImages(
     onChange: ((List<QuestionImage>) -> Unit)? = null,
 ) {
     if (images.isEmpty()) return
-    var selected by remember { mutableIntStateOf(-1) }
+    var selected by remember(images) { mutableIntStateOf(-1) }
+    if (onChange == null) {
+        key(images) {
+            var expanded by remember { mutableStateOf(true) }
+            val pager = rememberPagerState(pageCount = { images.size })
+            Column {
+                if (expanded) {
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val previewHeight = images.maxOf {
+                            (maxWidth * (it.height.coerceAtLeast(1).toFloat() / it.width.coerceAtLeast(1)))
+                                .coerceIn(80.dp, 240.dp)
+                        }
+                        HorizontalPager(pager, Modifier.fillMaxWidth().height(previewHeight)) { index ->
+                            val image = images[index]
+                            key(image.fileName) {
+                                ImageFile(
+                                    image,
+                                    Modifier.fillMaxSize().clip(RoundedCornerShape(10.dp))
+                                        .clickable(onClickLabel = "放大第 " + (index + 1) + " 张题图") { selected = index },
+                                    contentScale = ContentScale.Fit,
+                                    maxEdge = ImageBitmaps.DIALOG_MAX_EDGE,
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { expanded = !expanded }) {
+                        Text(if (expanded) "收起题图" else "展开题图")
+                    }
+                    if (expanded) {
+                        Text(
+                            if (images.size > 1) (pager.currentPage + 1).toString() + " / " + images.size + " · 左右滑动" else "",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelSmall,
+                        )
+                        TextButton(onClick = { selected = pager.currentPage }) { Text("放大 ↗") }
+                    }
+                }
+            }
+        }
+        if (selected in images.indices) QuestionImageViewer(images, selected) { selected = -1 }
+        return
+    }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         images.forEachIndexed { index, image ->
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                ImageFile(image, Modifier.size(96.dp).clip(RoundedCornerShape(8.dp)).clickable { selected = index })
-                if (onChange != null) {
-                    Row {
-                        IconButton(onClick = {
-                            val reordered = images.toMutableList()
-                            java.util.Collections.swap(reordered, index, index - 1)
-                            onChange(reordered)
-                        }, enabled = index > 0, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "图片左移")
-                        }
-                        IconButton(onClick = { onChange(images.filterIndexed { i, _ -> i != index }) }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除图片")
-                        }
-                        IconButton(onClick = {
-                            val reordered = images.toMutableList()
-                            java.util.Collections.swap(reordered, index, index + 1)
-                            onChange(reordered)
-                        }, enabled = index < images.lastIndex, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "图片右移")
-                        }
+                key(image.fileName) {
+                    ImageFile(image, Modifier.size(96.dp).clip(RoundedCornerShape(8.dp)).clickable { selected = index })
+                }
+                Row {
+                    IconButton(onClick = {
+                        val reordered = images.toMutableList()
+                        java.util.Collections.swap(reordered, index, index - 1)
+                        onChange(reordered)
+                    }, enabled = index > 0, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowBack, contentDescription = "图片左移")
+                    }
+                    IconButton(onClick = { onChange(images.filterIndexed { i, _ -> i != index }) }, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除图片")
+                    }
+                    IconButton(onClick = {
+                        val reordered = images.toMutableList()
+                        java.util.Collections.swap(reordered, index, index + 1)
+                        onChange(reordered)
+                    }, enabled = index < images.lastIndex, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.AutoMirrored.Outlined.ArrowForward, contentDescription = "图片右移")
                     }
                 }
             }
@@ -170,7 +218,12 @@ internal fun QuestionImageViewer(images: List<QuestionImage>, initialPage: Int, 
                                     if (event.changes.count { it.pressed } >= 2) transforming = true
                                     if (transforming) {
                                         val pan = event.calculatePan()
+                                        val focus = event.calculateCentroid(useCurrent = false).let { center ->
+                                            if (center.x.isFinite() && center.y.isFinite()) center else androidx.compose.ui.geometry.Offset.Zero
+                                        }
+                                        val previous = scale
                                         scale = (scale * event.calculateZoom()).coerceIn(1f, 5f)
+                                        val delta = scale / previous - 1f
                                         zoomed = scale > 1f
                                         if (scale == 1f) {
                                             offsetX = 0f
@@ -178,8 +231,8 @@ internal fun QuestionImageViewer(images: List<QuestionImage>, initialPage: Int, 
                                         } else {
                                             val maxOffsetX = (containerSize.width * (scale - 1f)) / 2f
                                             val maxOffsetY = (containerSize.height * (scale - 1f)) / 2f
-                                            offsetX = (offsetX + pan.x).coerceIn(-maxOffsetX, maxOffsetX)
-                                            offsetY = (offsetY + pan.y).coerceIn(-maxOffsetY, maxOffsetY)
+                                            offsetX = (offsetX + pan.x + (offsetX + containerSize.width / 2f - focus.x) * delta).coerceIn(-maxOffsetX, maxOffsetX)
+                                            offsetY = (offsetY + pan.y + (offsetY + containerSize.height / 2f - focus.y) * delta).coerceIn(-maxOffsetY, maxOffsetY)
                                         }
                                         event.changes.forEach { it.consume() }
                                     }
@@ -187,11 +240,11 @@ internal fun QuestionImageViewer(images: List<QuestionImage>, initialPage: Int, 
                             }
                         }
                         .pointerInput(page) {
-                            detectTapGestures(onDoubleTap = {
+                            detectTapGestures(onDoubleTap = { point ->
                                 scale = if (scale > 1f) 1f else 2.5f
                                 zoomed = scale > 1f
-                                offsetX = 0f
-                                offsetY = 0f
+                                offsetX = (containerSize.width / 2f - point.x) * (scale - 1f)
+                                offsetY = (containerSize.height / 2f - point.y) * (scale - 1f)
                             })
                         },
                     contentAlignment = Alignment.Center,

@@ -160,6 +160,7 @@ internal class QuizExamCoordinator(
     private val _eliminatedOptions = MutableStateFlow<Map<Long, Set<String>>>(emptyMap())
     val eliminatedOptions: StateFlow<Map<Long, Set<String>>> = _eliminatedOptions.asStateFlow()
 
+    private var dismissedPractice: PracticeSessionDescriptor? = null
     private val _lastPracticeSession = MutableStateFlow(practiceSessionStore.load())
     val lastPracticeSession: StateFlow<PracticeSessionDescriptor?> = _lastPracticeSession.asStateFlow()
 
@@ -226,6 +227,11 @@ internal class QuizExamCoordinator(
         noteDrafts.remove(questionId)
     }
 
+    private var practiceSeed: Long? = null
+    private var practiceVersions: Map<Long, Int> = emptyMap()
+    private var practiceOrder: List<Long> = emptyList()
+    private fun newPracticeSeed() = if (shouldShufflePractice()) Random.nextLong() else 0L
+
     private suspend fun launchPracticeQuiz(
         bankId: Long?,
         bankName: String,
@@ -242,8 +248,33 @@ internal class QuizExamCoordinator(
         isStandaloneQuestion: Boolean = false,
         sequenceSourceIndexByQuestionId: Map<Long, Int> = emptyMap(),
         preBuiltQuizQuestions: List<QuizQuestion>? = null,
+        resume: PracticeSessionDescriptor? = null,
+        seed: Long = resume?.shuffleSeed ?: newPracticeSeed(),
     ): List<QuizQuestion> {
-        val quizQuestions = preBuiltQuizQuestions ?: buildPracticeQuestions(questions)
+        val quizQuestions = preBuiltQuizQuestions ?: buildPracticeQuestions(questions, seed)
+        // 题目被编辑后不把旧选项、旧作答套给新题面。仅记录版本值，不复制图片和正文。
+        val versions = withContext(Dispatchers.Default) {
+            quizQuestions.associate { q ->
+                q.questionId to listOf(q.type.name, q.stem, q.sharedStem, q.options, q.correctAnswer,
+                    q.acceptedAnswers, q.images, q.labelMap).hashCode()
+            }
+        }
+        val valid = resume?.versions.orEmpty().filter { (id, version) -> versions[id] == version }.keys
+        val restored = resume?.answers.orEmpty().filterKeys { it in valid }
+        val savedCommitted = resume?.committedIds.orEmpty().intersect(restored.keys)
+        if (resume != null && resume.versions.isEmpty() && mode != PracticeMode.SEQUENCE) {
+            onMessage("旧版练习只记录了题目和位置，本轮将重新统计作答")
+        }
+        // 重练中的题目不能被较早的顺序作答记录重新标成已提交。
+        val inRetry = resume?.viewedIds.orEmpty().intersect(valid) - savedCommitted
+        val changed = resume?.versions.orEmpty().keys - valid
+        val previous = versions.keys - changed - inRetry
+        val stats = attemptStatsFor(quizQuestions)
+        val recent = recentHistoryFor(quizQuestions)
+        val reasons = mistakeReasonsFor(quizQuestions)
+        practiceOrder = if (mode == PracticeMode.SEQUENCE) emptyList() else quizQuestions.map { it.questionId }
+        practiceSeed = seed
+        practiceVersions = versions
         startQuiz(
             bankId = bankId,
             bankName = bankName,
@@ -252,17 +283,19 @@ internal class QuizExamCoordinator(
             config = ExamConfig(passScore = 0.0),
             bookmarkedIds = bookmarkedIds,
             startIndex = startIndex,
-            answers = answers,
-            committedIds = committedIds,
-            answerViewedIds = answerViewedIds,
-            attemptStats = attemptStatsFor(quizQuestions),
+            answers = answers.filterKeys { it in previous } + restored,
+            committedIds = committedIds.intersect(previous) + savedCommitted,
+            answerViewedIds = answerViewedIds.intersect(previous) + resume?.viewedIds.orEmpty().intersect(valid),
+            flaggedIds = resume?.flaggedIds.orEmpty().intersect(valid),
+            eliminated = resume?.eliminated.orEmpty().filterKeys { it in valid },
+            attemptStats = stats,
             roundStartedAt = roundStartedAt,
             paperId = paperId,
             isStandaloneQuestion = isStandaloneQuestion,
             masteredIds = masteredIds,
             sequenceSourceIndexByQuestionId = sequenceSourceIndexByQuestionId,
-            recentHistory = recentHistoryFor(quizQuestions),
-            mistakeReasons = mistakeReasonsFor(quizQuestions),
+            recentHistory = recent,
+            mistakeReasons = reasons,
         )
         return quizQuestions
     }
@@ -279,9 +312,14 @@ internal class QuizExamCoordinator(
         if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
         val progress = repository.getSequenceProgress(bankId)
         val roundStartedAt = progress?.roundStartedAt ?: 0L
-        val quizQuestions = buildPracticeQuestions(questions)
+        val resume = _lastPracticeSession.value?.takeIf {
+            it.mode == PracticeMode.SEQUENCE && it.bankId == bankId && it.roundStartedAt == roundStartedAt
+        }
+        val seed = resume?.shuffleSeed ?: newPracticeSeed()
+        val quizQuestions = buildPracticeQuestions(questions, seed)
         val savedIndex = progress?.currentIndex?.coerceIn(0, allQuestions.lastIndex) ?: 0
-        val startIndex = sequenceResumeIndex(allQuestions, quizQuestions, savedIndex)
+        val startIndex = quizQuestions.indexOfFirst { it.questionId == resume?.currentId }.takeIf { it >= 0 }
+            ?: sequenceResumeIndex(allQuestions, quizQuestions, savedIndex)
         val favoriteIds = repository.getFavoriteIdsForBank(bankId)
         val roundAttempts = repository.getSequenceRoundAttempts(bankId, roundStartedAt)
         val latest = SessionBackfill.latestPerQuestion(roundAttempts)
@@ -310,6 +348,8 @@ internal class QuizExamCoordinator(
             sequenceSourceIndexByQuestionId = quizQuestions.associate { quizQuestion ->
                 quizQuestion.questionId to (sourceIndexById[quizQuestion.questionId] ?: 0)
             },
+            resume = resume,
+            seed = seed,
             preBuiltQuizQuestions = quizQuestions,
         )
         val sourceIndex = quizQuestions.getOrNull(startIndex)?.let { quizQuestion ->
@@ -336,7 +376,8 @@ internal class QuizExamCoordinator(
         val masteredIds = repository.getMasteredQuestionIds()
         val questions = filterMasteredQuestions(allQuestions, masteredIds)
         if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
-        val quizQuestions = buildPracticeQuestions(questions)
+        val seed = resumeFrom?.shuffleSeed ?: newPracticeSeed()
+        val quizQuestions = buildPracticeQuestions(questions, seed)
         launchPracticeQuiz(
             bankId = paper.bankId,
             bankName = paper.name,
@@ -344,6 +385,8 @@ internal class QuizExamCoordinator(
             questions = questions,
             masteredIds = masteredIds,
             bookmarkedIds = repository.getFavoriteIdsForBank(paper.bankId),
+            seed = seed,
+            resume = resumeFrom,
             startIndex = resumeFrom?.resumeIndexIn(quizQuestions) ?: 0,
             paperId = paperId,
             preBuiltQuizQuestions = quizQuestions,
@@ -756,6 +799,8 @@ internal class QuizExamCoordinator(
                 startedAt = draft.startedAt,
                 examDraftId = draft.draftId,
                 draftRevision = draft.revision,
+                lockedAt = draft.lockedAt,
+                autoSubmitted = draft.autoSubmitted,
             )
             QuizStartResult(true)
         } catch (cancelled: CancellationException) {
@@ -797,6 +842,9 @@ internal class QuizExamCoordinator(
         startedAt: Long = clock.nowMillis(),
         examDraftId: String? = null,
         draftRevision: Long = 0,
+        lockedAt: Long? = null,
+        autoSubmitted: Boolean = false,
+        eliminated: Map<Long, Set<String>> = emptyMap(),
         paperId: Long? = null,
         isStandaloneQuestion: Boolean = false,
         masteredIds: Set<Long> = emptySet(),
@@ -811,7 +859,7 @@ internal class QuizExamCoordinator(
         examNavigation.clear()
         examDraftRevision = draftRevision
         notifiedCommitted.clear()
-        _eliminatedOptions.value = emptyMap()
+        _eliminatedOptions.value = eliminated
         val questionById = questions.associateBy { it.questionId }
         val initialOutcomes = committedIds.mapNotNull { id ->
             val q = questionById[id] ?: return@mapNotNull null
@@ -819,6 +867,8 @@ internal class QuizExamCoordinator(
         }.toMap()
         _quizState.value = QuizUiState(
             active = true,
+            lockedAt = lockedAt,
+            autoSubmitted = autoSubmitted,
             sessionToken = ++sessionTokenCounter,
             bankId = bankId,
             bankName = bankName,
@@ -850,7 +900,7 @@ internal class QuizExamCoordinator(
 
     private fun scheduleExamCountdown(token: Long) {
         val initial = _quizState.value
-        if (initial.mode != PracticeMode.EXAM || initial.config.durationMinutes <= 0) return
+        if (initial.lockedAt != null || initial.mode != PracticeMode.EXAM || initial.config.durationMinutes <= 0) return
         examCountdownJob?.cancel()
         examCountdownJob = scope.launch {
             while (isActive) {
@@ -882,12 +932,15 @@ internal class QuizExamCoordinator(
             currentIndex = state.currentIndex,
             startedAt = state.startedAt,
             revision = revision,
+            lockedAt = state.lockedAt,
+            autoSubmitted = state.autoSubmitted,
         )
     }
 
     private fun saveExamProgress() {
         val state = _quizState.value
-        if (state.mode != PracticeMode.EXAM || !state.active) return
+        if (state.mode != PracticeMode.EXAM) return rememberPracticeSession()
+        if (!state.active) return
         val snapshot = examDraftSnapshot(state, ++examDraftRevision) ?: return
         examDraftWrites.trySend(PendingExamDraftWrite(state.sessionToken, snapshot))
     }
@@ -958,6 +1011,7 @@ internal class QuizExamCoordinator(
             } else answerState
             state.copy(reciting = reciting, answerViewedIds = viewed.answerViewedIds)
         }
+        rememberPracticeSession()
     }
 
     fun needsConfirm(questionId: Long): Boolean {
@@ -969,6 +1023,11 @@ internal class QuizExamCoordinator(
     fun canCommit(questionId: Long): Boolean {
         val state = _quizState.value
         if (state.reciting && state.canSwitchRecite) return false
+        val question = state.questionById[questionId] ?: return false
+        if (question.type == QuestionType.FILL && question.acceptedAnswers.size > 1) {
+            val parts = AnswerNormalizer.fillParts(state.answers[questionId].orEmpty())
+            if (parts.size != question.acceptedAnswers.size || parts.any { it.isBlank() }) return false
+        }
         return QuizSession.canCommit(
             state = AnswerState(state.answers, state.committedIds, state.answerViewedIds),
             questionId = questionId,
@@ -983,7 +1042,7 @@ internal class QuizExamCoordinator(
     fun selectAnswer(questionId: Long, rawAnswer: String) {
         val state = _quizState.value
         if (state.reciting && state.canSwitchRecite) return
-        if (examIsBusy(state) || submitIfExamExpired(state)) return
+        if (state.lockedAt != null || examIsBusy(state) || submitIfExamExpired(state)) return
         val question = state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId } ?: return
         val before = AnswerState(state.answers, state.committedIds, state.answerViewedIds)
         if (QuizSession.isRevealed(before, questionId, state.mode, state.config)) {
@@ -1023,7 +1082,7 @@ internal class QuizExamCoordinator(
     fun setFillAnswer(questionId: Long, text: String) {
         val state = _quizState.value
         if (state.reciting && state.canSwitchRecite) return
-        if (examIsBusy(state) || submitIfExamExpired(state)) return
+        if (state.lockedAt != null || examIsBusy(state) || submitIfExamExpired(state)) return
         val question = state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId } ?: return
         val before = AnswerState(state.answers, state.committedIds, state.answerViewedIds)
         if (QuizSession.isRevealed(before, questionId, state.mode, state.config) ||
@@ -1042,9 +1101,9 @@ internal class QuizExamCoordinator(
     fun commitAnswer(questionId: Long) {
         val state = _quizState.value
         if (state.reciting && state.canSwitchRecite) return
-        if (examIsBusy(state) || submitIfExamExpired(state)) return
+        if (state.lockedAt != null || examIsBusy(state) || submitIfExamExpired(state)) return
         val question = state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId } ?: return
-        if (question.type == QuestionType.ESSAY) return
+        if (question.type == QuestionType.ESSAY || !canCommit(questionId)) return
         val before = AnswerState(state.answers, state.committedIds, state.answerViewedIds)
         val after = QuizSession.commit(before, questionId, state.mode, state.config) ?: return
         val outcome = Grader.gradeQuestion(question, after.answers[questionId], state.config.multiSelectRule).outcome
@@ -1061,7 +1120,7 @@ internal class QuizExamCoordinator(
 
     fun revealEssay(questionId: Long) {
         val state = _quizState.value
-        if (state.reciting || examIsBusy(state) || submitIfExamExpired(state)) return
+        if (state.strictExam || state.lockedAt != null || state.reciting || examIsBusy(state) || submitIfExamExpired(state)) return
         val question = state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId }
         if (question?.type != QuestionType.ESSAY) return
         _quizState.update { it.copy(essayRevealedIds = it.essayRevealedIds + questionId) }
@@ -1069,9 +1128,10 @@ internal class QuizExamCoordinator(
 
     fun assessEssay(questionId: Long, correct: Boolean) {
         val state = _quizState.value
-        if (state.reciting || questionId !in state.essayRevealedIds || questionId in state.committedIds ||
-            examIsBusy(state) || submitIfExamExpired(state)
-        ) return
+        if (!state.active || state.reciting || questionId in state.committedIds || examIsBusy(state)) return
+        if (state.lockedAt != null) {
+            if (state.pendingEssays.firstOrNull()?.questionId != questionId) return
+        } else if (state.strictExam || questionId !in state.essayRevealedIds || submitIfExamExpired(state)) return
         val question = (state.questionById[questionId] ?: state.questions.firstOrNull { it.questionId == questionId })
             ?.takeIf { it.type == QuestionType.ESSAY } ?: return
         val answer = EssayAnswer.encode(EssayAnswer.text(state.answers[questionId].orEmpty()), correct)
@@ -1102,13 +1162,29 @@ internal class QuizExamCoordinator(
         }
         notifiedCommitted.remove(questionId)
         _eliminatedOptions.update { clearEliminatedForQuestion(it, questionId) }
+        rememberPracticeSession()
     }
 
     fun toggleEliminated(questionId: Long, optionKey: String) {
         val state = _quizState.value
         if (state.reciting && state.canSwitchRecite) return
-        if (examIsBusy(state) || state.revealed(questionId)) return
-        _eliminatedOptions.update { toggleEliminatedOption(it, questionId, optionKey) }
+        if (state.lockedAt != null || examIsBusy(state) || state.revealed(questionId)) return
+        val key = normalizeEliminationKey(optionKey)
+        val question = state.questionById[questionId] ?: return
+        val answer = state.answers[questionId].orEmpty()
+        if (key !in _eliminatedOptions.value[questionId].orEmpty()) {
+            val remaining = when (question.type) {
+                QuestionType.MULTI, QuestionType.SINGLE -> AnswerNormalizer.lettersIn(answer)
+                    .filterNot { it == key }.sorted().joinToString("")
+                QuestionType.JUDGE -> if (answer == key) "" else answer
+                else -> return
+            }
+            if (remaining != answer) {
+                _quizState.update { it.copy(answers = it.answers + (questionId to remaining)) }
+            }
+        }
+        _eliminatedOptions.update { toggleEliminatedOption(it, questionId, key) }
+        saveExamProgress()
     }
 
     fun replaceQuestionInSession(question: Question) {
@@ -1195,15 +1271,34 @@ internal class QuizExamCoordinator(
             bankId = state.bankId,
             bankName = state.bankName,
             paperId = state.paperId,
-            questionIds = if (state.mode == PracticeMode.SEQUENCE) emptyList() else state.questions.map { it.questionId },
+            questionIds = practiceOrder,
+            shuffleSeed = practiceSeed,
+            currentId = state.currentQuestion?.questionId,
+            roundStartedAt = state.roundStartedAt,
+            answers = state.answers,
+            committedIds = state.committedIds,
+            viewedIds = state.answerViewedIds,
+            flaggedIds = state.flaggedIds,
+            eliminated = _eliminatedOptions.value,
+            versions = practiceVersions,
             currentIndex = state.currentIndex,
             updatedAt = clock.nowMillis(),
         )
+        dismissedPractice = null
         _lastPracticeSession.value = descriptor
         practiceSessionStore.save(descriptor)
     }
 
+    fun undoDismissPractice() {
+        val previous = dismissedPractice ?: return
+        if (_lastPracticeSession.value != null) return
+        dismissedPractice = null
+        _lastPracticeSession.value = previous
+        practiceSessionStore.save(previous)
+    }
+
     fun dismissLastPractice() {
+        dismissedPractice = _lastPracticeSession.value
         practiceSessionStore.clear()
         _lastPracticeSession.value = null
     }
@@ -1277,7 +1372,8 @@ internal class QuizExamCoordinator(
         val masteredIds = repository.getMasteredQuestionIds()
         val questions = filterMasteredQuestions(allQuestions, masteredIds)
         if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
-        val quizQuestions = buildPracticeQuestions(questions)
+        val seed = descriptor.shuffleSeed ?: newPracticeSeed()
+        val quizQuestions = buildPracticeQuestions(questions, seed)
         val favoriteIds = repository.getAllFavoriteIds()
         launchPracticeQuiz(
             bankId = descriptor.bankId,
@@ -1286,6 +1382,8 @@ internal class QuizExamCoordinator(
             questions = questions,
             masteredIds = masteredIds,
             bookmarkedIds = favoriteIds,
+            seed = seed,
+            resume = descriptor,
             startIndex = descriptor.resumeIndexIn(quizQuestions),
             preBuiltQuizQuestions = quizQuestions,
         )
@@ -1335,7 +1433,6 @@ internal class QuizExamCoordinator(
     }
 
     private fun onCommitted(state: QuizUiState, question: QuizQuestion, answer: String) {
-        rememberPracticeSession()
         val isCorrect = Grader.gradeQuestion(
             question = question,
             answer = answer,
@@ -1570,7 +1667,6 @@ internal class QuizExamCoordinator(
         }
         saveExamProgress()
         persistSequenceProgress()
-        rememberPracticeSession()
         if (!fromPager) _pagerJump.update { it + 1 }
     }
 
@@ -1608,7 +1704,35 @@ internal class QuizExamCoordinator(
     }
 
     fun submitQuiz(sessionToken: Long, autoSubmitted: Boolean = false) {
-        submitQuizInternal(sessionToken, autoSubmitted, retryAttempt = 0)
+        val state = _quizState.value
+        if (!state.active || state.sessionToken != sessionToken || state.mode != PracticeMode.EXAM || examIsBusy(state)) return
+        if (state.pendingEssays.isNotEmpty()) {
+            if (state.lockedAt != null) return
+            val now = clock.nowMillis().coerceAtLeast(state.startedAt)
+            val expired = QuizCountdown.state(state.startedAt, state.config.durationMinutes, now).expired
+            val locked = state.copy(lockedAt = now, autoSubmitted = autoSubmitted || expired)
+            val snapshot = examDraftSnapshot(locked, ++examDraftRevision) ?: return
+            // 收卷状态写入草稿后才允许看参考答案，恢复时也不能再修改原作答。
+            _submittingExamToken.value = sessionToken
+            scope.launch {
+                try {
+                    check(repository.saveExamDraft(snapshot))
+                    if (_quizState.value.sessionToken == sessionToken) {
+                        examCountdownJob?.cancel()
+                        _quizState.value = locked
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    Log.w("QuizExamCoordinator", "无法保存收卷状态", e)
+                    onMessage("收卷保存失败，原作答仍在，请重试交卷")
+                } finally {
+                    _submittingExamToken.compareAndSet(sessionToken, null)
+                }
+            }
+            return
+        }
+        submitQuizInternal(sessionToken, autoSubmitted || state.autoSubmitted, retryAttempt = 0)
     }
 
     private fun submitQuizInternal(sessionToken: Long, autoSubmitted: Boolean, retryAttempt: Int) {
@@ -1632,7 +1756,7 @@ internal class QuizExamCoordinator(
             val draftId = current.examDraftId ?: initialDraftId
             var submittedAutomatically = autoSubmitted
             try {
-                val now = clock.nowMillis()
+                val now = current.lockedAt ?: clock.nowMillis()
                 val expired = QuizCountdown.state(current.startedAt, current.config.durationMinutes, now).expired
                 submittedAutomatically = autoSubmitted || expired
                 val elapsedMillis = (now - current.startedAt).coerceAtLeast(0L)
@@ -1872,23 +1996,9 @@ internal class QuizExamCoordinator(
         return Grader.grade(state.questions, state.answers, state.config)
     }
 
-    private fun buildPracticeQuestions(questions: List<Question>): List<QuizQuestion> {
-        val shuffle = shouldShufflePractice()
-        val seed = clock.nowMillis() xor (sessionTokenCounter + 1L)
-        return questions.map { question ->
-            if (shuffle) {
-                val isShared = question.groupType == QuestionGroupType.SHARED_OPTIONS
-                val entityKey = if (isShared && question.groupId != null) question.groupId else question.id
-                OptionShuffler.toQuizQuestion(
-                    question = question,
-                    points = 1.0,
-                    shuffleOptions = true,
-                    random = Random(seed * 31L + entityKey),
-                    sharedGroupSeed = seed,
-                )
-            } else {
-                OptionShuffler.toQuizQuestion(question, points = 1.0, shuffleOptions = false)
-            }
+    private fun buildPracticeQuestions(questions: List<Question>, seed: Long): List<QuizQuestion> =
+        questions.map { question ->
+            if (seed == 0L) OptionShuffler.toQuizQuestion(question, 1.0)
+            else OptionShuffler.shuffleDeterministic(question, 1.0, seed)
         }
-    }
 }
