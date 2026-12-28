@@ -11,6 +11,7 @@ import com.xjb.linti.data.import.AnswerFileReader
 import com.xjb.linti.data.import.ConfirmImportUseCase
 import com.xjb.linti.data.import.CsvDocumentExtractor
 import com.xjb.linti.data.import.DocxDocumentExtractor
+import com.xjb.linti.data.import.DocumentExtractor
 import com.xjb.linti.data.import.DocumentExtractorRegistry
 import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.import.ImportPipeline
@@ -41,6 +42,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.InputStream
 
 class AppContainer(
     context: Context,
@@ -48,6 +52,7 @@ class AppContainer(
 ) {
     private val applicationContext = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val pdfBoxMutex = Mutex()
 
     val settingsStore: SettingsStore = SecureSettingsStore(applicationContext)
     val quizPreferences = QuizPreferences(applicationContext)
@@ -63,13 +68,17 @@ class AppContainer(
     )
     val aiExplanationRepository = AiExplanationRepository(database, settingsStore, OpenAiExplanationClient())
     val parser = LocalQuestionParser()
+    private val rawPdfExtractor = PdfDocumentExtractor()
     val extractorRegistry = DocumentExtractorRegistry(
         extractors = mapOf(
             DocumentKind.TXT to TxtDocumentExtractor(),
             DocumentKind.CSV to CsvDocumentExtractor(),
             DocumentKind.DOCX to DocxDocumentExtractor(),
             DocumentKind.XLSX to XlsxDocumentExtractor(),
-            DocumentKind.PDF to PdfDocumentExtractor(),
+            DocumentKind.PDF to object : DocumentExtractor {
+                override suspend fun extract(input: InputStream, fileName: String) =
+                    pdfBoxMutex.withLock { rawPdfExtractor.extract(input, fileName) }
+            },
         ),
     )
     val aiConnectionTester = AiConnectionTester()

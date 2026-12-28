@@ -90,6 +90,7 @@ import com.xjb.linti.data.share.BankShareArchive
 import com.xjb.linti.domain.BankSummary
 import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.ui.ImportNavigationTarget
+import com.xjb.linti.ui.ImportTaskStatus
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.OcrImportSource
 import com.xjb.linti.ui.components.EmptyState
@@ -140,7 +141,7 @@ fun BanksScreen(
     val pendingReviews by viewModel.pendingImportReviews.collectAsStateWithLifecycle()
     val unrecoverableReviews by viewModel.unrecoverableImportReviews.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
-    val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
+    val importTasks by viewModel.importTasks.collectAsStateWithLifecycle()
     val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
     val palette = LocalLintiPalette.current
 
@@ -149,6 +150,7 @@ fun BanksScreen(
     var bankMenuId by rememberSaveable { mutableStateOf<Long?>(null) }
     var restartBankId by remember { mutableStateOf<Long?>(null) }
     var showImportSheet by rememberSaveable { mutableStateOf(false) }
+    var showImportQueueSheet by rememberSaveable { mutableStateOf(false) }
     var showCreateBankDialog by rememberSaveable { mutableStateOf(false) }
     var showAllPending by rememberSaveable { mutableStateOf(false) }
     var reviewToDeleteId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -162,11 +164,6 @@ fun BanksScreen(
     }
     val importTilesPerRow = if (LocalConfiguration.current.screenWidthDp < 340 || LocalDensity.current.fontScale >= 1.25f) 2 else 3
 
-    fun canStartImport(): Boolean {
-        val progress = viewModel.importProgress.value
-        return !progress.isImporting
-    }
-
     LaunchedEffect(viewModel) {
         viewModel.importNavigation.collect { target ->
             showImportSheet = false
@@ -178,14 +175,13 @@ fun BanksScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            if (viewModel.importProgress.value.isImporting && !viewModel.importProgress.value.isBackgrounded) {
+            if (viewModel.importTasks.value.foregroundTask != null) {
                 viewModel.backgroundImport()
             }
         }
     }
 
     fun handleUri(uri: Uri, kind: DocumentKind) {
-        if (!canStartImport()) return
         showImportSheet = false
         val needsKey = kind in setOf(DocumentKind.IMAGE, DocumentKind.CAMERA) ||
             (method == ImportMethod.AI_ONLY && kind != DocumentKind.PDF)
@@ -216,7 +212,7 @@ fun BanksScreen(
     val imageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
-        if (uris.isNotEmpty() && canStartImport()) {
+        if (uris.isNotEmpty()) {
             showImportSheet = false
             if (!settings.hasApiKey) {
                 viewModel.showMessage("请先在「AI 服务」中填写支持识图的模型 API Key")
@@ -240,7 +236,7 @@ fun BanksScreen(
         cameraPath = null
         if (photo != null) {
             val appContext = context.applicationContext
-            if (success && canStartImport()) {
+            if (success) {
                 showImportSheet = false
                 if (!settings.hasApiKey) {
                     viewModel.launchTask { photo.delete() }
@@ -265,7 +261,6 @@ fun BanksScreen(
     }
 
     fun openDocument(kind: DocumentKind) {
-        if (!canStartImport()) return
         if (method == ImportMethod.AI_ONLY && !settings.hasApiKey &&
             kind !in setOf(DocumentKind.PDF, DocumentKind.IMAGE, DocumentKind.CAMERA)
         ) {
@@ -279,12 +274,11 @@ fun BanksScreen(
     }
 
     fun openAnyDocument() {
-        if (!canStartImport()) return
         anyDocumentLauncher.launch(ALL_UPLOAD_MIME_TYPES)
     }
 
     fun openCamera() {
-        if (!canStartImport() || cameraPath != null) return
+        if (cameraPath != null) return
         try {
             val directory = File(context.cacheDir, "camera").apply { mkdirs() }
             val photo = File.createTempFile("linti_camera_", ".jpg", directory)
@@ -353,15 +347,21 @@ fun BanksScreen(
                     placeholder = "搜索题库名称或备注",
                 )
             }
-            if ((importProgress.isImporting && importProgress.isBackgrounded) || (importProgress.error != null && !showImportSheet)) {
+            if (!showImportSheet && (
+                    importTasks.tasks.any { it.status != ImportTaskStatus.FAILED && it.isBackgrounded } ||
+                        importTasks.failedTasks.isNotEmpty()
+                    )
+            ) {
                 item(key = "banks-import-progress") {
-                    ImportProgressStatusBlock(
-                        importProgress = importProgress,
-                        onOpenOcrSource = {},
-                        onCancelActiveImport = viewModel::cancelActiveImport,
+                    ImportTasksStatusBlock(
+                        importTasks = importTasks,
+                        onCancelTask = viewModel::cancelImportTask,
+                        onRetryTask = viewModel::retryImportTask,
+                        onDismissTask = viewModel::dismissImportTask,
                         onOpenAiSettings = onOpenAiSettings,
-                        onClearImportError = viewModel::clearImportProgressError,
-                        onRetryFile = viewModel::retryFileImport,
+                        onOpenQueue = { showImportQueueSheet = true },
+                        onReplaceFile = { showImportSheet = true },
+                        showOnlyBackgroundOrFailed = true,
                     )
                 }
             }
@@ -554,7 +554,7 @@ fun BanksScreen(
                     onMethodChange = { method = it },
                     importTilesPerRow = importTilesPerRow,
                     hasApiKey = settings.hasApiKey,
-                    importProgress = importProgress,
+                    importTasks = importTasks,
                     onOpenCamera = ::openCamera,
                     onOpenAnyDocument = ::openAnyDocument,
                     onPasteImport = {
@@ -562,30 +562,23 @@ fun BanksScreen(
                         onPasteImport()
                     },
                     onOpenSplitImport = {
-                        if (canStartImport()) {
-                            showImportSheet = false
-                            onSplitImport()
-                        }
+                        showImportSheet = false
+                        onSplitImport()
                     },
                     onAiQuestions = {
                         showImportSheet = false
                         onAiQuestions()
                     },
                     onManualEntry = {
-                        if (canStartImport()) {
-                            showImportSheet = false
-                            viewModel.launchTask {
-                                viewModel.startManualEntry()
-                                onReview()
-                            }
+                        showImportSheet = false
+                        viewModel.launchTask {
+                            if (viewModel.startManualEntry()) onReview()
                         }
                     },
                     onOpenDocumentKind = ::openDocument,
                     onOpenImages = {
-                        if (canStartImport()) {
-                            showImportSheet = false
-                            imageLauncher.launch(arrayOf("image/*"))
-                        }
+                        showImportSheet = false
+                        imageLauncher.launch(arrayOf("image/*"))
                     },
                     onOpenAiSettings = {
                         showImportSheet = false
@@ -595,6 +588,14 @@ fun BanksScreen(
                     onCancelActiveImport = viewModel::cancelActiveImport,
                     onClearImportError = viewModel::clearImportProgressError,
                     onRetryFile = viewModel::retryFileImport,
+                    onCancelTask = viewModel::cancelImportTask,
+                    onRetryTask = viewModel::retryImportTask,
+                    onDismissTask = viewModel::dismissImportTask,
+                    onOpenQueue = {
+                        showImportSheet = false
+                        showImportQueueSheet = true
+                    },
+                    onReplaceFile = { showImportSheet = true },
                 )
                 ThinDivider()
                 Row(
@@ -667,17 +668,18 @@ fun BanksScreen(
         )
     }
 
-    if (importProgress.isImporting && !importProgress.isBackgrounded) {
+    val foregroundTask = importTasks.foregroundTask
+    if (foregroundTask != null) {
         LintiSheet(
             title = "正在导入题目",
-            onDismiss = { viewModel.backgroundImport() },
+            onDismiss = { viewModel.backgroundImportTask(foregroundTask.taskId) },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        if (importProgress.fileName.isNotBlank()) {
+                        if (foregroundTask.fileName.isNotBlank()) {
                             Text(
-                                text = importProgress.fileName,
+                                text = foregroundTask.fileName,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = palette.textPrimary,
                                 maxLines = 1,
@@ -685,7 +687,17 @@ fun BanksScreen(
                             )
                         }
                         Text(
-                            text = importProgress.progressText.ifBlank { "正在处理文件，请稍候…" },
+                            text = foregroundTask.progressText.ifBlank {
+                                if (foregroundTask.status == ImportTaskStatus.QUEUED) {
+                                    if (foregroundTask.queuePosition > 0) {
+                                        "排队中（第 ${foregroundTask.queuePosition} 位）…"
+                                    } else {
+                                        "排队等待中…"
+                                    }
+                                } else {
+                                    "正在处理文件，请稍候…"
+                                }
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textSecondary,
                         )
@@ -705,17 +717,33 @@ fun BanksScreen(
                 ) {
                     OutlinedActionButton(
                         text = "取消导入",
-                        onClick = { viewModel.cancelActiveImport() },
+                        onClick = { viewModel.cancelImportTask(foregroundTask.taskId) },
                         modifier = Modifier.weight(1f),
                     )
                     PrimaryActionButton(
-                        text = "后台导入",
-                        onClick = { viewModel.backgroundImport() },
+                        text = "后台继续",
+                        onClick = { viewModel.backgroundImportTask(foregroundTask.taskId) },
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
         }
+    }
+
+    if (showImportQueueSheet) {
+        ImportTasksQueueSheet(
+            importTasks = importTasks,
+            onCancelTask = viewModel::cancelImportTask,
+            onRetryTask = viewModel::retryImportTask,
+            onDismissTask = viewModel::dismissImportTask,
+            onCancelAll = viewModel::cancelAllImports,
+            onClearFailed = {
+                importTasks.failedTasks.forEach { viewModel.dismissImportTask(it.taskId) }
+            },
+            onOpenAiSettings = onOpenAiSettings,
+            onReplaceFile = { showImportSheet = true },
+            onDismiss = { showImportQueueSheet = false },
+        )
     }
 
     val pendingRestartId = restartBankId

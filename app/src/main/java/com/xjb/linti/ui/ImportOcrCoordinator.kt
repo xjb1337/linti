@@ -20,6 +20,7 @@ import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.import.DraftValidator
 import com.xjb.linti.data.import.ImageUploadCompressor
 import com.xjb.linti.data.import.MultimodalImageInput
+import com.xjb.linti.data.import.PdfBoxLock
 import com.xjb.linti.data.import.PdfLimits
 import com.xjb.linti.data.import.PdfOcrPlan
 import com.xjb.linti.data.import.PdfOcrPlanner
@@ -54,7 +55,9 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -75,6 +78,9 @@ internal class ImportOcrCoordinator(
     private val _importState = MutableStateFlow(ImportUiState())
     val importState: StateFlow<ImportUiState> = _importState.asStateFlow()
 
+    private val _importTasks = MutableStateFlow(ImportTasksUiState())
+    val importTasks: StateFlow<ImportTasksUiState> = _importTasks.asStateFlow()
+
     private val _importProgress = MutableStateFlow(ImportProgressUiState())
     val importProgress: StateFlow<ImportProgressUiState> = _importProgress.asStateFlow()
 
@@ -84,8 +90,19 @@ internal class ImportOcrCoordinator(
     private val _splitImportState = MutableStateFlow(SplitImportUiState())
     val splitImportState: StateFlow<SplitImportUiState> = _splitImportState.asStateFlow()
 
-    private var activeImportJob: Job? = null
-    private val importGuard = AtomicBoolean(false)
+    private val importSemaphore = Semaphore(MAX_CONCURRENT_IMPORTS)
+    private val taskLock = Any()
+    private val taskIdSeq = AtomicLong(0L)
+    private val tasksOrder = mutableListOf<ImportTaskUiState>()
+    private val taskJobs = mutableMapOf<Long, Job>()
+    // 仅在当前进程保留可重新打开的来源，拍照临时文件可能已被清理。
+    private val taskRetryActions = mutableMapOf<Long, (Long) -> Unit>()
+    private val candidateRetryActions = mutableMapOf<Long, (Long) -> Unit>()
+    private val taskPreviewPaths = mutableMapOf<Long, Set<String>>()
+
+    private val cleanupRunning = AtomicBoolean(false)
+    private val lastCleanupAtMs = AtomicLong(0L)
+
     private val draftPersistMutex = Mutex()
     private val confirmingGuard = AtomicBoolean(false)
     private val draftLocalIdTracker = DraftLocalIdTracker()
@@ -101,6 +118,10 @@ internal class ImportOcrCoordinator(
     @Volatile private var materialPdfName: String = ""
     @Volatile private var materialInspection: PdfPageInspection? = null
 
+    init {
+        scheduleStaleAiImportCleanup()
+    }
+
     private fun resetDraftLocalIds(count: Int) {
         _draftLocalIds.value = draftLocalIdTracker.reset(count)
     }
@@ -109,75 +130,454 @@ internal class ImportOcrCoordinator(
         _draftLocalIds.value = draftLocalIdTracker.removeIndices(indices)
     }
 
-    private suspend fun <T> runSingleFlightImport(
-        onBusy: () -> T,
-        block: suspend () -> T,
-    ): T {
-        if (!importGuard.compareAndSet(false, true)) return onBusy()
-        val callerJob = currentCoroutineContext()[Job]
-        activeImportJob = callerJob
-        return try {
-            block()
-        } finally {
-            if (activeImportJob === callerJob) {
-                activeImportJob = null
+    internal fun hasActiveReviewDraft(): Boolean =
+        _importState.value.let { it.jobId != null || it.drafts.isNotEmpty() || it.isManualEntry }
+
+    private fun publishTasksLocked() {
+        var nextQueuePos = 1
+        val normalized = tasksOrder.map { task ->
+            if (task.status == ImportTaskStatus.QUEUED) {
+                task.copy(queuePosition = nextQueuePos++)
+            } else {
+                task.copy(queuePosition = 0)
             }
-            importGuard.set(false)
+        }
+        tasksOrder.clear()
+        tasksOrder.addAll(normalized)
+        val state = ImportTasksUiState(normalized)
+        _importTasks.value = state
+        _importProgress.value = state.toLegacyProgress()
+    }
+
+    private fun tryAdmitTask(
+        fileName: String,
+        method: ImportMethod,
+        kind: DocumentKind?,
+        progressText: String,
+        activeOcrSource: OcrImportSource? = null,
+        forceBackground: Boolean = false,
+        replaceFailedTaskId: Long? = null,
+    ): Long? {
+        var messageToEmit: String? = null
+        val taskId = synchronized(taskLock) {
+            if (replaceFailedTaskId != null &&
+                tasksOrder.none { it.taskId == replaceFailedTaskId && it.status == ImportTaskStatus.FAILED }
+            ) {
+                return@synchronized null
+            }
+            val inFlight = tasksOrder.count {
+                it.status == ImportTaskStatus.RUNNING || it.status == ImportTaskStatus.QUEUED
+            }
+            if (inFlight >= MAX_IN_FLIGHT_IMPORTS) {
+                messageToEmit = "当前导入任务较多（最多 $MAX_IN_FLIGHT_IMPORTS 个），请等待完成后再添加"
+                return@synchronized null
+            }
+            if (replaceFailedTaskId != null) {
+                tasksOrder.removeAll { it.taskId == replaceFailedTaskId && it.status == ImportTaskStatus.FAILED }
+                taskRetryActions.remove(replaceFailedTaskId)
+                candidateRetryActions.remove(replaceFailedTaskId)
+            }
+            val willQueue = inFlight >= MAX_CONCURRENT_IMPORTS
+            val backgrounded = forceBackground || inFlight > 0 || hasActiveReviewDraft()
+            val id = taskIdSeq.incrementAndGet()
+            tasksOrder += ImportTaskUiState(
+                taskId = id,
+                fileName = fileName,
+                progressText = if (willQueue) "" else progressText,
+                method = method,
+                kind = kind,
+                status = ImportTaskStatus.QUEUED,
+                isBackgrounded = backgrounded,
+                queuePosition = 0,
+                createdAt = System.currentTimeMillis(),
+                activeOcrSource = activeOcrSource,
+            )
+            publishTasksLocked()
+            if (backgrounded) {
+                messageToEmit = if (willQueue) {
+                    "已加入后台导入队列：$fileName"
+                } else {
+                    "已开始后台导入：$fileName"
+                }
+            }
+            id
+        }
+        messageToEmit?.let(onMessage)
+        return taskId
+    }
+
+    private fun markTaskRunning(taskId: Long, progressText: String) {
+        synchronized(taskLock) {
+            val idx = tasksOrder.indexOfFirst { it.taskId == taskId }
+            if (idx < 0) return
+            val current = tasksOrder[idx]
+            if (current.status == ImportTaskStatus.FAILED) return
+            tasksOrder[idx] = current.copy(
+                status = ImportTaskStatus.RUNNING,
+                progressText = progressText,
+                queuePosition = 0,
+            )
+            publishTasksLocked()
+        }
+    }
+
+    private fun updateTask(taskId: Long, transform: (ImportTaskUiState) -> ImportTaskUiState) {
+        synchronized(taskLock) {
+            val idx = tasksOrder.indexOfFirst { it.taskId == taskId }
+            if (idx < 0) return
+            val current = tasksOrder[idx]
+            val updated = transform(current)
+            if (updated != current) {
+                tasksOrder[idx] = updated
+                publishTasksLocked()
+            }
+        }
+    }
+
+    private fun addTaskPreviewPath(taskId: Long, path: String) {
+        if (path.isBlank()) return
+        synchronized(taskLock) {
+            val existing = taskPreviewPaths[taskId].orEmpty()
+            taskPreviewPaths[taskId] = existing + path
+        }
+    }
+
+    private fun removeTask(taskId: Long) {
+        synchronized(taskLock) {
+            val removed = tasksOrder.removeAll { it.taskId == taskId }
+            taskJobs.remove(taskId)
+            taskRetryActions.remove(taskId)
+            candidateRetryActions.remove(taskId)
+            taskPreviewPaths.remove(taskId)
+            if (removed) publishTasksLocked()
+        }
+    }
+
+    private fun failTask(
+        taskId: Long,
+        error: String,
+        failureType: ImportFailureType,
+        retryAction: ((Long) -> Unit)? = null,
+    ) {
+        synchronized(taskLock) {
+            val idx = tasksOrder.indexOfFirst { it.taskId == taskId }
+            taskJobs.remove(taskId)
+            taskPreviewPaths.remove(taskId)
+            val candidate = retryAction ?: candidateRetryActions.remove(taskId)
+            candidateRetryActions.remove(taskId)
+            if (idx < 0) {
+                taskRetryActions.remove(taskId)
+                return
+            }
+            val canRetry = candidate != null && failureType == ImportFailureType.NETWORK
+            if (canRetry) {
+                taskRetryActions[taskId] = candidate
+            } else {
+                taskRetryActions.remove(taskId)
+            }
+            tasksOrder[idx] = tasksOrder[idx].copy(
+                status = ImportTaskStatus.FAILED,
+                progressText = "",
+                queuePosition = 0,
+                error = error,
+                failureType = failureType,
+                canRetryFile = canRetry,
+            )
+            publishTasksLocked()
+        }
+    }
+
+    private fun launchManagedImportTask(
+        fileName: String,
+        method: ImportMethod,
+        kind: DocumentKind?,
+        initialProgressText: String,
+        activeOcrSource: OcrImportSource? = null,
+        tempFileToDelete: File? = null,
+        retryAction: ((Long) -> Unit)? = null,
+        replaceFailedTaskId: Long? = null,
+        block: suspend (taskId: Long) -> Unit,
+    ): Boolean {
+        val taskId = tryAdmitTask(
+            fileName = fileName,
+            method = method,
+            kind = kind,
+            progressText = initialProgressText,
+            activeOcrSource = activeOcrSource,
+            replaceFailedTaskId = replaceFailedTaskId,
+        ) ?: run {
+            tempFileToDelete?.let { f -> scope.launch(Dispatchers.IO) { f.delete() } }
+            return false
+        }
+        if (retryAction != null) {
+            synchronized(taskLock) {
+                if (tasksOrder.any { it.taskId == taskId }) {
+                    candidateRetryActions[taskId] = retryAction
+                }
+            }
+        }
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                importSemaphore.withPermit {
+                    markTaskRunning(taskId, initialProgressText)
+                    block(taskId)
+                }
+            } catch (cancelled: CancellationException) {
+                removeTask(taskId)
+                throw cancelled
+            } finally {
+                synchronized(taskLock) {
+                    if (taskJobs[taskId] === coroutineContext[Job]) {
+                        taskJobs.remove(taskId)
+                    }
+                    candidateRetryActions.remove(taskId)
+                    taskPreviewPaths.remove(taskId)
+                }
+                if (tempFileToDelete != null) {
+                    withContext(NonCancellable + Dispatchers.IO) {
+                        tempFileToDelete.delete()
+                    }
+                }
+                scheduleStaleAiImportCleanup()
+            }
+        }
+        val attached = synchronized(taskLock) {
+            if (tasksOrder.any { it.taskId == taskId }) {
+                taskJobs[taskId] = job
+                true
+            } else {
+                candidateRetryActions.remove(taskId)
+                false
+            }
+        }
+        if (attached) {
+            job.start()
+        } else {
+            job.cancel()
+            tempFileToDelete?.let { f -> scope.launch(Dispatchers.IO) { f.delete() } }
+        }
+        return true
+    }
+
+    private suspend fun <T> runManagedImportTask(
+        fileName: String,
+        method: ImportMethod,
+        kind: DocumentKind?,
+        initialProgressText: String,
+        activeOcrSource: OcrImportSource? = null,
+        onRejected: () -> T,
+        block: suspend (taskId: Long) -> T,
+    ): T {
+        val taskId = tryAdmitTask(
+            fileName = fileName,
+            method = method,
+            kind = kind,
+            progressText = initialProgressText,
+            activeOcrSource = activeOcrSource,
+        ) ?: return onRejected()
+        val callerJob = currentCoroutineContext()[Job]
+        if (callerJob != null) {
+            val attached = synchronized(taskLock) {
+                if (tasksOrder.any { it.taskId == taskId }) {
+                    taskJobs[taskId] = callerJob
+                    true
+                } else {
+                    false
+                }
+            }
+            if (!attached) {
+                callerJob.cancel()
+                throw CancellationException("Import task was canceled before start")
+            }
+        }
+        return try {
+            importSemaphore.withPermit {
+                markTaskRunning(taskId, initialProgressText)
+                block(taskId)
+            }
+        } catch (cancelled: CancellationException) {
+            removeTask(taskId)
+            throw cancelled
+        } finally {
+            synchronized(taskLock) {
+                if (callerJob == null || taskJobs[taskId] === callerJob) {
+                    taskJobs.remove(taskId)
+                }
+                taskPreviewPaths.remove(taskId)
+            }
+            scheduleStaleAiImportCleanup()
         }
     }
 
     fun backgroundImport() {
-        _importProgress.update { state ->
-            if (state.isImporting) state.copy(isBackgrounded = true) else state
+        val targetId = _importTasks.value.foregroundTask?.taskId ?: return
+        backgroundImportTask(targetId)
+    }
+
+    fun backgroundImportTask(taskId: Long) {
+        synchronized(taskLock) {
+            val idx = tasksOrder.indexOfFirst { it.taskId == taskId }
+            if (idx < 0) return
+            val task = tasksOrder[idx]
+            if (task.status == ImportTaskStatus.FAILED || task.isBackgrounded) return
+            tasksOrder[idx] = task.copy(isBackgrounded = true)
+            publishTasksLocked()
         }
     }
 
     fun cancelActiveImport() {
-        activeImportJob?.cancel()
-        _importProgress.value = ImportProgressUiState()
+        val targetId = synchronized(taskLock) {
+            val current = ImportTasksUiState(tasksOrder.toList())
+            (current.foregroundTask ?: current.runningTasks.firstOrNull())?.taskId
+        } ?: return
+        cancelImportTask(targetId)
     }
 
-    // 仅在当前进程保留可重新打开的来源，拍照临时文件可能已被清理。
-    private var retryFile: (() -> Unit)? = null
+    fun cancelImportTask(taskId: Long) {
+        val jobToCancel = synchronized(taskLock) {
+            val task = tasksOrder.firstOrNull { it.taskId == taskId } ?: return
+            if (task.status == ImportTaskStatus.FAILED) return
+            val job = taskJobs.remove(taskId)
+            taskRetryActions.remove(taskId)
+            candidateRetryActions.remove(taskId)
+            taskPreviewPaths.remove(taskId)
+            tasksOrder.removeAll { it.taskId == taskId }
+            publishTasksLocked()
+            job
+        }
+        jobToCancel?.cancel()
+    }
+
+    fun cancelAllImports() {
+        val jobsToCancel = synchronized(taskLock) {
+            val cancelIds = tasksOrder
+                .filter { it.status == ImportTaskStatus.RUNNING || it.status == ImportTaskStatus.QUEUED }
+                .map { it.taskId }
+                .toSet()
+            if (cancelIds.isEmpty()) return
+            val jobs = cancelIds.mapNotNull { id -> taskJobs.remove(id) }
+            cancelIds.forEach { id ->
+                taskRetryActions.remove(id)
+                candidateRetryActions.remove(id)
+                taskPreviewPaths.remove(id)
+            }
+            tasksOrder.removeAll { it.taskId in cancelIds }
+            publishTasksLocked()
+            jobs
+        }
+        jobsToCancel.forEach { it.cancel() }
+    }
 
     fun retryFileImport() {
-        if (importGuard.get()) return
-        val retry = retryFile
-        if (retry == null) onMessage("请重新选择源文件") else retry()
+        val targetId = synchronized(taskLock) {
+            tasksOrder.firstOrNull { it.status == ImportTaskStatus.FAILED && it.canRetryFile }?.taskId
+        }
+        if (targetId == null) {
+            onMessage("请重新选择源文件")
+        } else {
+            retryImportTask(targetId)
+        }
     }
 
-    private fun offerFileRetry(action: () -> Unit) {
-        val failure = _importProgress.value
-        if (failure.error != null && failure.failureType == ImportFailureType.NETWORK) {
-            retryFile = action
-            _importProgress.value = failure.copy(canRetryFile = true)
+    fun retryImportTask(taskId: Long) {
+        val (retry, queueFull) = synchronized(taskLock) {
+            val task = tasksOrder.firstOrNull { it.taskId == taskId } ?: return
+            if (task.status != ImportTaskStatus.FAILED) return
+            val inFlight = tasksOrder.count {
+                it.status == ImportTaskStatus.RUNNING || it.status == ImportTaskStatus.QUEUED
+            }
+            if (inFlight >= MAX_IN_FLIGHT_IMPORTS) {
+                null to true
+            } else {
+                taskRetryActions[taskId] to false
+            }
+        }
+        when {
+            queueFull -> onMessage("当前导入任务较多（最多 $MAX_IN_FLIGHT_IMPORTS 个），请等待完成后再添加")
+            retry == null -> onMessage("请重新选择源文件")
+            else -> retry(taskId)
         }
     }
 
     fun clearImportProgressError() {
-        retryFile = null
-        _importProgress.update { it.copy(error = null, canRetryFile = false) }
+        synchronized(taskLock) {
+            val failedIds = tasksOrder
+                .filter { it.status == ImportTaskStatus.FAILED }
+                .map { it.taskId }
+                .toSet()
+            if (failedIds.isEmpty()) return
+            failedIds.forEach { id -> taskRetryActions.remove(id) }
+            tasksOrder.removeAll { it.taskId in failedIds }
+            publishTasksLocked()
+        }
     }
 
+    fun dismissImportTask(taskId: Long) {
+        synchronized(taskLock) {
+            val task = tasksOrder.firstOrNull { it.taskId == taskId } ?: return
+            if (task.status != ImportTaskStatus.FAILED) return
+            taskRetryActions.remove(taskId)
+            tasksOrder.removeAll { it.taskId == taskId }
+            publishTasksLocked()
+        }
+    }
+
+    fun onCleared() {
+        val jobs = synchronized(taskLock) {
+            val active = taskJobs.values.toList()
+            taskJobs.clear()
+            taskRetryActions.clear()
+            candidateRetryActions.clear()
+            taskPreviewPaths.clear()
+            tasksOrder.clear()
+            publishTasksLocked()
+            active
+        }
+        jobs.forEach { it.cancel() }
+    }
+
+    private fun provisionalFileName(uri: Uri, kind: DocumentKind?): String =
+        uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: when (kind) {
+            DocumentKind.CAMERA -> "拍照导题.jpg"
+            DocumentKind.IMAGE -> "图片导题.jpg"
+            DocumentKind.PDF -> "导入文件.pdf"
+            else -> "导入文件"
+        }
+
     fun startImport(uri: Uri, kind: DocumentKind, method: ImportMethod) {
-        if (!importGuard.compareAndSet(false, true)) return
-        retryFile = null
-        activeImportJob = scope.launch {
-            try {
-                when (kind) {
-                    DocumentKind.PDF -> importPdfFromUriInternal(uri, method, navigateOnSuccess = true)
-                    DocumentKind.IMAGE, DocumentKind.CAMERA -> importImagesFromUris(listOf(uri), kind)
-                    else -> importFromUriInternal(uri, kind, method, navigateOnSuccess = true)
-                }
-                if (kind != DocumentKind.CAMERA) offerFileRetry { startImport(uri, kind, method) }
-            } catch (cancelled: CancellationException) {
-                _importProgress.value = ImportProgressUiState()
-                throw cancelled
-            } finally {
-                if (activeImportJob === coroutineContext[Job]) {
-                    activeImportJob = null
-                }
-                importGuard.set(false)
+        startImportInternal(uri, kind, method, replaceFailedTaskId = null)
+    }
+
+    private fun startImportInternal(
+        uri: Uri,
+        kind: DocumentKind,
+        method: ImportMethod,
+        replaceFailedTaskId: Long?,
+    ) {
+        val initialName = provisionalFileName(uri, kind)
+        val initialText = when (kind) {
+            DocumentKind.PDF -> "正在检查 PDF 页面与文字层…"
+            DocumentKind.IMAGE, DocumentKind.CAMERA -> "正在校验 AI 配置…"
+            else -> "正在读取文件…"
+        }
+        val ocrSource = if (kind == DocumentKind.IMAGE || kind == DocumentKind.CAMERA) OcrImportSource.IMAGE else null
+        launchManagedImportTask(
+            fileName = initialName,
+            method = if (ocrSource != null) ImportMethod.AI_ONLY else method,
+            kind = kind,
+            initialProgressText = initialText,
+            activeOcrSource = ocrSource,
+            retryAction = if (kind != DocumentKind.CAMERA) {
+                { failedId -> startImportInternal(uri, kind, method, replaceFailedTaskId = failedId) }
+            } else {
+                null
+            },
+            replaceFailedTaskId = replaceFailedTaskId,
+        ) { taskId ->
+            when (kind) {
+                DocumentKind.PDF -> importPdfFromUriInternal(taskId, uri, method, navigateOnSuccess = true)
+                DocumentKind.IMAGE, DocumentKind.CAMERA -> importImagesFromUris(taskId, listOf(uri), kind)
+                else -> importFromUriInternal(taskId, uri, kind, method, navigateOnSuccess = true)
             }
         }
     }
@@ -187,30 +587,37 @@ internal class ImportOcrCoordinator(
     }
 
     fun startImageImportBatch(uris: List<Uri>, kind: DocumentKind, tempFileToDelete: File? = null) {
+        startImageImportBatchInternal(uris, kind, tempFileToDelete, replaceFailedTaskId = null)
+    }
+
+    private fun startImageImportBatchInternal(
+        uris: List<Uri>,
+        kind: DocumentKind,
+        tempFileToDelete: File?,
+        replaceFailedTaskId: Long?,
+    ) {
         if (uris.isEmpty()) {
             tempFileToDelete?.let { f -> scope.launch(Dispatchers.IO) { f.delete() } }
             return
         }
-        if (!importGuard.compareAndSet(false, true)) {
-            tempFileToDelete?.let { f -> scope.launch(Dispatchers.IO) { f.delete() } }
-            return
-        }
-        retryFile = null
-        activeImportJob = scope.launch {
-            try {
-                importImagesFromUris(uris, kind, tempFileToDelete)
-                if (tempFileToDelete == null && kind != DocumentKind.CAMERA) {
-                    offerFileRetry { startImageImportBatch(uris, kind) }
-                }
-            } catch (cancelled: CancellationException) {
-                _importProgress.value = ImportProgressUiState()
-                throw cancelled
-            } finally {
-                if (activeImportJob === coroutineContext[Job]) {
-                    activeImportJob = null
-                }
-                importGuard.set(false)
-            }
+        val firstProvisional = provisionalFileName(uris.first(), kind)
+        val displayInitial = if (uris.size == 1) firstProvisional else "$firstProvisional 等 ${uris.size.coerceAtMost(MAX_BATCH_IMAGES)} 张"
+        val allowRetry = tempFileToDelete == null && kind != DocumentKind.CAMERA
+        launchManagedImportTask(
+            fileName = displayInitial,
+            method = ImportMethod.AI_ONLY,
+            kind = kind,
+            initialProgressText = "正在校验 AI 配置…",
+            activeOcrSource = OcrImportSource.IMAGE,
+            tempFileToDelete = tempFileToDelete,
+            retryAction = if (allowRetry) {
+                { failedId -> startImageImportBatchInternal(uris, kind, tempFileToDelete = null, replaceFailedTaskId = failedId) }
+            } else {
+                null
+            },
+            replaceFailedTaskId = replaceFailedTaskId,
+        ) { taskId ->
+            importImagesFromUris(taskId, uris, kind)
         }
     }
 
@@ -219,27 +626,20 @@ internal class ImportOcrCoordinator(
             onMessage("请先输入或粘贴题目内容")
             return
         }
-        if (!importGuard.compareAndSet(false, true)) return
-        retryFile = null
-        activeImportJob = scope.launch {
-            try {
-                importFromTextInternal(rawText, method, navigateOnSuccess = true)
-            } catch (cancelled: CancellationException) {
-                _importProgress.value = ImportProgressUiState()
-                throw cancelled
-            } finally {
-                if (activeImportJob === coroutineContext[Job]) {
-                    activeImportJob = null
-                }
-                importGuard.set(false)
-            }
+        launchManagedImportTask(
+            fileName = PASTE_IMPORT_LABEL,
+            method = method,
+            kind = DocumentKind.TXT,
+            initialProgressText = "正在解析粘贴文本…",
+        ) { taskId ->
+            importFromTextInternal(taskId, rawText, method, navigateOnSuccess = true)
         }
     }
 
     private suspend fun importImagesFromUris(
+        taskId: Long,
         uris: List<Uri>,
         kind: DocumentKind,
-        tempFileToDelete: File? = null,
     ): Boolean {
         val limited = uris.take(MAX_BATCH_IMAGES)
         val extraWarning = if (uris.size > MAX_BATCH_IMAGES) {
@@ -247,19 +647,20 @@ internal class ImportOcrCoordinator(
         } else {
             emptyList()
         }
-        val firstName = runCatching { queryDisplayName(limited.first()) }.getOrNull()
-            ?: if (kind == DocumentKind.CAMERA) "拍照导题.jpg" else "图片导题.jpg"
+        val firstName = withContext(Dispatchers.IO) {
+            runCatching { queryDisplayName(limited.first()) }.getOrNull()
+        } ?: if (kind == DocumentKind.CAMERA) "拍照导题.jpg" else "图片导题.jpg"
         val displayFileName = if (limited.size == 1) firstName else "$firstName 等 ${limited.size} 张"
 
-        _importProgress.value = ImportProgressUiState(
-            isImporting = true,
-            isBackgrounded = false,
-            fileName = displayFileName,
-            progressText = "正在校验 AI 配置…",
-            method = ImportMethod.AI_ONLY,
-            kind = kind,
-            activeOcrSource = OcrImportSource.IMAGE,
-        )
+        updateTask(taskId) {
+            it.copy(
+                fileName = displayFileName,
+                progressText = "正在校验 AI 配置…",
+                method = ImportMethod.AI_ONLY,
+                kind = kind,
+                activeOcrSource = OcrImportSource.IMAGE,
+            )
+        }
 
         val previewFiles = mutableListOf<File>()
         var keepPreviews = false
@@ -271,25 +672,19 @@ internal class ImportOcrCoordinator(
                 aiClientProvider()
             } catch (e: AiConfigurationException) {
                 val msg = e.message ?: "AI 配置无效，请检查「我的 → AI 服务」"
-                _importProgress.value = ImportProgressUiState(
-                    error = msg,
-                    failureType = ImportFailureType.AI_SETTINGS,
-                )
+                failTask(taskId, msg, ImportFailureType.AI_SETTINGS)
                 onMessage(msg)
                 return false
             }
             if (client == null) {
                 val msg = "图片识图导题需要配置 AI 服务，请先在「我的 → AI 服务」填写支持视觉多模态的模型 API Key"
-                _importProgress.value = ImportProgressUiState(
-                    error = msg,
-                    failureType = ImportFailureType.AI_SETTINGS,
-                )
+                failTask(taskId, msg, ImportFailureType.AI_SETTINGS)
                 onMessage(msg)
                 return false
             }
 
             withContext(Dispatchers.IO) {
-                _importProgress.update { it.copy(progressText = "正在压缩并预处理图片（共 ${limited.size} 张）…") }
+                updateTask(taskId) { it.copy(progressText = "正在压缩并预处理图片（共 ${limited.size} 张）…") }
                 val inputs = mutableListOf<MultimodalImageInput>()
                 val warnings = extraWarning.toMutableList()
                 val dir = multimodalTempDir()
@@ -304,6 +699,7 @@ internal class ImportOcrCoordinator(
                     try {
                         val compressed = ImageUploadCompressor.compressToJpegFile(rawTemp, dir)
                         previewFiles += compressed
+                        addTaskPreviewPath(taskId, compressed.absolutePath)
                         inputs += MultimodalImageInput(
                             bytes = compressed.readBytes(),
                             mimeType = "image/jpeg",
@@ -314,7 +710,7 @@ internal class ImportOcrCoordinator(
                     }
                 }
                 val aiResult = client.parseImagesWithMultimodal(inputs) { progress ->
-                    _importProgress.update { it.copy(progressText = progress) }
+                    updateTask(taskId) { it.copy(progressText = progress) }
                 }
                 warnings += aiResult.warnings
                 warnings += aiResult.visibilityWarnings()
@@ -367,41 +763,31 @@ internal class ImportOcrCoordinator(
                 }
             }
             if (emptyReason != null) {
-                _importProgress.value = ImportProgressUiState(
-                    error = emptyReason,
-                    failureType = ImportFailureType.EMPTY_CONTENT,
-                )
-                onMessage(emptyReason.orEmpty())
+                val msg = emptyReason.orEmpty()
+                failTask(taskId, msg, ImportFailureType.EMPTY_CONTENT)
+                onMessage(msg)
                 false
             } else {
-                val wasBackgrounded = _importProgress.value.isBackgrounded
-                _importProgress.value = ImportProgressUiState()
-                if (!wasBackgrounded && builtState != null) {
-                    clearImport()
-                    val ready = requireNotNull(builtState)
-                    resetDraftLocalIds(ready.drafts.size)
-                    _importState.value = ready
-                    _importNavigation.trySend(ImportNavigationTarget.REVIEW)
-                } else if (wasBackgrounded) {
-                    onMessage("「$displayFileName」识别完成（共 $recognizedCount 题），可在「最近导入」中继续校对")
-                }
+                finishImportSuccess(
+                    taskId = taskId,
+                    builtState = builtState,
+                    fileName = displayFileName,
+                    recognizedCount = recognizedCount,
+                    navigateOnSuccess = true,
+                )
                 true
             }
         } catch (cancelled: CancellationException) {
-            _importProgress.value = ImportProgressUiState()
+            removeTask(taskId)
             throw cancelled
         } catch (error: Exception) {
             Log.w(TAG, "importImagesFromUris failed", error)
             val message = error.message?.takeIf { it.isNotBlank() } ?: "图片识别失败，请重试"
-            _importProgress.value = ImportProgressUiState(
-                error = message,
-                failureType = importFailureType(error),
-            )
+            failTask(taskId, message, importFailureType(error))
             onMessage(message)
             false
         } finally {
             withContext(NonCancellable + Dispatchers.IO) {
-                tempFileToDelete?.delete()
                 if (!keepPreviews) {
                     previewFiles.forEach { it.delete() }
                 }
@@ -413,33 +799,42 @@ internal class ImportOcrCoordinator(
         rawText: String,
         method: ImportMethod,
         navigateOnSuccess: Boolean = false,
-    ): Boolean = runSingleFlightImport(
-        onBusy = {
-            onMessage("已有导入任务正在进行中，请稍候或先取消")
-            false
-        },
-    ) {
-        importFromTextInternal(rawText, method, navigateOnSuccess)
+    ): Boolean {
+        if (rawText.isBlank()) {
+            onMessage("请先输入或粘贴题目内容")
+            return false
+        }
+        return runManagedImportTask(
+            fileName = PASTE_IMPORT_LABEL,
+            method = method,
+            kind = DocumentKind.TXT,
+            initialProgressText = "正在解析粘贴文本…",
+            onRejected = { false },
+        ) { taskId ->
+            importFromTextInternal(taskId, rawText, method, navigateOnSuccess)
+        }
     }
 
     private suspend fun importFromTextInternal(
+        taskId: Long,
         rawText: String,
         method: ImportMethod,
         navigateOnSuccess: Boolean = false,
     ): Boolean {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) {
+            removeTask(taskId)
             onMessage("请先输入或粘贴题目内容")
             return false
         }
-        _importProgress.value = ImportProgressUiState(
-            isImporting = true,
-            isBackgrounded = false,
-            fileName = PASTE_IMPORT_LABEL,
-            progressText = "正在解析粘贴文本…",
-            method = method,
-            kind = DocumentKind.TXT,
-        )
+        updateTask(taskId) {
+            it.copy(
+                fileName = PASTE_IMPORT_LABEL,
+                progressText = "正在解析粘贴文本…",
+                method = method,
+                kind = DocumentKind.TXT,
+            )
+        }
         var emptyReason: String? = null
         var recognizedCount = 0
         var builtState: ImportUiState? = null
@@ -452,7 +847,7 @@ internal class ImportOcrCoordinator(
                         method = method,
                         kindOverride = DocumentKind.TXT,
                     ) { progress ->
-                        _importProgress.update { state -> state.copy(progressText = progress) }
+                        updateTask(taskId) { state -> state.copy(progressText = progress) }
                     }
                 }
                 val now = System.currentTimeMillis()
@@ -498,37 +893,27 @@ internal class ImportOcrCoordinator(
                 }
             }
             if (emptyReason != null) {
-                _importProgress.value = ImportProgressUiState(
-                    error = emptyReason,
-                    failureType = ImportFailureType.EMPTY_CONTENT,
-                )
-                onMessage(emptyReason.orEmpty())
+                val msg = emptyReason.orEmpty()
+                failTask(taskId, msg, ImportFailureType.EMPTY_CONTENT)
+                onMessage(msg)
                 false
             } else {
-                val wasBackgrounded = _importProgress.value.isBackgrounded
-                if (wasBackgrounded) {
-                    onMessage("「$PASTE_IMPORT_LABEL」解析完成（共 $recognizedCount 题），可在「最近导入」中继续校对")
-                }
-                _importProgress.value = ImportProgressUiState()
-                if (!wasBackgrounded && builtState != null) {
-                    clearImport()
-                    val ready = requireNotNull(builtState)
-                    resetDraftLocalIds(ready.drafts.size)
-                    _importState.value = ready
-                    if (navigateOnSuccess) _importNavigation.trySend(ImportNavigationTarget.REVIEW)
-                }
+                finishImportSuccess(
+                    taskId = taskId,
+                    builtState = builtState,
+                    fileName = PASTE_IMPORT_LABEL,
+                    recognizedCount = recognizedCount,
+                    navigateOnSuccess = navigateOnSuccess,
+                )
                 true
             }
         } catch (error: CancellationException) {
-            _importProgress.value = ImportProgressUiState()
+            removeTask(taskId)
             throw error
         } catch (error: Exception) {
             Log.w(TAG, "importFromText failed", error)
             val message = "解析失败：${error.message ?: "未知错误"}"
-            _importProgress.value = ImportProgressUiState(
-                error = message,
-                failureType = importFailureType(error),
-            )
+            failTask(taskId, message, importFailureType(error))
             onMessage(message)
             false
         }
@@ -679,40 +1064,29 @@ internal class ImportOcrCoordinator(
         kind: DocumentKind?,
         method: ImportMethod,
         navigateOnSuccess: Boolean = false,
-    ): Boolean = runSingleFlightImport(
-        onBusy = {
-            onMessage("已有导入任务正在进行中，请稍候或先取消")
-            false
-        },
-    ) {
-        importFromUriInternal(uri, kind, method, navigateOnSuccess)
+    ): Boolean = runManagedImportTask(
+        fileName = provisionalFileName(uri, kind),
+        method = method,
+        kind = kind,
+        initialProgressText = "正在读取文件…",
+        onRejected = { false },
+    ) { taskId ->
+        importFromUriInternal(taskId, uri, kind, method, navigateOnSuccess)
     }
 
     private suspend fun importFromUriInternal(
+        taskId: Long,
         uri: Uri,
         kind: DocumentKind?,
         method: ImportMethod,
         navigateOnSuccess: Boolean = false,
     ): Boolean {
-        val preserveBackground = _importProgress.value.isImporting && _importProgress.value.isBackgrounded
-        if (!preserveBackground) {
-            _importProgress.value = ImportProgressUiState(
-                isImporting = true,
-                isBackgrounded = false,
+        updateTask(taskId) {
+            it.copy(
                 progressText = "正在读取文件…",
                 method = method,
                 kind = kind,
             )
-        } else {
-            _importProgress.update {
-                it.copy(
-                    isImporting = true,
-                    progressText = "正在读取文件…",
-                    method = method,
-                    kind = kind,
-                    error = null,
-                )
-            }
         }
         var stagedImages: List<QuestionImage> = emptyList()
         var emptyReason: String? = null
@@ -725,10 +1099,10 @@ internal class ImportOcrCoordinator(
                 val fileName = queryDisplayName(uri) ?: uri.lastPathSegment ?: "导入文件"
                 resolvedFileName = fileName
                 val mimeType = resolver.getType(uri)
-                _importProgress.update { it.copy(fileName = fileName) }
+                updateTask(taskId) { it.copy(fileName = fileName) }
                 val run = resolver.openInputStream(uri)?.use { input ->
                     container.importPipeline.run(input, fileName, method, kind) { progress ->
-                        _importProgress.update { state -> state.copy(progressText = progress) }
+                        updateTask(taskId) { state -> state.copy(progressText = progress) }
                     }.also { result ->
                         stagedImages = result.questions.flatMap { it.images }
                     }
@@ -776,36 +1150,27 @@ internal class ImportOcrCoordinator(
                 }
             }
             if (emptyReason != null) {
-                _importProgress.value = ImportProgressUiState(
-                    error = emptyReason,
-                    failureType = ImportFailureType.EMPTY_CONTENT,
-                )
-                onMessage(emptyReason.orEmpty())
+                val msg = emptyReason.orEmpty()
+                failTask(taskId, msg, ImportFailureType.EMPTY_CONTENT)
+                onMessage(msg)
                 false
             } else {
-                val wasBackgrounded = _importProgress.value.isBackgrounded
-                _importProgress.value = ImportProgressUiState()
-                if (!wasBackgrounded && builtState != null) {
-                    clearImport()
-                    val ready = requireNotNull(builtState)
-                    resetDraftLocalIds(ready.drafts.size)
-                    _importState.value = ready
-                    if (navigateOnSuccess) _importNavigation.trySend(ImportNavigationTarget.REVIEW)
-                } else if (wasBackgrounded) {
-                    onMessage("「$resolvedFileName」导入完成（共 $recognizedCount 题），可在「最近导入」中继续校对")
-                }
+                finishImportSuccess(
+                    taskId = taskId,
+                    builtState = builtState,
+                    fileName = resolvedFileName,
+                    recognizedCount = recognizedCount,
+                    navigateOnSuccess = navigateOnSuccess,
+                )
                 true
             }
         } catch (error: CancellationException) {
-            _importProgress.value = ImportProgressUiState()
+            removeTask(taskId)
             throw error
         } catch (error: Exception) {
             Log.w(TAG, "importFromUri failed", error)
             val message = "导入失败：${error.message ?: "未知错误"}"
-            _importProgress.value = ImportProgressUiState(
-                error = message,
-                failureType = importFailureType(error),
-            )
+            failTask(taskId, message, importFailureType(error))
             onMessage(message)
             false
         } finally {
@@ -817,46 +1182,56 @@ internal class ImportOcrCoordinator(
         uri: Uri,
         method: ImportMethod,
         navigateOnSuccess: Boolean = false,
-    ): PdfImportDecision = runSingleFlightImport(
-        onBusy = {
-            val msg = "已有导入任务正在进行中，请稍候或先取消"
-            onMessage(msg)
-            PdfImportDecision.Failed(msg)
+    ): PdfImportDecision = runManagedImportTask(
+        fileName = provisionalFileName(uri, DocumentKind.PDF),
+        method = method,
+        kind = DocumentKind.PDF,
+        initialProgressText = "正在检查 PDF 页面与文字层…",
+        onRejected = {
+            PdfImportDecision.Failed("当前导入任务较多（最多 $MAX_IN_FLIGHT_IMPORTS 个），请等待完成后再添加")
         },
-    ) {
-        importPdfFromUriInternal(uri, method, navigateOnSuccess)
+    ) { taskId ->
+        importPdfFromUriInternal(taskId, uri, method, navigateOnSuccess)
     }
 
     private suspend fun importPdfFromUriInternal(
+        taskId: Long,
         uri: Uri,
         method: ImportMethod,
         navigateOnSuccess: Boolean = false,
     ): PdfImportDecision {
-        val fileName = queryDisplayName(uri) ?: uri.lastPathSegment ?: "导入文件.pdf"
-        _importProgress.value = ImportProgressUiState(
-            isImporting = true,
-            isBackgrounded = false,
-            fileName = fileName,
-            progressText = "正在检查 PDF 页面与文字层…",
-            method = method,
-            kind = DocumentKind.PDF,
-        )
+        val fileName = withContext(Dispatchers.IO) {
+            queryDisplayName(uri) ?: uri.lastPathSegment ?: "导入文件.pdf"
+        }
+        updateTask(taskId) {
+            it.copy(
+                fileName = fileName,
+                progressText = "正在检查 PDF 页面与文字层…",
+                method = method,
+                kind = DocumentKind.PDF,
+            )
+        }
         var tempPdf: File? = null
         var keepTempPdf = false
         return try {
             val copied = withContext(Dispatchers.IO) {
                 // Cancellation may discard the return value when switching back to the caller.
-                copyUriToPdfTemp(uri).also { tempPdf = it }
+                copyUriToPdfTemp(uri).also {
+                    tempPdf = it
+                    addTaskPreviewPath(taskId, it.absolutePath)
+                }
             }
-            val inspection = withContext(Dispatchers.IO) { PdfPageInspector().inspectFile(copied) }
+            val inspection = withContext(Dispatchers.IO) {
+                container.pdfBoxMutex.withLock { PdfPageInspector().inspectFile(copied) }
+            }
             when (val plan = PdfOcrPlanner.plan(inspection)) {
                 is PdfOcrPlan.AllTextUsable -> {
-                    val ok = importPdfTextFromFile(copied, fileName, method, navigateOnSuccess)
-                    if (ok) PdfImportDecision.ProceedLocal else PdfImportDecision.Failed(_importProgress.value.error ?: "PDF 解析失败")
+                    val outcome = importPdfTextFromFile(taskId, copied, fileName, method, navigateOnSuccess)
+                    if (outcome.success) PdfImportDecision.ProceedLocal else PdfImportDecision.Failed(outcome.errorMessage ?: "PDF 解析失败")
                 }
-                is PdfOcrPlan.Encrypted -> failPdf(plan.message)
-                is PdfOcrPlan.Empty -> failPdf(plan.message, ImportFailureType.EMPTY_CONTENT)
-                is PdfOcrPlan.TooManyPages -> failPdf("PDF 共 ${plan.pageCount} 页，超过上限（${PdfLimits.MAX_PAGES} 页），请拆分后重试")
+                is PdfOcrPlan.Encrypted -> failPdf(taskId, plan.message)
+                is PdfOcrPlan.Empty -> failPdf(taskId, plan.message, ImportFailureType.EMPTY_CONTENT)
+                is PdfOcrPlan.TooManyPages -> failPdf(taskId, "PDF 共 ${plan.pageCount} 页，超过上限（${PdfLimits.MAX_PAGES} 页），请拆分后重试")
                 is PdfOcrPlan.NeedsOcr, is PdfOcrPlan.LoadFailed -> {
                     val scanPages = if (plan is PdfOcrPlan.NeedsOcr) plan.scanPages else null
                     val usableText = if (plan is PdfOcrPlan.NeedsOcr && plan.usablePageCount > 0) {
@@ -864,7 +1239,8 @@ internal class ImportOcrCoordinator(
                     } else {
                         ""
                     }
-                    val ok = importScannedOrMixedPdf(
+                    val outcome = importScannedOrMixedPdf(
+                        taskId = taskId,
                         pdfFile = copied,
                         fileName = fileName,
                         scanPages = scanPages,
@@ -873,19 +1249,20 @@ internal class ImportOcrCoordinator(
                         navigateOnSuccess = navigateOnSuccess,
                         onPreviewCommitted = { keepTempPdf = true },
                     )
-                    if (ok) {
+                    if (outcome.success) {
                         PdfImportDecision.ProceedLocal
                     } else {
-                        PdfImportDecision.Failed(_importProgress.value.error ?: "PDF 识别失败")
+                        PdfImportDecision.Failed(outcome.errorMessage ?: "PDF 识别失败")
                     }
                 }
             }
         } catch (cancelled: CancellationException) {
-            _importProgress.value = ImportProgressUiState()
+            removeTask(taskId)
             throw cancelled
         } catch (error: Exception) {
             Log.w(TAG, "importPdfFromUri failed", error)
             failPdf(
+                taskId,
                 error.message?.takeIf { it.isNotBlank() } ?: "无法读取 PDF 文件",
                 importFailureType(error),
             )
@@ -896,28 +1273,35 @@ internal class ImportOcrCoordinator(
         }
     }
 
+    private data class ImportRunOutcome(
+        val success: Boolean,
+        val errorMessage: String? = null,
+    )
+
     private fun failPdf(
+        taskId: Long,
         message: String,
         failureType: ImportFailureType = ImportFailureType.UNKNOWN,
     ): PdfImportDecision.Failed {
-        _importProgress.value = ImportProgressUiState(error = message, failureType = failureType)
+        failTask(taskId, message, failureType)
         onMessage(message)
         return PdfImportDecision.Failed(message)
     }
 
     private suspend fun importPdfTextFromFile(
+        taskId: Long,
         pdfFile: File,
         fileName: String,
         method: ImportMethod,
         navigateOnSuccess: Boolean,
-    ): Boolean {
+    ): ImportRunOutcome {
         var builtState: ImportUiState? = null
         var emptyReason: String? = null
         var recognizedCount = 0
         withContext(Dispatchers.IO) {
             val run = pdfFile.inputStream().use { input ->
                 container.importPipeline.run(input, fileName, method, DocumentKind.PDF) { progress ->
-                    _importProgress.update { it.copy(progressText = progress) }
+                    updateTask(taskId) { it.copy(progressText = progress) }
                 }
             }
             recognizedCount = run.questions.size
@@ -958,19 +1342,18 @@ internal class ImportOcrCoordinator(
             }
         }
         return if (emptyReason != null) {
-            _importProgress.value = ImportProgressUiState(
-                error = emptyReason,
-                failureType = ImportFailureType.EMPTY_CONTENT,
-            )
-            onMessage(emptyReason.orEmpty())
-            false
+            val msg = emptyReason.orEmpty()
+            failTask(taskId, msg, ImportFailureType.EMPTY_CONTENT)
+            onMessage(msg)
+            ImportRunOutcome(success = false, errorMessage = msg)
         } else {
-            finishImportSuccess(builtState, fileName, recognizedCount, navigateOnSuccess)
-            true
+            finishImportSuccess(taskId, builtState, fileName, recognizedCount, navigateOnSuccess)
+            ImportRunOutcome(success = true)
         }
     }
 
     internal suspend fun importScannedOrMixedPdf(
+        taskId: Long,
         pdfFile: File,
         fileName: String,
         scanPages: List<Int>?,
@@ -978,7 +1361,7 @@ internal class ImportOcrCoordinator(
         method: ImportMethod,
         navigateOnSuccess: Boolean,
         onPreviewCommitted: () -> Unit = {},
-    ): Boolean {
+    ): ImportRunOutcome {
         val warnings = mutableListOf<String>()
         var textLayerFailedCount = 0
         val textLayerFailures = mutableListOf<AiParseFailure>()
@@ -987,7 +1370,7 @@ internal class ImportOcrCoordinator(
             withContext(Dispatchers.IO) {
                 val run = usableText.toByteArray(Charsets.UTF_8).inputStream().use { input ->
                     container.importPipeline.run(input, fileName, method, DocumentKind.TXT) { progress ->
-                        _importProgress.update { it.copy(progressText = progress) }
+                        updateTask(taskId) { it.copy(progressText = progress) }
                     }
                 }
                 warnings += run.warnings
@@ -1006,7 +1389,8 @@ internal class ImportOcrCoordinator(
             val msg = e.message ?: "AI 配置无效"
             if (textLayerDrafts.isNotEmpty()) {
                 warnings += "扫描页未识别（$msg），已保留文字层识别的 ${textLayerDrafts.size} 道题"
-                return commitPdfReview(
+                commitPdfReview(
+                    taskId,
                     pdfFile,
                     fileName,
                     textLayerDrafts,
@@ -1022,20 +1406,19 @@ internal class ImportOcrCoordinator(
                     ),
                     aiTruncated = textLayerTruncated,
                 )
+                return ImportRunOutcome(success = true)
             }
-            _importProgress.value = ImportProgressUiState(
-                error = msg,
-                failureType = ImportFailureType.AI_SETTINGS,
-            )
+            failTask(taskId, msg, ImportFailureType.AI_SETTINGS)
             onMessage(msg)
-            return false
+            return ImportRunOutcome(success = false, errorMessage = msg)
         }
 
         if (client == null) {
             val msg = "当前 PDF 包含扫描页，请先在「我的 → AI 服务」配置支持视觉多模态的模型 API Key"
             if (textLayerDrafts.isNotEmpty()) {
                 warnings += "扫描页未识别（未配置 AI 服务），已保留文字层识别的 ${textLayerDrafts.size} 道题"
-                return commitPdfReview(
+                commitPdfReview(
+                    taskId,
                     pdfFile,
                     fileName,
                     textLayerDrafts,
@@ -1051,16 +1434,14 @@ internal class ImportOcrCoordinator(
                     ),
                     aiTruncated = textLayerTruncated,
                 )
+                return ImportRunOutcome(success = true)
             }
-            _importProgress.value = ImportProgressUiState(
-                error = msg,
-                failureType = ImportFailureType.AI_SETTINGS,
-            )
+            failTask(taskId, msg, ImportFailureType.AI_SETTINGS)
             onMessage(msg)
-            return false
+            return ImportRunOutcome(success = false, errorMessage = msg)
         }
 
-        _importProgress.update {
+        updateTask(taskId) {
             it.copy(
                 activeOcrSource = OcrImportSource.PDF,
                 progressText = if (scanPages != null) "正在使用 AI 多模态识别 ${scanPages.size} 页扫描内容…" else "正在使用 AI 多模态识别 PDF…",
@@ -1073,7 +1454,7 @@ internal class ImportOcrCoordinator(
                     scanPageIndices = scanPages,
                     fileName = fileName,
                 ) { progress ->
-                    _importProgress.update { it.copy(progressText = progress) }
+                    updateTask(taskId) { it.copy(progressText = progress) }
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -1083,7 +1464,8 @@ internal class ImportOcrCoordinator(
             val errMsg = error.message?.takeIf { it.isNotBlank() } ?: "PDF 多模态识别失败"
             if (textLayerDrafts.isNotEmpty()) {
                 warnings += "扫描页 AI 识别失败（$errMsg），已保留文字层识别的 ${textLayerDrafts.size} 道题"
-                return commitPdfReview(
+                commitPdfReview(
+                    taskId,
                     pdfFile,
                     fileName,
                     textLayerDrafts,
@@ -1099,13 +1481,11 @@ internal class ImportOcrCoordinator(
                     ),
                     aiTruncated = textLayerTruncated,
                 )
+                return ImportRunOutcome(success = true)
             }
-            _importProgress.value = ImportProgressUiState(
-                error = errMsg,
-                failureType = importFailureType(error),
-            )
+            failTask(taskId, errMsg, importFailureType(error))
             onMessage(errMsg)
-            return false
+            return ImportRunOutcome(success = false, errorMessage = errMsg)
         }
 
         warnings += multimodalResult.warnings
@@ -1123,14 +1503,12 @@ internal class ImportOcrCoordinator(
                 warnings,
                 "未能从 PDF 中识别出题目",
             )
-            _importProgress.value = ImportProgressUiState(
-                error = emptyMsg,
-                failureType = ImportFailureType.EMPTY_CONTENT,
-            )
+            failTask(taskId, emptyMsg, ImportFailureType.EMPTY_CONTENT)
             onMessage(emptyMsg)
-            return false
+            return ImportRunOutcome(success = false, errorMessage = emptyMsg)
         }
-        return commitPdfReview(
+        commitPdfReview(
+            taskId = taskId,
             pdfFile = pdfFile,
             fileName = fileName,
             drafts = combinedDrafts,
@@ -1143,6 +1521,7 @@ internal class ImportOcrCoordinator(
             aiFailures = textLayerFailures + multimodalResult.failures,
             aiTruncated = textLayerTruncated || multimodalResult.truncated,
         )
+        return ImportRunOutcome(success = true)
     }
 
     private fun preferredImportFailureMessage(
@@ -1158,6 +1537,7 @@ internal class ImportOcrCoordinator(
     }
 
     private suspend fun commitPdfReview(
+        taskId: Long,
         pdfFile: File,
         fileName: String,
         drafts: List<DraftQuestion>,
@@ -1202,7 +1582,7 @@ internal class ImportOcrCoordinator(
             )
             persistReviewWithPreview(job, reviewState, onPreviewCommitted)
         }
-        finishImportSuccess(builtState, fileName, drafts.size, navigateOnSuccess)
+        finishImportSuccess(taskId, builtState, fileName, drafts.size, navigateOnSuccess)
         return true
     }
 
@@ -1222,25 +1602,76 @@ internal class ImportOcrCoordinator(
     }
 
     private fun finishImportSuccess(
+        taskId: Long,
         builtState: ImportUiState?,
         fileName: String,
         recognizedCount: Int,
         navigateOnSuccess: Boolean,
     ) {
-        val wasBackgrounded = _importProgress.value.isBackgrounded
-        _importProgress.value = ImportProgressUiState()
-        if (!wasBackgrounded && builtState != null) {
-            clearImport()
-            resetDraftLocalIds(builtState.drafts.size)
-            _importState.value = builtState
+        val shouldAutoOpen = synchronized(taskLock) {
+            val task = tasksOrder.firstOrNull { it.taskId == taskId }
+            val isForeground = task != null && !task.isBackgrounded
+            taskJobs.remove(taskId)
+            taskRetryActions.remove(taskId)
+            candidateRetryActions.remove(taskId)
+            taskPreviewPaths.remove(taskId)
+            tasksOrder.removeAll { it.taskId == taskId }
+            publishTasksLocked()
+            isForeground && builtState != null && !hasActiveReviewDraft()
+        }
+        if (shouldAutoOpen) {
+            val ready = requireNotNull(builtState)
+            resetDraftLocalIds(ready.drafts.size)
+            _importState.value = ready
             if (navigateOnSuccess) _importNavigation.trySend(ImportNavigationTarget.REVIEW)
-        } else if (wasBackgrounded) {
-            onMessage("「$fileName」导入完成（共 $recognizedCount 题），可在「最近导入」中继续校对")
+        } else {
+            onMessage("「$fileName」导入完成（共 $recognizedCount 题），可在「待校对」中继续校对")
         }
     }
 
     suspend fun startManualEntry(): Boolean {
-        clearImport()
+        val existing = _importState.value
+        if (existing.isConfirming || confirmingGuard.get()) {
+            onMessage("正在入库中，请稍候")
+            return false
+        }
+        if (existing.confirmedBankId != null) {
+            deletePreviewFilesAsync(existing)
+        } else if (hasActiveReviewDraft()) {
+            if (existing.jobId != null) {
+                if (existing.isManualEntry && !existing.hasManualEntryContent()) {
+                    draftPersistMutex.withLock { repository.deletePendingImportReview(existing.jobId) }
+                } else if (existing.drafts.isNotEmpty()) {
+                    val snapshot = existing.toReviewSnapshot()
+                    draftPersistMutex.withLock {
+                        repository.saveImportReviewDraft(existing.jobId, snapshot)
+                    }
+                    onMessage("已自动保存当前校对草稿，可在「待校对」中继续")
+                }
+            } else if (existing.drafts.isNotEmpty() && (!existing.isManualEntry || existing.hasManualEntryContent())) {
+                val saveJob = ImportJob(
+                    fileName = existing.fileName.ifBlank { if (existing.isManualEntry) "手动录入" else "导入草稿" },
+                    mimeType = null,
+                    kind = (existing.kind ?: DocumentKind.TXT).storageValue,
+                    method = existing.method,
+                    status = ImportStatus.REVIEW,
+                    recognizedCount = existing.drafts.size,
+                    confirmedCount = existing.drafts.count { !it.needsReview },
+                    pendingCount = existing.drafts.count { it.needsReview },
+                    failedCount = existing.failedCount,
+                    createdAt = System.currentTimeMillis(),
+                    warnings = existing.warnings,
+                )
+                draftPersistMutex.withLock {
+                    repository.insertImportReview(saveJob, existing.toReviewSnapshot())
+                }
+                onMessage("已自动保存当前校对草稿，可在「待校对」中继续")
+            } else {
+                val images = existing.drafts.flatMap { it.images }
+                if (images.isNotEmpty()) releaseQuestionImages(images)
+                deletePreviewFilesAsync(existing)
+            }
+        }
         val warnings = listOf("手动录入仅保存在本机，确认入库前请逐项核对")
         val state = ImportUiState(
             fileName = "手动录入",
@@ -1657,7 +2088,10 @@ internal class ImportOcrCoordinator(
                         }
                         return false
                     }
-                    clearImport()
+                    if (hasActiveReviewDraft()) {
+                        onMessage("分文件匹配完成（共 ${review.drafts.size} 题），已存入「待校对」，当前校对草稿未受影响")
+                        return false
+                    }
                     resetDraftLocalIds(review.drafts.size)
                     _importState.value = review.copy(jobId = jobId)
                     return true
@@ -1802,7 +2236,7 @@ internal class ImportOcrCoordinator(
                 val file = copyUriToPdfTemp(uri)
                 var keepFile = false
                 try {
-                    val inspection = PdfPageInspector().inspectFile(file)
+                    val inspection = container.pdfBoxMutex.withLock { PdfPageInspector().inspectFile(file) }
                     when (val plan = PdfOcrPlanner.plan(inspection)) {
                         is PdfOcrPlan.AllTextUsable -> {
                             val text = extractPdfAllText(file)
@@ -1948,11 +2382,95 @@ internal class ImportOcrCoordinator(
         }
     }
 
-    private fun extractPdfAllText(file: File): String = runCatching {
-        PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
-            PDFTextStripper().getText(doc)
+    private suspend fun extractPdfAllText(file: File): String = container.pdfBoxMutex.withLock {
+        runCatching {
+            PdfBoxLock.withLock {
+                PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
+                    PDFTextStripper().getText(doc)
+                }
+            }
+        }.getOrDefault("")
+    }
+
+    private fun scheduleStaleAiImportCleanup() {
+        val now = System.currentTimeMillis()
+        val last = lastCleanupAtMs.get()
+        if (last > 0L && now - last < CLEANUP_THROTTLE_MS) return
+        if (cleanupRunning.get()) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                cleanStaleAiImportFiles(nowMillis = System.currentTimeMillis())
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w(TAG, "scheduleStaleAiImportCleanup failed", error)
+            }
         }
-    }.getOrDefault("")
+    }
+
+    /**
+     * 安全清理 cacheDir/ai_import 中超过安全宽限期且不被任何活跃任务、当前校对状态、材料 PDF 或待校对草稿引用的残留文件。
+     * 读取或解码任一待校对草稿失败时立即中止本轮清理并记录告警，避免误删预览文件。
+     */
+    internal suspend fun cleanStaleAiImportFiles(
+        nowMillis: Long = System.currentTimeMillis(),
+        maxAgeMillis: Long = STALE_AI_IMPORT_MAX_AGE_MS,
+        force: Boolean = false,
+    ): Int {
+        if (!force) {
+            val last = lastCleanupAtMs.get()
+            if (last > 0L && nowMillis - last < CLEANUP_THROTTLE_MS) return 0
+        }
+        if (!cleanupRunning.compareAndSet(false, true)) return 0
+        return try {
+            withContext(Dispatchers.IO) {
+                val dir = File(application.cacheDir, "ai_import")
+                if (!dir.isDirectory) return@withContext 0
+                val candidates = dir.listFiles()?.filter { it.isFile } ?: return@withContext 0
+                if (candidates.isEmpty()) {
+                    lastCleanupAtMs.set(nowMillis)
+                    return@withContext 0
+                }
+                val protectedRaw = mutableSetOf<String>()
+                synchronized(taskLock) {
+                    taskPreviewPaths.values.forEach { protectedRaw.addAll(it) }
+                }
+                val currentState = _importState.value
+                currentState.originalPreviewPath?.takeIf { it.isNotBlank() }?.let(protectedRaw::add)
+                currentState.originalPreviewPaths.forEach { if (it.isNotBlank()) protectedRaw += it }
+                currentState.pdfPreviewPath?.takeIf { it.isNotBlank() }?.let(protectedRaw::add)
+                materialPdfMutex.withLock {
+                    materialPdf?.absolutePath?.let(protectedRaw::add)
+                    pendingDeleteMaterialFiles.forEach { protectedRaw += it.absolutePath }
+                }
+                val dbPaths = try {
+                    repository.collectPendingImportReviewPreviewPaths()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    Log.w(TAG, "cleanStaleAiImportFiles aborted due to pending draft decode failure", error)
+                    return@withContext 0
+                }
+                protectedRaw.addAll(dbPaths)
+                val protectedAbsolute = protectedRaw.mapTo(mutableSetOf()) { File(it).absolutePath }
+                val protectedCanonical = protectedRaw.mapTo(mutableSetOf()) { raw ->
+                    runCatching { File(raw).canonicalPath }.getOrElse { File(raw).absolutePath }
+                }
+                var removed = 0
+                candidates.forEach { file ->
+                    if (nowMillis - file.lastModified() <= maxAgeMillis) return@forEach
+                    val abs = file.absolutePath
+                    val canonical = runCatching { file.canonicalPath }.getOrElse { abs }
+                    if (abs in protectedAbsolute || canonical in protectedCanonical) return@forEach
+                    if (file.delete()) removed++
+                }
+                lastCleanupAtMs.set(nowMillis)
+                removed
+            }
+        } finally {
+            cleanupRunning.set(false)
+        }
+    }
 
     private fun multimodalTempDir(): File =
         File(application.cacheDir, "ai_import").apply { mkdirs() }
@@ -2004,11 +2522,15 @@ internal class ImportOcrCoordinator(
         else -> ImportFailureType.UNKNOWN
     }
 
-    private companion object {
-        const val MAX_BATCH_IMAGES = 20
-        const val PASTE_IMPORT_LABEL = "文本粘贴导入"
-        const val PASTE_IMPORT_FILE_NAME = "paste_import.txt"
-        const val TAG = "ImportOcrCoordinator"
+    companion object {
+        const val MAX_CONCURRENT_IMPORTS = 2
+        const val MAX_IN_FLIGHT_IMPORTS = 6
+        const val STALE_AI_IMPORT_MAX_AGE_MS = 60L * 60L * 1000L
+        private const val CLEANUP_THROTTLE_MS = 5L * 60L * 1000L
+        private const val MAX_BATCH_IMAGES = 20
+        private const val PASTE_IMPORT_LABEL = "文本粘贴导入"
+        private const val PASTE_IMPORT_FILE_NAME = "paste_import.txt"
+        private const val TAG = "ImportOcrCoordinator"
     }
 }
 

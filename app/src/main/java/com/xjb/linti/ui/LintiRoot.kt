@@ -58,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -441,7 +442,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             }
             page(Routes.PasteImport) {
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
-                val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
+                val importTasks by viewModel.importTasks.collectAsStateWithLifecycle()
                 LaunchedEffect(viewModel) {
                     viewModel.importNavigation.collect { target ->
                         if (target == ImportNavigationTarget.REVIEW) {
@@ -452,12 +453,26 @@ fun LintiRoot(viewModel: LintiViewModel) {
                         }
                     }
                 }
+                DisposableEffect(viewModel) {
+                    onDispose {
+                        if (viewModel.importTasks.value.foregroundTask != null) {
+                            viewModel.backgroundImport()
+                        }
+                    }
+                }
                 PasteImportScreen(
                     onBack = { navController.popBackStack() },
                     onStartPasteImport = viewModel::startPasteImport,
                     hasApiKey = settings.hasApiKey,
                     onOpenAiSettings = { navController.navigate(Routes.SettingsAi) { launchSingleTop = true } },
-                    isImporting = importProgress.isImporting,
+                    isImporting = false,
+                    importTasks = importTasks,
+                    onBackgroundTask = viewModel::backgroundImportTask,
+                    onCancelTask = viewModel::cancelImportTask,
+                    onRetryTask = viewModel::retryImportTask,
+                    onDismissTask = viewModel::dismissImportTask,
+                    onCancelAllTasks = viewModel::cancelAllImports,
+                    onClearFailed = viewModel::clearImportProgressError,
                 )
             }
             page(Routes.SplitImport) {

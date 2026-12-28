@@ -10,6 +10,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,6 +28,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,6 +42,7 @@ import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Image
@@ -45,10 +50,12 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.UploadFile
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -72,14 +79,20 @@ import com.xjb.linti.domain.ImportMethod
 import com.xjb.linti.domain.ImportStatus
 import com.xjb.linti.ui.ImportFailureType
 import com.xjb.linti.ui.ImportProgressUiState
+import com.xjb.linti.ui.ImportTaskStatus
+import com.xjb.linti.ui.ImportTaskUiState
+import com.xjb.linti.ui.ImportTasksUiState
 import com.xjb.linti.ui.OcrImportSource
 import com.xjb.linti.ui.components.FeatureTile
 import com.xjb.linti.ui.components.LintiCard
+import com.xjb.linti.ui.components.LintiSheet
+import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.formatDateTime
+import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 internal val ALL_UPLOAD_MIME_TYPES = arrayOf(
@@ -139,7 +152,7 @@ internal fun HomeImportCard(
     onMethodChange: (ImportMethod) -> Unit,
     importTilesPerRow: Int,
     hasApiKey: Boolean,
-    importProgress: ImportProgressUiState,
+    importProgress: ImportProgressUiState = ImportProgressUiState(),
     onOpenCamera: () -> Unit,
     onOpenAnyDocument: () -> Unit,
     onOpenSplitImport: () -> Unit,
@@ -153,6 +166,12 @@ internal fun HomeImportCard(
     onRetryFile: (() -> Unit)? = null,
     onPasteImport: () -> Unit = {},
     onAiQuestions: (() -> Unit)? = null,
+    importTasks: ImportTasksUiState? = null,
+    onCancelTask: ((Long) -> Unit)? = null,
+    onRetryTask: ((Long) -> Unit)? = null,
+    onDismissTask: ((Long) -> Unit)? = null,
+    onOpenQueue: (() -> Unit)? = null,
+    onReplaceFile: (() -> Unit)? = null,
 ) {
     UnifiedImportPanelContent(
         method = method,
@@ -160,6 +179,7 @@ internal fun HomeImportCard(
         importTilesPerRow = importTilesPerRow,
         hasApiKey = hasApiKey,
         importProgress = importProgress,
+        importTasks = importTasks,
         onOpenCamera = onOpenCamera,
         onOpenAnyDocument = onOpenAnyDocument,
         onPasteImport = onPasteImport,
@@ -173,6 +193,11 @@ internal fun HomeImportCard(
         onCancelActiveImport = onCancelActiveImport,
         onClearImportError = onClearImportError,
         onRetryFile = onRetryFile,
+        onCancelTask = onCancelTask,
+        onRetryTask = onRetryTask,
+        onDismissTask = onDismissTask,
+        onOpenQueue = onOpenQueue,
+        onReplaceFile = onReplaceFile,
     )
 }
 
@@ -184,6 +209,7 @@ private fun UnifiedImportPanelContent(
     importTilesPerRow: Int,
     hasApiKey: Boolean,
     importProgress: ImportProgressUiState,
+    importTasks: ImportTasksUiState? = null,
     onOpenCamera: () -> Unit,
     onOpenAnyDocument: () -> Unit,
     onPasteImport: () -> Unit,
@@ -197,6 +223,11 @@ private fun UnifiedImportPanelContent(
     onCancelActiveImport: () -> Unit,
     onClearImportError: () -> Unit,
     onRetryFile: (() -> Unit)? = null,
+    onCancelTask: ((Long) -> Unit)? = null,
+    onRetryTask: ((Long) -> Unit)? = null,
+    onDismissTask: ((Long) -> Unit)? = null,
+    onOpenQueue: (() -> Unit)? = null,
+    onReplaceFile: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     var showFormatPills by rememberSaveable { mutableStateOf(false) }
@@ -339,14 +370,512 @@ private fun UnifiedImportPanelContent(
                 )
             }
         }
-        ImportProgressStatusBlock(
-            importProgress = importProgress,
-            onOpenOcrSource = onOpenOcrSource,
-            onCancelActiveImport = onCancelActiveImport,
-            onOpenAiSettings = onOpenAiSettings,
-            onClearImportError = onClearImportError,
-            onRetryFile = onRetryFile,
+        if (importTasks != null) {
+            ImportTasksStatusBlock(
+                importTasks = importTasks,
+                onCancelTask = onCancelTask ?: { onCancelActiveImport() },
+                onRetryTask = onRetryTask ?: { onRetryFile?.invoke() },
+                onDismissTask = onDismissTask ?: { onClearImportError() },
+                onOpenAiSettings = onOpenAiSettings,
+                onOpenQueue = onOpenQueue ?: {},
+                onReplaceFile = onReplaceFile,
+            )
+        } else {
+            ImportProgressStatusBlock(
+                importProgress = importProgress,
+                onOpenOcrSource = onOpenOcrSource,
+                onCancelActiveImport = onCancelActiveImport,
+                onOpenAiSettings = onOpenAiSettings,
+                onClearImportError = onClearImportError,
+                onRetryFile = onRetryFile,
+                onReplaceFile = onReplaceFile,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ImportTasksStatusBlock(
+    importTasks: ImportTasksUiState,
+    onCancelTask: (Long) -> Unit,
+    onRetryTask: (Long) -> Unit,
+    onDismissTask: (Long) -> Unit,
+    onOpenAiSettings: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onReplaceFile: (() -> Unit)? = null,
+    showOnlyBackgroundOrFailed: Boolean = false,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    val visibleTasks = if (showOnlyBackgroundOrFailed) {
+        importTasks.tasks.filter { it.status == ImportTaskStatus.FAILED || it.isBackgrounded }
+    } else {
+        importTasks.tasks
+    }
+    if (visibleTasks.isEmpty()) return
+
+    if (visibleTasks.size == 1) {
+        val task = visibleTasks.first()
+        when (task.status) {
+            ImportTaskStatus.RUNNING, ImportTaskStatus.QUEUED -> {
+                val titleText = when {
+                    task.status == ImportTaskStatus.QUEUED -> {
+                        val pos = if (task.queuePosition > 0) " #${task.queuePosition}" else ""
+                        if (task.fileName.isNotBlank()) "排队中$pos · ${task.fileName}" else "排队中$pos"
+                    }
+                    task.fileName.isNotBlank() && task.isBackgrounded -> "后台导入中 · ${task.fileName}"
+                    task.fileName.isNotBlank() -> task.fileName
+                    else -> ""
+                }
+                val detailText = task.progressText.ifBlank {
+                    if (task.status == ImportTaskStatus.QUEUED) "等待前序任务完成…" else "正在导入题目…"
+                }
+                Row(
+                    modifier = modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.primaryPale)
+                        .clickable(role = Role.Button, onClick = onOpenQueue)
+                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                        .testTag("import-tasks-single-bar"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = palette.primary,
+                    )
+                    Column(Modifier.weight(1f)) {
+                        if (titleText.isNotBlank()) {
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = detailText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.primary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    TextButton(
+                        onClick = { onCancelTask(task.taskId) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("取消", color = palette.textSecondary)
+                    }
+                }
+            }
+            ImportTaskStatus.FAILED -> {
+                val rawError = task.error.orEmpty().ifBlank { "导入失败" }
+                val errorMsg = if (task.fileName.isNotBlank() && !rawError.contains(task.fileName)) {
+                    "${task.fileName}：$rawError"
+                } else {
+                    rawError
+                }
+                Column(
+                    modifier = modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    WarningNote(message = errorMsg)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        if (task.canRetryFile) {
+                            TextButton(
+                                onClick = { onRetryTask(task.taskId) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("重试导入")
+                            }
+                        } else if (task.failureType == ImportFailureType.AI_SETTINGS) {
+                            TextButton(
+                                onClick = onOpenAiSettings,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("前往 AI 设置")
+                            }
+                        } else if (
+                            task.failureType == ImportFailureType.EMPTY_CONTENT &&
+                            onReplaceFile != null
+                        ) {
+                            TextButton(
+                                onClick = onReplaceFile,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                            ) {
+                                Text("换一个文件")
+                            }
+                        }
+                        TextButton(
+                            onClick = { onDismissTask(task.taskId) },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("知道了", color = palette.textSecondary)
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        val aggregate = ImportTasksUiState(visibleTasks)
+        val hasInFlight = aggregate.hasInFlight
+        val containerBg = if (hasInFlight) palette.primaryPale else palette.warningSoft
+        val accentColor = if (hasInFlight) palette.primary else palette.warning
+        val previewTask = aggregate.runningTasks.firstOrNull()
+            ?: aggregate.queuedTasks.firstOrNull()
+            ?: aggregate.failedTasks.firstOrNull()
+        val subtitle = previewTask?.fileName?.takeIf { it.isNotBlank() }?.let {
+            "$it 等 ${visibleTasks.size} 个任务"
+        } ?: "共 ${visibleTasks.size} 个任务"
+
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(containerBg)
+                .then(
+                    if (hasInFlight) {
+                        Modifier
+                    } else {
+                        Modifier.border(
+                            LintiBorders.hairline,
+                            palette.warning.copy(alpha = 0.22f),
+                            RoundedCornerShape(12.dp),
+                        )
+                    },
+                )
+                .clickable(role = Role.Button, onClick = onOpenQueue)
+                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .testTag("import-tasks-summary-bar"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (hasInFlight) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = accentColor,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.ErrorOutline,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = aggregate.summaryText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "查看队列",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = accentColor,
+                    maxLines = 1,
+                )
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ImportTasksQueueSheet(
+    importTasks: ImportTasksUiState,
+    onCancelTask: (Long) -> Unit,
+    onRetryTask: (Long) -> Unit,
+    onDismissTask: (Long) -> Unit,
+    onCancelAll: () -> Unit,
+    onClearFailed: () -> Unit,
+    onOpenAiSettings: () -> Unit,
+    onReplaceFile: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    LintiSheet(title = "导入队列", onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (importTasks.tasks.isEmpty()) {
+                Text(
+                    text = "当前没有导入任务",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                    modifier = Modifier.padding(vertical = 12.dp),
+                )
+                OutlinedActionButton(
+                    text = "关闭",
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                Text(
+                    text = importTasks.summaryText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = palette.textSecondary,
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                        .testTag("import-queue-list"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(
+                        items = importTasks.tasks,
+                        key = { it.taskId },
+                        contentType = { it.status },
+                    ) { task ->
+                        ImportTaskQueueRow(
+                            task = task,
+                            onCancel = { onCancelTask(task.taskId) },
+                            onRetry = { onRetryTask(task.taskId) },
+                            onDismissTask = { onDismissTask(task.taskId) },
+                            onOpenAiSettings = {
+                                onDismiss()
+                                onOpenAiSettings()
+                            },
+                            onReplaceFile = onReplaceFile?.let { replace ->
+                                {
+                                    onDismiss()
+                                    replace()
+                                }
+                            },
+                        )
+                    }
+                }
+                if (importTasks.inFlightCount > 0 || importTasks.failedTasks.isNotEmpty()) {
+                    ThinDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (importTasks.failedTasks.isNotEmpty()) {
+                            OutlinedActionButton(
+                                text = "清除失败",
+                                onClick = {
+                                    onClearFailed()
+                                    if (importTasks.inFlightCount == 0) onDismiss()
+                                },
+                                compact = true,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (importTasks.inFlightCount > 0) {
+                            OutlinedButton(
+                                onClick = {
+                                    onCancelAll()
+                                    if (importTasks.failedTasks.isEmpty()) onDismiss()
+                                },
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, palette.error.copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = palette.errorSoft.copy(alpha = 0.5f),
+                                    contentColor = palette.error,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("import-queue-cancel-all"),
+                            ) {
+                                Text(
+                                    text = "取消全部",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportTaskQueueRow(
+    task: ImportTaskUiState,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
+    onDismissTask: () -> Unit,
+    onOpenAiSettings: () -> Unit,
+    onReplaceFile: (() -> Unit)?,
+) {
+    val palette = LocalLintiPalette.current
+    val (badgeText, badgeColor, badgeBg) = when (task.status) {
+        ImportTaskStatus.RUNNING -> Triple("进行中", palette.primary, palette.primaryPale)
+        ImportTaskStatus.QUEUED -> Triple(
+            if (task.queuePosition > 0) "排队中 #${task.queuePosition}" else "排队中",
+            palette.textSecondary,
+            palette.background,
         )
+        ImportTaskStatus.FAILED -> Triple("失败", palette.error, palette.errorSoft)
+    }
+    val borderColor = if (task.status == ImportTaskStatus.FAILED) {
+        palette.error.copy(alpha = 0.25f)
+    } else {
+        palette.line.copy(alpha = 0.6f)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(palette.surfaceContainer)
+            .border(LintiBorders.hairline, borderColor, RoundedCornerShape(14.dp))
+            .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)
+            .testTag("import-queue-item-${task.taskId}"),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = task.fileName.ifBlank { "未命名任务" },
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            StatusPill(
+                text = badgeText,
+                color = badgeColor,
+                background = badgeBg,
+            )
+        }
+        when (task.status) {
+            ImportTaskStatus.RUNNING -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(end = 4.dp),
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(12.dp),
+                        strokeWidth = 1.5.dp,
+                        color = palette.primary,
+                    )
+                    Text(
+                        text = task.progressText.ifBlank { "正在导入题目…" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.primary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            ImportTaskStatus.QUEUED -> {
+                Text(
+                    text = task.progressText.ifBlank { "等待前序任务完成…" },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            }
+            ImportTaskStatus.FAILED -> {
+                Text(
+                    text = task.error?.takeIf { it.isNotBlank() } ?: "导入失败",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.error,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 4.dp),
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            when (task.status) {
+                ImportTaskStatus.RUNNING, ImportTaskStatus.QUEUED -> {
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("取消", color = palette.error)
+                    }
+                }
+                ImportTaskStatus.FAILED -> {
+                    if (task.canRetryFile) {
+                        TextButton(
+                            onClick = onRetry,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("重试", color = palette.primary)
+                        }
+                    } else if (task.failureType == ImportFailureType.AI_SETTINGS) {
+                        TextButton(
+                            onClick = onOpenAiSettings,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("AI 设置", color = palette.primary)
+                        }
+                    } else if (
+                        task.failureType == ImportFailureType.EMPTY_CONTENT &&
+                        onReplaceFile != null
+                    ) {
+                        TextButton(
+                            onClick = onReplaceFile,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text("换文件", color = palette.primary)
+                        }
+                    }
+                    TextButton(
+                        onClick = onDismissTask,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text("关闭", color = palette.textSecondary)
+                    }
+                }
+            }
+        }
     }
 }
 

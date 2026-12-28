@@ -20,18 +20,20 @@ object PdfPageSubsetExtractor {
         outputDir.mkdirs()
         var target: File? = null
         return try {
-            PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { src ->
-                val validIndices = uniqueSorted.filter { it in 0 until src.numberOfPages }
-                if (validIndices.isEmpty()) return null
-                PDDocument().use { dst ->
-                    validIndices.forEach { idx ->
-                        dst.importPage(src.getPage(idx))
+            PdfBoxLock.withLock {
+                PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { src ->
+                    val validIndices = uniqueSorted.filter { it in 0 until src.numberOfPages }
+                    if (validIndices.isEmpty()) return@withLock null
+                    PDDocument().use { dst ->
+                        validIndices.forEach { idx ->
+                            dst.importPage(src.getPage(idx))
+                        }
+                        val out = File.createTempFile("pdf_scan_subset_", ".pdf", outputDir)
+                        target = out
+                        dst.save(out)
+                        target = null
+                        PdfPageSubset(out, validIndices)
                     }
-                    val out = File.createTempFile("pdf_scan_subset_", ".pdf", outputDir)
-                    target = out
-                    dst.save(out)
-                    target = null
-                    PdfPageSubset(out, validIndices)
                 }
             }
         } catch (_: Exception) {
@@ -44,7 +46,9 @@ object PdfPageSubsetExtractor {
         extractPageSubset(sourceFile, pageIndices, outputDir)?.file
 
     fun pageCount(sourceFile: File): Int? = try {
-        PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { it.numberOfPages }
+        PdfBoxLock.withLock {
+            PDDocument.load(sourceFile, MemoryUsageSetting.setupTempFileOnly()).use { it.numberOfPages }
+        }
     } catch (_: Exception) {
         null
     }

@@ -42,26 +42,38 @@ class PdfBoxFilePageTextSource(
     private val file: File,
 ) : PdfPageTextSource {
     private val document: PDDocument
-    private val stripper = PDFTextStripper()
+    private val stripper: PDFTextStripper
 
     init {
         if (file.length() > PdfLimits.MAX_FILE_BYTES) {
             throw IllegalArgumentException("PDF 超过大小上限")
         }
-        document = PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
+        val (loaded, textStripper) = PdfBoxLock.withLock {
+            val doc = PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly())
+            try {
+                doc to PDFTextStripper()
+            } catch (t: Throwable) {
+                runCatching { doc.close() }
+                throw t
+            }
+        }
+        document = loaded
+        stripper = textStripper
     }
 
-    override val pageCount: Int get() = document.numberOfPages
-    override val isEncrypted: Boolean get() = document.isEncrypted
+    override val pageCount: Int get() = PdfBoxLock.withLock { document.numberOfPages }
+    override val isEncrypted: Boolean get() = PdfBoxLock.withLock { document.isEncrypted }
 
-    override fun pageText(index: Int): String {
+    override fun pageText(index: Int): String = PdfBoxLock.withLock {
         stripper.startPage = index + 1
         stripper.endPage = index + 1
-        return stripper.getText(document)
+        stripper.getText(document)
     }
 
     override fun close() {
-        document.close()
+        PdfBoxLock.withLock {
+            document.close()
+        }
     }
 }
 /**

@@ -17,8 +17,10 @@ interface PdfTextExtractor {
 class PdfBoxTextExtractor : PdfTextExtractor {
     override fun extract(input: InputStream): PdfTextResult {
         return runCatching {
-            PDDocument.load(input, MemoryUsageSetting.setupTempFileOnly()).use { document ->
-                PdfTextResult(PDFTextStripper().getText(document))
+            PdfBoxLock.withLock {
+                PDDocument.load(input, MemoryUsageSetting.setupTempFileOnly()).use { document ->
+                    PdfTextResult(PDFTextStripper().getText(document))
+                }
             }
         }.getOrElse { error ->
             PdfTextResult(

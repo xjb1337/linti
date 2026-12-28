@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -23,9 +24,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Clear
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -49,10 +54,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.xjb.linti.domain.ImportMethod
+import com.xjb.linti.ui.ImportFailureType
+import com.xjb.linti.ui.ImportTaskStatus
+import com.xjb.linti.ui.ImportTaskUiState
+import com.xjb.linti.ui.ImportTasksUiState
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiFilterChip
@@ -167,7 +177,15 @@ fun PasteImportScreen(
     onStartPasteImport: (String, ImportMethod) -> Unit,
     hasApiKey: Boolean,
     onOpenAiSettings: () -> Unit,
-    isImporting: Boolean = false,
+    @Suppress("UNUSED_PARAMETER") isImporting: Boolean = false,
+    importTasks: ImportTasksUiState = ImportTasksUiState(),
+    onBackgroundTask: (Long) -> Unit = {},
+    onCancelTask: (Long) -> Unit = {},
+    onRetryTask: (Long) -> Unit = {},
+    onDismissTask: (Long) -> Unit = {},
+    onCancelAllTasks: () -> Unit = {},
+    onClearFailed: () -> Unit = {},
+    onOpenQueue: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val clipboard = LocalClipboardManager.current
@@ -176,8 +194,16 @@ fun PasteImportScreen(
     val rawText = draftHolder.rawText
     var method by rememberSaveable { mutableStateOf(ImportMethod.LOCAL_ONLY) }
     var showTemplates by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var clipboardNotice by remember { mutableStateOf<String?>(null) }
+
+    val hasTaskBanner = importTasks.hasInFlight || importTasks.failedTasks.isNotEmpty()
+    LaunchedEffect(hasTaskBanner) {
+        if (!hasTaskBanner) {
+            showQueueSheet = false
+        }
+    }
 
     val charCount = rawText.length
     var estimatedCount by remember { mutableIntStateOf(if (rawText.length <= PASTE_ESTIMATE_SYNC_THRESHOLD) estimateQuestionCount(rawText) else 0) }
@@ -236,7 +262,9 @@ fun PasteImportScreen(
                 .weight(1f)
                 .fillMaxWidth(),
         ) {
-            val topChromeEstimate = if (aiUnavailable) 136.dp else 68.dp
+            val topChromeEstimate = 68.dp +
+                (if (hasTaskBanner) 84.dp else 0.dp) +
+                (if (aiUnavailable) 68.dp else 0.dp)
             val fieldHeight = (maxHeight - topChromeEstimate - 36.dp).coerceAtLeast(180.dp)
             Column(
                 modifier = Modifier
@@ -245,6 +273,18 @@ fun PasteImportScreen(
                     .padding(horizontal = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
+                if (hasTaskBanner) {
+                    PasteImportTasksBanner(
+                        importTasks = importTasks,
+                        onBackgroundTask = onBackgroundTask,
+                        onCancelTask = onCancelTask,
+                        onRetryTask = onRetryTask,
+                        onDismissTask = onDismissTask,
+                        onOpenAiSettings = onOpenAiSettings,
+                        onOpenQueue = onOpenQueue ?: { showQueueSheet = true },
+                    )
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -266,7 +306,6 @@ fun PasteImportScreen(
                     if (rawText.isNotEmpty()) {
                         TextButton(
                             onClick = { confirmClear = true },
-                            enabled = !isImporting,
                             modifier = Modifier.heightIn(min = 48.dp).testTag("paste-clear-btn"),
                         ) {
                             Icon(
@@ -327,7 +366,6 @@ fun PasteImportScreen(
                         draftHolder.rawText = it
                         if (clipboardNotice != null) clipboardNotice = null
                     },
-                    enabled = !isImporting,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(fieldHeight)
@@ -396,12 +434,19 @@ fun PasteImportScreen(
                             color = if (method == ImportMethod.AI_ONLY) palette.aiAccent else palette.textSecondary,
                         )
                     }
+                    if (importTasks.hasInFlight) {
+                        Text(
+                            text = "后台任务不会中断，新提交将加入导入队列并行处理",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                        )
+                    }
                     PrimaryActionButton(
-                        text = if (isImporting) "正在解析…" else "开始解析",
+                        text = if (importTasks.hasInFlight) "加入导入队列" else "开始解析",
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("paste-submit-btn"),
-                        enabled = !isImporting && rawText.isNotBlank() && !aiUnavailable,
+                        enabled = rawText.isNotBlank() && !aiUnavailable,
                         onClick = { onStartPasteImport(rawText, method) },
                     )
                 }
@@ -490,6 +535,209 @@ fun PasteImportScreen(
             }
         }
     }
+
+    if (showQueueSheet && hasTaskBanner) {
+        ImportTasksQueueSheet(
+            importTasks = importTasks,
+            onCancelTask = onCancelTask,
+            onRetryTask = onRetryTask,
+            onDismissTask = onDismissTask,
+            onCancelAll = onCancelAllTasks,
+            onClearFailed = onClearFailed,
+            onOpenAiSettings = onOpenAiSettings,
+            onDismiss = { showQueueSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun PasteImportTasksBanner(
+    importTasks: ImportTasksUiState,
+    onBackgroundTask: (Long) -> Unit,
+    onCancelTask: (Long) -> Unit,
+    onRetryTask: (Long) -> Unit,
+    onDismissTask: (Long) -> Unit,
+    onOpenAiSettings: () -> Unit,
+    onOpenQueue: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    val errorOnly = !importTasks.hasInFlight && importTasks.failedTasks.isNotEmpty()
+    val accent = if (errorOnly) palette.error else palette.primary
+    val container = if (errorOnly) palette.errorSoft else palette.primarySoft
+    val foregroundTask = importTasks.foregroundTask
+    val singleTask = importTasks.tasks.singleOrNull()
+    val singleInFlight = if (importTasks.inFlightCount == 1 && importTasks.failedTasks.isEmpty()) {
+        importTasks.tasks.firstOrNull()
+    } else {
+        null
+    }
+    val singleFailed = if (errorOnly) importTasks.failedTasks.singleOrNull() else null
+    val subtitle = when {
+        foregroundTask != null -> "${foregroundTask.fileName} · ${importTaskSubtitle(foregroundTask)}"
+        singleTask != null -> "${singleTask.fileName} · ${importTaskSubtitle(singleTask)}"
+        else -> null
+    }
+    val compactBtnPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+
+    LintiCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("paste-tasks-banner"),
+        shapeRadius = 14.dp,
+        containerColor = container,
+        borderColor = accent.copy(alpha = 0.28f),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (errorOnly) {
+                    Icon(
+                        imageVector = Icons.Outlined.ErrorOutline,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                } else {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = accent,
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = importTasks.summaryText.ifBlank { "导入任务" },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!subtitle.isNullOrBlank()) {
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                when {
+                    importTasks.tasks.size > 1 -> {
+                        TextButton(
+                            onClick = onOpenQueue,
+                            contentPadding = compactBtnPadding,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("paste-open-queue-btn"),
+                        ) {
+                            Text("查看队列", color = accent, maxLines = 1)
+                        }
+                    }
+                    singleInFlight != null && foregroundTask == null -> {
+                        TextButton(
+                            onClick = { onCancelTask(singleInFlight.taskId) },
+                            contentPadding = compactBtnPadding,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("paste-cancel-task-btn"),
+                        ) {
+                            Text("取消", color = palette.error, maxLines = 1)
+                        }
+                    }
+                }
+            }
+            if (singleFailed != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (singleFailed.failureType == ImportFailureType.AI_SETTINGS) {
+                        TextButton(
+                            onClick = onOpenAiSettings,
+                            contentPadding = compactBtnPadding,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("paste-banner-ai-settings-btn"),
+                        ) {
+                            Text("前往 AI 设置", color = palette.aiAccent, maxLines = 1)
+                        }
+                    } else if (singleFailed.canRetryFile) {
+                        TextButton(
+                            onClick = { onRetryTask(singleFailed.taskId) },
+                            contentPadding = compactBtnPadding,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("paste-retry-task-btn"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Refresh,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Spacer(Modifier.width(2.dp))
+                            Text("重试", color = palette.primary, maxLines = 1)
+                        }
+                    }
+                    TextButton(
+                        onClick = { onDismissTask(singleFailed.taskId) },
+                        contentPadding = compactBtnPadding,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("paste-dismiss-task-btn"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "关闭",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            } else if (foregroundTask != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = { onBackgroundTask(foregroundTask.taskId) },
+                        contentPadding = compactBtnPadding,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("paste-bg-task-btn"),
+                    ) {
+                        Text("后台继续", color = palette.primary, maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = { onCancelTask(foregroundTask.taskId) },
+                        contentPadding = compactBtnPadding,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("paste-cancel-task-btn"),
+                    ) {
+                        Text("取消", color = palette.error, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun importTaskSubtitle(task: ImportTaskUiState): String = when (task.status) {
+    ImportTaskStatus.FAILED -> task.error?.takeIf { it.isNotBlank() } ?: "导入失败"
+    ImportTaskStatus.QUEUED -> task.progressText.ifBlank {
+        if (task.queuePosition > 0) "排队中（第 ${task.queuePosition} 位）" else "排队等待中…"
+    }
+    ImportTaskStatus.RUNNING -> task.progressText.ifBlank { "正在解析…" }
 }
 
 @Composable

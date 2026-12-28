@@ -85,6 +85,7 @@ import com.xjb.linti.domain.PracticeSessionDescriptor
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.TodayReviewSummary
 import com.xjb.linti.ui.ImportNavigationTarget
+import com.xjb.linti.ui.ImportTaskStatus
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.OcrImportSource
 import com.xjb.linti.ui.StudySummary
@@ -164,7 +165,7 @@ fun HomeScreen(
     val palette = LocalLintiPalette.current
 
     val pendingReviews by viewModel.pendingImportReviews.collectAsStateWithLifecycle()
-    val importProgress by viewModel.importProgress.collectAsStateWithLifecycle()
+    val importTasks by viewModel.importTasks.collectAsStateWithLifecycle()
     val lastPractice by viewModel.lastPracticeSession.collectAsStateWithLifecycle()
     val examDrafts by viewModel.examDrafts.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
@@ -206,6 +207,7 @@ fun HomeScreen(
 
     var showBankPicker by rememberSaveable { mutableStateOf(false) }
     var showImportSheet by rememberSaveable { mutableStateOf(false) }
+    var showImportQueueSheet by rememberSaveable { mutableStateOf(false) }
     var pendingKind by rememberSaveable { mutableStateOf(DocumentKind.TXT) }
     var restartBankId by rememberSaveable { mutableStateOf<Long?>(null) }
     var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
@@ -216,11 +218,6 @@ fun HomeScreen(
 
     LaunchedEffect(banks.size, attemptCount, dailyStudyGoal) {
         studySummary = if (banks.isNotEmpty()) viewModel.studySummary() else null
-    }
-
-    fun canStartImport(): Boolean {
-        val progress = viewModel.importProgress.value
-        return !progress.isImporting
     }
 
     LaunchedEffect(viewModel) {
@@ -234,14 +231,13 @@ fun HomeScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            if (viewModel.importProgress.value.isImporting && !viewModel.importProgress.value.isBackgrounded) {
+            if (viewModel.importTasks.value.foregroundTask != null) {
                 viewModel.backgroundImport()
             }
         }
     }
 
     fun handleUri(uri: Uri, kind: DocumentKind) {
-        if (!canStartImport()) return
         showImportSheet = false
         val needsKey = kind in setOf(DocumentKind.IMAGE, DocumentKind.CAMERA) ||
             (importMethod == ImportMethod.AI_ONLY && kind != DocumentKind.PDF)
@@ -273,7 +269,7 @@ fun HomeScreen(
     val imageLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
-        if (uris.isNotEmpty() && canStartImport()) {
+        if (uris.isNotEmpty()) {
             showImportSheet = false
             if (!settings.hasApiKey) {
                 viewModel.showMessage("请先在「AI 服务」中填写支持识图的模型 API Key")
@@ -293,7 +289,6 @@ fun HomeScreen(
     }
 
     fun openDocumentKind(kind: DocumentKind) {
-        if (!canStartImport()) return
         if (importMethod == ImportMethod.AI_ONLY && !settings.hasApiKey &&
             kind !in setOf(DocumentKind.PDF, DocumentKind.IMAGE, DocumentKind.CAMERA)
         ) {
@@ -313,7 +308,7 @@ fun HomeScreen(
         cameraPath = null
         if (photo != null) {
             val appContext = context.applicationContext
-            if (success && canStartImport()) {
+            if (success) {
                 showImportSheet = false
                 if (!settings.hasApiKey) {
                     viewModel.launchTask { photo.delete() }
@@ -330,12 +325,11 @@ fun HomeScreen(
     }
 
     fun openAnyDocument() {
-        if (!canStartImport()) return
         anyDocumentLauncher.launch(ALL_UPLOAD_MIME_TYPES)
     }
 
     fun openCamera() {
-        if (!canStartImport() || cameraPath != null) return
+        if (cameraPath != null) return
         try {
             val directory = File(context.cacheDir, "camera").apply { mkdirs() }
             val photo = File.createTempFile("linti_camera_", ".jpg", directory)
@@ -453,17 +447,22 @@ fun HomeScreen(
             }
         }
 
-        // 条件待处理提醒条：仅在存在导入中 / 待校对草稿时出现
-        if ((importProgress.isImporting && importProgress.isBackgrounded) || (importProgress.error != null && !showImportSheet)) {
+        // 条件待处理提醒条：仅在存在后台导入任务 / 失败任务且导入面板关闭时出现
+        if (!showImportSheet && (
+                importTasks.tasks.any { it.status != ImportTaskStatus.FAILED && it.isBackgrounded } ||
+                    importTasks.failedTasks.isNotEmpty()
+                )
+        ) {
             item(key = "background-import-banner") {
-                ImportProgressStatusBlock(
-                    importProgress = importProgress,
-                    onOpenOcrSource = {},
-                    onCancelActiveImport = viewModel::cancelActiveImport,
+                ImportTasksStatusBlock(
+                    importTasks = importTasks,
+                    onCancelTask = viewModel::cancelImportTask,
+                    onRetryTask = viewModel::retryImportTask,
+                    onDismissTask = viewModel::dismissImportTask,
                     onOpenAiSettings = onOpenAiSettings,
-                    onClearImportError = viewModel::clearImportProgressError,
-                    onRetryFile = viewModel::retryFileImport,
+                    onOpenQueue = { showImportQueueSheet = true },
                     onReplaceFile = { showImportSheet = true },
+                    showOnlyBackgroundOrFailed = true,
                 )
             }
         }
@@ -699,7 +698,7 @@ fun HomeScreen(
                     onMethodChange = { importMethod = it },
                     importTilesPerRow = importTilesPerRow,
                     hasApiKey = settings.hasApiKey,
-                    importProgress = importProgress,
+                    importTasks = importTasks,
                     onOpenCamera = {
                         showImportSheet = false
                         openCamera()
@@ -713,11 +712,9 @@ fun HomeScreen(
                         onSplitImport()
                     },
                     onManualEntry = {
-                        if (canStartImport()) {
-                            showImportSheet = false
-                            viewModel.launchTask {
-                                if (viewModel.startManualEntry()) onReview()
-                            }
+                        showImportSheet = false
+                        viewModel.launchTask {
+                            if (viewModel.startManualEntry()) onReview()
                         }
                     },
                     onOpenDocumentKind = { kind ->
@@ -725,10 +722,8 @@ fun HomeScreen(
                         openDocumentKind(kind)
                     },
                     onOpenImages = {
-                        if (canStartImport()) {
-                            showImportSheet = false
-                            imageLauncher.launch(arrayOf("image/*"))
-                        }
+                        showImportSheet = false
+                        imageLauncher.launch(arrayOf("image/*"))
                     },
                     onOpenAiSettings = {
                         showImportSheet = false
@@ -738,6 +733,14 @@ fun HomeScreen(
                     onCancelActiveImport = viewModel::cancelActiveImport,
                     onClearImportError = viewModel::clearImportProgressError,
                     onRetryFile = viewModel::retryFileImport,
+                    onCancelTask = viewModel::cancelImportTask,
+                    onRetryTask = viewModel::retryImportTask,
+                    onDismissTask = viewModel::dismissImportTask,
+                    onOpenQueue = {
+                        showImportSheet = false
+                        showImportQueueSheet = true
+                    },
+                    onReplaceFile = { showImportSheet = true },
                     onPasteImport = {
                         showImportSheet = false
                         onPasteImport()
@@ -751,17 +754,18 @@ fun HomeScreen(
         }
     }
 
-    if (importProgress.isImporting && !importProgress.isBackgrounded) {
+    val foregroundTask = importTasks.foregroundTask
+    if (foregroundTask != null) {
         LintiSheet(
             title = "正在导入题目",
-            onDismiss = { viewModel.backgroundImport() },
+            onDismiss = { viewModel.backgroundImportTask(foregroundTask.taskId) },
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        if (importProgress.fileName.isNotBlank()) {
+                        if (foregroundTask.fileName.isNotBlank()) {
                             Text(
-                                text = importProgress.fileName,
+                                text = foregroundTask.fileName,
                                 style = MaterialTheme.typography.titleSmall,
                                 color = palette.textPrimary,
                                 maxLines = 1,
@@ -769,7 +773,17 @@ fun HomeScreen(
                             )
                         }
                         Text(
-                            text = importProgress.progressText.ifBlank { "正在处理文件，请稍候…" },
+                            text = foregroundTask.progressText.ifBlank {
+                                if (foregroundTask.status == ImportTaskStatus.QUEUED) {
+                                    if (foregroundTask.queuePosition > 0) {
+                                        "排队中（第 ${foregroundTask.queuePosition} 位）…"
+                                    } else {
+                                        "排队等待中…"
+                                    }
+                                } else {
+                                    "正在处理文件，请稍候…"
+                                }
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textSecondary,
                         )
@@ -789,17 +803,33 @@ fun HomeScreen(
                 ) {
                     OutlinedActionButton(
                         text = "取消导入",
-                        onClick = { viewModel.cancelActiveImport() },
+                        onClick = { viewModel.cancelImportTask(foregroundTask.taskId) },
                         modifier = Modifier.weight(1f),
                     )
                     PrimaryActionButton(
-                        text = "后台导入",
-                        onClick = { viewModel.backgroundImport() },
+                        text = "后台继续",
+                        onClick = { viewModel.backgroundImportTask(foregroundTask.taskId) },
                         modifier = Modifier.weight(1f),
                     )
                 }
             }
         }
+    }
+
+    if (showImportQueueSheet) {
+        ImportTasksQueueSheet(
+            importTasks = importTasks,
+            onCancelTask = viewModel::cancelImportTask,
+            onRetryTask = viewModel::retryImportTask,
+            onDismissTask = viewModel::dismissImportTask,
+            onCancelAll = viewModel::cancelAllImports,
+            onClearFailed = {
+                importTasks.failedTasks.forEach { viewModel.dismissImportTask(it.taskId) }
+            },
+            onOpenAiSettings = onOpenAiSettings,
+            onReplaceFile = { showImportSheet = true },
+            onDismiss = { showImportQueueSheet = false },
+        )
     }
 }
 

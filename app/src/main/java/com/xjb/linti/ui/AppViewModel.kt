@@ -227,6 +227,7 @@ class LintiViewModel(
     )
 
     val importState: StateFlow<ImportUiState> = importOcr.importState
+    val importTasks: StateFlow<ImportTasksUiState> = importOcr.importTasks
     val importProgress: StateFlow<ImportProgressUiState> = importOcr.importProgress
     val importNavigation: Flow<ImportNavigationTarget> = importOcr.importNavigation
     val splitImportState: StateFlow<SplitImportUiState> = importOcr.splitImportState
@@ -379,9 +380,14 @@ class LintiViewModel(
     // ===== 导题、分文件校对与多模态 AI 导题 =====
 
     fun backgroundImport() = importOcr.backgroundImport()
+    fun backgroundImportTask(taskId: Long) = importOcr.backgroundImportTask(taskId)
     fun cancelActiveImport() = importOcr.cancelActiveImport()
+    fun cancelImportTask(taskId: Long) = importOcr.cancelImportTask(taskId)
+    fun cancelAllImports() = importOcr.cancelAllImports()
     fun retryFileImport() = importOcr.retryFileImport()
+    fun retryImportTask(taskId: Long) = importOcr.retryImportTask(taskId)
     fun clearImportProgressError() = importOcr.clearImportProgressError()
+    fun dismissImportTask(taskId: Long) = importOcr.dismissImportTask(taskId)
     fun startImport(uri: Uri, kind: DocumentKind, method: ImportMethod) = importOcr.startImport(uri, kind, method)
     fun startImageImport(uri: Uri, kind: DocumentKind, tempFileToDelete: java.io.File? = null) =
         importOcr.startImageImport(uri, kind, tempFileToDelete)
@@ -1374,6 +1380,7 @@ class LintiViewModel(
     fun dismissLanWebIdleNotice() = lanWebCoordinator.dismissIdleNotice()
 
     override fun onCleared() {
+        importOcr.onCleared()
         lanWebCoordinator.onCleared()
         super.onCleared()
     }

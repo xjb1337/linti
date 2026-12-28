@@ -966,6 +966,35 @@ class LintiRepository(
         }
     }
 
+    /**
+     * 收集所有待校对草稿引用的原始预览文件路径。
+     * 不吞异常：若任一草稿 JSON 损坏或分块清单缺失/校验失败，必须向上抛出以便调用方中止清理。
+     */
+    suspend fun collectPendingImportReviewPreviewPaths(): Set<String> = withContext(Dispatchers.IO) {
+        database.withTransaction {
+            val paths = mutableSetOf<String>()
+            importReviewDraftDao.getAll().forEach { draft ->
+                val manifest = importReviewDraftDao.getManifest(draft.jobId)
+                val json = if (manifest == null) {
+                    if (ImportReviewDraftStorage.isChunkedPlaceholder(draft.payloadJson)) {
+                        error("草稿分块清单缺失")
+                    }
+                    draft.payloadJson
+                } else {
+                    ImportReviewDraftStorage.assemble(
+                        manifest,
+                        importReviewDraftDao.getChunks(draft.jobId),
+                    )
+                }
+                val snapshot = ImportReviewCodec.decodeStrict(json)
+                snapshot.originalPreviewPath?.takeIf { it.isNotBlank() }?.let(paths::add)
+                snapshot.originalPreviewPaths.forEach { if (it.isNotBlank()) paths += it }
+                snapshot.pdfPreviewPath?.takeIf { it.isNotBlank() }?.let(paths::add)
+            }
+            paths
+        }
+    }
+
     data class FlashcardSnapshot(val questions: List<Question>, val reviews: List<FlashcardReview>)
 
     data class FlashcardReviewResult(val previous: FlashcardReview?, val snapshot: FlashcardSnapshot)

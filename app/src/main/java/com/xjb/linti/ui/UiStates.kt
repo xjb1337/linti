@@ -110,6 +110,92 @@ data class ImportProgressUiState(
     val activeOcrSource: OcrImportSource? = null,
 )
 
+enum class ImportTaskStatus {
+    QUEUED,
+    RUNNING,
+    FAILED,
+}
+
+data class ImportTaskUiState(
+    val taskId: Long,
+    val fileName: String,
+    val progressText: String = "",
+    val method: ImportMethod = ImportMethod.LOCAL_ONLY,
+    val kind: DocumentKind? = null,
+    val status: ImportTaskStatus = ImportTaskStatus.QUEUED,
+    val isBackgrounded: Boolean = false,
+    val queuePosition: Int = 0,
+    val error: String? = null,
+    val failureType: ImportFailureType = ImportFailureType.NONE,
+    val canRetryFile: Boolean = false,
+    val createdAt: Long = 0L,
+    val activeOcrSource: OcrImportSource? = null,
+)
+
+data class ImportTasksUiState(
+    val tasks: List<ImportTaskUiState> = emptyList(),
+) {
+    val runningTasks: List<ImportTaskUiState>
+        get() = tasks.filter { it.status == ImportTaskStatus.RUNNING }
+
+    val queuedTasks: List<ImportTaskUiState>
+        get() = tasks.filter { it.status == ImportTaskStatus.QUEUED }
+
+    val failedTasks: List<ImportTaskUiState>
+        get() = tasks.filter { it.status == ImportTaskStatus.FAILED }
+
+    val inFlightCount: Int
+        get() = tasks.count { it.status == ImportTaskStatus.RUNNING || it.status == ImportTaskStatus.QUEUED }
+
+    val hasInFlight: Boolean
+        get() = inFlightCount > 0
+
+    val foregroundTask: ImportTaskUiState?
+        get() = tasks.firstOrNull {
+            !it.isBackgrounded && (it.status == ImportTaskStatus.RUNNING || it.status == ImportTaskStatus.QUEUED)
+        }
+
+    val summaryText: String
+        get() {
+            val running = runningTasks.size
+            val queued = queuedTasks.size
+            val failed = failedTasks.size
+            val parts = buildList {
+                if (running > 0) add("正在导入 $running 个")
+                if (queued > 0) add("排队 $queued 个")
+                if (failed > 0) add("失败 $failed 个")
+            }
+            return parts.joinToString(" · ")
+        }
+}
+
+internal fun ImportTasksUiState.toLegacyProgress(): ImportProgressUiState {
+    val selected = foregroundTask
+        ?: runningTasks.firstOrNull()
+        ?: queuedTasks.firstOrNull()
+        ?: failedTasks.firstOrNull()
+        ?: return ImportProgressUiState()
+    val isImporting = selected.status == ImportTaskStatus.RUNNING || selected.status == ImportTaskStatus.QUEUED
+    val progressText = if (selected.status == ImportTaskStatus.QUEUED && selected.progressText.isBlank()) {
+        if (selected.queuePosition > 0) "排队中（第 ${selected.queuePosition} 位）" else "排队等待中…"
+    } else {
+        selected.progressText
+    }
+    return ImportProgressUiState(
+        isImporting = isImporting,
+        isBackgrounded = selected.isBackgrounded,
+        fileName = selected.fileName,
+        progressText = progressText,
+        method = selected.method,
+        kind = selected.kind,
+        error = if (selected.status == ImportTaskStatus.FAILED) selected.error else null,
+        failureType = if (selected.status == ImportTaskStatus.FAILED) selected.failureType else ImportFailureType.NONE,
+        canRetryFile = if (selected.status == ImportTaskStatus.FAILED) selected.canRetryFile else false,
+        awaitingPdfDecision = false,
+        activeOcrSource = selected.activeOcrSource,
+    )
+}
+
 enum class ImportFailureType {
     NONE,
     AI_SETTINGS,
