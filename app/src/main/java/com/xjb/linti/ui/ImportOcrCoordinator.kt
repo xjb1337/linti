@@ -1273,7 +1273,7 @@ internal class ImportOcrCoordinator(
         }
     }
 
-    private data class ImportRunOutcome(
+    internal data class ImportRunOutcome(
         val success: Boolean,
         val errorMessage: String? = null,
     )

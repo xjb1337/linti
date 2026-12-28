@@ -374,7 +374,7 @@ private fun UnifiedImportPanelContent(
             ImportTasksStatusBlock(
                 importTasks = importTasks,
                 onCancelTask = onCancelTask ?: { onCancelActiveImport() },
-                onRetryTask = onRetryTask ?: { onRetryFile?.invoke() },
+                onRetryTask = onRetryTask ?: { if (onRetryFile != null) onRetryFile() },
                 onDismissTask = onDismissTask ?: { onClearImportError() },
                 onOpenAiSettings = onOpenAiSettings,
                 onOpenQueue = onOpenQueue ?: {},
