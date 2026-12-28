@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -103,6 +104,7 @@ fun BankDetailBatchSection(
     currentBankId: Long? = null,
     masteredIds: Set<Long> = emptySet(),
     onRestoreMastered: (Set<Long>) -> Unit = {},
+    onMarkReviewed: (Set<Long>) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
@@ -117,6 +119,7 @@ fun BankDetailBatchSection(
     var showMoveSheet by remember { mutableStateOf(false) }
     var showMoveBankSheet by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var pendingMarkReviewedIds by remember { mutableStateOf<Set<Long>?>(null) }
 
     val counts = remember(questions, masteredIds) {
         mapOf(
@@ -271,6 +274,19 @@ fun BankDetailBatchSection(
                             .fillMaxWidth()
                             .testTag("bank-batch-move-bank-btn"),
                     )
+                    val selectedReviewIds = selectedIds.filterTo(HashSet()) { id ->
+                        questions.any { it.id == id && it.needsReview }
+                    }
+                    if (selectedReviewIds.isNotEmpty()) {
+                        OutlinedActionButton(
+                            text = "标记已复核 (${selectedReviewIds.size})",
+                            icon = Icons.Outlined.CheckCircle,
+                            onClick = { pendingMarkReviewedIds = selectedReviewIds },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("bank-batch-mark-reviewed-btn"),
+                        )
+                    }
                     if (activeFilter == BankQuestionFilter.MASTERED) {
                         OutlinedActionButton(
                             text = "恢复练习 (${selectedIds.size})",
@@ -287,25 +303,40 @@ fun BankDetailBatchSection(
                 }
             }
         } else if (filtered.isNotEmpty()) {
-            Row(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(
-                    text = "${activeFilter.label} · ${filtered.size} 题",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = palette.textSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                PrimaryActionButton(
-                    text = "刷当前 ${filtered.size} 题",
-                    icon = Icons.Outlined.PlayArrow,
-                    onClick = { onPracticeFiltered(filtered.map { it.id }) },
-                    modifier = Modifier.testTag("bank-practice-filtered-btn"),
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text(
+                        text = "${activeFilter.label} · ${filtered.size} 题",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PrimaryActionButton(
+                        text = "刷当前 ${filtered.size} 题",
+                        icon = Icons.Outlined.PlayArrow,
+                        onClick = { onPracticeFiltered(filtered.map { it.id }) },
+                        modifier = Modifier.testTag("bank-practice-filtered-btn"),
+                    )
+                }
+                if (activeFilter == BankQuestionFilter.NEEDS_REVIEW) {
+                    OutlinedActionButton(
+                        text = "一键复核全部 (${filtered.size})",
+                        icon = Icons.Outlined.CheckCircle,
+                        onClick = { pendingMarkReviewedIds = filtered.mapTo(HashSet()) { it.id } },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("bank-mark-all-reviewed-btn"),
+                    )
+                }
             }
         }
 
@@ -404,6 +435,21 @@ fun BankDetailBatchSection(
                 onDeleteQuestions(ids)
             },
             onDismiss = { showDeleteConfirm = false },
+        )
+    }
+
+    pendingMarkReviewedIds?.let { ids ->
+        LintiConfirmationSheet(
+            title = "标记 ${ids.size} 道题为已复核？",
+            message = "将清除这些题目的「待复核」标签与核对提示，不会修改题干、选项或答案。",
+            confirmLabel = "确认已复核",
+            onConfirm = {
+                pendingMarkReviewedIds = null
+                selectedIds = emptySet()
+                batchMode = false
+                onMarkReviewed(ids)
+            },
+            onDismiss = { pendingMarkReviewedIds = null },
         )
     }
 

@@ -655,6 +655,31 @@ class LintiRepository(
         emitSync("questions")
     }
 
+    /** 批量清除题目的待复核状态及核对理由，返回实际更新的题数。 */
+    suspend fun markQuestionsReviewed(
+        ids: Set<Long>,
+        now: Long = System.currentTimeMillis(),
+    ): Int {
+        if (ids.isEmpty()) return 0
+        var updatedCount = 0
+        database.withTransaction {
+            val idList = ids.toList()
+            val affectedBanks = idList.chunked(SQL_IN_CHUNK_SIZE)
+                .flatMap { questionDao.getByIds(it) }
+                .filter { it.needsReview }
+                .map { it.bankId }
+                .distinct()
+            idList.chunked(SQL_IN_CHUNK_SIZE).forEach { chunk ->
+                updatedCount += questionDao.markReviewed(chunk, now)
+            }
+            affectedBanks.forEach { bankId ->
+                bankDao.touch(bankId, now)
+            }
+        }
+        if (updatedCount > 0) emitSync("questions")
+        return updatedCount
+    }
+
     /** 单题/批量跨题库移动：单事务内复用 saveQuestionLocked 的完整迁移逻辑（清旧章节、移出旧真题卷并重编号、同步作答记录），结束后统一清理孤立图片。 */
     suspend fun moveQuestionsToBank(
         ids: Set<Long>,

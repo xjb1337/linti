@@ -716,9 +716,10 @@ internal class ImportOcrCoordinator(
                 warnings += aiResult.visibilityWarnings()
                 val drafts = aiResult.questions.map { draft ->
                     val validation = DraftValidator.validate(draft)
+                    val reasons = (validation.reasons + draft.reviewReasons).distinct()
                     draft.copy(
-                        needsReview = true,
-                        reviewReasons = (validation.reasons + draft.reviewReasons).distinct(),
+                        needsReview = reasons.isNotEmpty(),
+                        reviewReasons = reasons,
                     )
                 }
                 recognizedCount = drafts.size
@@ -1492,9 +1493,10 @@ internal class ImportOcrCoordinator(
         warnings += multimodalResult.visibilityWarnings()
         val combinedDrafts = textLayerDrafts + multimodalResult.questions.map { draft ->
             val validation = DraftValidator.validate(draft)
+            val reasons = (validation.reasons + draft.reviewReasons).distinct()
             draft.copy(
-                needsReview = true,
-                reviewReasons = (validation.reasons + draft.reviewReasons).distinct(),
+                needsReview = reasons.isNotEmpty(),
+                reviewReasons = reasons,
             )
         }
         val shiftedSourcePages = multimodalResult.sourcePages.mapKeys { (idx, _) -> idx + textLayerDrafts.size }

@@ -365,6 +365,22 @@ class LintiViewModel(
             restoreMasteredQuestions(ids)
         }
     }
+    suspend fun markQuestionsReviewed(ids: Set<Long>): Int =
+        repository.markQuestionsReviewed(ids, clock.nowMillis())
+    fun markQuestionsReviewedBatch(ids: Set<Long>) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val updated = markQuestionsReviewed(ids)
+                showMessage(if (updated > 0) "已标记 $updated 题为已复核" else "所选题目均已复核")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.w("AppViewModel", "markQuestionsReviewedBatch failed", error)
+                showMessage(error.message?.takeIf { it.isNotBlank() } ?: "标记已复核失败")
+            }
+        }
+    }
     fun setMasteryThreshold(value: Int?) = container.quizPreferences.setMasteryThreshold(value)
     fun setDailyNewCards(value: Int?) = container.quizPreferences.setDailyNewCards(value)
     fun setDailyStudyGoal(value: Int?) = container.quizPreferences.setDailyStudyGoal(value)

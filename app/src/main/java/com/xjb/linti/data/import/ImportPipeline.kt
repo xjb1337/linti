@@ -230,9 +230,10 @@ class ImportPipeline(
             warnings += result.visibilityWarnings()
             val questions = result.questions.map { question ->
                 val validation = DraftValidator.validate(question)
+                val reasons = (validation.reasons + question.reviewReasons).distinct()
                 question.copy(
-                    needsReview = true,
-                    reviewReasons = (validation.reasons + question.reviewReasons + "AI 识别结果，请人工确认").distinct(),
+                    needsReview = reasons.isNotEmpty(),
+                    reviewReasons = reasons,
                 )
             }
             AiRequestOutcome(questions, result.failures, result.truncated)

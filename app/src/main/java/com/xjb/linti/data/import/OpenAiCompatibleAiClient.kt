@@ -1454,6 +1454,7 @@ class OpenAiCompatibleAiClient(
             is String -> redactKey(rawTags.trim()).takeIf { it.isNotBlank() && it != "null" }
             else -> null
         }
+        val reviewReasons = (returnedReasons + issues).distinct()
         return DraftQuestion(
             sourceNumber = redactKey(item.optScalar("sourceNumber")),
             type = type,
@@ -1463,8 +1464,8 @@ class OpenAiCompatibleAiClient(
             explanation = redactKey(item.optText("explanation")),
             tags = tags,
             confidence = item.optDouble("confidence", 0.6).takeIf { it.isFinite() }?.coerceIn(0.0, 1.0) ?: 0.6,
-            needsReview = true,
-            reviewReasons = (returnedReasons + issues + "AI 识别结果，请人工确认").distinct(),
+            needsReview = reviewReasons.isNotEmpty(),
+            reviewReasons = reviewReasons,
             rawSnippet = redactKey(item.toString()),
             draftGroupKey = if (hasGroupKey) rawGroupKey else null,
             groupType = if (hasGroupKey) parsedGroupType else null,

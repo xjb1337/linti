@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -118,6 +119,33 @@ internal fun QuestionDraftEditor(
                     modifier = Modifier.weight(1f),
                 )
                 if (draft.needsReview) {
+                    if (showConfirmActions) {
+                        TextButton(
+                            onClick = {
+                                onChange(
+                                    draft.copy(
+                                        needsReview = false,
+                                        reviewReasons = emptyList(),
+                                        confidence = 1.0,
+                                    ),
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        ) {
+                            Icon(
+                                Icons.Outlined.CheckCircle,
+                                contentDescription = null,
+                                tint = LocalLintiPalette.current.success,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "标记已确认",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LocalLintiPalette.current.success,
+                            )
+                        }
+                    }
                     StatusPill("待核对", color = LocalLintiPalette.current.warning, background = LocalLintiPalette.current.warningSoft)
                 } else {
                     StatusPill("已确认", color = LocalLintiPalette.current.success, background = LocalLintiPalette.current.successSoft)

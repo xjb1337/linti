@@ -215,6 +215,9 @@ interface QuestionDao {
     @Query("UPDATE questions SET chapter_id = :chapterId, updated_at = :updatedAt WHERE id IN (:ids) AND bank_id = :bankId")
     suspend fun moveToChapter(ids: List<Long>, bankId: Long, chapterId: Long?, updatedAt: Long)
 
+    @Query("UPDATE questions SET needs_review = 0, review_reasons_json = '[]', updated_at = :updatedAt WHERE id IN (:ids) AND needs_review = 1")
+    suspend fun markReviewed(ids: List<Long>, updatedAt: Long): Int
+
     @Query("SELECT COUNT(*) FROM questions WHERE bank_id = :bankId")
     suspend fun countByBank(bankId: Long): Int
 

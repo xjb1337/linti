@@ -41,7 +41,7 @@ class ImportPipelineTest {
     }
 
     @Test
-    fun `AI only uses fake client and always marks output for review`() = runTest {
+    fun `AI only uses fake client and keeps valid output unflagged`() = runTest {
         var receivedText = ""
         val pipeline = pipeline(
             aiClient = FakeAiClient {
@@ -58,8 +58,31 @@ class ImportPipelineTest {
 
         assertTrue(receivedText.contains("流水线"))
         assertEquals(1, run.questions.size)
-        assertTrue(run.questions.single().needsReview)
-        assertTrue(run.questions.single().reviewReasons.any { it.contains("AI 识别") })
+        assertFalse(run.questions.single().needsReview)
+        assertTrue(run.questions.single().reviewReasons.isEmpty())
+    }
+
+    @Test
+    fun `AI only still marks output for review when validation fails or AI flags reasons`() = runTest {
+        val pipeline = pipeline(
+            aiClient = FakeAiClient {
+                listOf(
+                    aiQuestion(needsReview = false).copy(answer = ""),
+                    aiQuestion(needsReview = true).copy(reviewReasons = listOf("题干疑有ocr错字")),
+                )
+            },
+        )
+
+        val run = pipeline.run(
+            input = ByteArrayInputStream(localText.toByteArray()),
+            fileName = "questions.txt",
+            method = ImportMethod.AI_ONLY,
+        )
+
+        assertEquals(2, run.questions.size)
+        assertTrue(run.questions.all { it.needsReview })
+        assertTrue(run.questions[0].reviewReasons.isNotEmpty())
+        assertTrue(run.questions[1].reviewReasons.contains("题干疑有ocr错字"))
     }
 
     @Test

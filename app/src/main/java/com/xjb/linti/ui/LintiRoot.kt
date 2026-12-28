@@ -615,6 +615,9 @@ fun LintiRoot(viewModel: LintiViewModel) {
                                 onRestoreMastered = { ids ->
                                     viewModel.restoreMasteredQuestionsBatch(ids)
                                 },
+                                onMarkReviewed = { ids ->
+                                    viewModel.markQuestionsReviewedBatch(ids)
+                                },
                                 onQuestionClick = { questionId ->
                                     navController.navigate(Routes.questionEdit(questionId))
                                 },

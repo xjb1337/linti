@@ -788,14 +788,37 @@ fun ImportReviewScreen(
 
             if (reviewFilter != ReviewFilter.ALL) {
                 item(key = "review-filter-header", contentType = "section_header") {
-                    SectionHeader(
-                        title = when (reviewFilter) {
-                            ReviewFilter.BLOCKING -> "需修正 ${blockingAnalysis.count} 题"
-                            ReviewFilter.PENDING -> "待确认 ${pending.size} 题"
-                            ReviewFilter.DUPLICATE -> "重复 ${duplicateResult.duplicateCount} 题"
-                            ReviewFilter.ALL -> ""
-                        },
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SectionHeader(
+                            title = when (reviewFilter) {
+                                ReviewFilter.BLOCKING -> "需修正 ${blockingAnalysis.count} 题"
+                                ReviewFilter.PENDING -> "待确认 ${pending.size} 题"
+                                ReviewFilter.DUPLICATE -> "重复 ${duplicateResult.duplicateCount} 题"
+                                ReviewFilter.ALL -> ""
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (reviewFilter == ReviewFilter.PENDING && pending.isNotEmpty() && !batchMode) {
+                            TextButton(
+                                onClick = {
+                                    val count = viewModel.confirmAllValidImportDrafts()
+                                    val remaining = viewModel.importState.value.pendingCount
+                                    viewModel.showMessage(
+                                        when {
+                                            count > 0 && remaining == 0 -> "已确认全部 $count 道题"
+                                            count > 0 -> "已确认 $count 题，仍有 $remaining 题需补充或修正"
+                                            else -> "待确认题目缺少答案或存在格式问题，请逐条完善后再确认"
+                                        },
+                                    )
+                                },
+                            ) {
+                                Text("全部确认")
+                            }
+                        }
+                    }
                 }
                 val filteredWithoutFocus = filteredDraftIndices.filterNot { it == focusedDraftIndex }
                 if (filteredWithoutFocus.isEmpty()) {
