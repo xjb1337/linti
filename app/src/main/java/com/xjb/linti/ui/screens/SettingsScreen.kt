@@ -57,6 +57,7 @@ import com.xjb.linti.domain.ColorTheme
 import com.xjb.linti.domain.ThemeColorSource
 import com.xjb.linti.domain.ThemeSeedPresets
 import com.xjb.linti.ui.LintiViewModel
+import com.xjb.linti.ui.LanWebUiState
 import com.xjb.linti.ui.StudySummary
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
@@ -73,6 +74,8 @@ import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalLintiFilledIcons
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
+import com.xjb.linti.ui.theme.isExpanded
+import com.xjb.linti.ui.theme.rememberLintiWindowSize
 
 @Composable
 fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {}) {
@@ -87,6 +90,7 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
     val lanWebState by viewModel.lanWebState.collectAsStateWithLifecycle()
     val palette = LocalLintiPalette.current
     val filledIcons = LocalLintiFilledIcons.current
+    val windowSize = rememberLintiWindowSize()
     val colorSummary = appearanceColorSummary(appearanceConfig)
     var summary by remember { mutableStateOf<StudySummary?>(null) }
 
@@ -174,86 +178,146 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                     }
                 }
             }
-            item {
-                Column(
-                    modifier = Modifier.animateItem(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SectionHeader(title = "学习与外观")
-                    LintiCard(shapeRadius = LintiRadius.lg) {
-                        Column {
-                            LintiMenuRow(
-                                icon = if (filledIcons) Icons.Filled.Palette else Icons.Outlined.Palette,
-                                title = "外观",
-                                subtitle = "${appearanceMode.label} · $colorSummary · ${fontScale.label}",
-                                onClick = { onNavigate(Routes.SettingsAppearance) },
+            if (windowSize.isExpanded) {
+                item(key = "settings-expanded-groups") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.md),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(LintiSpacing.md),
+                        ) {
+                            SettingsLearningAndAiGroups(
+                                appearanceLabel = "${appearanceMode.label} · $colorSummary · ${fontScale.label}",
+                                dailyStudyGoal = dailyStudyGoal,
+                                aiSubtitle = formatAiServiceSubtitle(settings),
+                                filledIcons = filledIcons,
+                                onNavigate = onNavigate,
                             )
-                            ThinDivider()
-                            LintiMenuRow(
-                                icon = if (filledIcons) Icons.Filled.TaskAlt else Icons.Outlined.TaskAlt,
-                                title = "练习设置",
-                                subtitle = dailyStudyGoal?.let { "每日新卡目标 $it 题" } ?: "每日新卡目标关闭",
-                                onClick = { onNavigate(Routes.SettingsStudy) },
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(LintiSpacing.md),
+                        ) {
+                            SettingsDataGroups(
+                                lanWebState = lanWebState,
+                                filledIcons = filledIcons,
+                                onNavigate = onNavigate,
                             )
                         }
                     }
+                }
+            } else {
+                item(key = "settings-learning-ai") {
+                    SettingsLearningAndAiGroups(
+                        appearanceLabel = "${appearanceMode.label} · $colorSummary · ${fontScale.label}",
+                        dailyStudyGoal = dailyStudyGoal,
+                        aiSubtitle = formatAiServiceSubtitle(settings),
+                        filledIcons = filledIcons,
+                        onNavigate = onNavigate,
+                        modifier = Modifier.animateItem(),
+                    )
+                }
+                item(key = "settings-data") {
+                    SettingsDataGroups(
+                        lanWebState = lanWebState,
+                        filledIcons = filledIcons,
+                        onNavigate = onNavigate,
+                        modifier = Modifier.animateItem(),
+                    )
                 }
             }
-            item {
-                Column(
-                    modifier = Modifier.animateItem(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SectionHeader(title = "AI 与识题")
-                    LintiCard(shapeRadius = LintiRadius.lg) {
-                        Column {
-                            LintiMenuRow(
-                                icon = if (filledIcons) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
-                                title = "AI 服务",
-                                subtitle = formatAiServiceSubtitle(settings),
-                                onClick = { onNavigate(Routes.SettingsAi) },
-                            )
-                        }
-                    }
-                }
+        }
+    }
+}
+
+@Composable
+private fun SettingsLearningAndAiGroups(
+    appearanceLabel: String,
+    dailyStudyGoal: Int?,
+    aiSubtitle: String,
+    filledIcons: Boolean,
+    onNavigate: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SectionHeader(title = "学习与外观")
+        LintiCard(shapeRadius = LintiRadius.lg) {
+            Column {
+                LintiMenuRow(
+                    icon = if (filledIcons) Icons.Filled.Palette else Icons.Outlined.Palette,
+                    title = "外观",
+                    subtitle = appearanceLabel,
+                    onClick = { onNavigate(Routes.SettingsAppearance) },
+                )
+                ThinDivider()
+                LintiMenuRow(
+                    icon = if (filledIcons) Icons.Filled.TaskAlt else Icons.Outlined.TaskAlt,
+                    title = "练习设置",
+                    subtitle = dailyStudyGoal?.let { "每日新卡目标 $it 题" } ?: "每日新卡目标关闭",
+                    onClick = { onNavigate(Routes.SettingsStudy) },
+                )
             }
-            item {
-                Column(
-                    modifier = Modifier.animateItem(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    SectionHeader(title = "数据、连接与关于")
-                    LintiCard(shapeRadius = LintiRadius.lg) {
-                        Column {
-                            LintiMenuRow(
-                                icon = if (filledIcons) Icons.Filled.Devices else Icons.Outlined.Devices,
-                                title = "电脑 / 平板刷题",
-                                subtitle = if (lanWebState.running) {
-                                    val endpoint = lanWebState.primaryAddress?.let { "${it.ip}:${lanWebState.port}" }
-                                        ?: "端口 ${lanWebState.port}"
-                                    "运行中 · $endpoint"
-                                } else {
-                                    "未开启"
-                                },
-                                onClick = { onNavigate(Routes.SettingsLanWeb) },
-                            )
-                            ThinDivider()
-                            LintiMenuRow(
-                                icon = if (filledIcons) Icons.Filled.Storage else Icons.Outlined.Storage,
-                                title = "数据备份",
-                                subtitle = "导出 · 恢复 · 示例题库",
-                                onClick = { onNavigate(Routes.SettingsData) },
-                            )
-                            ThinDivider()
-                            LintiMenuRow(
-                                icon = if (filledIcons) Icons.Filled.Info else Icons.Outlined.Info,
-                                title = "关于与更新",
-                                subtitle = "v${BuildConfig.VERSION_NAME}",
-                                onClick = { onNavigate(Routes.SettingsAbout) },
-                            )
-                        }
-                    }
-                }
+        }
+        Spacer(Modifier.height(6.dp))
+        SectionHeader(title = "AI 与识题")
+        LintiCard(shapeRadius = LintiRadius.lg) {
+            Column {
+                LintiMenuRow(
+                    icon = if (filledIcons) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
+                    title = "AI 服务",
+                    subtitle = aiSubtitle,
+                    onClick = { onNavigate(Routes.SettingsAi) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsDataGroups(
+    lanWebState: LanWebUiState,
+    filledIcons: Boolean,
+    onNavigate: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        SectionHeader(title = "数据、连接与关于")
+        LintiCard(shapeRadius = LintiRadius.lg) {
+            Column {
+                LintiMenuRow(
+                    icon = if (filledIcons) Icons.Filled.Devices else Icons.Outlined.Devices,
+                    title = "电脑 / 平板刷题",
+                    subtitle = if (lanWebState.running) {
+                        val endpoint = lanWebState.primaryAddress?.let { "${it.ip}:${lanWebState.port}" }
+                            ?: "端口 ${lanWebState.port}"
+                        "运行中 · $endpoint"
+                    } else {
+                        "未开启"
+                    },
+                    onClick = { onNavigate(Routes.SettingsLanWeb) },
+                )
+                ThinDivider()
+                LintiMenuRow(
+                    icon = if (filledIcons) Icons.Filled.Storage else Icons.Outlined.Storage,
+                    title = "数据备份",
+                    subtitle = "导出 · 恢复 · 示例题库",
+                    onClick = { onNavigate(Routes.SettingsData) },
+                )
+                ThinDivider()
+                LintiMenuRow(
+                    icon = if (filledIcons) Icons.Filled.Info else Icons.Outlined.Info,
+                    title = "关于与更新",
+                    subtitle = "v${BuildConfig.VERSION_NAME}",
+                    onClick = { onNavigate(Routes.SettingsAbout) },
+                )
             }
         }
     }

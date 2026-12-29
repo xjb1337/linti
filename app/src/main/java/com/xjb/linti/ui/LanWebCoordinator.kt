@@ -7,6 +7,7 @@ import android.net.Network
 import android.net.NetworkRequest
 import com.xjb.linti.data.lanweb.LanWebController
 import com.xjb.linti.data.lanweb.LanWebForegroundService
+import com.xjb.linti.data.lanweb.LanImportQueue
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -20,6 +21,7 @@ internal class LanWebCoordinator(
     private val application: Application,
     private val controller: LanWebController,
     private val scope: CoroutineScope? = null,
+    importQueue: LanImportQueue? = null,
 ) {
     val state: StateFlow<LanWebUiState> = controller.state
 
@@ -28,6 +30,7 @@ internal class LanWebCoordinator(
     private var startupTimeoutJob: Job? = null
 
     init {
+        controller.attachImportQueue(importQueue)
         if (scope != null) {
             stateObserverJob = scope.launch {
                 controller.state
@@ -84,6 +87,7 @@ internal class LanWebCoordinator(
         stateObserverJob?.cancel()
         stateObserverJob = null
         unregisterNetworkCallback()
+        controller.attachImportQueue(null)
     }
 
     private companion object {

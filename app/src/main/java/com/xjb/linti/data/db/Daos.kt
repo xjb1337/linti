@@ -179,6 +179,9 @@ interface QuestionDao {
     @Query("SELECT * FROM questions ORDER BY id ASC")
     suspend fun getAll(): List<QuestionEntity>
 
+    @Query("SELECT * FROM questions ORDER BY created_at DESC, id DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int): List<QuestionEntity>
+
     @Query(
         """
         SELECT * FROM questions

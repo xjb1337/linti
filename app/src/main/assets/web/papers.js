@@ -7,6 +7,7 @@
  */
 
 import { clearChildren, h, icon } from './state.js';
+import { patchRoot } from './dom-patch.js';
 
 const SOURCE_LABELS = {
   OFFICIAL: '官方发布',
@@ -205,8 +206,7 @@ function paintPapers(ctx) {
   if (!activeRoot) return;
   const useCtx = ctx || activeCtx;
   if (!useCtx) return;
-  clearChildren(activeRoot);
-  activeRoot.appendChild(buildPapersPage(useCtx));
+  patchRoot(activeRoot, buildPapersPage(useCtx));
 }
 
 function renderPaperCard(paper, ctx, showBankName) {

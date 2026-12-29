@@ -816,6 +816,8 @@ class LintiRepository(
 
     suspend fun getQuestions(bankId: Long): List<Question> = attachImages(questionDao.getByBank(bankId))
     suspend fun getAllQuestions(): List<Question> = attachImages(questionDao.getAll())
+    suspend fun getRecentQuestions(limit: Int = 20): List<Question> =
+        attachImages(questionDao.getRecent(limit.coerceIn(1, 100)))
     suspend fun getQuestion(questionId: Long): Question? = questionDao.getById(questionId)?.let { attachImages(listOf(it)).first() }
     fun observeQuestion(questionId: Long): Flow<Question?> = combine(
         questionDao.observeById(questionId),
@@ -1215,12 +1217,22 @@ class LintiRepository(
     }
 
     suspend fun saveImportReviewDraft(jobId: Long, snapshot: ImportReviewSnapshot) {
-        val now = System.currentTimeMillis()
+        saveImportReviewDraft(jobId, snapshot, System.currentTimeMillis())
+    }
+
+    /**
+     * 以调用方给定的单调 revision 保存校对草稿，供局域网端做 baseRevision 冲突校验与双端同步。
+     */
+    suspend fun saveImportReviewDraft(jobId: Long, snapshot: ImportReviewSnapshot, updatedAt: Long) {
+        val now = updatedAt
         val updated = withImageReferenceLock {
             database.withTransaction { saveImportReviewDraftLocked(jobId, snapshot, now) }
         }
         if (updated) emitSync("imports")
     }
+
+    suspend fun getImportReviewDraftRevision(jobId: Long): Long? =
+        withContext(Dispatchers.IO) { importReviewDraftDao.getByJobId(jobId)?.updatedAt }
 
     suspend fun lookupImportReviewDraft(jobId: Long): ImportReviewDraftLookup {
         val stored = database.withTransaction {

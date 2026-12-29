@@ -14,6 +14,10 @@ import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
 import com.xjb.linti.ui.theme.LocalHazeState
 import com.xjb.linti.ui.theme.LocalRootHazeActive
 import com.xjb.linti.ui.theme.LocalUnconsumedTopInset
+import com.xjb.linti.ui.theme.LintiWindowSize
+import com.xjb.linti.ui.theme.lintiWindowSizeFor
+import com.xjb.linti.ui.theme.isExpanded
+import com.xjb.linti.ui.theme.rememberLintiWindowSize
 import com.xjb.linti.ui.theme.isRobolectricEnvironment
 import com.xjb.linti.domain.BottomBarStyle
 import com.xjb.linti.domain.LiquidGlassLevel
@@ -82,7 +86,6 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NamedNavArgument
@@ -253,7 +256,8 @@ fun LintiRoot(viewModel: LintiViewModel) {
         label = "sheet-backdrop-blur",
     )
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-    val useNavigationRail = shouldUseNavigationRail(maxWidth)
+    val windowSize = lintiWindowSizeFor(maxWidth)
+    val useNavigationRail = windowSize != LintiWindowSize.Compact
     val showNavigationRail = showBottomBar && useNavigationRail
     val showBottomNav = showBottomBar && !useNavigationRail
     val floatingBottomBar = showBottomNav && appearanceConfig.bottomBarStyle == BottomBarStyle.FLOATING
@@ -553,8 +557,19 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 val batchCounts = remember(visibleQuestionSummaries, masteredIds) {
                     bankQuestionFilterCounts(visibleQuestionSummaries, masteredIds)
                 }
+                val bankWindowSize = rememberLintiWindowSize()
+                var selectedQuestionId by rememberSaveable(bankId) { mutableStateOf<Long?>(null) }
                 LaunchedEffect(batchFiltered) {
                     batchState.pruneVisible(batchFiltered.mapTo(HashSet()) { it.id })
+                }
+                LaunchedEffect(bankWindowSize, batchFiltered) {
+                    if (bankWindowSize.isExpanded) {
+                        if (selectedQuestionId == null || batchFiltered.none { it.id == selectedQuestionId }) {
+                            selectedQuestionId = batchFiltered.firstOrNull()?.id
+                        }
+                    } else {
+                        selectedQuestionId = null
+                    }
                 }
                 BankHomeScreen(
                     viewModel = viewModel,
@@ -619,6 +634,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                             filtered = batchFiltered,
                             counts = batchCounts,
                             state = batchState,
+                            selectedQuestionId = if (bankWindowSize.isExpanded) selectedQuestionId else null,
                             onPracticeFiltered = { ids ->
                                 viewModel.launchTask {
                                     val result = viewModel.startFilteredBankQuiz(bankId, ids)
@@ -630,7 +646,11 @@ fun LintiRoot(viewModel: LintiViewModel) {
                                 }
                             },
                             onQuestionClick = { questionId ->
-                                navController.navigate(Routes.questionEdit(questionId))
+                                if (bankWindowSize.isExpanded) {
+                                    selectedQuestionId = questionId
+                                } else {
+                                    navController.navigate(Routes.questionEdit(questionId))
+                                }
                             },
                             onMarkReviewed = { ids ->
                                 viewModel.markQuestionsReviewedBatch(ids)
@@ -651,6 +671,23 @@ fun LintiRoot(viewModel: LintiViewModel) {
                         }
                     } else {
                         null
+                    },
+                    selectedQuestionId = selectedQuestionId,
+                    onOpenQuestion = { questionId ->
+                        navController.navigate(Routes.questionEdit(questionId))
+                    },
+                    onPracticeQuestion = { questionId ->
+                        viewModel.launchTask {
+                            val result = viewModel.startSingleQuestionQuiz(questionId)
+                            if (result.started) {
+                                navController.navigate(Routes.Quiz)
+                            } else {
+                                viewModel.showMessage(result.message ?: "无法开始练习")
+                            }
+                        }
+                    },
+                    onMarkQuestionReviewed = { questionId ->
+                        viewModel.markQuestionsReviewedBatch(setOf(questionId))
                     },
                 )
                 BankDetailBatchDialogs(
@@ -1030,11 +1067,7 @@ private fun LintiToastCapsule(
     }
 }
 
-internal val TabletNavigationRailBreakpoint = 600.dp
 internal val TabletContentMaxWidth = 960.dp
-
-internal fun shouldUseNavigationRail(width: Dp): Boolean =
-    width >= TabletNavigationRailBreakpoint
 
 @Composable
 internal fun LintiNavigationRail(

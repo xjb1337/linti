@@ -108,6 +108,10 @@ class AppContainer(
         quizPreferences = quizPreferences,
         scope = appScope,
         aiExplanationRepository = aiExplanationRepository,
+        allowedPreviewRoots = listOf(
+            File(applicationContext.cacheDir, "ai_import"),
+            imageStore.directory,
+        ),
     )
 
     fun start() {

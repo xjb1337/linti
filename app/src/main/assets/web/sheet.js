@@ -13,6 +13,7 @@ import {
   getQuestionDisplayType,
   isQuestionFlagged as isIdFlagged,
 } from './state.js';
+import { patchChildren } from './dom-patch.js';
 
 const LONG_GROUP_THRESHOLD = 60;
 
@@ -167,7 +168,6 @@ export function renderAnswerSheet(container, opts) {
     : BASE_FILTERS;
   const effectiveFilter = filters.some((f) => f.id === filter) ? filter : 'all';
 
-  clearChildren(container);
   const stats = computeSheetStats(questions, filterOpts);
   const collapsedStore = getCollapsedStore(opts);
   const currentQ = questions[currentIndex] || null;
@@ -485,7 +485,7 @@ export function renderAnswerSheet(container, opts) {
     );
   }
 
-  container.append(...nodes.filter(Boolean));
+  patchChildren(container, nodes.filter(Boolean));
 
   // Keep active cell scrolled into view gently when visible
   window.requestAnimationFrame(() => {

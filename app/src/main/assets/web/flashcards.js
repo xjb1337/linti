@@ -17,6 +17,7 @@ import {
   h,
   icon,
 } from './state.js';
+import { patchRoot } from './dom-patch.js';
 
 export const FLASHCARD_RATINGS = [
   { value: 'AGAIN', key: '1', label: '重来', tone: 'again', fallbackInterval: '10 分钟后' },
@@ -309,8 +310,7 @@ function paintFlashcards(ctx) {
   if (!activeRoot) return;
   const useCtx = ctx || activeCtx;
   if (!useCtx) return;
-  clearChildren(activeRoot);
-  activeRoot.appendChild(buildFlashcardsPage(useCtx));
+  patchRoot(activeRoot, buildFlashcardsPage(useCtx));
 }
 
 function renderCardImages(images, onOpenLightbox) {

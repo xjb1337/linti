@@ -10,6 +10,7 @@ import {
   TYPE_SHORT_LABELS,
   formatShortDate,
 } from './state.js';
+import { patchRoot } from './dom-patch.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -172,7 +173,6 @@ function buildTrendSvgChart(points) {
  */
 export function renderStatsView(root, ctx) {
   if (!root || !ctx?.state) return;
-  clearChildren(root);
 
   const { state } = ctx;
   const st = state.stats || {};
@@ -243,7 +243,7 @@ export function renderStatsView(root, ctx) {
     page.appendChild(
       h('div', { className: 'stats-loading-card' }, h('div', { className: 'boot-spinner' }), h('span', null, '正在汇总学习数据…')),
     );
-    root.appendChild(page);
+    patchRoot(root, page);
     return;
   }
 
@@ -261,12 +261,12 @@ export function renderStatsView(root, ctx) {
         ),
       ),
     );
-    root.appendChild(page);
+    patchRoot(root, page);
     return;
   }
 
   if (!data) {
-    root.appendChild(page);
+    patchRoot(root, page);
     ctx.onRefreshStats?.();
     return;
   }
@@ -444,5 +444,5 @@ export function renderStatsView(root, ctx) {
 
   const lowerGrid = h('div', { className: 'stats-lower-grid' }, typeCard, weakChaptersCard);
   page.append(...[kpiGrid, trendCard, lowerGrid, weakTagsCard].filter(Boolean));
-  root.appendChild(page);
+  patchRoot(root, page);
 }

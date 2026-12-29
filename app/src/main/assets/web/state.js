@@ -32,7 +32,7 @@ export const FONT_SHORT_LABELS = {
   xl: '特',
 };
 
-export const ROUTES = ['study', 'bank', 'flashcards', 'papers', 'wrong', 'collections', 'stats', 'quiz', 'exam', 'exam-result', 'exam-review'];
+export const ROUTES = ['study', 'bank', 'import', 'flashcards', 'papers', 'wrong', 'collections', 'stats', 'quiz', 'exam', 'exam-result', 'exam-review'];
 
 export const QUESTION_DISPLAY_TYPES = ['SINGLE', 'MULTI', 'X_PAIR', 'JUDGE', 'FILL', 'ESSAY'];
 export const TYPE_ORDER = QUESTION_DISPLAY_TYPES;
@@ -762,7 +762,8 @@ export function h(tag, props = null, ...children) {
   const el = document.createElement(tag);
   if (props) {
     for (const [key, value] of Object.entries(props)) {
-      if (value === null || value === undefined || value === false) continue;
+      if (value === null || value === undefined) continue;
+      if (value === false && !['checked', 'disabled', 'selected', 'open', 'hidden'].includes(key)) continue;
       if (key === 'className') {
         el.className = String(value);
       } else if (key === 'dataset' && typeof value === 'object') {
@@ -774,13 +775,18 @@ export function h(tag, props = null, ...children) {
       } else if (key === 'style' && typeof value === 'object') {
         Object.assign(el.style, value);
       } else if (key.startsWith('on') && typeof value === 'function') {
-        el.addEventListener(key.slice(2).toLowerCase(), value);
+        const eventName = key.slice(2).toLowerCase();
+        el.addEventListener(eventName, value);
+        if (!Array.isArray(el._lintiListeners)) el._lintiListeners = [];
+        el._lintiListeners.push([eventName, value]);
       } else if (key === 'textContent') {
         el.textContent = String(value);
       } else if (key === 'checked' || key === 'disabled' || key === 'selected' || key === 'open' || key === 'hidden') {
         el[key] = Boolean(value);
+        if (key === 'checked') el._lintiChecked = Boolean(value);
       } else if (key === 'value') {
         el.value = String(value);
+        el._lintiValue = String(value);
       } else {
         el.setAttribute(key, value === true ? '' : String(value));
       }
@@ -938,6 +944,8 @@ const ICON_PATHS = {
   refresh: [['path', { d: 'M21 12a9 9 0 1 1-2.64-6.36' }], ['polyline', { points: '21 3 21 9 15 9' }]],
   rotateCcw: [['polyline', { points: '1 4 1 10 7 10' }], ['path', { d: 'M3.51 15a9 9 0 1 0 2.13-9.36L1 10' }]],
   zoomIn: [['circle', { cx: '11', cy: '11', r: '7' }], ['line', { x1: '21', y1: '21', x2: '16.65', y2: '16.65' }], ['line', { x1: '11', y1: '8', x2: '11', y2: '14' }], ['line', { x1: '8', y1: '11', x2: '14', y2: '11' }]],
+  zoomOut: [['circle', { cx: '11', cy: '11', r: '7' }], ['line', { x1: '21', y1: '21', x2: '16.65', y2: '16.65' }], ['line', { x1: '8', y1: '11', x2: '14', y2: '11' }]],
+  plus: [['line', { x1: '12', y1: '5', x2: '12', y2: '19' }], ['line', { x1: '5', y1: '12', x2: '19', y2: '12' }]],
   listOrdered: [['line', { x1: '10', y1: '6', x2: '21', y2: '6' }], ['line', { x1: '10', y1: '12', x2: '21', y2: '12' }], ['line', { x1: '10', y1: '18', x2: '21', y2: '18' }], ['path', { d: 'M4 6h1v4' }], ['path', { d: 'M4 10h2' }], ['path', { d: 'M6 18H4c0-1 2-2 2-3s-1-1.5-2-1' }]],
   checkCircle: [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M9 12l2 2 4-4' }]],
   xCircle: [['circle', { cx: '12', cy: '12', r: '9' }], ['path', { d: 'M15 9l-6 6M9 9l6 6' }]],

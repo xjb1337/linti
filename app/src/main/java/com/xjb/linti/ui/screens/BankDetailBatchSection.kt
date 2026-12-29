@@ -158,6 +158,7 @@ fun LazyListScope.bankDetailBatchItems(
     filtered: List<BankQuestionSummary>,
     counts: Map<BankQuestionFilter, Int>,
     state: BankDetailBatchState,
+    selectedQuestionId: Long? = null,
     onPracticeFiltered: (List<Long>) -> Unit,
     onQuestionClick: ((Long) -> Unit)? = null,
     onMarkReviewed: (Set<Long>) -> Unit = {},
@@ -273,6 +274,7 @@ fun LazyListScope.bankDetailBatchItems(
                 item = item,
                 batchMode = state.batchMode,
                 selected = item.id in state.selectedIds,
+                highlighted = !state.batchMode && item.id == selectedQuestionId,
                 onClick = {
                     if (state.batchMode) {
                         state.toggleSelected(item.id)
@@ -397,6 +399,7 @@ private fun BankQuestionSwipeRow(
     item: BankQuestionSummary,
     batchMode: Boolean,
     selected: Boolean,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
     onQuickReview: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -454,6 +457,7 @@ private fun BankQuestionSwipeRow(
                 item = item,
                 batchMode = batchMode,
                 selected = selected,
+                highlighted = highlighted,
                 onClick = onClick,
             )
         }
@@ -462,6 +466,7 @@ private fun BankQuestionSwipeRow(
             item = item,
             batchMode = batchMode,
             selected = selected,
+            highlighted = highlighted,
             onClick = onClick,
             modifier = modifier,
         )
@@ -473,14 +478,19 @@ private fun BankQuestionRowCard(
     item: BankQuestionSummary,
     batchMode: Boolean,
     selected: Boolean,
+    highlighted: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
     val isDark = palette.background.luminance() < 0.25f
     val shape = RoundedCornerShape(LintiRadius.md)
-    val container = if (batchMode && selected) palette.primaryPale else palette.surface
-    val borderColor = if (batchMode && selected) {
+    val container = when {
+        batchMode && selected -> palette.primaryPale
+        highlighted -> palette.primaryPale.copy(alpha = 0.72f)
+        else -> palette.surface
+    }
+    val borderColor = if ((batchMode && selected) || highlighted) {
         palette.primary.copy(alpha = 0.55f)
     } else {
         (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.7f)

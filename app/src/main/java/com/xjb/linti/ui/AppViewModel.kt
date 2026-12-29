@@ -143,12 +143,6 @@ class LintiViewModel(
         onMessage = ::showMessage,
     )
 
-    private val lanWebCoordinator = LanWebCoordinator(
-        application = application,
-        controller = container.lanWebController,
-        scope = viewModelScope,
-    )
-
     private val importOcr = ImportOcrCoordinator(
         application = application,
         container = container,
@@ -158,6 +152,13 @@ class LintiViewModel(
         releaseQuestionImages = ::releaseQuestionImages,
         onMessage = ::showMessage,
         onToast = ::showToast,
+    )
+
+    private val lanWebCoordinator = LanWebCoordinator(
+        application = application,
+        controller = container.lanWebController,
+        scope = viewModelScope,
+        importQueue = importOcr,
     )
 
     internal val aiQuestionCoordinator: AiQuestionCoordinator = AiQuestionCoordinator(
@@ -1474,11 +1475,13 @@ class LintiViewModel(
 
     private fun queryDisplayName(uri: Uri): String? {
         val resolver = getApplication<Application>().contentResolver
-        return resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
-            }
+        return runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+                }
+        }.getOrNull()
     }
 
     class Factory(

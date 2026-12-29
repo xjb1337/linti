@@ -82,6 +82,13 @@ import {
   renderPapersView,
   resetPapersViewCache,
 } from './papers.js';
+import {
+  renderImportStudio,
+  stopImportStudioPolling,
+  resetImportStudioCache,
+} from './import-studio.js';
+import { createCommandPalette } from './command-palette.js';
+import { patchNode, patchRoot } from './dom-patch.js';
 
 const HEARTBEAT_INTERVAL_MS = 30_000;
 const HEARTBEAT_IDLE_LIMIT_MS = 25 * 60_000;
@@ -543,6 +550,177 @@ const api = createApiClient({
     }
   },
 });
+
+const commandPalette = createCommandPalette({
+  getCommands: () => (state.view === 'app' ? buildAppCommands() : []),
+});
+
+function refreshImportStudioFromApp() {
+  const main = document.getElementById('main-canvas');
+  if (main && state.view === 'app' && state.route === 'import') {
+    renderImportStudio(main, getPageCtx());
+  }
+}
+
+function buildAppCommands() {
+  const practiceCommand = (id, title, mode, subtitle) => ({
+    id,
+    group: '刷题动作',
+    title,
+    subtitle: subtitle || '使用当前题库立即开始',
+    icon: 'play',
+    keywords: ['练习', '刷题', mode],
+    run: () => startPractice(mode),
+  });
+  return [
+    {
+      id: 'nav-study',
+      group: '导航',
+      title: '学习工作台',
+      subtitle: '今日进度、继续练习与练习模式',
+      icon: 'home',
+      keywords: ['study', 'home', '今日', '继续'],
+      run: () => navigateTo('study'),
+    },
+    {
+      id: 'nav-bank',
+      group: '导航',
+      title: '题库与搜题',
+      subtitle: '千题窗口化检索、筛选与题目详情',
+      icon: 'search',
+      keywords: ['bank', '题库', '搜题'],
+      run: () => navigateTo('bank'),
+    },
+    {
+      id: 'nav-import',
+      group: '导航',
+      title: '电脑导题 · 校对工作台',
+      subtitle: '拖拽文件/粘贴文本入队，待校对会话与原页预览',
+      icon: 'clipboardCheck',
+      keywords: ['import', 'import-studio', '导题', '校对', '上传', 'ocr'],
+      run: () => navigateTo('import'),
+    },
+    {
+      id: 'nav-wrong',
+      group: '导航',
+      title: '错题本',
+      subtitle: '按错因与题库筛选，重练错题',
+      icon: 'alert',
+      keywords: ['wrong', '错题', '错因'],
+      run: () => navigateTo('wrong'),
+    },
+    {
+      id: 'nav-flashcards',
+      group: '导航',
+      title: '闪卡复习',
+      subtitle: '间隔重复记忆',
+      icon: 'layers',
+      keywords: ['flashcards', '闪卡'],
+      run: () => navigateTo('flashcards'),
+    },
+    {
+      id: 'nav-exam',
+      group: '导航',
+      title: '模拟考试',
+      subtitle: '抽题组卷、限时模考与历史复盘',
+      icon: 'clipboardCheck',
+      keywords: ['exam', '模考', '考试'],
+      run: () => navigateTo('exam'),
+    },
+    {
+      id: 'nav-stats',
+      group: '导航',
+      title: '学习统计',
+      subtitle: '正确率、趋势与薄弱知识点',
+      icon: 'barChart',
+      keywords: ['stats', '统计', '数据'],
+      run: () => navigateTo('stats'),
+    },
+    {
+      id: 'nav-papers',
+      group: '导航',
+      title: '真题套卷',
+      subtitle: '按试卷练习与考试',
+      icon: 'fileText',
+      keywords: ['papers', '真题', '套卷'],
+      run: () => navigateTo('papers'),
+    },
+    {
+      id: 'nav-collections',
+      group: '导航',
+      title: '收藏与笔记',
+      subtitle: '我的收藏、笔记与已斩题',
+      icon: 'bookmark',
+      keywords: ['collections', '收藏', '笔记'],
+      run: () => navigateTo('collections'),
+    },
+    {
+      id: 'search-bank',
+      group: '刷题动作',
+      title: '搜题：在题库中搜索',
+      subtitle: '跳到题库并聚焦搜索框',
+      icon: 'search',
+      keywords: ['search', '搜题', '查找'],
+      run: () => {
+        navigateTo('bank');
+        window.setTimeout(() => document.getElementById('bank-search-input')?.focus(), 120);
+      },
+    },
+    practiceCommand('practice-sequence', '顺序练习', 'SEQUENCE', '按题库顺序继续一轮'),
+    practiceCommand('practice-random', '随机练习', 'RANDOM', '随机抽取当前题库题目'),
+    practiceCommand('practice-wrong', '错题重练', 'WRONG', '集中重练待复习错题'),
+    practiceCommand('practice-favorite', '收藏练习', 'FAVORITE', '只练收藏题目'),
+    practiceCommand('practice-topic', '专项练习', 'TOPIC', '按题型 / 标签专项突破'),
+    {
+      id: 'bank-picker',
+      group: '导航',
+      title: '切换当前题库',
+      subtitle: '打开题库选择器',
+      icon: 'book',
+      keywords: ['bank', '题库', '切换'],
+      run: () => openBankPicker(),
+    },
+    {
+      id: 'theme-light',
+      group: '主题',
+      title: '主题：深墨清纸',
+      subtitle: '明亮中性色，适合白天与高对比阅读',
+      icon: 'sparkles',
+      keywords: ['theme', 'light', '深墨', '清纸', '浅色'],
+      run: () => setTheme('light'),
+    },
+    {
+      id: 'theme-paper',
+      group: '主题',
+      title: '主题：宣纸墨韵',
+      subtitle: '暖调纸感，适合长时间刷题',
+      icon: 'sparkles',
+      keywords: ['theme', 'paper', '宣纸', '护眼'],
+      run: () => setTheme('paper'),
+    },
+    {
+      id: 'theme-dark',
+      group: '主题',
+      title: '主题：极客炭墨',
+      subtitle: '深墨暗色，适合夜间与极客风格',
+      icon: 'sparkles',
+      keywords: ['theme', 'dark', '深墨', '炭墨', '极客', '暗色'],
+      run: () => setTheme('dark'),
+    },
+    {
+      id: 'shortcuts',
+      group: '帮助',
+      title: '快捷键说明',
+      subtitle: '查看作答、切题与伴学栏快捷键',
+      icon: 'keyboard',
+      keywords: ['shortcut', 'keyboard', '快捷键', '?'],
+      run: () => {
+        state.shortcutsOpen = true;
+        renderOverlays();
+      },
+    },
+  ];
+}
 
 async function handleManualRetry() {
   try {
@@ -2101,7 +2279,7 @@ function navigateToRouteSilently(route, replace = false, query = null) {
 }
 
 function navigateTo(route, query = null, opts = {}) {
-  const allowedRoutes = ['study', 'bank', 'flashcards', 'papers', 'wrong', 'collections', 'stats', 'quiz', 'exam', 'exam-result', 'exam-review'];
+  const allowedRoutes = ['study', 'bank', 'import', 'flashcards', 'papers', 'wrong', 'collections', 'stats', 'quiz', 'exam', 'exam-result', 'exam-review'];
   const safe = allowedRoutes.includes(route) ? route : 'study';
   if (safe === 'quiz' && (!Array.isArray(state.quiz.questions) || state.quiz.questions.length === 0)) {
     restoreQuizSessionFromSnapshot().then((ok) => {
@@ -2136,6 +2314,9 @@ function performRouteTransition(safe, query = null, opts = {}) {
   if (state.route === 'quiz' && safe !== 'quiz') {
     teardownQuizSession();
   }
+  if (state.route === 'import' && safe !== 'import') {
+    stopImportStudioPolling();
+  }
   currentRouteParams = new URLSearchParams();
   if (query && typeof query === 'object') {
     for (const [k, v] of Object.entries(query)) {
@@ -2151,6 +2332,15 @@ function performRouteTransition(safe, query = null, opts = {}) {
   examSubmitModalOpen = false;
   navigateToRouteSilently(safe, false, query);
   render();
+  const mainCanvas = document.getElementById('main-canvas');
+  if (mainCanvas && typeof mainCanvas.classList !== 'undefined') {
+    mainCanvas.classList.remove('route-enter');
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => mainCanvas.classList.add('route-enter'));
+    } else {
+      mainCanvas.classList.add('route-enter');
+    }
+  }
   window.scrollTo({ top: 0, behavior: 'auto' });
   if (safe === 'study' && !opts?.skipSummaryRefresh) {
     refreshSummary();
@@ -2203,6 +2393,9 @@ function buildShellProps() {
       state.shortcutsOpen = true;
       renderOverlays();
     },
+    onOpenCommandPalette: () => {
+      commandPalette?.open();
+    },
     onLogout: logout,
     onRetryConnection: handleManualRetry,
     sidebarCollapsed: Boolean(state.sidebarCollapsed),
@@ -2217,11 +2410,11 @@ function refreshShellChrome() {
   if (!shell) return;
   const props = buildShellProps();
   const oldSidebar = shell.querySelector('.app-sidebar');
-  if (oldSidebar) oldSidebar.replaceWith(renderSidebar(props));
+  if (oldSidebar) patchNode(oldSidebar, renderSidebar(props));
   const oldHeader = shell.querySelector('.mobile-shell-header');
-  if (oldHeader) oldHeader.replaceWith(renderMobileShellHeader(props));
+  if (oldHeader) patchNode(oldHeader, renderMobileShellHeader(props));
   const oldNav = shell.querySelector('.mobile-bottom-nav');
-  if (oldNav) oldNav.replaceWith(renderMobileBottomNav(props));
+  if (oldNav) patchNode(oldNav, renderMobileBottomNav(props));
 }
 
 function getPageCtx() {
@@ -2239,6 +2432,8 @@ function getPageCtx() {
     refreshSummary,
     refreshShellChrome,
     onRefreshStats: () => refreshStats(true),
+    openCommandPalette: () => commandPalette?.open(),
+    refreshImportStudio: () => refreshImportStudioFromApp(),
     onStatsScopeChange: (scope) => {
       state.stats.scope = scope === 'all' ? 'all' : 'bank';
       refreshStats(true);
@@ -2265,6 +2460,8 @@ function renderRouteContent() {
     renderWorkbench(main, ctx);
   } else if (state.route === 'bank') {
     renderBankBrowse(main, ctx);
+  } else if (state.route === 'import') {
+    renderImportStudio(main, ctx);
   } else if (state.route === 'flashcards') {
     renderFlashcardsView(main, ctx);
   } else if (state.route === 'papers') {
@@ -2830,23 +3027,28 @@ function render() {
     if (state.route === 'quiz') {
       mountQuizWorkspace();
     } else {
-      clearChildren(appRoot);
-      const props = buildShellProps();
-      const mainCanvas = h('main', { id: 'main-canvas', className: 'app-canvas' });
-      const appMain = h(
-        'div',
-        { className: 'app-main' },
-        renderMobileShellHeader(props),
-        mainCanvas,
-      );
-      const shell = h(
-        'div',
-        { className: `app-frame${state.sidebarCollapsed && !isMobileViewport() ? ' is-sidebar-collapsed' : ''}` },
-        renderSidebar(props),
-        appMain,
-        renderMobileBottomNav(props),
-      );
-      appRoot.appendChild(shell);
+      const existingFrame = appRoot.querySelector('.app-frame');
+      if (existingFrame && !existingFrame.classList.contains('is-quiz-view')) {
+        refreshShellChrome();
+      } else {
+        clearChildren(appRoot);
+        const props = buildShellProps();
+        const mainCanvas = h('main', { id: 'main-canvas', className: 'app-canvas' });
+        const appMain = h(
+          'div',
+          { className: 'app-main' },
+          renderMobileShellHeader(props),
+          mainCanvas,
+        );
+        const shell = h(
+          'div',
+          { className: `app-frame${state.sidebarCollapsed && !isMobileViewport() ? ' is-sidebar-collapsed' : ''}` },
+          renderSidebar(props),
+          appMain,
+          renderMobileBottomNav(props),
+        );
+        appRoot.appendChild(shell);
+      }
       renderRouteContent();
     }
   }
