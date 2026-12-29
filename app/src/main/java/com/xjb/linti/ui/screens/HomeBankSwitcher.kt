@@ -27,6 +27,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +37,9 @@ import com.xjb.linti.domain.BankSummary
 import com.xjb.linti.ui.components.LintiSearchField
 import com.xjb.linti.ui.components.LintiSheet
 import com.xjb.linti.ui.components.OutlinedActionButton
+import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 internal data class BankSwitcherGroup(
@@ -73,10 +77,11 @@ internal fun BankSwitcherSheet(
     onDismiss: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
     var query by rememberSaveable { mutableStateOf("") }
     val groups = buildBankSwitcherGroups(banks, pinnedIds, query)
     LintiSheet(title = "切换题库", onDismiss = onDismiss) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
             LintiSearchField(
                 query = query,
                 onQueryChange = { query = it },
@@ -88,14 +93,14 @@ internal fun BankSwitcherSheet(
                     .fillMaxWidth()
                     .heightIn(max = 360.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
             ) {
                 if (groups.isEmpty()) {
                     Text(
                         text = "未找到题库",
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.textSecondary,
-                        modifier = Modifier.padding(vertical = 24.dp),
+                        modifier = Modifier.padding(vertical = LintiSpacing.lg),
                     )
                 }
                 groups.forEach { group ->
@@ -104,11 +109,11 @@ internal fun BankSwitcherSheet(
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textTertiary,
-                        modifier = Modifier.padding(vertical = 4.dp),
+                        modifier = Modifier.padding(vertical = LintiSpacing.xxs),
                     )
                     group.banks.forEach { bank ->
                         val isSelected = bank.id == activeBankId
-                        val shape = RoundedCornerShape(8.dp)
+                        val shape = RoundedCornerShape(LintiRadius.md)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -116,15 +121,19 @@ internal fun BankSwitcherSheet(
                                 .clip(shape)
                                 .background(if (isSelected) palette.primaryPale else palette.surface)
                                 .border(
-                                    1.dp,
-                                    if (isSelected) palette.primary.copy(alpha = 0.38f) else palette.line.copy(alpha = 0.7f),
+                                    LintiBorders.hairline,
+                                    if (isSelected) {
+                                        palette.primary.copy(alpha = 0.38f)
+                                    } else {
+                                        (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.7f)
+                                    },
                                     shape,
                                 )
                                 .clickable(role = Role.Button) { onSelect(bank) }
-                                .padding(horizontal = 12.dp, vertical = 4.dp)
+                                .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xxs)
                                 .testTag("switch-bank-${bank.id}"),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                         ) {
                             if (bank.id in pinnedIds) {
                                 Icon(

@@ -1,7 +1,10 @@
 package com.xjb.linti.ui
 
 import android.os.Build
+import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.BackdropBlurController
@@ -975,27 +978,30 @@ private fun LintiToastCapsule(
         ToastTone.Warning -> palette.warning
         ToastTone.Error -> palette.error
     }
-    // TODO(D1): 集成后切到 LintiRadius / LintiSpacing / LintiPalette.xPairAccent。
-    val capsuleShape = RoundedCornerShape(999.dp)
+    val capsuleShape = RoundedCornerShape(LintiRadius.pill)
+    val borderColor = if (isDark) palette.hairlineStrong else palette.line.copy(alpha = 0.95f)
     Surface(
         modifier = modifier.widthIn(max = 560.dp),
         shape = capsuleShape,
         color = palette.surface.copy(alpha = 0.98f),
-        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.95f)),
+        border = BorderStroke(LintiBorders.hairline, borderColor),
         tonalElevation = 0.dp,
         shadowElevation = if (isDark) 0.dp else 3.dp,
     ) {
         Row(
             modifier = Modifier
                 .heightIn(min = 44.dp)
-                .padding(start = 12.dp, end = if (event.actionLabel != null) 4.dp else 12.dp),
+                .padding(
+                    start = LintiSpacing.sm,
+                    end = if (event.actionLabel != null) LintiSpacing.xxs else LintiSpacing.sm,
+                ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         ) {
             Box(
                 modifier = Modifier
                     .size(7.dp)
-                    .clip(RoundedCornerShape(999.dp))
+                    .clip(RoundedCornerShape(LintiRadius.pill))
                     .background(dotColor),
             )
             Text(
@@ -1089,7 +1095,7 @@ internal fun LintiNavigationRail(
             modifier = Modifier
                 .width(0.75.dp)
                 .fillMaxHeight()
-                .background(palette.line.copy(alpha = 0.8f)),
+                .background((if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.8f)),
         )
     }
 }

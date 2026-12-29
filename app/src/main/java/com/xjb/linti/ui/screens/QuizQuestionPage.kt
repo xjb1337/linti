@@ -110,7 +110,11 @@ import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.formatScore
+import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
+import com.xjb.linti.ui.theme.bestOnColor
 import kotlinx.coroutines.launch
 
 internal data class QuizPageSlice(
@@ -563,7 +567,10 @@ internal fun XPairGroupHeader(
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
-    val (xPairFg, xPairBg) = xPairColors(palette)
+    val xPairFg = palette.xPairAccent
+    val xPairBg = palette.xPairSoft
+    val xPairBorder = palette.xPairBorder
+    val onXPairFg = bestOnColor(xPairFg)
     val members = groupMembers.ifEmpty {
         val fallbackIdx = quiz.questions.indexOfFirst { it.questionId == currentQuestion.questionId }.coerceAtLeast(0)
         listOf(fallbackIdx to currentQuestion)
@@ -582,19 +589,19 @@ internal fun XPairGroupHeader(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(LintiRadius.lg))
             .background(xPairBg)
-            .border(1.dp, xPairBorderColor(palette), RoundedCornerShape(12.dp))
-            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .border(LintiBorders.hairline, xPairBorder, RoundedCornerShape(LintiRadius.lg))
+            .padding(horizontal = LintiSpacing.sm, vertical = 6.dp)
             .testTag("quiz-xpair-header"),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 4.dp),
+                .padding(top = LintiSpacing.xxs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         ) {
             Text(
                 text = "X型配对 · 共用备选答案",
@@ -646,13 +653,13 @@ internal fun XPairGroupHeader(
                                 .clip(CircleShape)
                                 .background(if (isCurrent) xPairFg else palette.surface.copy(alpha = 0.9f))
                                 .border(
-                                    width = 1.dp,
-                                    color = if (isCurrent) xPairFg else xPairBorderColor(palette),
+                                    width = LintiBorders.hairline,
+                                    color = if (isCurrent) xPairFg else xPairBorder,
                                     shape = CircleShape,
                                 )
-                                .padding(horizontal = 12.dp, vertical = 5.dp),
+                                .padding(horizontal = LintiSpacing.sm, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
                         ) {
                             if (dotColor != Color.Transparent && !isCurrent) {
                                 Box(
@@ -666,7 +673,7 @@ internal fun XPairGroupHeader(
                                 text = "${idx + 1}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isCurrent) palette.onPrimary else palette.textPrimary,
+                                color = if (isCurrent) onXPairFg else palette.textPrimary,
                                 maxLines = 1,
                             )
                         }
@@ -678,12 +685,12 @@ internal fun XPairGroupHeader(
             Box(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(LintiRadius.md))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         updateStemExpanded(!stemExpanded)
                     }
-                    .padding(horizontal = 4.dp)
+                    .padding(horizontal = LintiSpacing.xxs)
                     .testTag("quiz-xpair-stem-toggle"),
                 contentAlignment = Alignment.CenterStart,
             ) {

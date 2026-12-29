@@ -54,6 +54,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlin.math.hypot
 import org.json.JSONArray
@@ -424,33 +426,33 @@ fun ScratchpadOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Surface(
                 color = palette.surface.copy(alpha = 0.96f),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(LintiRadius.xl),
                 shadowElevation = 2.dp,
             ) {
                 Row(
                     modifier = Modifier
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = LintiSpacing.xs, vertical = LintiSpacing.xxs),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
                 ) {
                     listOf(3f to "细", 6f to "粗").forEach { (w, label) ->
                         val selected = !eraserMode && widthDp == w
                         Box(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(LintiRadius.lg))
                                 .background(if (selected) palette.primaryPale else palette.surface)
                                 .clickable {
                                     eraserMode = false
                                     widthDp = w
                                 }
-                                .padding(horizontal = 8.dp)
+                                .padding(horizontal = LintiSpacing.xs)
                                 .semantics {
                                     contentDescription = "笔粗$label"
                                     role = Role.Button

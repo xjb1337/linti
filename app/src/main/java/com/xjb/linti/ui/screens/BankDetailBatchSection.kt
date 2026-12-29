@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -65,9 +64,10 @@ import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiSheet
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
-
-// TODO(D1): 接入 LintiRadius / LintiSpacing / LintiPalette.xPairAccent 后替换局部尺寸。
 
 enum class BankQuestionFilter(val label: String) {
     ALL("全部"),
@@ -166,7 +166,7 @@ fun LazyListScope.bankDetailBatchItems(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         ) {
             Text(
                 text = "题目管理",
@@ -191,13 +191,13 @@ fun LazyListScope.bankDetailBatchItems(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(palette.background)
-                    .padding(vertical = 4.dp),
+                    .padding(vertical = LintiSpacing.xxs),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     BankQuestionFilter.entries.forEach { filter ->
@@ -212,7 +212,7 @@ fun LazyListScope.bankDetailBatchItems(
                 Box(
                     Modifier
                         .fillMaxWidth()
-                        .height(1.dp)
+                        .height(LintiBorders.hairline)
                         .background(palette.line.copy(alpha = 0.5f)),
                 )
             }
@@ -227,7 +227,7 @@ fun LazyListScope.bankDetailBatchItems(
                     .fillMaxWidth()
                     .heightIn(min = 44.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
             ) {
                 Text(
                     text = "${state.activeFilter.label} · ${filtered.size} 题",
@@ -260,7 +260,7 @@ fun LazyListScope.bankDetailBatchItems(
         item(key = "bank-batch-empty", contentType = "bank-batch-empty") {
             EmptyState(
                 title = "当前筛选下暂无题目",
-                contentPadding = PaddingValues(vertical = 24.dp, horizontal = 12.dp),
+                contentPadding = PaddingValues(vertical = LintiSpacing.lg, horizontal = LintiSpacing.sm),
             )
         }
     } else {
@@ -297,26 +297,32 @@ private fun BatchToggleChip(
     onClick: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val pillShape = RoundedCornerShape(LintiRadius.pill)
     Box(
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .clip(CircleShape)
+            .clip(pillShape)
             .clickable(role = Role.Button, onClick = onClick)
             .testTag("bank-batch-toggle"),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier = Modifier
-                .clip(CircleShape)
+                .clip(pillShape)
                 .background(if (active) palette.primary else palette.surface)
                 .border(
-                    width = 1.dp,
-                    color = if (active) palette.primary else palette.line.copy(alpha = 0.75f),
-                    shape = CircleShape,
+                    width = LintiBorders.hairline,
+                    color = if (active) {
+                        palette.primary
+                    } else {
+                        (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.75f)
+                    },
+                    shape = pillShape,
                 )
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xxs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
         ) {
             Icon(
                 imageVector = Icons.Outlined.Checklist,
@@ -343,27 +349,33 @@ private fun CompactActionChip(
     testTag: String,
 ) {
     val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val pillShape = RoundedCornerShape(LintiRadius.pill)
     val tint = if (primary) palette.primary else palette.textPrimary
     Box(
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .clip(CircleShape)
+            .clip(pillShape)
             .clickable(role = Role.Button, onClick = onClick)
             .testTag(testTag),
         contentAlignment = Alignment.Center,
     ) {
         Row(
             modifier = Modifier
-                .clip(CircleShape)
+                .clip(pillShape)
                 .background(if (primary) palette.primaryPale else palette.surface)
                 .border(
-                    1.dp,
-                    if (primary) palette.primary.copy(alpha = 0.35f) else palette.line.copy(alpha = 0.75f),
-                    CircleShape,
+                    LintiBorders.hairline,
+                    if (primary) {
+                        palette.primary.copy(alpha = 0.35f)
+                    } else {
+                        (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.75f)
+                    },
+                    pillShape,
                 )
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = LintiSpacing.xs, vertical = LintiSpacing.xxs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
         ) {
             if (icon != null) {
                 Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
@@ -411,14 +423,14 @@ private fun BankQuestionSwipeRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(LintiRadius.md))
                         .background(if (active) palette.successSoft else palette.surfaceContainer)
-                        .padding(horizontal = 16.dp),
+                        .padding(horizontal = LintiSpacing.md),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
                     ) {
                         Icon(
                             Icons.Outlined.CheckCircle,
@@ -465,12 +477,13 @@ private fun BankQuestionRowCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
-    val shape = RoundedCornerShape(8.dp)
+    val isDark = palette.background.luminance() < 0.25f
+    val shape = RoundedCornerShape(LintiRadius.md)
     val container = if (batchMode && selected) palette.primaryPale else palette.surface
     val borderColor = if (batchMode && selected) {
         palette.primary.copy(alpha = 0.55f)
     } else {
-        palette.line.copy(alpha = 0.7f)
+        (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.7f)
     }
     val secondaryStatus = buildList {
         if (item.isWrongPending) add("错题")
@@ -483,12 +496,12 @@ private fun BankQuestionRowCard(
             .heightIn(min = 52.dp)
             .clip(shape)
             .background(container)
-            .border(1.dp, borderColor, shape)
+            .border(LintiBorders.hairline, borderColor, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs)
             .testTag("bank-question-item-${item.id}"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
     ) {
         if (batchMode) {
             Checkbox(
@@ -499,7 +512,7 @@ private fun BankQuestionRowCard(
         }
         Column(
             modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
         ) {
             Text(
                 text = if (item.sourceNumber.isNotBlank()) "${item.sourceNumber}. ${item.stem}" else item.stem,
@@ -510,7 +523,7 @@ private fun BankQuestionRowCard(
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
             ) {
                 Text(
                     text = item.type.label,
@@ -569,9 +582,12 @@ fun BankDetailBatchFloatingBar(
         modifier = modifier
             .fillMaxWidth()
             .testTag("bank-batch-floating-bar"),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(LintiRadius.xl),
         color = palette.surface,
-        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.9f)),
+        border = BorderStroke(
+            LintiBorders.hairline,
+            (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.9f),
+        ),
         tonalElevation = 0.dp,
         shadowElevation = if (isDark) 0.dp else 4.dp,
     ) {
@@ -579,9 +595,9 @@ fun BankDetailBatchFloatingBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+                .padding(horizontal = LintiSpacing.xs, vertical = LintiSpacing.xxs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
         ) {
             Text(
                 text = "已选 ${selected.size}",
@@ -589,7 +605,7 @@ fun BankDetailBatchFloatingBar(
                 fontWeight = FontWeight.SemiBold,
                 color = palette.textPrimary,
                 maxLines = 1,
-                modifier = Modifier.padding(horizontal = 8.dp),
+                modifier = Modifier.padding(horizontal = LintiSpacing.xs),
             )
             if (selected.size >= 2) {
                 BatchBarAction(
@@ -645,9 +661,9 @@ private fun BatchBarAction(
     Box(
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(LintiRadius.md))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp)
+            .padding(horizontal = LintiSpacing.xs)
             .testTag(testTag),
         contentAlignment = Alignment.Center,
     ) {
@@ -726,7 +742,7 @@ fun BankDetailBatchDialogs(
                         text = "暂无其他题库",
                         style = MaterialTheme.typography.bodyMedium,
                         color = LocalLintiPalette.current.textSecondary,
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(LintiSpacing.md),
                     )
                 }
                 targets.forEach { (id, name) ->
@@ -773,10 +789,10 @@ private fun ChapterOptionRow(
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .selectable(selected = false, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp)
+            .padding(horizontal = LintiSpacing.sm)
             .testTag(tag),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
     ) {
         Text(
             text = name,
@@ -824,7 +840,7 @@ fun BankDetailBatchSection(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 240.dp, max = 560.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
     ) {
         bankDetailBatchItems(
             questions = questions,
@@ -844,7 +860,7 @@ fun BankDetailBatchSection(
         onMoveToChapter = { state.showMoveSheet = true },
         onMoveToBank = { state.showMoveBankSheet = true },
         onDelete = { state.showDeleteConfirm = true },
-        modifier = Modifier.padding(top = 8.dp),
+        modifier = Modifier.padding(top = LintiSpacing.xs),
     )
     BankDetailBatchDialogs(
         state = state,

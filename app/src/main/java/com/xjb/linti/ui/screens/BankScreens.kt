@@ -113,7 +113,10 @@ import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.StudyFeature
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatRelativeDay
+import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
@@ -1097,10 +1100,10 @@ fun BankHomeScreen(
                 }
                 val roundComplete = bank.questionCount > 0 && bank.sequenceAnsweredCount >= bank.questionCount
                 LintiCard(
-                    shapeRadius = 16.dp,
+                    shapeRadius = LintiRadius.xl,
                     containerColor = palette.heroContainer,
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -1206,9 +1209,9 @@ fun BankHomeScreen(
                 SectionHeader(title = "刷题与考试")
             }
             item(key = "bank-practice-actions") {
-                LintiCard(shapeRadius = 12.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                LintiCard(shapeRadius = LintiRadius.lg) {
+                    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs)) {
                             FeatureTile(
                                 icon = StudyFeature.EXAM.icon,
                                 label = "模拟考试",
@@ -1236,7 +1239,7 @@ fun BankHomeScreen(
                                 iconBackground = StudyFeature.TOPIC.iconBackground(palette),
                             )
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs)) {
                             FeatureTile(
                                 icon = Icons.AutoMirrored.Outlined.LibraryBooks,
                                 label = "章节",
@@ -1269,8 +1272,8 @@ fun BankHomeScreen(
                 SectionHeader(title = "记忆与整理")
             }
             item(key = "bank-memory-actions") {
-                LintiCard(shapeRadius = 12.dp) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                LintiCard(shapeRadius = LintiRadius.lg) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs)) {
                         FeatureTile(
                             icon = StudyFeature.FLASHCARDS.icon,
                             label = "闪卡",
@@ -1335,7 +1338,7 @@ fun BankHomeScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = LintiSpacing.sm, vertical = 10.dp),
             ) {
                 batchOverlay()
             }
@@ -1534,14 +1537,16 @@ internal fun BankEditDialog(
 @Composable
 private fun SearchEntry(onClick: () -> Unit) {
     val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val borderColor = (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.65f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(LintiRadius.md))
             .background(palette.surface)
-            .border(1.dp, palette.line.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+            .border(LintiBorders.hairline, borderColor, RoundedCornerShape(LintiRadius.md))
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = LintiSpacing.sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(

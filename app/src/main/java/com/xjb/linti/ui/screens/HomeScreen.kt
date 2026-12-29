@@ -92,6 +92,9 @@ import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.StudyFeature
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
 import com.xjb.linti.ui.theme.LocalLintiFilledIcons
 import com.xjb.linti.ui.theme.LocalLintiPalette
@@ -356,10 +359,10 @@ fun HomeScreen(
         contentPadding = PaddingValues(
             start = horizontalPadding,
             end = horizontalPadding,
-            top = 8.dp,
-            bottom = 24.dp + LocalFloatingBottomBarPadding.current,
+            top = LintiSpacing.xs,
+            bottom = LintiSpacing.lg + LocalFloatingBottomBarPadding.current,
         ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
     ) {
         item(key = "home-top-bar", contentType = "home-top-bar") {
             HomeTopBar(
@@ -589,12 +592,14 @@ private fun HomeTopBar(
 ) {
     val palette = LocalLintiPalette.current
     val filledIcons = LocalLintiFilledIcons.current
+    val isDark = palette.background.luminance() < 0.25f
+    val borderColor = (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.8f)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = LintiSpacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
     ) {
         if (activeBank != null) {
             Surface(
@@ -602,9 +607,9 @@ private fun HomeTopBar(
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .testTag("home-bank-switcher"),
-                shape = CircleShape,
+                shape = RoundedCornerShape(LintiRadius.pill),
                 color = palette.surface,
-                border = BorderStroke(1.dp, palette.line.copy(alpha = 0.8f)),
+                border = BorderStroke(LintiBorders.hairline, borderColor),
                 tonalElevation = 0.dp,
                 shadowElevation = 0.dp,
             ) {
@@ -612,9 +617,9 @@ private fun HomeTopBar(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clickable(role = Role.Button, onClick = onSwitchBank)
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                 ) {
                     Box(
                         modifier = Modifier
@@ -653,7 +658,7 @@ private fun HomeTopBar(
                 .size(48.dp)
                 .clip(CircleShape)
                 .background(palette.surface)
-                .border(1.dp, palette.line.copy(alpha = 0.8f), CircleShape)
+                .border(LintiBorders.hairline, borderColor, CircleShape)
                 .clickable(role = Role.Button, onClick = onSearch)
                 .testTag("home-search-button"),
             contentAlignment = Alignment.Center,
@@ -693,11 +698,11 @@ internal fun TopBarImportPill(
         Row(
             modifier = Modifier
                 .heightIn(min = 40.dp)
-                .clip(CircleShape)
+                .clip(RoundedCornerShape(LintiRadius.pill))
                 .background(pillBg)
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
         ) {
             Icon(
                 if (filled) Icons.Filled.Add else Icons.Outlined.Add,
@@ -753,25 +758,24 @@ private fun ActiveBankHeroCard(
     val ctaContainer = if (isDark) palette.primary else palette.onHeroContainer
     val ctaContent = if (isDark) palette.onPrimary else palette.heroContainer
 
-    // TODO(D1): 后续切到 LintiRadius / LintiSpacing / LintiPalette.xPairAccent。
     LintiCard(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("home-hero-card"),
         containerColor = palette.heroContainer,
-        shapeRadius = 16.dp,
+        shapeRadius = LintiRadius.xl,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
             ) {
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .clickable(role = Role.Button, onClick = onOpenBankDetail),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
                 ) {
                     Text(
                         text = bank.name,
@@ -809,12 +813,12 @@ private fun ActiveBankHeroCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(LintiRadius.md))
                     .clickable(role = Role.Button, onClick = onOpenStats)
-                    .padding(vertical = 4.dp)
+                    .padding(vertical = LintiSpacing.xxs)
                     .testTag("home-daily-goal-card"),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
             ) {
                 Text(
                     text = if (dailyGoal != null) "今日 $todayAnswered/$dailyGoal" else "今日已练 $todayAnswered",
@@ -861,7 +865,7 @@ private fun ActiveBankHeroCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp),
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(LintiRadius.md),
                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ctaContainer,
@@ -908,12 +912,12 @@ private fun CorePracticeBentoGrid(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("home-practice-grid"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         ) {
             Text(
                 text = "训练",
@@ -931,7 +935,7 @@ private fun CorePracticeBentoGrid(
                 )
             }
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
             CompactPracticeTile(
                 icon = Icons.Outlined.Description,
                 title = "模拟考试",
@@ -954,7 +958,7 @@ private fun CorePracticeBentoGrid(
                 modifier = Modifier.weight(1f).testTag("home-tile-wrong"),
             )
         }
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
             CompactPracticeTile(
                 icon = StudyFeature.FLASHCARDS.icon,
                 title = "闪卡",
@@ -982,7 +986,7 @@ private fun CorePracticeBentoGrid(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TrainingShortcut("随机", Icons.Outlined.Shuffle, onRandom)
@@ -1012,32 +1016,34 @@ private fun CompactPracticeTile(
     badgeBackground: Color = LocalLintiPalette.current.errorSoft,
 ) {
     val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val borderColor = (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.78f)
     Surface(
         modifier = modifier
             .heightIn(min = 68.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(LintiRadius.lg))
             .clickable(role = Role.Button, onClick = onClick),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(LintiRadius.lg),
         color = palette.surface,
-        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.78f)),
+        border = BorderStroke(LintiBorders.hairline, borderColor),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         ) {
             Box(
                 modifier = Modifier
                     .size(32.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(LintiRadius.md))
                     .background(iconBackground),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(18.dp))
             }
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs)) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyMedium,
@@ -1067,16 +1073,19 @@ private fun TrainingShortcut(
     onClick: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val borderColor = (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.75f)
+    val pillShape = RoundedCornerShape(LintiRadius.pill)
     Row(
         modifier = Modifier
             .heightIn(min = 48.dp)
-            .clip(CircleShape)
+            .clip(pillShape)
             .background(palette.surface)
-            .border(1.dp, palette.line.copy(alpha = 0.75f), CircleShape)
+            .border(LintiBorders.hairline, borderColor, pillShape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
     ) {
         Icon(icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(15.dp))
         Text(
@@ -1102,10 +1111,10 @@ private fun EmptyWorkbenchOnboardingCard(
             .fillMaxWidth()
             .testTag("home-onboarding-card"),
         containerColor = palette.surface,
-        shapeRadius = 16.dp,
+        shapeRadius = LintiRadius.xl,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
+            Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs)) {
                 Text(
                     text = "导入第一份题库",
                     style = MaterialTheme.typography.titleMedium,
@@ -1126,7 +1135,7 @@ private fun EmptyWorkbenchOnboardingCard(
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
             ) {
                 OutlinedActionButton(
                     text = "文件",

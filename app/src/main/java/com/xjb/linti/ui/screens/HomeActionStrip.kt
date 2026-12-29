@@ -45,6 +45,9 @@ import com.xjb.linti.ui.ImportTaskStatus
 import com.xjb.linti.ui.ImportTasksUiState
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.resolveImportProgressPresentation
+import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 @Composable
@@ -76,9 +79,12 @@ internal fun HomeSmartActionStrip(
         modifier = modifier
             .fillMaxWidth()
             .testTag("home-smart-action-strip"),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(LintiRadius.lg),
         color = palette.surface,
-        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.82f)),
+        border = BorderStroke(
+            LintiBorders.hairline,
+            (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.82f),
+        ),
         tonalElevation = 0.dp,
         shadowElevation = if (isDark) 0.dp else 1.dp,
     ) {
@@ -265,14 +271,19 @@ private fun ImportStripRow(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onOpenQueue)
-            .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp)
+            .padding(
+                start = LintiSpacing.sm,
+                end = LintiSpacing.xxs,
+                top = LintiSpacing.xs,
+                bottom = LintiSpacing.xs,
+            )
             .testTag("home-smart-import"),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         ) {
             Icon(
                 Icons.Outlined.FileDownload,
@@ -313,7 +324,7 @@ private fun ImportStripRow(
             val progressModifier = Modifier
                 .fillMaxWidth()
                 .height(3.dp)
-                .clip(RoundedCornerShape(999.dp))
+                .clip(RoundedCornerShape(LintiRadius.pill))
             if (progress != null) {
                 LinearProgressIndicator(
                     progress = { progress.coerceIn(0f, 1f) },
@@ -343,9 +354,9 @@ private fun StripRow(
             .fillMaxWidth()
             .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xxs),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         content = content,
     )
 }

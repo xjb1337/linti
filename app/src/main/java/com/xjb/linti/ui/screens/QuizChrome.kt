@@ -59,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -81,11 +82,15 @@ import com.xjb.linti.domain.isXPairMatch
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.QuizUiState
 import com.xjb.linti.ui.components.LintiFilterChip
+import com.xjb.linti.ui.components.LintiKeycap
 import com.xjb.linti.ui.components.LintiSegmentPair
 import com.xjb.linti.ui.components.LintiSheet
 import com.xjb.linti.ui.components.ScratchpadOverlay
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiFilledIcons
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.delay
@@ -318,9 +323,9 @@ internal fun QuizHeader(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
-                .padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
+                .padding(start = LintiSpacing.xs, end = LintiSpacing.xs, bottom = LintiSpacing.xxs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         ) {
             val emphasizeScratchpad = shouldEmphasizeScratchpad(quiz.currentQuestion)
             QuizQuickToolChip(
@@ -402,13 +407,14 @@ private fun QuizQuickToolChip(
     showIndicator: Boolean = false,
 ) {
     val palette = LocalLintiPalette.current
-    // TODO(D1): 后续切到 LintiRadius.md / LintiSpacing / LintiPalette.xPairAccent。
-    val shape = RoundedCornerShape(8.dp)
+    val isDark = palette.background.luminance() < 0.25f
+    val shape = RoundedCornerShape(LintiRadius.md)
     val activeSurface = active || emphasized
     val container = if (activeSurface) palette.primaryPale else palette.surface
     val borderColor = when {
         emphasized -> palette.primary.copy(alpha = 0.6f)
         active -> palette.primary.copy(alpha = 0.42f)
+        isDark -> palette.hairlineStrong.copy(alpha = 0.72f)
         else -> palette.line.copy(alpha = 0.72f)
     }
     val ink = if (activeSurface) palette.primary else palette.textSecondary
@@ -417,12 +423,12 @@ private fun QuizQuickToolChip(
             .heightIn(min = 48.dp)
             .clip(shape)
             .background(container)
-            .border(1.dp, borderColor, shape)
+            .border(LintiBorders.hairline, borderColor, shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .padding(horizontal = LintiSpacing.xs, vertical = LintiSpacing.xxs)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
     ) {
         Box {
             Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
@@ -554,7 +560,6 @@ internal fun QuizShortcutHelpSheet(onDismiss: () -> Unit) {
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun QuizShortcutHelpContent() {
     val palette = LocalLintiPalette.current
@@ -562,10 +567,10 @@ internal fun QuizShortcutHelpContent() {
         modifier = Modifier
             .fillMaxWidth()
             .testTag("quiz-shortcut-help"),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
     ) {
         quizShortcutHelpGroups.forEach { group ->
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
                 Text(
                     text = group.title,
                     style = MaterialTheme.typography.labelMedium,
@@ -578,15 +583,12 @@ internal fun QuizShortcutHelpContent() {
                             .fillMaxWidth()
                             .heightIn(min = 36.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
                     ) {
-                        FlowRow(
+                        LintiKeycap(
+                            keys = item.keys,
                             modifier = Modifier.weight(1f),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            item.keys.forEach { key -> ShortcutKeycap(key) }
-                        }
+                        )
                         Text(
                             text = item.description,
                             style = MaterialTheme.typography.labelSmall,
@@ -599,25 +601,4 @@ internal fun QuizShortcutHelpContent() {
             }
         }
     }
-}
-
-@Composable
-private fun ShortcutKeycap(label: String) {
-    val palette = LocalLintiPalette.current
-    // TODO(D1): 后续切到 LintiRadius.xs / LintiSpacing / LintiKeycap。
-    val shape = RoundedCornerShape(4.dp)
-    Text(
-        text = label,
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontFeatureSettings = "tnum",
-            fontWeight = FontWeight.SemiBold,
-        ),
-        color = palette.textPrimary,
-        maxLines = 1,
-        modifier = Modifier
-            .clip(shape)
-            .background(palette.surfaceContainer)
-            .border(1.dp, palette.line.copy(alpha = 0.85f), shape)
-            .padding(horizontal = 8.dp, vertical = 4.dp),
-    )
 }

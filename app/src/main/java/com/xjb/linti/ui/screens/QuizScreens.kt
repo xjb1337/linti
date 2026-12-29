@@ -73,7 +73,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -115,30 +114,10 @@ internal val QuizSinglePaneMaxWidth = 760.dp
 internal fun shouldUseQuizWideLayout(width: androidx.compose.ui.unit.Dp): Boolean =
     width >= QuizWideScreenBreakpoint
 
-private fun Color.isNearGrayscale(): Boolean {
-    val maxChannel = maxOf(red, green, blue)
-    val minChannel = minOf(red, green, blue)
-    return maxChannel - minChannel <= 0.035f
-}
+internal fun xPairColors(palette: LintiPalette): Pair<Color, Color> =
+    palette.xPairAccent to palette.xPairSoft
 
-internal fun xPairColors(palette: LintiPalette): Pair<Color, Color> {
-    // TODO(D1): 接入 LintiPalette.xPairAccent / xPairSoft / xPairBorder。
-    val monochrome = palette.primary.isNearGrayscale()
-    return if (monochrome) {
-        palette.textPrimary to if (palette.background.luminance() < 0.25f) {
-            palette.surfaceContainer
-        } else {
-            palette.primaryPale
-        }
-    } else {
-        palette.primary to palette.primaryPale
-    }
-}
-
-internal fun xPairBorderColor(palette: LintiPalette): Color {
-    val (foreground, _) = xPairColors(palette)
-    return foreground.copy(alpha = if (palette.background.luminance() < 0.25f) 0.38f else 0.28f)
-}
+internal fun xPairBorderColor(palette: LintiPalette): Color = palette.xPairBorder
 
 private class PagerScrollGuard {
     var target: Int? = null
