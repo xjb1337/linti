@@ -965,13 +965,15 @@ fun LintiRoot(viewModel: LintiViewModel) {
     }
     if (currentToast != null) {
         val toast = currentToast.event
+        val toastTopPadding = if (currentRoute == Routes.Quiz) 60.dp else 8.dp
         LintiToastCapsule(
             event = toast,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .padding(start = 16.dp, top = toastTopPadding, end = 16.dp, bottom = 8.dp)
                 .testTag("global-toast"),
+            onDismiss = { activeToast = null },
             onAction = {
                 activeToast = null
                 toast.onAction?.invoke()
@@ -1004,6 +1006,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
 @Composable
 private fun LintiToastCapsule(
     event: UiToastEvent,
+    onDismiss: () -> Unit,
     onAction: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1027,6 +1030,8 @@ private fun LintiToastCapsule(
     ) {
         Row(
             modifier = Modifier
+                .clip(capsuleShape)
+                .clickable(onClickLabel = "关闭提示", onClick = onDismiss)
                 .heightIn(min = 44.dp)
                 .padding(
                     start = LintiSpacing.sm,
