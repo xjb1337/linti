@@ -72,6 +72,7 @@ internal class ImportOcrCoordinator(
     private val queryDisplayName: (Uri) -> String?,
     private val releaseQuestionImages: (List<QuestionImage>) -> Unit,
     private val onMessage: (String) -> Unit,
+    private val onToast: ((UiToastEvent) -> Unit)? = null,
 ) {
     private val repository = container.repository
 
@@ -537,12 +538,16 @@ internal class ImportOcrCoordinator(
     }
 
     private fun provisionalFileName(uri: Uri, kind: DocumentKind?): String =
-        uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: when (kind) {
-            DocumentKind.CAMERA -> "拍照导题.jpg"
-            DocumentKind.IMAGE -> "图片导题.jpg"
-            DocumentKind.PDF -> "导入文件.pdf"
-            else -> "导入文件"
-        }
+        uri.lastPathSegment
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?.takeIf { it.isNotBlank() }
+            ?: when (kind) {
+                DocumentKind.CAMERA -> "拍照导题.jpg"
+                DocumentKind.IMAGE -> "图片导题.jpg"
+                DocumentKind.PDF -> "导入文件.pdf"
+                else -> "导入文件"
+            }
 
     fun startImport(uri: Uri, kind: DocumentKind, method: ImportMethod) {
         startImportInternal(uri, kind, method, replaceFailedTaskId = null)
@@ -905,6 +910,7 @@ internal class ImportOcrCoordinator(
                     fileName = PASTE_IMPORT_LABEL,
                     recognizedCount = recognizedCount,
                     navigateOnSuccess = navigateOnSuccess,
+                    forceOpenReview = true,
                 )
                 true
             }
@@ -1609,6 +1615,7 @@ internal class ImportOcrCoordinator(
         fileName: String,
         recognizedCount: Int,
         navigateOnSuccess: Boolean,
+        forceOpenReview: Boolean = false,
     ) {
         val shouldAutoOpen = synchronized(taskLock) {
             val task = tasksOrder.firstOrNull { it.taskId == taskId }
@@ -1619,7 +1626,7 @@ internal class ImportOcrCoordinator(
             taskPreviewPaths.remove(taskId)
             tasksOrder.removeAll { it.taskId == taskId }
             publishTasksLocked()
-            isForeground && builtState != null && !hasActiveReviewDraft()
+            (isForeground || forceOpenReview) && builtState != null && !hasActiveReviewDraft()
         }
         if (shouldAutoOpen) {
             val ready = requireNotNull(builtState)
@@ -1627,7 +1634,28 @@ internal class ImportOcrCoordinator(
             _importState.value = ready
             if (navigateOnSuccess) _importNavigation.trySend(ImportNavigationTarget.REVIEW)
         } else {
-            onMessage("「$fileName」导入完成（共 $recognizedCount 题），可在「待校对」中继续校对")
+            val summary = "「$fileName」导入完成 · $recognizedCount 题"
+            val reviewJobId = builtState?.jobId
+            val toastCallback = onToast
+            if (toastCallback != null && reviewJobId != null) {
+                toastCallback(
+                    UiToastEvent(
+                        message = summary,
+                        tone = ToastTone.Success,
+                        actionLabel = "立即校对",
+                        durationMs = 6000L,
+                        onAction = {
+                            scope.launch {
+                                if (openImportJobForReview(reviewJobId)) {
+                                    _importNavigation.trySend(ImportNavigationTarget.REVIEW)
+                                }
+                            }
+                        },
+                    ),
+                )
+            } else {
+                onMessage("$summary，可在「待校对」中继续校对")
+            }
         }
     }
 

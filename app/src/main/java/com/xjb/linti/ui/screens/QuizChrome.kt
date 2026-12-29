@@ -1,20 +1,5 @@
 package com.xjb.linti.ui.screens
 
-import com.xjb.linti.ui.components.LintiSegmentPair
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.material.icons.outlined.Style
-import androidx.compose.material.icons.outlined.Palette
-import androidx.compose.material.icons.outlined.Edit
-import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.TaskAlt
-import androidx.compose.material.icons.outlined.Flag
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.animation.core.animateFloatAsState
-import com.xjb.linti.ui.components.ScratchpadOverlay
-import com.xjb.linti.ui.theme.LocalLintiPalette
-import com.xjb.linti.ui.theme.LocalLintiFilledIcons
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
@@ -23,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -39,25 +25,22 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Draw
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.MoreHoriz
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.text.font.FontWeight
-import com.xjb.linti.ui.theme.LintiMotion
+import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.RestartAlt
+import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -66,8 +49,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,26 +58,81 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.prefs.QuizPreferences
-import com.xjb.linti.domain.PracticeMode
-import com.xjb.linti.ui.LintiViewModel
-import com.xjb.linti.ui.components.LintiFilterChip
-import com.xjb.linti.ui.components.OutlinedActionButton
-import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.domain.FontScale
+import com.xjb.linti.domain.PracticeMode
+import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.QuizQuestion
+import com.xjb.linti.domain.isXPairMatch
+import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.QuizUiState
+import com.xjb.linti.ui.components.LintiFilterChip
+import com.xjb.linti.ui.components.LintiSegmentPair
+import com.xjb.linti.ui.components.LintiSheet
+import com.xjb.linti.ui.components.ScratchpadOverlay
+import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LocalLintiFilledIcons
+import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
+
+internal data class ShortcutHelpItem(
+    val keys: List<String>,
+    val description: String,
+)
+
+internal data class ShortcutHelpGroup(
+    val title: String,
+    val items: List<ShortcutHelpItem>,
+)
+
+internal val quizShortcutHelpGroups = listOf(
+    ShortcutHelpGroup(
+        title = "作答",
+        items = listOf(
+            ShortcutHelpItem(listOf("A–F", "1–6"), "选择答案"),
+            ShortcutHelpItem(listOf("Shift + A–F"), "排除 / 恢复选项"),
+            ShortcutHelpItem(listOf("Enter", "Space"), "提交或下一题"),
+        ),
+    ),
+    ShortcutHelpGroup(
+        title = "切题与工具",
+        items = listOf(
+            ShortcutHelpItem(listOf("J / K", "← / →"), "下一题 / 上一题"),
+            ShortcutHelpItem(listOf("S"), "收藏 / 取消收藏"),
+            ShortcutHelpItem(listOf("N"), "笔记"),
+            ShortcutHelpItem(listOf("X"), "斩题 / 恢复"),
+            ShortcutHelpItem(listOf("M"), "展开 / 折叠材料"),
+            ShortcutHelpItem(listOf("?"), "快捷键帮助"),
+        ),
+    ),
+)
+
+private val calculationHint = Regex("""(计算|求解|多少|已知|公式|√|∑|∫|×|÷|=|\d+\s*[+\-*/]\s*\d+)""")
+
+internal fun shouldEmphasizeScratchpad(question: QuizQuestion?): Boolean {
+    if (question == null) return false
+    if (question.type == QuestionType.FILL || question.type == QuestionType.ESSAY) return true
+    if (question.isXPairMatch) return true
+    return calculationHint.containsMatchIn(question.stem)
+}
 
 @Composable
 internal fun QuizScratchpadLayer(
@@ -128,6 +164,7 @@ internal fun QuizScratchpadLayer(
         },
         onClose = onClose,
         normalizedCoordinates = true,
+        onClear = { viewModel.clearScratchpadWithUndo(sessionToken, questionId) },
     )
 }
 
@@ -142,6 +179,13 @@ internal fun QuizHeader(
     onOpenSettings: () -> Unit,
     onWarningChange: (Boolean) -> Unit,
     onOpenNote: (() -> Unit)? = null,
+    scratchpadOpen: Boolean = false,
+    eyeCarePaper: Boolean = false,
+    onOpenScratchpad: () -> Unit = {},
+    onToggleMastered: () -> Unit = {},
+    onToggleEyeCarePaper: (() -> Unit)? = null,
+    onRetryQuestion: (() -> Unit)? = null,
+    onEditQuestion: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val filledIcons = LocalLintiFilledIcons.current
@@ -191,58 +235,46 @@ internal fun QuizHeader(
         label = "quiz-bookmark-tint",
     )
     val fontScale = LocalDensity.current.fontScale
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 56.dp)
-            .padding(horizontal = 4.dp),
-    ) {
-        val showNoteButton = !timedExam && onOpenNote != null &&
-            maxWidth >= if (quiz.canSwitchRecite && fontScale >= 1.35f) 460.dp else 420.dp
-        val compactTabs = maxWidth < 360.dp || fontScale >= 1.35f
-        val startSlotWidth = 48.dp
-        val endSlotWidth = if (showNoteButton) 144.dp else 96.dp
-        val innerWidth = maxWidth
-        val extraStartPadding = (endSlotWidth - startSlotWidth).coerceAtLeast(0.dp)
-        val symmetricCenterWidth = innerWidth - maxOf(startSlotWidth, endSlotWidth) * 2 - 8.dp
-        val requiredTabWidth = (if (compactTabs) 116.dp else 136.dp) * fontScale.coerceAtLeast(1f)
-        val centerSymmetrically = quiz.canSwitchRecite && symmetricCenterWidth >= requiredTabWidth
-        Row(
-            modifier = Modifier.fillMaxWidth().align(Alignment.Center),
-            verticalAlignment = Alignment.CenterVertically,
+    Column(modifier = Modifier.fillMaxWidth()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .padding(horizontal = 4.dp),
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.size(startSlotWidth),
+            val requiredTabWidth = (if (maxWidth < 360.dp || fontScale >= 1.35f) 120.dp else 148.dp) * fontScale.coerceAtLeast(1f)
+            Row(
+                modifier = Modifier.fillMaxWidth().align(Alignment.Center),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(
-                    Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "返回",
-                    tint = palette.textPrimary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(
-                        start = if (centerSymmetrically) extraStartPadding + 4.dp else 4.dp,
-                        end = 4.dp,
-                    ),
-                contentAlignment = if (quiz.canSwitchRecite) Alignment.Center else Alignment.CenterStart,
-            ) {
-                if (quiz.canSwitchRecite) {
-                    LintiSegmentPair("答题", "背题", quiz.reciting, Modifier.width(requiredTabWidth)) { recite ->
-                        if (recite != quiz.reciting) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onSetReciting(recite)
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Outlined.ArrowBack,
+                        contentDescription = "返回",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier.weight(1f).padding(horizontal = 4.dp),
+                    contentAlignment = if (quiz.canSwitchRecite) Alignment.Center else Alignment.CenterStart,
+                ) {
+                    if (quiz.canSwitchRecite) {
+                        LintiSegmentPair(
+                            first = "答题",
+                            second = "背题",
+                            secondSelected = quiz.reciting,
+                            modifier = Modifier.width(requiredTabWidth.coerceAtMost(220.dp)),
+                        ) { recite ->
+                            if (recite != quiz.reciting) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSetReciting(recite)
+                            }
                         }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.Center,
-                    ) {
+                    } else {
                         Text(
                             text = if (timedExam && !countdown.unlimited) countdown.display else quiz.mode.label,
                             style = MaterialTheme.typography.titleMedium,
@@ -251,91 +283,168 @@ internal fun QuizHeader(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (quiz.bankName.isNotBlank()) {
-                            Text(
-                                text = quiz.bankName,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
                     }
                 }
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(0.dp),
-            ) {
                 IconButton(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (timedExam) viewModel.toggleCurrentFlag() else onToggleBookmark()
+                        onToggleBookmark()
                     },
                     modifier = Modifier.size(48.dp),
                 ) {
                     Icon(
-                        imageVector = if (timedExam) Icons.Outlined.Flag else if (quiz.currentBookmarked || filledIcons) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                        contentDescription = if (timedExam) {
-                            if (quiz.currentFlagged) "取消标疑" else "标疑"
-                        } else if (quiz.currentBookmarked) "取消收藏" else "收藏",
-                        tint = if (!timedExam) bookmarkTint else if (quiz.currentFlagged) palette.warning else palette.textSecondary,
+                        imageVector = if (quiz.currentBookmarked || filledIcons) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                        contentDescription = if (quiz.currentBookmarked) "取消收藏" else "收藏",
+                        tint = bookmarkTint,
                         modifier = Modifier.graphicsLayer {
                             scaleX = bookmarkScale.value
                             scaleY = bookmarkScale.value
                         },
                     )
                 }
-                if (showNoteButton) {
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenNote()
-                        },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .semantics {
-                                if (hasNote) stateDescription = "当前题目有笔记"
-                            },
-                    ) {
-                        Icon(
-                            imageVector = if (filledIcons) Icons.Filled.EditNote else Icons.Outlined.EditNote,
-                            contentDescription = if (hasNote) "编辑笔记" else "添加笔记",
-                            tint = if (hasNote) palette.aiAccent else palette.textSecondary,
-                        )
-                    }
-                }
                 IconButton(
                     onClick = onOpenSettings,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            if (hasNote) stateDescription = "当前题目有笔记"
-                        },
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    Box(contentAlignment = Alignment.TopEnd) {
-                        Icon(
-                            imageVector = if (filledIcons) Icons.Filled.MoreHoriz else Icons.Outlined.MoreHoriz,
-                            contentDescription = "更多设置",
-                            tint = if (hasNote) palette.textPrimary else palette.textSecondary,
-                        )
-                        if (hasNote) {
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = 2.dp, y = (-1).dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.aiAccent)
-                                    .testTag("quiz-note-indicator"),
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = if (filledIcons) Icons.Filled.MoreHoriz else Icons.Outlined.MoreHoriz,
+                        contentDescription = "练习偏好",
+                        tint = palette.textSecondary,
+                    )
                 }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(start = 8.dp, end = 8.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val emphasizeScratchpad = shouldEmphasizeScratchpad(quiz.currentQuestion)
+            QuizQuickToolChip(
+                title = "草稿",
+                icon = Icons.Outlined.Draw,
+                active = scratchpadOpen,
+                emphasized = emphasizeScratchpad,
+                onClick = onOpenScratchpad,
+                testTag = "quiz-quick-scratchpad",
+            )
+            if (!timedExam && onOpenNote != null) {
+                QuizQuickToolChip(
+                    title = "笔记",
+                    icon = Icons.Outlined.EditNote,
+                    active = hasNote,
+                    showIndicator = hasNote,
+                    onClick = onOpenNote,
+                    testTag = "quiz-quick-note",
+                )
+            }
+            QuizQuickToolChip(
+                title = "标疑",
+                icon = Icons.Outlined.Flag,
+                active = quiz.currentFlagged,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.toggleCurrentFlag()
+                },
+                testTag = "quiz-quick-flag",
+            )
+            if (!timedExam) {
+                QuizQuickToolChip(
+                    title = "斩题",
+                    icon = Icons.Outlined.TaskAlt,
+                    active = quiz.currentMastered,
+                    onClick = onToggleMastered,
+                    testTag = "quiz-quick-mastered",
+                )
+            }
+            if (onToggleEyeCarePaper != null) {
+                QuizQuickToolChip(
+                    title = "护眼",
+                    icon = Icons.Outlined.Palette,
+                    active = eyeCarePaper,
+                    onClick = onToggleEyeCarePaper,
+                    testTag = "quiz-quick-eyecare",
+                )
+            }
+            if (!timedExam && onRetryQuestion != null) {
+                QuizQuickToolChip(
+                    title = "重练",
+                    icon = Icons.Outlined.RestartAlt,
+                    active = false,
+                    onClick = onRetryQuestion,
+                    testTag = "quiz-quick-retry",
+                )
+            }
+            if (!timedExam && onEditQuestion != null) {
+                QuizQuickToolChip(
+                    title = "编辑",
+                    icon = Icons.Outlined.Edit,
+                    active = false,
+                    onClick = onEditQuestion,
+                    testTag = "quiz-quick-edit",
+                )
             }
         }
     }
 }
 
+@Composable
+private fun QuizQuickToolChip(
+    title: String,
+    icon: ImageVector,
+    active: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+    emphasized: Boolean = false,
+    showIndicator: Boolean = false,
+) {
+    val palette = LocalLintiPalette.current
+    // TODO(D1): 后续切到 LintiRadius.md / LintiSpacing / LintiPalette.xPairAccent。
+    val shape = RoundedCornerShape(8.dp)
+    val activeSurface = active || emphasized
+    val container = if (activeSurface) palette.primaryPale else palette.surface
+    val borderColor = when {
+        emphasized -> palette.primary.copy(alpha = 0.6f)
+        active -> palette.primary.copy(alpha = 0.42f)
+        else -> palette.line.copy(alpha = 0.72f)
+    }
+    val ink = if (activeSurface) palette.primary else palette.textSecondary
+    Row(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .background(container)
+            .border(1.dp, borderColor, shape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box {
+            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(16.dp))
+            if (showIndicator) {
+                Box(
+                    modifier = Modifier
+                        .offset(x = 12.dp, y = (-4).dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(palette.aiAccent),
+                )
+            }
+        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Medium,
+            color = ink,
+            maxLines = 1,
+        )
+    }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -345,96 +454,50 @@ internal fun QuizSettingsSheet(
     autoNext: Boolean,
     autoNextDelayMs: Long,
     shuffleOptions: Boolean,
-    eyeCarePaper: Boolean,
-    hasNote: Boolean = false,
-    scratchpadOpen: Boolean = false,
-    onToggleScratchpad: () -> Unit = {},
-    onOpenNote: () -> Unit = {},
-    onToggleEyeCarePaper: (() -> Unit)?,
-    onEditQuestion: (Long) -> Unit,
-    onRetry: () -> Unit,
-    onToggleMastered: () -> Unit = {},
-    onToggleFlag: () -> Unit,
     onFontScale: (FontScale) -> Unit,
     onStudySettings: () -> Unit,
     onAutoNext: (Boolean) -> Unit,
     onAutoNextDelayMs: (Long) -> Unit,
     onShuffleOptions: (Boolean) -> Unit,
-    onDismiss: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
-    val haptic = LocalHapticFeedback.current
-    var showFonts by remember { mutableStateOf(false) }
     val isExam = quiz.mode == PracticeMode.EXAM
-    val currentId = quiz.currentQuestion?.questionId
-    val committed = currentId != null && currentId in quiz.committedIds
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(max = 520.dp)
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        val tools = buildList {
-            add(QuizTool("草稿纸", Icons.Outlined.Draw, scratchpadOpen, onToggleScratchpad))
-            if (!isExam) add(QuizTool("笔记", Icons.Outlined.EditNote, hasNote, onOpenNote))
-            add(QuizTool("标疑", Icons.Outlined.Flag, quiz.currentFlagged, onToggleFlag))
-            if (!isExam) {
-                add(QuizTool("斩题", Icons.Outlined.TaskAlt, quiz.currentMastered, onToggleMastered))
-                add(QuizTool("重练本题", Icons.Outlined.RestartAlt, false, onRetry, committed))
-                if (currentId != null) add(QuizTool("编辑题目", Icons.Outlined.Edit, false, { onEditQuestion(currentId) }))
-            }
-            if (onToggleEyeCarePaper != null) add(QuizTool("护眼模式", Icons.Outlined.Palette, eyeCarePaper, onToggleEyeCarePaper))
-            add(QuizTool("字体大小", Icons.Outlined.Style, showFonts, { showFonts = !showFonts }))
-        }
-        val columns = if (LocalDensity.current.fontScale >= 1.35f) 3 else 4
-        tools.chunked(columns).forEach { group ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                group.forEach { tool ->
-                    val ink = when {
-                        !tool.enabled -> palette.textTertiary
-                        tool.active -> palette.primary
-                        else -> palette.textPrimary
-                    }
-                    Column(
-                        Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
-                            .background(if (tool.active) palette.primaryPale else Color.Transparent)
-                            .clickable(enabled = tool.enabled, role = Role.Button) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                tool.action()
-                            }
-                            .semantics { if (tool.active) stateDescription = "已启用" }
-                            .padding(vertical = 10.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(tool.icon, contentDescription = null, tint = ink)
-                        Text(tool.title, style = MaterialTheme.typography.labelMedium, color = ink)
-                    }
-                }
-                repeat(columns - group.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
-        if (showFonts) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FontScale.entries.forEach { value ->
-                    LintiFilterChip(selected = fontScale == value, onClick = { onFontScale(value) }, label = value.label)
-                }
+        Text(
+            text = "字号",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.textSecondary,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            FontScale.entries.forEach { value ->
+                LintiFilterChip(
+                    selected = fontScale == value,
+                    onClick = { onFontScale(value) },
+                    label = value.label,
+                )
             }
         }
         if (!isExam) {
-            Text("标疑仅限本轮 · 斩题会移出待复习错题", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
             ThinDivider()
-        }
-        if (!isExam) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("选项乱序", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
-                    Text("防背选项位置，新开练习时生效", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                }
+                Text(
+                    text = "选项乱序",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
                 Switch(
                     checked = shuffleOptions,
                     onCheckedChange = onShuffleOptions,
@@ -442,14 +505,18 @@ internal fun QuizSettingsSheet(
                 )
             }
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("答对自动跳转下一题", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                Text(
+                    text = "答对自动跳转",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textPrimary,
+                    modifier = Modifier.weight(1f),
+                )
                 Switch(checked = autoNext, onCheckedChange = onAutoNext)
             }
             if (autoNext) {
-                Text("跳转延迟", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -469,22 +536,88 @@ internal fun QuizSettingsSheet(
                     }
                 }
             }
+            TextButton(
+                onClick = onStudySettings,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("更多练习设置")
+            }
         }
-        if (!isExam) TextButton(onClick = onStudySettings, modifier = Modifier.fillMaxWidth()) { Text("更多练习设置") }
-        Spacer(Modifier.height(10.dp))
-        OutlinedActionButton(
-            text = "完成",
-            onClick = onDismiss,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
     }
 }
 
-private data class QuizTool(
-    val title: String,
-    val icon: ImageVector,
-    val active: Boolean,
-    val action: () -> Unit,
-    val enabled: Boolean = true,
-)
+@Composable
+internal fun QuizShortcutHelpSheet(onDismiss: () -> Unit) {
+    LintiSheet(title = "快捷键", onDismiss = onDismiss) {
+        QuizShortcutHelpContent()
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun QuizShortcutHelpContent() {
+    val palette = LocalLintiPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("quiz-shortcut-help"),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        quizShortcutHelpGroups.forEach { group ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = group.title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textSecondary,
+                )
+                group.items.forEach { item ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 36.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            item.keys.forEach { key -> ShortcutKeycap(key) }
+                        }
+                        Text(
+                            text = item.description,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutKeycap(label: String) {
+    val palette = LocalLintiPalette.current
+    // TODO(D1): 后续切到 LintiRadius.xs / LintiSpacing / LintiKeycap。
+    val shape = RoundedCornerShape(4.dp)
+    Text(
+        text = label,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontFeatureSettings = "tnum",
+            fontWeight = FontWeight.SemiBold,
+        ),
+        color = palette.textPrimary,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(shape)
+            .background(palette.surfaceContainer)
+            .border(1.dp, palette.line.copy(alpha = 0.85f), shape)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    )
+}

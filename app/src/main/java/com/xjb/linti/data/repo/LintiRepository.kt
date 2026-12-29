@@ -680,6 +680,33 @@ class LintiRepository(
         return updatedCount
     }
 
+    suspend fun getQuestionReviewSnapshots(ids: Collection<Long>): List<Question> {
+        if (ids.isEmpty()) return emptyList()
+        return ids.distinct().chunked(SQL_IN_CHUNK_SIZE)
+            .flatMap { chunk -> questionDao.getByIds(chunk) }
+            .map { it.toDomain() }
+    }
+
+    /** 仅恢复题目的复核字段，避免撤销复核时覆盖期间产生的题干或答案编辑。 */
+    suspend fun restoreQuestionsReviewState(previous: List<Question>) {
+        val previousById = previous.associateBy { it.id }
+        if (previousById.isEmpty()) return
+        database.withTransaction {
+            previousById.keys.toList().chunked(SQL_IN_CHUNK_SIZE).forEach { chunk ->
+                questionDao.getByIds(chunk).forEach { current ->
+                    val restored = previousById[current.id] ?: return@forEach
+                    questionDao.update(
+                        current.copy(
+                            needsReview = restored.needsReview,
+                            reviewReasonsJson = JsonCodec.encodeStrings(restored.reviewReasons),
+                        ),
+                    )
+                }
+            }
+        }
+        emitSync("questions")
+    }
+
     /** 单题/批量跨题库移动：单事务内复用 saveQuestionLocked 的完整迁移逻辑（清旧章节、移出旧真题卷并重编号、同步作答记录），结束后统一清理孤立图片。 */
     suspend fun moveQuestionsToBank(
         ids: Set<Long>,

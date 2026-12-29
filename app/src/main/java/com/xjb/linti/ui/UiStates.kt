@@ -39,6 +39,21 @@ import com.xjb.linti.domain.WeakChapterMetric
 import com.xjb.linti.domain.WeakTagStat
 import com.xjb.linti.domain.recentExamAccuracyPoints
 
+enum class ToastTone {
+    Neutral,
+    Success,
+    Warning,
+    Error,
+}
+
+data class UiToastEvent(
+    val message: String,
+    val tone: ToastTone = ToastTone.Neutral,
+    val actionLabel: String? = null,
+    val durationMs: Long = 4500L,
+    val onAction: (() -> Unit)? = null,
+)
+
 data class AiConnectionTestUiState(
     val isTesting: Boolean = false,
     val isSuccess: Boolean? = null,

@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -89,7 +90,6 @@ import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.share.BankShareArchive
 import com.xjb.linti.domain.BankSummary
 import com.xjb.linti.domain.ImportMethod
-import com.xjb.linti.ui.ImportNavigationTarget
 import com.xjb.linti.ui.ImportTaskStatus
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.OcrImportSource
@@ -144,6 +144,7 @@ fun BanksScreen(
     val importTasks by viewModel.importTasks.collectAsStateWithLifecycle()
     val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
     val palette = LocalLintiPalette.current
+    val horizontalPadding = if (LocalConfiguration.current.screenWidthDp >= 600) 24.dp else 16.dp
 
     var query by rememberSaveable { mutableStateOf("") }
     val pinned by viewModel.pinnedBanks.collectAsStateWithLifecycle()
@@ -163,23 +164,6 @@ fun BanksScreen(
         resolveActiveBank(banks, activeBankId ?: localActiveBankId)?.id
     }
     val importTilesPerRow = if (LocalConfiguration.current.screenWidthDp < 340 || LocalDensity.current.fontScale >= 1.25f) 2 else 3
-
-    LaunchedEffect(viewModel) {
-        viewModel.importNavigation.collect { target ->
-            showImportSheet = false
-            if (target == ImportNavigationTarget.REVIEW) {
-                onReview()
-            }
-        }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            if (viewModel.importTasks.value.foregroundTask != null) {
-                viewModel.backgroundImport()
-            }
-        }
-    }
 
     fun handleUri(uri: Uri, kind: DocumentKind) {
         showImportSheet = false
@@ -330,8 +314,8 @@ fun BanksScreen(
             state = pageListState,
             modifier = Modifier.testTag("banks-list"),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = horizontalPadding,
+                end = horizontalPadding,
                 top = LocalEdgeToEdgeTopPadding.current,
                 bottom = 24.dp + LocalFloatingBottomBarPadding.current,
             ),
@@ -668,68 +652,6 @@ fun BanksScreen(
         )
     }
 
-    val foregroundTask = importTasks.foregroundTask
-    if (foregroundTask != null) {
-        LintiSheet(
-            title = "正在导入题目",
-            onDismiss = { viewModel.backgroundImportTask(foregroundTask.taskId) },
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        if (foregroundTask.fileName.isNotBlank()) {
-                            Text(
-                                text = foregroundTask.fileName,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Text(
-                            text = foregroundTask.progressText.ifBlank {
-                                if (foregroundTask.status == ImportTaskStatus.QUEUED) {
-                                    if (foregroundTask.queuePosition > 0) {
-                                        "排队中（第 ${foregroundTask.queuePosition} 位）…"
-                                    } else {
-                                        "排队等待中…"
-                                    }
-                                } else {
-                                    "正在处理文件，请稍候…"
-                                }
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textSecondary,
-                        )
-                    }
-                    LintiPulseSkeleton(
-                        modifier = Modifier.fillMaxWidth().height(12.dp),
-                        cornerRadius = 6.dp,
-                    )
-                    LintiPulseSkeleton(
-                        modifier = Modifier.fillMaxWidth(0.72f).height(10.dp),
-                        cornerRadius = 5.dp,
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    OutlinedActionButton(
-                        text = "取消导入",
-                        onClick = { viewModel.cancelImportTask(foregroundTask.taskId) },
-                        modifier = Modifier.weight(1f),
-                    )
-                    PrimaryActionButton(
-                        text = "后台继续",
-                        onClick = { viewModel.backgroundImportTask(foregroundTask.taskId) },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-    }
-
     if (showImportQueueSheet) {
         ImportTasksQueueSheet(
             importTasks = importTasks,
@@ -789,7 +711,7 @@ private fun BankCard(
         else -> palette.primary to palette.primaryPale
     }
     LintiCard(
-        shapeRadius = 22.dp,
+        shapeRadius = 16.dp,
         borderColor = if (isActive) palette.primary.copy(alpha = 0.42f) else Color.Unspecified,
         onClick = onClick,
         onLongClick = onLongClick,
@@ -896,7 +818,7 @@ private fun BankCard(
                 if (!isActive) {
                     TextButton(
                         onClick = onSetActive,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("set-active-bank-${bank.id}"),
@@ -957,6 +879,8 @@ fun BankHomeScreen(
     onFlashcards: () -> Unit,
     onRecite: () -> Unit,
     batchSectionSlot: (@Composable () -> Unit)? = null,
+    batchSection: (LazyListScope.() -> Unit)? = null,
+    batchOverlay: (@Composable () -> Unit)? = null,
     importSuccessSlot: (@Composable () -> Unit)? = null,
 ) {
     val banks by viewModel.banks.collectAsStateWithLifecycle()
@@ -964,6 +888,7 @@ fun BankHomeScreen(
     val context = LocalContext.current
     val currentContext by rememberUpdatedState(context)
     val palette = LocalLintiPalette.current
+    val horizontalPadding = if (LocalConfiguration.current.screenWidthDp >= 600) 24.dp else 16.dp
     var showRestartConfirm by remember { mutableStateOf(false) }
     var showDeleteConfirm by rememberSaveable { mutableStateOf(false) }
     var showClearQuestionsConfirm by rememberSaveable { mutableStateOf(false) }
@@ -1008,12 +933,12 @@ fun BankHomeScreen(
         Column(Modifier.fillMaxSize()) {
             LintiPageHeader(
                 title = "正在删除题库…",
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier.padding(horizontal = horizontalPadding),
             )
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .padding(horizontal = horizontalPadding, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 repeat(2) {
@@ -1040,7 +965,7 @@ fun BankHomeScreen(
             LintiPageHeader(
                 title = "题库",
                 onBack = onBack,
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier.padding(horizontal = horizontalPadding),
             )
             EmptyState(
                 title = "题库不存在",
@@ -1115,18 +1040,19 @@ fun BankHomeScreen(
 
     val pageListState = rememberLazyListState()
     LintiCollapsingPage(bank.name, pageListState, onBack = onBack, actions = deleteActions) {
+        Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             state = pageListState,
             modifier = Modifier.testTag("bank-home-list"),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = horizontalPadding,
+                end = horizontalPadding,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = 24.dp,
+                bottom = if (batchOverlay != null) 112.dp else 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item {
+            item(key = "bank-header") {
                 LintiPageHeader(
                     title = bank.name,
                     subtitle = "${bank.questionCount} 题 · 已练 ${bank.sequenceAnsweredCount} · ${formatRelativeDay(bank.lastOpenedAt)}",
@@ -1139,17 +1065,17 @@ fun BankHomeScreen(
                     importSuccessSlot()
                 }
             }
-            item {
+            item(key = "bank-search") {
                 SearchEntry(onClick = onSearch)
             }
-            item {
+            item(key = "bank-actions") {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedActionButton(text = "AI 出题", onClick = onAiQuestions, modifier = Modifier.weight(1f))
                     OutlinedActionButton(text = "新增题目", onClick = onAddQuestion, modifier = Modifier.weight(1f))
                 }
             }
             if (bank.questionCount == 0) {
-                item {
+                item(key = "bank-empty") {
                     EmptyState(
                         title = "题库暂无题目",
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 24.dp),
@@ -1163,7 +1089,7 @@ fun BankHomeScreen(
                     )
                 }
             }
-            item {
+            item(key = "bank-sequence-hero") {
                 val progress = if (bank.questionCount == 0) {
                     0f
                 } else {
@@ -1171,7 +1097,7 @@ fun BankHomeScreen(
                 }
                 val roundComplete = bank.questionCount > 0 && bank.sequenceAnsweredCount >= bank.questionCount
                 LintiCard(
-                    shapeRadius = 22.dp,
+                    shapeRadius = 16.dp,
                     containerColor = palette.heroContainer,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1260,7 +1186,7 @@ fun BankHomeScreen(
                     }
                 }
             }
-            item {
+            item(key = "bank-metrics") {
                 MetricStrip(
                     items = listOf(
                         MetricItem("${bank.questionCount}", "题量"),
@@ -1275,11 +1201,12 @@ fun BankHomeScreen(
                     batchSectionSlot()
                 }
             }
-            item {
+            batchSection?.invoke(this)
+            item(key = "bank-practice-section") {
                 SectionHeader(title = "刷题与考试")
             }
-            item {
-                LintiCard(shapeRadius = 20.dp) {
+            item(key = "bank-practice-actions") {
+                LintiCard(shapeRadius = 12.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             FeatureTile(
@@ -1338,11 +1265,11 @@ fun BankHomeScreen(
                     }
                 }
             }
-            item {
+            item(key = "bank-memory-section") {
                 SectionHeader(title = "记忆与整理")
             }
-            item {
-                LintiCard(shapeRadius = 20.dp) {
+            item(key = "bank-memory-actions") {
+                LintiCard(shapeRadius = 12.dp) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         FeatureTile(
                             icon = StudyFeature.FLASHCARDS.icon,
@@ -1384,7 +1311,7 @@ fun BankHomeScreen(
                 }
             }
             if (bank.note != null) {
-                item {
+                item(key = "bank-note") {
                     LintiCard(containerColor = palette.background, borderColor = palette.line) {
                         Column {
                             Text(
@@ -1402,6 +1329,17 @@ fun BankHomeScreen(
                     }
                 }
             }
+        }
+        if (batchOverlay != null) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            ) {
+                batchOverlay()
+            }
+        }
         }
     }
 
@@ -1599,9 +1537,9 @@ private fun SearchEntry(onClick: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(palette.surface)
-            .border(1.dp, palette.line.copy(alpha = 0.65f), RoundedCornerShape(13.dp))
+            .border(1.dp, palette.line.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

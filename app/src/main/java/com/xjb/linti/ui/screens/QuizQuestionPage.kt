@@ -153,6 +153,8 @@ internal fun QuizQuestionPage(
     onFollowUpFocusChanged: (Boolean) -> Unit = {},
     highlightMode: Boolean? = null,
     onHighlightModeChange: ((Boolean) -> Unit)? = null,
+    materialExpanded: Boolean? = null,
+    onMaterialExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
@@ -168,7 +170,6 @@ internal fun QuizQuestionPage(
         if (idx >= 0) "${idx + 1}/${groupMembersWithIndex.size}" else null
     }
     val isXPair = question.isXPairMatch
-    val (xPairFg, xPairBg) = xPairColors(palette)
     var localHighlightMode by rememberSaveable(question.questionId) { mutableStateOf(false) }
     val resolvedHighlightMode = highlightMode ?: localHighlightMode
     val updateHighlightMode: (Boolean) -> Unit = { next ->
@@ -229,6 +230,8 @@ internal fun QuizQuestionPage(
                     outcomeProvider = viewModel::outcomeFor,
                     fontScale = fontScale,
                     onJumpToIndex = { targetIndex -> viewModel.goToQuestion(targetIndex) },
+                    materialExpanded = materialExpanded,
+                    onMaterialExpandedChange = onMaterialExpandedChange,
                 )
             }
             Row(
@@ -241,8 +244,8 @@ internal fun QuizQuestionPage(
                 if (!isXPair) {
                     QuizTypeBadge(
                         text = question.type.label,
-                        color = if (isXPair) xPairFg else palette.primary,
-                        background = if (isXPair) xPairBg else palette.primaryPale,
+                        color = palette.primary,
+                        background = palette.primaryPale,
                     )
                 }
                 Text(
@@ -555,6 +558,8 @@ internal fun XPairGroupHeader(
     outcomeProvider: (Long) -> QuestionOutcome,
     fontScale: Float,
     onJumpToIndex: (Int) -> Unit,
+    materialExpanded: Boolean? = null,
+    onMaterialExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
@@ -564,17 +569,22 @@ internal fun XPairGroupHeader(
         listOf(fallbackIdx to currentQuestion)
     }
     val currentPos = members.indexOfFirst { it.second.questionId == currentQuestion.questionId }.coerceAtLeast(0) + 1
-    var stemExpanded by rememberSaveable(quiz.sessionToken, currentQuestion.groupId ?: currentQuestion.questionId) {
+    var localStemExpanded by rememberSaveable(quiz.sessionToken, currentQuestion.groupId ?: currentQuestion.questionId) {
         mutableStateOf(false)
+    }
+    val stemExpanded = materialExpanded ?: localStemExpanded
+    val updateStemExpanded: (Boolean) -> Unit = { next ->
+        if (materialExpanded == null) localStemExpanded = next
+        onMaterialExpandedChange?.invoke(next)
     }
     val sharedStem = currentQuestion.sharedStem?.takeIf { it.isNotBlank() }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(xPairBg.copy(alpha = if (palette.background.luminance() < 0.25f) 0.72f else 0.8f))
-            .border(1.dp, xPairFg.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
+            .background(xPairBg)
+            .border(1.dp, xPairBorderColor(palette), RoundedCornerShape(12.dp))
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("quiz-xpair-header"),
         verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -637,7 +647,7 @@ internal fun XPairGroupHeader(
                                 .background(if (isCurrent) xPairFg else palette.surface.copy(alpha = 0.9f))
                                 .border(
                                     width = 1.dp,
-                                    color = if (isCurrent) xPairFg else xPairFg.copy(alpha = 0.25f),
+                                    color = if (isCurrent) xPairFg else xPairBorderColor(palette),
                                     shape = CircleShape,
                                 )
                                 .padding(horizontal = 12.dp, vertical = 5.dp),
@@ -671,7 +681,7 @@ internal fun XPairGroupHeader(
                     .clip(RoundedCornerShape(8.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        stemExpanded = !stemExpanded
+                        updateStemExpanded(!stemExpanded)
                     }
                     .padding(horizontal = 4.dp)
                     .testTag("quiz-xpair-stem-toggle"),
@@ -791,7 +801,7 @@ internal fun EssayAnswerContent(
             label = { Text(if (allowReveal) "你的答案（可不填）" else "你的答案") },
             readOnly = shown,
             minLines = 2,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .onFocusChanged { onInputFocusChanged(it.isFocused) },
@@ -902,7 +912,7 @@ private fun QuizTypeBadge(
         fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(4.dp))
             .background(background)
             .padding(horizontal = 7.dp, vertical = 3.dp),
     )

@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.outlined.CallSplit
 import androidx.compose.material.icons.automirrored.outlined.TextSnippet
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.ChevronRight
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
@@ -54,8 +55,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,6 +70,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -92,6 +96,7 @@ import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.formatDateTime
+import com.xjb.linti.ui.resolveImportProgressPresentation
 import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
@@ -300,7 +305,7 @@ private fun UnifiedImportPanelContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(8.dp))
                 .clickable(role = Role.Button) { showFormatPills = !showFormatPills }
                 .padding(horizontal = 4.dp, vertical = 4.dp)
                 .testTag("toggle-format-pills"),
@@ -350,7 +355,7 @@ private fun UnifiedImportPanelContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(8.dp))
                     .background(palette.warningSoft)
                     .clickable(role = Role.Button, onClick = onOpenAiSettings)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -756,10 +761,10 @@ private fun ImportTaskQueueRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(palette.surfaceContainer)
-            .border(LintiBorders.hairline, borderColor, RoundedCornerShape(14.dp))
-            .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 4.dp)
+            .border(LintiBorders.hairline, borderColor, RoundedCornerShape(12.dp))
+            .padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)
             .testTag("import-queue-item-${task.taskId}"),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -787,23 +792,44 @@ private fun ImportTaskQueueRow(
         }
         when (task.status) {
             ImportTaskStatus.RUNNING -> {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                val presentation = resolveImportProgressPresentation(
+                    progressText = task.progressText,
+                    status = task.status,
+                    queuePosition = task.queuePosition,
+                )
+                val detail = listOfNotNull(presentation.label, presentation.detail)
+                    .joinToString(" · ")
+                    .ifBlank { "正在导入题目…" }
+                Column(
                     modifier = Modifier.padding(end = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(12.dp),
-                        strokeWidth = 1.5.dp,
-                        color = palette.primary,
-                    )
                     Text(
-                        text = task.progressText.ifBlank { "正在导入题目…" },
+                        text = detail,
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.primary,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val progressModifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                    val progress = presentation.progress
+                    if (progress != null) {
+                        LinearProgressIndicator(
+                            progress = { progress.coerceIn(0f, 1f) },
+                            modifier = progressModifier,
+                            color = palette.primary,
+                            trackColor = palette.surfaceHigh,
+                        )
+                    } else {
+                        LinearProgressIndicator(
+                            modifier = progressModifier,
+                            color = palette.primary,
+                            trackColor = palette.surfaceHigh,
+                        )
+                    }
                 }
             }
             ImportTaskStatus.QUEUED -> {
@@ -960,6 +986,111 @@ internal fun ImportProgressStatusBlock(
 }
 
 @Composable
+internal fun ForegroundImportProgressPill(
+    task: ImportTaskUiState,
+    onOpenQueue: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val presentation = resolveImportProgressPresentation(
+        progressText = task.progressText,
+        status = task.status,
+        queuePosition = task.queuePosition,
+    )
+    val title = task.fileName.ifBlank { "导入任务" }
+    val detail = listOfNotNull(presentation.label, presentation.detail)
+        .joinToString(" · ")
+        .ifBlank { "正在处理" }
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("foreground-import-pill"),
+        shape = RoundedCornerShape(16.dp),
+        color = palette.surface.copy(alpha = 0.98f),
+        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.9f)),
+        tonalElevation = 0.dp,
+        shadowElevation = if (isDark) 0.dp else 3.dp,
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(role = Role.Button, onClick = onOpenQueue),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (task.status == ImportTaskStatus.FAILED) palette.error else palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                TextButton(
+                    onClick = onOpenQueue,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("foreground-import-open-queue"),
+                ) {
+                    Text("队列", style = MaterialTheme.typography.labelSmall, color = palette.primary)
+                }
+                IconButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("foreground-import-cancel"),
+                ) {
+                    Icon(
+                        Icons.Outlined.Close,
+                        contentDescription = "取消导入",
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            val progressModifier = Modifier
+                .fillMaxWidth()
+                .padding(end = 8.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(999.dp))
+            val progress = presentation.progress
+            if (progress != null) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = progressModifier,
+                    color = palette.primary,
+                    trackColor = palette.surfaceHigh,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = progressModifier,
+                    color = palette.primary,
+                    trackColor = palette.surfaceHigh,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun RecognitionSegment(
     method: ImportMethod,
     onMethodChange: (ImportMethod) -> Unit,
@@ -1041,7 +1172,7 @@ internal fun RecentImportCard(
                 Box(
                     modifier = Modifier
                         .size(width = 38.dp, height = 44.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(kindColor.second),
                     contentAlignment = Alignment.Center,
                 ) {

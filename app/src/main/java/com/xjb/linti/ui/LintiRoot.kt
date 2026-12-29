@@ -23,7 +23,10 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
@@ -39,9 +42,13 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,9 +58,7 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,14 +68,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -96,7 +104,12 @@ import com.xjb.linti.ui.screens.AboutSettingsScreen
 import com.xjb.linti.ui.screens.AiQuestionScreen
 import com.xjb.linti.ui.screens.AiServiceSettingsScreen
 import com.xjb.linti.ui.screens.AppearanceSettingsScreen
-import com.xjb.linti.ui.screens.BankDetailBatchSection
+import com.xjb.linti.ui.screens.BankDetailBatchDialogs
+import com.xjb.linti.ui.screens.BankDetailBatchFloatingBar
+import com.xjb.linti.ui.screens.BankDetailBatchState
+import com.xjb.linti.ui.screens.bankDetailBatchItems
+import com.xjb.linti.ui.screens.bankQuestionFilterCounts
+import com.xjb.linti.ui.screens.filterBankQuestions
 import com.xjb.linti.ui.screens.ChapterScreen
 import com.xjb.linti.ui.screens.DataSettingsScreen
 import com.xjb.linti.ui.screens.LanWebScreen
@@ -111,8 +124,10 @@ import com.xjb.linti.ui.screens.ExamPaperReviewScreen
 import com.xjb.linti.ui.screens.ExamSetupScreen
 import com.xjb.linti.ui.screens.FavoritesScreen
 import com.xjb.linti.ui.screens.FlashcardsScreen
+import com.xjb.linti.ui.screens.ForegroundImportProgressPill
 import com.xjb.linti.ui.screens.HomeScreen
 import com.xjb.linti.ui.screens.ImportReviewScreen
+import com.xjb.linti.ui.screens.ImportTasksQueueSheet
 import com.xjb.linti.ui.screens.NotesScreen
 import com.xjb.linti.ui.screens.QuestionEditScreen
 import com.xjb.linti.ui.screens.QuizScreen
@@ -127,18 +142,25 @@ import com.xjb.linti.ui.screens.TopicPracticeSetupScreen
 import com.xjb.linti.ui.screens.WrongBookScreen
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.haze
+import kotlinx.coroutines.delay
+
+private data class ActiveUiToast(
+    val event: UiToastEvent,
+    val token: Long,
+)
 
 @Composable
 fun LintiRoot(viewModel: LintiViewModel) {
     val navController = rememberNavController()
-    val snackbarHostState = remember { SnackbarHostState() }
     val pendingExamNavigation by viewModel.pendingExamNavigation.collectAsStateWithLifecycle()
+    val importTasks by viewModel.importTasks.collectAsStateWithLifecycle()
     val activeBankId by viewModel.activeBankId.collectAsStateWithLifecycle()
     val appearanceConfig by viewModel.appearanceConfig.collectAsStateWithLifecycle()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = currentRoute in Routes.topLevel
     val headerScroll = LocalLintiHeaderScroll.current
+    val latestRoute by rememberUpdatedState(currentRoute)
     LaunchedEffect(currentRoute, headerScroll) { headerScroll?.reset() }
 
     fun NavGraphBuilder.page(
@@ -166,22 +188,29 @@ fun LintiRoot(viewModel: LintiViewModel) {
         }
     }
 
+    var activeToast by remember { mutableStateOf<ActiveUiToast?>(null) }
+    var toastToken by remember { mutableStateOf(0L) }
+    var showGlobalImportQueueSheet by remember { mutableStateOf(false) }
     LaunchedEffect(viewModel) {
-        // 从 buffered Channel 逐条消费：不同消息按序排队展示，仅过滤短时间内完全相同的重复刷屏
         var lastShownText: String? = null
         var lastShownAtMs = 0L
-        viewModel.messages.collect { text ->
-            if (viewModel.message.value == text) {
-                viewModel.consumeMessage()
-            }
+        viewModel.messages.collect { event ->
             val now = System.currentTimeMillis()
-            if (text == lastShownText && now - lastShownAtMs < 1500L) {
+            val actionable = event.actionLabel != null || event.onAction != null
+            if (!actionable && event.message == lastShownText && now - lastShownAtMs < 1500L) {
                 return@collect
             }
-            lastShownText = text
+            lastShownText = event.message
             lastShownAtMs = now
-            snackbarHostState.showSnackbar(text)
+            toastToken += 1L
+            activeToast = ActiveUiToast(event = event, token = toastToken)
         }
+    }
+    val currentToast = activeToast
+    LaunchedEffect(currentToast?.token) {
+        val toast = currentToast ?: return@LaunchedEffect
+        delay(toast.event.durationMs.coerceAtLeast(1200L))
+        if (activeToast?.token == toast.token) activeToast = null
     }
 
     LaunchedEffect(pendingExamNavigation, currentRoute) {
@@ -192,6 +221,19 @@ fun LintiRoot(viewModel: LintiViewModel) {
             navController.navigate(Routes.Result) {
                 popUpTo(Routes.Quiz) { inclusive = true }
                 launchSingleTop = true
+            }
+        }
+    }
+
+    LaunchedEffect(viewModel) {
+        viewModel.importNavigation.collect { target ->
+            if (target == ImportNavigationTarget.REVIEW) {
+                navController.navigate(Routes.Review) {
+                    if (latestRoute == Routes.PasteImport) {
+                        popUpTo(Routes.PasteImport) { inclusive = true }
+                    }
+                    launchSingleTop = true
+                }
             }
         }
     }
@@ -246,18 +288,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
             .then(if (rootHazeEnabled) Modifier.haze(hazeState) else Modifier),
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         contentWindowInsets = scaffoldWindowInsets,
-        snackbarHost = {
-            SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = floatingBottomBarPadding)) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = palette.heroContainer,
-                    contentColor = palette.onHeroContainer,
-                    actionColor = palette.heroAccent,
-                )
-            }
-        },
         bottomBar = {
             if (showBottomNav && appearanceConfig.bottomBarStyle == BottomBarStyle.FIXED) {
                 LintiBottomBar(
@@ -443,23 +473,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
             page(Routes.PasteImport) {
                 val settings by viewModel.settings.collectAsStateWithLifecycle()
                 val importTasks by viewModel.importTasks.collectAsStateWithLifecycle()
-                LaunchedEffect(viewModel) {
-                    viewModel.importNavigation.collect { target ->
-                        if (target == ImportNavigationTarget.REVIEW) {
-                            navController.navigate(Routes.Review) {
-                                popUpTo(Routes.PasteImport) { inclusive = true }
-                                launchSingleTop = true
-                            }
-                        }
-                    }
-                }
-                DisposableEffect(viewModel) {
-                    onDispose {
-                        if (viewModel.importTasks.value.foregroundTask != null) {
-                            viewModel.backgroundImport()
-                        }
-                    }
-                }
                 PasteImportScreen(
                     onBack = { navController.popBackStack() },
                     onStartPasteImport = viewModel::startPasteImport,
@@ -530,6 +543,16 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 } else {
                     questionSummaries
                 }
+                val batchState = remember(bankId) { BankDetailBatchState() }
+                val batchFiltered = remember(visibleQuestionSummaries, batchState.activeFilter, masteredIds) {
+                    filterBankQuestions(visibleQuestionSummaries, batchState.activeFilter, masteredIds)
+                }
+                val batchCounts = remember(visibleQuestionSummaries, masteredIds) {
+                    bankQuestionFilterCounts(visibleQuestionSummaries, masteredIds)
+                }
+                LaunchedEffect(batchFiltered) {
+                    batchState.pruneVisible(batchFiltered.mapTo(HashSet()) { it.id })
+                }
                 BankHomeScreen(
                     viewModel = viewModel,
                     bankId = bankId,
@@ -569,9 +592,9 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     } else {
                         null
                     },
-                    batchSectionSlot = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (importBatchOnly && importNoticeValue != null) {
+                    batchSection = {
+                        if (importBatchOnly && importNoticeValue != null) {
+                            item(key = "bank-import-batch-only") {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -587,42 +610,59 @@ fun LintiRoot(viewModel: LintiViewModel) {
                                     }
                                 }
                             }
-                            BankDetailBatchSection(
-                                questions = visibleQuestionSummaries,
-                                chapters = chapters,
-                                onPracticeFiltered = { ids ->
-                                    viewModel.launchTask {
-                                        val result = viewModel.startFilteredBankQuiz(bankId, ids)
-                                        if (result.started) {
-                                            navController.navigate(Routes.Quiz)
-                                        } else {
-                                            viewModel.showMessage(result.message ?: "当前筛选没有可练题")
-                                        }
+                        }
+                        bankDetailBatchItems(
+                            questions = visibleQuestionSummaries,
+                            filtered = batchFiltered,
+                            counts = batchCounts,
+                            state = batchState,
+                            onPracticeFiltered = { ids ->
+                                viewModel.launchTask {
+                                    val result = viewModel.startFilteredBankQuiz(bankId, ids)
+                                    if (result.started) {
+                                        navController.navigate(Routes.Quiz)
+                                    } else {
+                                        viewModel.showMessage(result.message ?: "当前筛选没有可练题")
                                     }
-                                },
-                                onMoveToChapter = { ids, chapterId ->
-                                    viewModel.moveQuestionsToChapterBatch(ids, chapterId)
-                                },
-                                onDeleteQuestions = { ids ->
-                                    viewModel.deleteQuestionsBatch(ids)
-                                },
-                                onMoveToBank = { ids, targetBankId ->
-                                    viewModel.moveQuestionsToBankBatch(ids, targetBankId)
-                                },
-                                availableBanks = allBanks.map { it.id to it.name },
-                                currentBankId = bankId,
-                                masteredIds = masteredIds,
-                                onRestoreMastered = { ids ->
-                                    viewModel.restoreMasteredQuestionsBatch(ids)
-                                },
-                                onMarkReviewed = { ids ->
-                                    viewModel.markQuestionsReviewedBatch(ids)
-                                },
-                                onQuestionClick = { questionId ->
-                                    navController.navigate(Routes.questionEdit(questionId))
-                                },
+                                }
+                            },
+                            onQuestionClick = { questionId ->
+                                navController.navigate(Routes.questionEdit(questionId))
+                            },
+                            onMarkReviewed = { ids ->
+                                viewModel.markQuestionsReviewedBatch(ids)
+                            },
+                        )
+                    },
+                    batchOverlay = if (batchState.batchMode) {
+                        {
+                            BankDetailBatchFloatingBar(
+                                state = batchState,
+                                filtered = batchFiltered,
+                                onMarkReviewed = viewModel::markQuestionsReviewedBatch,
+                                onRestoreMastered = viewModel::restoreMasteredQuestionsBatch,
+                                onMoveToChapter = { batchState.showMoveSheet = true },
+                                onMoveToBank = { batchState.showMoveBankSheet = true },
+                                onDelete = { batchState.showDeleteConfirm = true },
                             )
                         }
+                    } else {
+                        null
+                    },
+                )
+                BankDetailBatchDialogs(
+                    state = batchState,
+                    chapters = chapters,
+                    availableBanks = allBanks.map { it.id to it.name },
+                    currentBankId = bankId,
+                    onMoveToChapter = { ids, chapterId ->
+                        viewModel.moveQuestionsToChapterBatch(ids, chapterId)
+                    },
+                    onDeleteQuestions = { ids ->
+                        viewModel.deleteQuestionsBatch(ids)
+                    },
+                    onMoveToBank = { ids, targetBankId ->
+                        viewModel.moveQuestionsToBankBatch(ids, targetBankId)
                     },
                 )
                 pendingImportPractice?.let { notice ->
@@ -867,10 +907,121 @@ fun LintiRoot(viewModel: LintiViewModel) {
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
+    val foregroundImportTask = importTasks.foregroundTask
+    if (foregroundImportTask != null) {
+        ForegroundImportProgressPill(
+            task = foregroundImportTask,
+            onOpenQueue = { showGlobalImportQueueSheet = true },
+            onCancel = { viewModel.cancelImportTask(foregroundImportTask.taskId) },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(
+                    start = 12.dp,
+                    end = 12.dp,
+                    bottom = 12.dp + if (showBottomNav) 76.dp else 0.dp,
+                ),
+        )
+    }
+    if (currentToast != null) {
+        val toast = currentToast.event
+        LintiToastCapsule(
+            event = toast,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp)
+                .testTag("global-toast"),
+            onAction = {
+                activeToast = null
+                toast.onAction?.invoke()
+            },
+        )
     }
     }
+    }
+    }
+    if (showGlobalImportQueueSheet) {
+        ImportTasksQueueSheet(
+            importTasks = importTasks,
+            onCancelTask = viewModel::cancelImportTask,
+            onRetryTask = viewModel::retryImportTask,
+            onDismissTask = viewModel::dismissImportTask,
+            onCancelAll = viewModel::cancelAllImports,
+            onClearFailed = {
+                importTasks.failedTasks.forEach { viewModel.dismissImportTask(it.taskId) }
+            },
+            onOpenAiSettings = {
+                showGlobalImportQueueSheet = false
+                navController.navigate(Routes.SettingsAi) { launchSingleTop = true }
+            },
+            onDismiss = { showGlobalImportQueueSheet = false },
+        )
     }
     UpdateDialog(viewModel)
+}
+
+@Composable
+private fun LintiToastCapsule(
+    event: UiToastEvent,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val dotColor = when (event.tone) {
+        ToastTone.Neutral -> palette.textSecondary
+        ToastTone.Success -> palette.success
+        ToastTone.Warning -> palette.warning
+        ToastTone.Error -> palette.error
+    }
+    // TODO(D1): 集成后切到 LintiRadius / LintiSpacing / LintiPalette.xPairAccent。
+    val capsuleShape = RoundedCornerShape(999.dp)
+    Surface(
+        modifier = modifier.widthIn(max = 560.dp),
+        shape = capsuleShape,
+        color = palette.surface.copy(alpha = 0.98f),
+        border = BorderStroke(1.dp, palette.line.copy(alpha = 0.95f)),
+        tonalElevation = 0.dp,
+        shadowElevation = if (isDark) 0.dp else 3.dp,
+    ) {
+        Row(
+            modifier = Modifier
+                .heightIn(min = 44.dp)
+                .padding(start = 12.dp, end = if (event.actionLabel != null) 4.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(dotColor),
+            )
+            Text(
+                text = event.message,
+                style = MaterialTheme.typography.labelMedium,
+                color = palette.textPrimary,
+                maxLines = 2,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (event.actionLabel != null) {
+                TextButton(
+                    onClick = onAction,
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .testTag("global-toast-action"),
+                ) {
+                    Text(
+                        text = event.actionLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.primary,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
 }
 
 internal val TabletNavigationRailBreakpoint = 600.dp
