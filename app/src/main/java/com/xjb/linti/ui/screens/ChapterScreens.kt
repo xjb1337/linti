@@ -1,6 +1,7 @@
 package com.xjb.linti.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ArrowDownward
 import androidx.compose.material.icons.outlined.ArrowUpward
@@ -56,6 +58,9 @@ import com.xjb.linti.ui.components.ThinDivider
 import android.util.Log
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
+import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
 
@@ -126,7 +131,7 @@ fun ChapterContent(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = LintiSpacing.md),
         ) {
             LintiPageHeader(
                 title = if (editingChapter == null) "新建章节" else "重命名章节",
@@ -148,7 +153,7 @@ fun ChapterContent(
                 supportingText = if (duplicate) ({ Text("章节名称已存在") }) else null,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp)
+                    .padding(top = LintiSpacing.sm)
                     .testTag("chapter-name"),
             )
         }
@@ -159,7 +164,15 @@ fun ChapterContent(
         if (inQuestions) {
             Box {
                 TextButton(enabled = selected.isNotEmpty(), onClick = { moveMenu = true }) { Text("移到…") }
-                DropdownMenu(expanded = moveMenu, onDismissRequest = { moveMenu = false }) {
+                DropdownMenu(
+                    expanded = moveMenu,
+                    onDismissRequest = { moveMenu = false },
+                    shape = RoundedCornerShape(LintiRadius.md),
+                    containerColor = palette.surface,
+                    tonalElevation = 0.dp,
+                    shadowElevation = 0.dp,
+                    border = BorderStroke(LintiBorders.hairline, palette.line),
+                ) {
                     (ordered.map { it.id to it.name } + listOf(null to "未分类")).forEach { (id, label) ->
                         DropdownMenuItem(
                             text = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -184,12 +197,12 @@ fun ChapterContent(
             state = pageListState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = LintiSpacing.md,
+                end = LintiSpacing.md,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = 28.dp,
+                bottom = LintiSpacing.lg,
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
         ) {
             item(key = "chapter-header") {
                 LintiPageHeader(
@@ -203,7 +216,7 @@ fun ChapterContent(
                     item(key = "chapter-questions-empty", contentType = "empty") {
                         EmptyState(
                             title = "该章节暂无题目",
-                            message = "可从其他章节或「未分类」中将题目移动到这里",
+                            message = "从其他章节或未分类移入即可",
                         )
                     }
                 } else {
@@ -216,7 +229,7 @@ fun ChapterContent(
                     }
                     items(shown, key = { it.id }, contentType = { "chapter_question" }) { question ->
                         val isChecked = question.id in selected
-                        LintiCard(shapeRadius = 14.dp) {
+                        LintiCard(shapeRadius = LintiRadius.lg) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -241,7 +254,7 @@ fun ChapterContent(
                                     color = palette.textPrimary,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .padding(start = 10.dp),
+                                        .padding(start = LintiSpacing.xs),
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -254,8 +267,8 @@ fun ChapterContent(
                     item(key = "chapters-empty", contentType = "empty") {
                         EmptyState(
                             title = "还没有章节",
-                            message = "点击右上角「新建」创建章节来整理题目",
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
+                            message = "点击右上角「新建」创建章节",
+                            contentPadding = PaddingValues(horizontal = LintiSpacing.md, vertical = LintiSpacing.lg),
                         )
                     }
                 }
@@ -283,7 +296,7 @@ fun ChapterContent(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Spacer(Modifier.width(8.dp))
+                                Spacer(Modifier.width(LintiSpacing.xs))
                                 Text(
                                     text = "$count 题",
                                     style = MaterialTheme.typography.labelMedium,
@@ -352,7 +365,7 @@ fun ChapterContent(
                                 color = palette.textPrimary,
                                 modifier = Modifier.weight(1f),
                             )
-                            Spacer(Modifier.width(8.dp))
+                            Spacer(Modifier.width(LintiSpacing.xs))
                             Text(
                                 text = "${countsByChapter[null] ?: 0} 题",
                                 style = MaterialTheme.typography.labelMedium,

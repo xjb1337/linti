@@ -4,14 +4,32 @@ import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.ui.unit.dp
 
+object LintiRadius {
+    val xs = 4.dp
+    val sm = 6.dp
+    val md = 8.dp
+    val lg = 12.dp
+    val xl = 16.dp
+    val pill = 999.dp
+}
+
+object LintiSpacing {
+    val xxs = 4.dp
+    val xs = 8.dp
+    val sm = 12.dp
+    val md = 16.dp
+    val lg = 24.dp
+    val xl = 32.dp
+}
+
 object LintiCorners {
-    val card = 18.dp
-    val group = 22.dp
-    val sheet = 28.dp
+    val card = LintiRadius.lg
+    val group = LintiRadius.xl
+    val sheet = LintiRadius.xl
 }
 
 object LintiBorders {
-    val hairline = 0.75.dp
+    val hairline = 1.dp
     val selected = 1.5.dp
     val focus = 2.dp
 }

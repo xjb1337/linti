@@ -66,6 +66,9 @@ import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.nav.Routes
+import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalLintiFilledIcons
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
@@ -97,12 +100,12 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
             state = pageListState,
             modifier = Modifier.testTag("settings-list"),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = LintiSpacing.md,
+                end = LintiSpacing.md,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = 28.dp + LocalFloatingBottomBarPadding.current,
+                bottom = LintiSpacing.lg + LocalFloatingBottomBarPadding.current,
             ),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(LintiSpacing.md),
         ) {
             item {
                 LintiPageHeader(title = "我的")
@@ -110,10 +113,11 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
             item {
                 LintiCard(
                     modifier = Modifier
+                        .animateItem()
                         .fillMaxWidth()
                         .testTag("settings-stats-card"),
                     containerColor = palette.heroContainer,
-                    shapeRadius = 24.dp,
+                    shapeRadius = LintiRadius.xl,
                     onClick = { onNavigate(Routes.SettingsStats) },
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -171,21 +175,24 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                 }
             }
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.animateItem(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     SectionHeader(title = "学习与外观")
-                    LintiCard(shapeRadius = 20.dp) {
+                    LintiCard(shapeRadius = LintiRadius.lg) {
                         Column {
                             LintiMenuRow(
                                 icon = if (filledIcons) Icons.Filled.Palette else Icons.Outlined.Palette,
                                 title = "外观",
-                                subtitle = "${appearanceMode.label} · $colorSummary · ${fontScale.label}字号",
+                                subtitle = "${appearanceMode.label} · $colorSummary · ${fontScale.label}",
                                 onClick = { onNavigate(Routes.SettingsAppearance) },
                             )
                             ThinDivider()
                             LintiMenuRow(
                                 icon = if (filledIcons) Icons.Filled.TaskAlt else Icons.Outlined.TaskAlt,
                                 title = "练习设置",
-                                subtitle = dailyStudyGoal?.let { "掌握判定 · 每日新卡 · 目标 ${it} 题" } ?: "掌握判定 · 每日新卡 · 目标关闭",
+                                subtitle = dailyStudyGoal?.let { "每日新卡目标 $it 题" } ?: "每日新卡目标关闭",
                                 onClick = { onNavigate(Routes.SettingsStudy) },
                             )
                         }
@@ -193,9 +200,12 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                 }
             }
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.animateItem(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     SectionHeader(title = "AI 与识题")
-                    LintiCard(shapeRadius = 20.dp) {
+                    LintiCard(shapeRadius = LintiRadius.lg) {
                         Column {
                             LintiMenuRow(
                                 icon = if (filledIcons) Icons.Filled.AutoAwesome else Icons.Outlined.AutoAwesome,
@@ -208,9 +218,12 @@ fun SettingsScreen(viewModel: LintiViewModel, onNavigate: (String) -> Unit = {})
                 }
             }
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(
+                    modifier = Modifier.animateItem(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     SectionHeader(title = "数据、连接与关于")
-                    LintiCard(shapeRadius = 20.dp) {
+                    LintiCard(shapeRadius = LintiRadius.lg) {
                         Column {
                             LintiMenuRow(
                                 icon = if (filledIcons) Icons.Filled.Devices else Icons.Outlined.Devices,
@@ -263,7 +276,7 @@ internal fun appearanceColorSummary(config: AppearanceConfig): String = when (co
 private fun StatVerticalDivider(color: Color) {
     Box(
         modifier = Modifier
-            .width(1.dp)
+            .width(LintiBorders.hairline)
             .height(30.dp)
             .background(color),
     )

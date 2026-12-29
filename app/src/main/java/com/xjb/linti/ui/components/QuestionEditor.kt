@@ -38,8 +38,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.xjb.linti.domain.DraftQuestion
@@ -49,6 +47,7 @@ import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.displayType
 import com.xjb.linti.domain.isXPairMatch
 import com.xjb.linti.data.import.DraftValidator
+import com.xjb.linti.ui.theme.LintiRadius
 
 internal enum class DraftEditorFocusTarget {
     NONE,
@@ -108,7 +107,7 @@ internal fun QuestionDraftEditor(
         target.requestFocus()
     }
     LintiCard(
-        shapeRadius = 14.dp,
+        shapeRadius = LintiRadius.lg,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -159,8 +158,8 @@ internal fun QuestionDraftEditor(
             val palette = LocalLintiPalette.current
             val isSharedOptions = draft.groupType == QuestionGroupType.SHARED_OPTIONS
             val isXPair = draft.isXPairMatch
-            val xPairFg = if (palette.background.luminance() < 0.25f) Color(0xFF5EEAD4) else Color(0xFF0F766E)
-            val xPairBg = if (palette.background.luminance() < 0.25f) Color(0xFF133330) else Color(0xFFE6F4F2)
+            val xPairFg = palette.xPairAccent
+            val xPairBg = palette.xPairSoft
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -201,8 +200,9 @@ internal fun QuestionDraftEditor(
             }
             if (isSharedOptions && draft.sharedOptions.isNotEmpty()) {
                 LintiCard(
-                    shapeRadius = 10.dp,
+                    shapeRadius = LintiRadius.md,
                     containerColor = if (isXPair) xPairBg.copy(alpha = 0.55f) else palette.primaryPale,
+                    borderColor = if (isXPair) palette.xPairBorder else palette.line,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         StatusPill(
@@ -230,7 +230,7 @@ internal fun QuestionDraftEditor(
                 minLines = 2,
                 maxLines = 6,
                 textStyle = MaterialTheme.typography.bodyMedium,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(LintiRadius.md),
             )
             QuestionImages(draft.images, if (editImages) ({ images -> onChange(draft.copy(images = images)) }) else null)
             imageControls()
@@ -270,7 +270,7 @@ internal fun QuestionDraftEditor(
                             singleLine = false,
                             maxLines = 3,
                             textStyle = MaterialTheme.typography.bodySmall,
-                            shape = RoundedCornerShape(9.dp),
+                            shape = RoundedCornerShape(LintiRadius.md),
                         )
                         if (draft.options.size > 2) {
                             IconButton(
@@ -336,7 +336,7 @@ internal fun QuestionDraftEditor(
                     minLines = 1,
                     maxLines = 5,
                     textStyle = MaterialTheme.typography.bodyMedium,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(LintiRadius.md),
                 )
             }
             if (draft.type == QuestionType.JUDGE) {
@@ -370,7 +370,7 @@ internal fun QuestionDraftEditor(
                     singleLine = draft.type != QuestionType.ESSAY,
                     minLines = if (draft.type == QuestionType.ESSAY) 3 else 1,
                     textStyle = MaterialTheme.typography.bodyMedium,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(LintiRadius.md),
                 )
             }
             OutlinedTextField(
@@ -381,7 +381,7 @@ internal fun QuestionDraftEditor(
                 minLines = 2,
                 maxLines = 5,
                 textStyle = MaterialTheme.typography.bodySmall,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(LintiRadius.md),
             )
             OutlinedTextField(
                 value = draft.knowledgePoint.orEmpty(),
@@ -390,7 +390,7 @@ internal fun QuestionDraftEditor(
                 label = { Text("知识点") },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodySmall,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(LintiRadius.md),
             )
             OutlinedTextField(
                 value = draft.tags.orEmpty(),
@@ -400,7 +400,7 @@ internal fun QuestionDraftEditor(
                 placeholder = { Text("多个标签用逗号或空格分隔") },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodySmall,
-                shape = RoundedCornerShape(10.dp),
+                shape = RoundedCornerShape(LintiRadius.md),
             )
             if (showConfirmActions && draft.needsReview) {
                 Button(
@@ -426,7 +426,7 @@ internal fun QuestionDraftEditor(
                             )
                         }
                     },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(LintiRadius.md),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = LocalLintiPalette.current.success,
                         contentColor = LocalLintiPalette.current.surface,

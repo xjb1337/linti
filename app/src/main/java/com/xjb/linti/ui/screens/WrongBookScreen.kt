@@ -57,6 +57,8 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.formatDateTime
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.util.concurrent.TimeUnit
@@ -356,8 +358,13 @@ internal fun WrongBookContent(
             LazyColumn(
                 modifier = Modifier.weight(1f),
                 state = pageListState,
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(
+                    start = LintiSpacing.md,
+                    end = LintiSpacing.md,
+                    top = LocalEdgeToEdgeTopPadding.current,
+                    bottom = LintiSpacing.lg,
+                ),
+                verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
             ) {
                 item { LintiPageHeader(title = "错题本", subtitle = selectedBankName ?: "全部题库", onBack = onBack) }
                 item(key = "wrong-filter-summary", contentType = "controls") {
@@ -393,6 +400,7 @@ internal fun WrongBookContent(
                 if (filtered.isEmpty()) {
                     item(contentType = "empty") {
                         EmptyState(
+                            modifier = Modifier.animateItem(),
                             title = if (hasFilter) "当前筛选没有匹配题目" else if (showMastered) "暂无已掌握题目" else "暂无待复习题目",
                             action = {
                                 if (hasFilter) OutlinedActionButton("清空筛选", onClick = ::clearFilters, compact = true)
@@ -403,6 +411,7 @@ internal fun WrongBookContent(
                 } else {
                     items(filtered, key = { it.wrongItem.questionId }, contentType = { "wrong-row" }) { item ->
                         WrongRow(
+                            modifier = Modifier.animateItem(),
                             item = item,
                             threshold = threshold,
                             onPractice = { onPractice(setOf(item.wrongItem.questionId)) },
@@ -415,7 +424,7 @@ internal fun WrongBookContent(
             if (!showMastered && filtered.isNotEmpty()) {
                 PrimaryActionButton("重练当前 " + filtered.size + " 道题",
                     onClick = { onPractice(filtered.map { it.wrongItem.questionId }.toSet()) },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp))
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.xs))
             }
         }
     }
@@ -423,6 +432,7 @@ internal fun WrongBookContent(
 
 @Composable
 private fun WrongRow(
+    modifier: Modifier = Modifier,
     item: WrongQuestionItem,
     threshold: Int?,
     onPractice: () -> Unit,
@@ -434,7 +444,11 @@ private fun WrongRow(
     val rowTags = remember(item.knowledgePoint, item.tags) {
         parseKnowledgeTags(item.knowledgePoint, item.tags).take(2)
     }
-    LintiCard(shapeRadius = 15.dp, onClick = if (pending) onPractice else null) {
+    LintiCard(
+        modifier = modifier,
+        shapeRadius = LintiRadius.lg,
+        onClick = if (pending) onPractice else null,
+    ) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 StatusPill(item.type.label, color = palette.primary, background = palette.primaryPale)

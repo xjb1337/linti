@@ -51,7 +51,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -69,6 +68,8 @@ import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.displayType
 import com.xjb.linti.ui.QuizUiState
+import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiRadius
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 enum class AnswerSheetFilter(val label: String) {
@@ -232,7 +233,7 @@ fun QuizAnswerSheetModal(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shape = RoundedCornerShape(topStart = LintiRadius.xl, topEnd = LintiRadius.xl),
         containerColor = LocalLintiPalette.current.surface,
         contentColor = LocalLintiPalette.current.textPrimary,
     ) {
@@ -442,7 +443,7 @@ internal fun AnswerSheetFilterRow(
                 Surface(
                     shape = CircleShape,
                     color = if (active) palette.primary else palette.surfaceContainer,
-                    border = if (active) null else BorderStroke(1.dp, palette.line.copy(alpha = 0.7f)),
+                    border = if (active) null else BorderStroke(LintiBorders.hairline, palette.line),
                 ) {
                     Text(
                         text = "${filter.label} $count",
@@ -465,7 +466,7 @@ internal fun AnswerSheetSectionHeader(
 ) {
     val palette = LocalLintiPalette.current
     val accent = if (section.displayType == QuestionDisplayType.X_PAIR) {
-        if (palette.background.luminance() < 0.25f) Color(0xFF5EEAD4) else Color(0xFF0F766E)
+        palette.xPairAccent
     } else {
         palette.primary
     }
@@ -555,9 +556,9 @@ private fun ModalAnswerCell(
                 .background(background)
                 .then(
                     if (entry.current) {
-                        Modifier.border(2.dp, borderColor, CircleShape)
+                        Modifier.border(LintiBorders.focus, borderColor, CircleShape)
                     } else {
-                        Modifier.border(1.dp, palette.line.copy(alpha = 0.5f), CircleShape)
+                        Modifier.border(LintiBorders.hairline, palette.line, CircleShape)
                     },
                 ),
             contentAlignment = Alignment.Center,
@@ -584,7 +585,7 @@ private fun ModalAnswerCell(
                     .size(8.dp)
                     .clip(CircleShape)
                     .background(palette.warning)
-                    .border(1.dp, palette.surface, CircleShape)
+                    .border(LintiBorders.hairline, palette.surface, CircleShape)
                     .testTag("answer-sheet-mark-$number"),
             )
         }

@@ -48,6 +48,8 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
@@ -81,7 +83,7 @@ fun TopicPracticeSetupScreen(
             LintiPageHeader(
                 title = "专项练习",
                 onBack = onBack,
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier.padding(horizontal = LintiSpacing.md),
             )
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -99,23 +101,23 @@ fun TopicPracticeSetupScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                            .padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
+                        verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
                     ) {
                         repeat(3) {
                             LintiCard(modifier = Modifier.fillMaxWidth()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                     LintiPulseSkeleton(
                                         modifier = Modifier.fillMaxWidth(0.36f).height(16.dp),
-                                        cornerRadius = 8.dp,
+                                        cornerRadius = LintiRadius.md,
                                     )
                                     LintiPulseSkeleton(
                                         modifier = Modifier.fillMaxWidth().height(36.dp),
-                                        cornerRadius = 18.dp,
+                                        cornerRadius = LintiRadius.xl,
                                     )
                                     LintiPulseSkeleton(
                                         modifier = Modifier.fillMaxWidth(0.68f).height(12.dp),
-                                        cornerRadius = 6.dp,
+                                        cornerRadius = LintiRadius.sm,
                                     )
                                 }
                             }
@@ -226,12 +228,12 @@ fun TopicPracticeSetupContent(
                     state = pageListState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(
-                        start = 20.dp,
-                        end = 20.dp,
+                        start = LintiSpacing.md,
+                        end = LintiSpacing.md,
                         top = LocalEdgeToEdgeTopPadding.current,
-                        bottom = 24.dp,
+                        bottom = LintiSpacing.lg,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
                 ) {
                     item(key = "topic-header") {
                         LintiPageHeader(
@@ -242,8 +244,9 @@ fun TopicPracticeSetupContent(
                     if (!hasAnyQuestions) {
                         item(key = "topic-empty", contentType = "empty") {
                             EmptyState(
+                                modifier = Modifier.animateItem(),
                                 title = "暂无可练题目",
-                                message = "请先导入或新增题目后再使用专项练习",
+                                message = "请先导入或新增题目",
                                 action = {
                                     OutlinedActionButton(text = "返回", compact = true, onClick = onBack)
                                 },
@@ -251,10 +254,11 @@ fun TopicPracticeSetupContent(
                         }
                     } else {
                         item(key = "topic-banks-header") {
-                            SectionHeader(title = "题库")
+                            SectionHeader(title = "题库", modifier = Modifier.animateItem())
                         }
                         item(key = "topic-banks-chips") {
                             FlowRow(
+                                modifier = Modifier.animateItem(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
@@ -277,9 +281,12 @@ fun TopicPracticeSetupContent(
                             }
                         }
                         if (singleBankId != null) {
-                            item(key = "topic-chapters-header") { SectionHeader(title = "章节") }
+                            item(key = "topic-chapters-header") {
+                                SectionHeader(title = "章节", modifier = Modifier.animateItem())
+                            }
                             item(key = "topic-chapters-chips") {
                                 FlowRow(
+                                    modifier = Modifier.animateItem(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
@@ -304,10 +311,11 @@ fun TopicPracticeSetupContent(
                             }
                         }
                         item(key = "topic-types-header") {
-                            SectionHeader(title = "题型")
+                            SectionHeader(title = "题型", modifier = Modifier.animateItem())
                         }
                         item(key = "topic-types-chips") {
                             FlowRow(
+                                modifier = Modifier.animateItem(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
@@ -331,10 +339,11 @@ fun TopicPracticeSetupContent(
                             }
                         }
                         item(key = "topic-counts-header") {
-                            SectionHeader(title = "题量")
+                            SectionHeader(title = "题量", modifier = Modifier.animateItem())
                         }
                         item(key = "topic-counts-chips") {
                             FlowRow(
+                                modifier = Modifier.animateItem(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
@@ -364,7 +373,7 @@ fun TopicPracticeSetupContent(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                            .padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {

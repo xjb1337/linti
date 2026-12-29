@@ -50,7 +50,7 @@
 .wb-exam-banner-icon {
   width: 42px;
   height: 42px;
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   background: var(--primary-soft);
   color: var(--primary);
   display: inline-flex;
@@ -198,7 +198,7 @@
   right: 10px;
   bottom: -1px;
   height: 2.5px;
-  border-radius: 2px;
+  border-radius: var(--radius-pill);
   background: var(--primary);
 }
 
@@ -345,7 +345,7 @@
 }
 
 .exam-type-row:hover:not(.is-disabled) {
-  border-color: var(--surface-highest);
+  border-color: var(--hairline-strong);
 }
 
 .exam-type-row.is-xpair {
@@ -402,7 +402,7 @@
   width: 66px;
   height: 34px;
   padding: 0 8px;
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text-primary);
@@ -960,20 +960,12 @@
 
 .exam-result-hero.is-passed .exam-result-badge {
   background: var(--success);
-  color: #FFFFFF;
-}
-
-[data-theme="dark"] .exam-result-hero.is-passed .exam-result-badge {
-  color: #052214;
+  color: var(--on-success);
 }
 
 .exam-result-hero.is-failed .exam-result-badge {
   background: var(--error);
-  color: #FFFFFF;
-}
-
-[data-theme="dark"] .exam-result-hero.is-failed .exam-result-badge {
-  color: #2A0B0E;
+  color: var(--on-error);
 }
 
 .exam-result-title {

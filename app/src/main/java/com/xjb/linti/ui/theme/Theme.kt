@@ -76,6 +76,7 @@ fun ColorTheme.palette(dark: Boolean): LintiPalette {
         textSecondary = neutral.textSecondary,
         textTertiary = neutral.textTertiary,
         line = lerp(neutral.line, selected.line, tint),
+        hairlineStrong = lerp(neutral.hairlineStrong, selected.hairlineStrong, tint),
         surfaceLowest = neutral.surfaceLowest,
         surfaceLow = neutral.surfaceLow,
         surfaceContainer = lerp(neutral.surfaceContainer, selected.surface, tint * 0.35f),
@@ -407,11 +408,11 @@ fun buildLintiTypography(appFontFamily: AppFontFamily, customFontFamily: FontFam
 }
 
 private val LintiShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(20.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    extraSmall = RoundedCornerShape(LintiRadius.xs),
+    small = RoundedCornerShape(LintiRadius.sm),
+    medium = RoundedCornerShape(LintiRadius.md),
+    large = RoundedCornerShape(LintiRadius.lg),
+    extraLarge = RoundedCornerShape(LintiRadius.xl),
 )
 
 @Composable

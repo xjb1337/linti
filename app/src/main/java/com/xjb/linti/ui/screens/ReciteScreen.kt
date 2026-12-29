@@ -66,6 +66,8 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
@@ -123,12 +125,12 @@ fun ReciteScreen(
             state = pageListState,
             modifier = Modifier.imePadding(),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = LintiSpacing.md,
+                end = LintiSpacing.md,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = 24.dp,
+                bottom = LintiSpacing.lg,
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
         ) {
             item {
                 LintiPageHeader(
@@ -140,7 +142,7 @@ fun ReciteScreen(
             if (bankId == null && banks.size > 1) {
                 item {
                     Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        modifier = Modifier.animateItem().fillMaxWidth().horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         LintiFilterChip(
@@ -162,7 +164,7 @@ fun ReciteScreen(
             }
             item {
                 Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.animateItem().fillMaxWidth().horizontalScroll(rememberScrollState()),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
@@ -200,6 +202,7 @@ fun ReciteScreen(
             if (questions.isEmpty()) {
                 item {
                     EmptyState(
+                        modifier = Modifier.animateItem(),
                         title = if (collection?.loading == true) "正在载入" else "暂无可背诵题目",
                         action = if (collection?.loading == true) {
                             null
@@ -212,6 +215,7 @@ fun ReciteScreen(
                 items(questions, key = { "recite-${it.id}" }, contentType = { "recite_card" }) { question ->
                     val cardShowAnswer = !hideAnswers || question.id in revealedIds
                     ReciteCard(
+                        modifier = Modifier.animateItem(),
                         question = question,
                         fontScale = fontScale,
                         showAnswer = cardShowAnswer,
@@ -246,6 +250,7 @@ internal fun ReciteCard(
     showAnswer: Boolean = true,
     onToggleReveal: (() -> Unit)? = null,
     answerExtra: @Composable () -> Unit = {},
+    modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
     val resolved = remember(question) { resolveFlashcardAnswer(question) }
@@ -253,7 +258,7 @@ internal fun ReciteCard(
 
     // 揭晓后不再把折叠挂在整张卡片上，防止划选文字或点 AI 解析区域时误收起
     LintiCard(
-        modifier = Modifier.testTag("recite-card-${question.id}"),
+        modifier = modifier.testTag("recite-card-${question.id}"),
         onClick = if (!showAnswer) onToggleReveal else null,
     ) {
         Column {
@@ -310,7 +315,7 @@ internal fun ReciteCard(
                                 .fillMaxWidth()
                                 .testTag("recite-option-${question.id}-${option.label}")
                                 .semantics { selected = highlighted }
-                                .clip(RoundedCornerShape(8.dp))
+                                .clip(RoundedCornerShape(LintiRadius.md))
                                 .background(rowBg)
                                 .padding(horizontal = 9.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.Top,
@@ -341,7 +346,7 @@ internal fun ReciteCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(LintiRadius.md))
                         .background(palette.successSoft)
                         .padding(horizontal = 11.dp, vertical = 8.dp)
                         .testTag("recite-answer-${question.id}"),
@@ -374,7 +379,7 @@ internal fun ReciteCard(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(LintiRadius.md))
                         .background(palette.surfaceContainer)
                         .padding(horizontal = 11.dp, vertical = 9.dp)
                         .testTag("recite-masked-hint-${question.id}"),
