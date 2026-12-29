@@ -71,6 +71,8 @@ import com.xjb.linti.ui.components.LintiSheet
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -223,12 +225,12 @@ fun PasteImportScreen(
             .imePadding(),
     ) {
         LintiPageHeader(
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = LintiSpacing.md),
             title = "文本粘贴导题",
             onBack = onBack,
             actions = {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     HeaderActionPill(
@@ -270,8 +272,8 @@ fun PasteImportScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = LintiSpacing.md),
+                verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
             ) {
                 if (hasTaskBanner) {
                     PasteImportTasksBanner(
@@ -288,7 +290,7 @@ fun PasteImportScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                 ) {
                     LintiFilterChip(
                         selected = method == ImportMethod.LOCAL_ONLY,
@@ -322,14 +324,14 @@ fun PasteImportScreen(
 
                 if (aiUnavailable) {
                     LintiCard(
-                        shapeRadius = 12.dp,
+                        shapeRadius = LintiRadius.lg,
                         containerColor = palette.aiSoft,
                         borderColor = palette.aiAccent.copy(alpha = 0.28f),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                         ) {
                             Icon(
                                 Icons.Outlined.AutoAwesome,
@@ -378,7 +380,7 @@ fun PasteImportScreen(
                         )
                     },
                     textStyle = MaterialTheme.typography.bodyMedium,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(LintiRadius.lg),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = palette.surface,
                         unfocusedContainerColor = palette.surface,
@@ -400,8 +402,8 @@ fun PasteImportScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                        .padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
+                    verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -409,13 +411,13 @@ fun PasteImportScreen(
                     ) {
                         Text(
                             text = "$charCount 字",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = palette.textSecondary,
                         )
-                        Spacer(Modifier.width(12.dp))
+                        Spacer(Modifier.width(LintiSpacing.sm))
                         Text(
                             text = if (estimatedCount > 0) "预估约 $estimatedCount 题" else "待识别题号",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = if (estimatedCount > 0) palette.primary else palette.textTertiary,
                             fontWeight = if (estimatedCount > 0) FontWeight.Medium else FontWeight.Normal,
                             modifier = Modifier.testTag("paste-estimate-label"),
@@ -434,13 +436,6 @@ fun PasteImportScreen(
                             color = if (method == ImportMethod.AI_ONLY) palette.aiAccent else palette.textSecondary,
                         )
                     }
-                    if (importTasks.hasInFlight) {
-                        Text(
-                            text = "后台任务不会中断，新提交将加入导入队列并行处理",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary,
-                        )
-                    }
                     PrimaryActionButton(
                         text = if (importTasks.hasInFlight) "加入导入队列" else "开始解析",
                         modifier = Modifier
@@ -457,7 +452,7 @@ fun PasteImportScreen(
     if (confirmClear) {
         LintiConfirmationSheet(
             title = "清空已粘贴文本？",
-            message = "将清空当前输入的 $charCount 字，清空后无法撤销。",
+            message = "将清空 $charCount 字，不可撤销。",
             confirmLabel = "确认清空",
             danger = true,
             onDismiss = { confirmClear = false },
@@ -476,21 +471,21 @@ fun PasteImportScreen(
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 280.dp)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
                 ) {
                     PasteImportTemplates.examples.forEach { example ->
                         LintiCard(
-                            shapeRadius = 14.dp,
-                            containerColor = palette.background,
+                            shapeRadius = LintiRadius.lg,
+                            containerColor = palette.surfaceLow,
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -583,9 +578,9 @@ private fun PasteImportTasksBanner(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("paste-tasks-banner"),
-        shapeRadius = 14.dp,
+        shapeRadius = LintiRadius.lg,
         containerColor = container,
-        borderColor = accent.copy(alpha = 0.28f),
+        borderColor = palette.hairlineStrong,
     ) {
         Column(
             modifier = Modifier.fillMaxWidth(),
@@ -594,7 +589,7 @@ private fun PasteImportTasksBanner(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
             ) {
                 if (errorOnly) {
                     Icon(
@@ -760,9 +755,9 @@ private fun HeaderActionPill(
             modifier = Modifier
                 .clip(CircleShape)
                 .background(if (highlighted) palette.primarySoft else palette.surface)
-                .padding(horizontal = 11.dp, vertical = 7.dp),
+                .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
         ) {
             Icon(
                 imageVector = icon,

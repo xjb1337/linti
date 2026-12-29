@@ -46,6 +46,7 @@ import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.SimpleProgressBar
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -218,7 +219,7 @@ internal fun FlashcardStudyContent(
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LintiPageHeader(
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = LintiSpacing.md),
             title = "试题闪卡",
             subtitle = if (questions.isEmpty()) null else "${index + 1} / ${questions.size}",
             onBack = onBack,
@@ -228,8 +229,8 @@ internal fun FlashcardStudyContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = LintiSpacing.md),
+                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
             ) {
                 LintiFilterChip(
                     selected = selectedBankId == null,
@@ -252,15 +253,15 @@ internal fun FlashcardStudyContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = LintiSpacing.md),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         ) {
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 LintiFilterChip(
@@ -287,7 +288,7 @@ internal fun FlashcardStudyContent(
                         contentDescription = null,
                         modifier = Modifier.size(16.dp),
                     )
-                    Spacer(Modifier.width(4.dp))
+                    Spacer(Modifier.width(LintiSpacing.xxs))
                     Text("撤销")
                 }
             }
@@ -295,7 +296,7 @@ internal fun FlashcardStudyContent(
         if (questions.isNotEmpty()) {
             SimpleProgressBar(
                 progress = (index + 1f) / questions.size,
-                modifier = Modifier.padding(horizontal = 20.dp),
+                modifier = Modifier.padding(horizontal = LintiSpacing.md),
             )
             FlashcardContent(
                 questions = questions,
@@ -318,7 +319,7 @@ internal fun FlashcardStudyContent(
             EmptyState(
                 title = if (loading) "正在载入" else if (all) "暂无可翻看的题目" else "今天复习完了",
                 message = if (!loading && !all) nextDueText?.let { "下次到期：$it" } else null,
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
             )
         }
     }

@@ -84,6 +84,8 @@ import com.xjb.linti.ui.formatDateTime
 import com.xjb.linti.ui.formatScore
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.bestOnColor
 import kotlinx.coroutines.launch
@@ -137,9 +139,9 @@ fun ExamPaperReviewScreen(
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         LintiPageHeader(
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = LintiSpacing.md),
             title = "试卷回看",
-            subtitle = review?.let { "${it.bankName} · 模拟考试" },
+            subtitle = review?.bankName,
             onBack = onBack,
             actions = {
                 val data = review
@@ -159,7 +161,7 @@ fun ExamPaperReviewScreen(
             current.failed -> {
                 ReviewStatusCard(
                     title = "试卷读取失败",
-                    message = "原卷快照缺失或损坏，请重试。",
+                    message = "原卷快照不可用",
                     action = {
                         OutlinedActionButton(
                             text = "重试",
@@ -172,7 +174,7 @@ fun ExamPaperReviewScreen(
             review == null -> {
                 ReviewStatusCard(
                     title = "没有原卷",
-                    message = "这场考试没有保存原卷快照。",
+                    message = "未保存原卷快照",
                     action = { OutlinedActionButton(text = "返回", onClick = onBack, compact = true) },
                 )
             }
@@ -193,8 +195,8 @@ fun ExamPaperReviewScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = LintiSpacing.md),
+                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                 ) {
                     ReviewFilterTab(
                         text = "全部试题 ${review.questions.size}",
@@ -212,21 +214,21 @@ fun ExamPaperReviewScreen(
                         onClick = { reviewFilter = "unanswered" },
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(LintiSpacing.xs))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp),
+                        .padding(horizontal = LintiSpacing.md),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val page = pagerState.currentPage.coerceIn(0, visible.lastIndex)
                     Text(
                         text = "${page + 1} / ${visible.size}",
-                        style = MaterialTheme.typography.labelMedium,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         color = LocalLintiPalette.current.textSecondary,
                         maxLines = 1,
                     )
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(LintiSpacing.xs))
                     SimpleProgressBar(
                         progress = (page + 1f) / visible.size,
                         modifier = Modifier.weight(1f),
@@ -250,8 +252,8 @@ fun ExamPaperReviewScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
+                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                         ) {
                             OutlinedActionButton(
                                 text = "上一题",
@@ -297,12 +299,12 @@ fun ExamPaperReviewScreen(
             },
             onDismiss = { showJumpSheet = false },
         ) {
-            Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+            Column(modifier = Modifier.padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm)) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(6),
-                    contentPadding = PaddingValues(bottom = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = LintiSpacing.lg),
+                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
+                    verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                 ) {
                     itemsIndexed(
                         visible,
@@ -321,6 +323,7 @@ fun ExamPaperReviewScreen(
                                     showJumpSheet = false
                                 }
                             },
+                            modifier = Modifier.animateItem(),
                         )
                     }
                 }
@@ -339,7 +342,7 @@ private fun ReviewStatusCard(
         title = title,
         message = message,
         action = action,
-        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+        modifier = Modifier.padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
     )
 }
 
@@ -377,8 +380,8 @@ private fun ExamPaperQuestionPage(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
+        verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -397,7 +400,7 @@ private fun ExamPaperQuestionPage(
             Spacer(Modifier.weight(1f))
             Text(
                 text = "第 ${question.index + 1} 题 / 共 $totalCount 题",
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = palette.textSecondary,
                 maxLines = 1,
             )
@@ -505,7 +508,7 @@ private fun ReadOnlyReviewChoiceRow(
         selected && correct -> palette.success.copy(alpha = 0.72f)
         selected -> palette.error.copy(alpha = 0.72f)
         correct -> palette.success.copy(alpha = 0.62f)
-        else -> palette.line.copy(alpha = 0.45f)
+        else -> palette.line
     }
     val ink = when {
         selected && correct -> palette.success
@@ -525,8 +528,8 @@ private fun ReadOnlyReviewChoiceRow(
         correct -> "，正确"
         else -> ""
     }
-    val shape = RoundedCornerShape(18.dp)
-    val badgeShape = if (multiSelect) RoundedCornerShape(10.dp) else CircleShape
+    val shape = RoundedCornerShape(LintiRadius.lg)
+    val badgeShape = if (multiSelect) RoundedCornerShape(LintiRadius.md) else CircleShape
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -538,7 +541,7 @@ private fun ReadOnlyReviewChoiceRow(
                 color = borderColor,
                 shape = shape,
             )
-            .padding(horizontal = 16.dp, vertical = 13.dp)
+            .padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm)
             .semantics(mergeDescendants = true) {
                 contentDescription = "$badge，$text$stateText"
             },
@@ -558,7 +561,7 @@ private fun ReadOnlyReviewChoiceRow(
                 color = bestOnColor(badgeBg),
             )
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(LintiSpacing.sm))
         Text(
             text = text,
             style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
@@ -566,7 +569,7 @@ private fun ReadOnlyReviewChoiceRow(
             modifier = Modifier.weight(1f),
         )
         if (selected || correct) {
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(LintiSpacing.xs))
             Box(
                 modifier = Modifier
                     .size(24.dp)
@@ -631,7 +634,7 @@ private fun ExamPaperSummaryRow(
         )
         Text(
             text = value,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
             fontWeight = FontWeight.SemiBold,
             color = valueColor,
             modifier = Modifier.weight(1f),
@@ -698,12 +701,12 @@ internal fun AnswerGridCell(
     Box(
         modifier = modifier
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(11.dp))
+            .clip(RoundedCornerShape(LintiRadius.md))
             .background(background)
             .border(
-                width = if (current) 2.dp else 1.dp,
+                width = if (current) LintiBorders.focus else LintiBorders.hairline,
                 color = if (current) LocalLintiPalette.current.primary else LocalLintiPalette.current.line,
-                shape = RoundedCornerShape(11.dp),
+                shape = RoundedCornerShape(LintiRadius.md),
             )
             .clickable(onClick = onClick)
             .semantics(mergeDescendants = true) {
@@ -725,7 +728,7 @@ internal fun AnswerGridCell(
     ) {
         Text(
             text = number.toString(),
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
             color = color,
             fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
         )

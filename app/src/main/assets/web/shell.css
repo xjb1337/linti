@@ -413,6 +413,16 @@
   min-width: 0;
 }
 
+.topbar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15.5px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
+}
+
 /* ── Pair View ───────────────────────────────────────────────── */
 .pair-page {
   flex: 1;

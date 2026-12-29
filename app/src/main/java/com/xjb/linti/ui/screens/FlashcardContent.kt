@@ -17,6 +17,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -86,7 +87,10 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.StatusPill
+import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.text.Normalizer
 import java.util.Locale
@@ -154,14 +158,14 @@ fun FlashcardContent(
     val depth2BaseOffsetPx = with(density) { 18.dp.toPx() }
     val depth2DeltaOffsetPx = with(density) { 8.dp.toPx() }
     val depth1BaseOffsetPx = with(density) { 10.dp.toPx() }
-    val cardCornerPx = with(density) { 24.dp.toPx() }
-    val cardBorderStrokePx = with(density) { 1.5.dp.toPx() }
+    val cardCornerPx = with(density) { LintiRadius.xl.toPx() }
+    val cardBorderStrokePx = with(density) { LintiBorders.selected.toPx() }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .padding(LintiSpacing.md),
+        verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
     ) {
         var isFlyingOut by remember(question.id) { mutableStateOf(false) }
 
@@ -199,7 +203,7 @@ fun FlashcardContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(bottom = if (remainingBehind > 0) 10.dp else 0.dp)
+                .padding(bottom = if (remainingBehind > 0) LintiSpacing.xs else 0.dp)
                 .pointerInput(question.id, canRate, reviewing) {
                     if (!canRate || reviewing) return@pointerInput
                     detectHorizontalDragGestures(
@@ -276,9 +280,9 @@ fun FlashcardContent(
                             translationY = depth2BaseOffsetPx - depth2DeltaOffsetPx * dragProgress
                             alpha = 0.45f + 0.25f * dragProgress
                         },
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(LintiRadius.xl),
                     color = palette.surfaceLow,
-                    border = BorderStroke(0.75.dp, palette.line.copy(alpha = 0.45f)),
+                    border = BorderStroke(LintiBorders.hairline, palette.line.copy(alpha = 0.45f)),
                 ) {}
             }
             if (remainingBehind >= 1) {
@@ -293,9 +297,9 @@ fun FlashcardContent(
                             translationY = depth1BaseOffsetPx * (1f - dragProgress)
                             alpha = 0.78f + 0.22f * dragProgress
                         },
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(LintiRadius.xl),
                     color = palette.surface,
-                    border = BorderStroke(0.75.dp, palette.line.copy(alpha = 0.55f)),
+                    border = BorderStroke(LintiBorders.hairline, palette.line.copy(alpha = 0.55f)),
                 ) {}
             }
 
@@ -337,7 +341,7 @@ fun FlashcardContent(
                     }
                     .testTag("flashcard-card"),
                 containerColor = palette.surface,
-                shapeRadius = 24.dp,
+                shapeRadius = LintiRadius.xl,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onToggleAnswer()
@@ -358,7 +362,7 @@ fun FlashcardContent(
                     background = if (isSwipeForgot) palette.errorSoft else palette.successSoft,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = 12.dp)
+                        .padding(top = LintiSpacing.sm)
                         .graphicsLayer {
                             val progress = ((abs(dragOffsetX.value) - hintThresholdPx) / (swipeThresholdPx - hintThresholdPx))
                                 .coerceIn(0f, 1f)
@@ -371,10 +375,10 @@ fun FlashcardContent(
                 )
             }
         }
-        val navButtonPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+        val navButtonPadding = PaddingValues(horizontal = LintiSpacing.xs, vertical = LintiSpacing.sm)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         ) {
             if (showNavigation) OutlinedActionButton(
                 text = "上一题",
@@ -436,7 +440,7 @@ fun FlashcardContent(
             if (onRate != null) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                 ) {
                     FlashcardRatingButton(
                         title = "忘记",
@@ -513,7 +517,7 @@ private fun FlashcardRatingButton(
                 scaleY = scale
             }
             .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(LintiRadius.lg))
             .clickable(
                 interactionSource = interaction,
                 indication = androidx.compose.material3.ripple(),
@@ -521,9 +525,9 @@ private fun FlashcardRatingButton(
                 role = Role.Button,
                 onClick = onClick,
             ),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(LintiRadius.lg),
         color = resolvedContainer,
-        border = if (enabled) null else BorderStroke(1.dp, palette.line),
+        border = if (enabled) null else BorderStroke(LintiBorders.hairline, palette.line),
         tonalElevation = 0.dp,
         shadowElevation = 0.dp,
     ) {
@@ -542,7 +546,7 @@ private fun FlashcardRatingButton(
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                 color = resolvedContent,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -593,7 +597,7 @@ private fun FlashcardCardBody(
                 StatusPill("AI 出题", color = palette.aiAccent, background = palette.aiSoft)
             }
         }
-        Spacer(Modifier.height(18.dp))
+        Spacer(Modifier.height(LintiSpacing.md))
         SelectionContainer {
             Text(
                 text = question.stem,
@@ -603,7 +607,7 @@ private fun FlashcardCardBody(
         }
         QuestionImages(question.images)
         if (question.options.isNotEmpty() && question.type != QuestionType.ESSAY) {
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(LintiSpacing.md))
             question.options.forEach { option ->
                 val highlighted = showAnswer && normalizeOptionLabel(option.label) in correctLabels
                 FlashcardOptionRow(
@@ -611,7 +615,7 @@ private fun FlashcardCardBody(
                     highlighted = highlighted,
                     fontScale = fontScale,
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(LintiSpacing.xs))
             }
         }
         Spacer(Modifier.height(1.dp).onGloballyPositioned { answerY = it.positionInParent().y.toInt() })
@@ -627,7 +631,7 @@ private fun FlashcardCardBody(
                     is FlashcardAnswer.Resolved -> {
                         val displayAnswer = answer.displayAnswer
                         if (displayAnswer != null) {
-                            Spacer(Modifier.height(6.dp))
+                            Spacer(Modifier.height(LintiSpacing.xs))
                             SelectionContainer {
                                 Text(
                                     text = "${if (question.type == QuestionType.ESSAY) "参考答案" else "答案"}：$displayAnswer",
@@ -635,16 +639,16 @@ private fun FlashcardCardBody(
                                     color = palette.success,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(LintiRadius.md))
                                         .background(palette.successSoft)
-                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs)
                                         .testTag("flashcard-display-answer"),
                                 )
                             }
                         }
                     }
                     is FlashcardAnswer.Unresolvable -> {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(LintiSpacing.xs))
                         Text(
                             text = if (answer.raw.isBlank()) {
                                 "答案无法对应"
@@ -655,22 +659,23 @@ private fun FlashcardCardBody(
                             color = palette.warning,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(LintiRadius.md))
                                 .background(palette.warningSoft)
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs)
                                 .testTag("flashcard-unresolvable"),
                         )
                     }
                 }
                 val explanation = answer.explanation
                 if (explanation != null) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(LintiSpacing.sm))
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.background)
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .clip(RoundedCornerShape(LintiRadius.md))
+                            .background(palette.surfaceLow)
+                            .border(LintiBorders.hairline, palette.line, RoundedCornerShape(LintiRadius.md))
+                            .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs)
                             .testTag("flashcard-explanation"),
                     ) {
                         Text(
@@ -688,7 +693,7 @@ private fun FlashcardCardBody(
                         }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(LintiSpacing.sm))
                 answerExtra(question)
             }
         }
@@ -741,9 +746,9 @@ private fun FlashcardOptionRow(
                 selected = highlighted
                 stateDescription = if (highlighted) "正确选项" else "选项"
             }
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(LintiRadius.md))
             .background(backgroundColor)
-            .padding(horizontal = 11.dp, vertical = 9.dp),
+            .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
         verticalAlignment = Alignment.Top,
     ) {
         Text(
@@ -753,7 +758,7 @@ private fun FlashcardOptionRow(
             modifier = Modifier.weight(1f),
         )
         if (highlighted) {
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(LintiSpacing.xs))
             Icon(
                 imageVector = Icons.Outlined.CheckCircle,
                 contentDescription = "正确选项",

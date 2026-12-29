@@ -388,6 +388,12 @@
   gap: 12px;
 }
 
+.wb-config-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .wb-config-title {
   margin: 0;
   font-size: 15px;
@@ -733,6 +739,13 @@
 .lib-badge.is-mastered { background: var(--surface-container); color: var(--text-secondary); }
 .lib-badge.is-ai { background: var(--ai-soft); color: var(--ai-accent); }
 .lib-badge.is-bank { background: var(--surface-low); border: 1px solid var(--line); color: var(--text-secondary); }
+.lib-badge.is-type.type-badge-xpair,
+.lib-badge.is-xpair,
+.lib-badge.is-type.is-xpair {
+  background: var(--xpair-soft);
+  color: var(--xpair-accent);
+  border: 1px solid var(--xpair-border);
+}
 
 .lib-chapter-text,
 .lib-time-text {
@@ -1001,3 +1014,8 @@
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
+
+/* Library small helpers */
+.lib-note-save-btn { min-width: 72px; }
+.lib-option-text { flex: 1; line-height: 1.5; }
+.lib-scope-toggle { flex-shrink: 0; }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -41,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -62,6 +64,9 @@ import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatScore
+import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -94,10 +99,10 @@ fun ExamSetupScreen(
     val currentConfig = config
     if (currentConfig == null || examDrafts == null) {
         Column {
-            LintiPageHeader(modifier = Modifier.padding(horizontal = 16.dp), title = "模拟考试", onBack = onBack)
+            LintiPageHeader(modifier = Modifier.padding(horizontal = LintiSpacing.md), title = "模拟考试", onBack = onBack)
             EmptyState(
                 title = "正在准备组卷",
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
             )
         }
         return
@@ -106,9 +111,9 @@ fun ExamSetupScreen(
     val draft = examDrafts?.firstOrNull { it.bankId == bankId }
     if (draft != null) {
         Column(modifier = Modifier.fillMaxSize()) {
-            LintiPageHeader(modifier = Modifier.padding(horizontal = 16.dp), title = "模拟考试", subtitle = "题库：$bankName", onBack = onBack)
-            LintiCard(modifier = Modifier.padding(20.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            LintiPageHeader(modifier = Modifier.padding(horizontal = LintiSpacing.md), title = "模拟考试", subtitle = "题库：$bankName", onBack = onBack)
+            LintiCard(modifier = Modifier.padding(LintiSpacing.md)) {
+                Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
                     Text("未完成的考试", style = MaterialTheme.typography.titleMedium)
                     PrimaryActionButton(
                         text = "继续考试",
@@ -175,7 +180,7 @@ fun ExamSetupScreen(
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         LintiPageHeader(
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = LintiSpacing.md),
             title = "模拟考试",
             subtitle = "题库：$bankName",
             onBack = onBack,
@@ -186,15 +191,16 @@ fun ExamSetupScreen(
         LazyColumn(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
-                bottom = 20.dp,
+                start = LintiSpacing.md,
+                end = LintiSpacing.md,
+                bottom = LintiSpacing.lg,
             ),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
         ) {
             if (available.values.all { it == 0 }) {
-                item {
+                item(key = "exam-setup-empty", contentType = "empty") {
                     EmptyState(
+                        modifier = Modifier.animateItem(),
                         title = "暂无可组卷题目",
                         action = {
                             OutlinedActionButton(text = "返回题库", onClick = onBack, compact = true)
@@ -203,7 +209,10 @@ fun ExamSetupScreen(
                 }
             }
             item(key = "exam-presets", contentType = "presets") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    modifier = Modifier.animateItem(),
+                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
+                ) {
                     listOf(10 to 10, 30 to 30, 60 to 90).forEach { (size, minutes) ->
                         LintiFilterChip(
                             label = "$size 题 · $minutes 分",
@@ -226,17 +235,25 @@ fun ExamSetupScreen(
                         )
                     }
                 }
-                Text("按可用题量分配，预设及格线为总分的 60%", style = MaterialTheme.typography.labelSmall)
+                Text(
+                    "按可用题量分配 · 及格线 60%",
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.animateItem(),
+                )
             }
-            item {
-                SectionHeader(title = "题型与分值", trailing = "共 ${availableQuestionCount ?: "—"} 题")
+            item(key = "exam-points-header", contentType = "section_header") {
+                SectionHeader(
+                    title = "题型与分值",
+                    trailing = "共 ${availableQuestionCount ?: "—"} 题",
+                    modifier = Modifier.animateItem(),
+                )
             }
-            item {
-                LintiCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(13.dp)) {
+            item(key = "exam-points-card", contentType = "card") {
+                LintiCard(modifier = Modifier.animateItem()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
                         ) {
                             Spacer(Modifier.weight(1f))
                             Text(
@@ -280,19 +297,19 @@ fun ExamSetupScreen(
                             )
                             Text(
                                 text = "${availableTotalPoints?.let(::formatScore) ?: "—"} 分",
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
                                 color = LocalLintiPalette.current.primary,
                             )
                         }
                     }
                 }
             }
-            item {
-                SectionHeader(title = "时间与及格线")
+            item(key = "exam-time-header", contentType = "section_header") {
+                SectionHeader(title = "时间与及格线", modifier = Modifier.animateItem())
             }
-            item {
-                LintiCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(key = "exam-time-card", contentType = "card") {
+                LintiCard(modifier = Modifier.animateItem()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -325,7 +342,7 @@ fun ExamSetupScreen(
                                 )
                                 Text(
                                     text = "满分 ${availableTotalPoints?.let(::formatScore) ?: "—"} 分",
-                                    style = MaterialTheme.typography.labelSmall,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                     color = LocalLintiPalette.current.textSecondary,
                                 )
                             }
@@ -342,8 +359,8 @@ fun ExamSetupScreen(
                                 isError = invalidPassScore,
                                 suffix = { Text("分") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                textStyle = MaterialTheme.typography.bodyMedium,
-                                shape = RoundedCornerShape(10.dp),
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                shape = RoundedCornerShape(LintiRadius.md),
                             )
                         }
                         if (invalidPassScore) {
@@ -360,11 +377,11 @@ fun ExamSetupScreen(
                     }
                 }
             }
-            item {
-                SectionHeader(title = "组卷与判分规则")
+            item(key = "exam-rules-header", contentType = "section_header") {
+                SectionHeader(title = "组卷与判分规则", modifier = Modifier.animateItem())
             }
-            item {
-                LintiCard {
+            item(key = "exam-rules-card", contentType = "card") {
+                LintiCard(modifier = Modifier.animateItem()) {
                     Column {
                         SettingSwitchRow(
                             title = "选项乱序",
@@ -398,8 +415,8 @@ fun ExamSetupScreen(
                             },
                         )
                         Text(
-                            if (currentConfig.showAnswerAfterAnswer) "即时反馈 · 提交后可查看解析"
-                            else "严格模考 · 交卷后查看答案，已填写的简答题需自评",
+                            if (currentConfig.showAnswerAfterAnswer) "即时反馈"
+                            else "交卷后统一判分，简答题需自评",
                             style = MaterialTheme.typography.labelMedium,
                             color = LocalLintiPalette.current.textSecondary,
                         )
@@ -411,8 +428,8 @@ fun ExamSetupScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
                         ) {
                             MultiSelectRule.entries.forEach { rule ->
                                 LintiFilterChip(
@@ -436,7 +453,7 @@ fun ExamSetupScreen(
                     text = if (starting) "正在组卷…" else "开始考试 · " + (availableQuestionCount ?: "—") + " 题",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 11.dp),
+                        .padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
                     enabled = !starting && formConfig != null && (availableQuestionCount ?: 0) > 0 && !invalidPassScore,
                     icon = Icons.Outlined.TaskAlt,
                     onClick = {
@@ -490,10 +507,17 @@ private fun ExamTypeRow(
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (isXPair) {
-                    StatusPill(
+                    Text(
                         text = displayType.shortLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
                         color = xPairFg,
-                        background = xPairBg,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(xPairBg)
+                            .border(LintiBorders.hairline, palette.xPairBorder, CircleShape)
+                            .padding(horizontal = 9.dp, vertical = 3.dp),
                     )
                 } else {
                     Text(
@@ -504,7 +528,7 @@ private fun ExamTypeRow(
                 }
                 Text(
                     text = "可用 $available 题",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = palette.textSecondary,
                 )
             }
@@ -515,8 +539,8 @@ private fun ExamTypeRow(
                 singleLine = true,
                 isError = !countValid,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
-                shape = RoundedCornerShape(10.dp),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center, fontFeatureSettings = "tnum"),
+                shape = RoundedCornerShape(LintiRadius.md),
             )
             OutlinedTextField(
                 value = pointsText,
@@ -525,8 +549,8 @@ private fun ExamTypeRow(
                 singleLine = true,
                 isError = !pointsValid,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
-                shape = RoundedCornerShape(10.dp),
+                textStyle = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center, fontFeatureSettings = "tnum"),
+                shape = RoundedCornerShape(LintiRadius.md),
             )
         }
         if (!countValid || !pointsValid) {

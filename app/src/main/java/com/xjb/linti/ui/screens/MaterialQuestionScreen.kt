@@ -40,7 +40,8 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
-import com.xjb.linti.ui.theme.LintiCorners
+import com.xjb.linti.ui.theme.LintiRadius
+import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 typealias MaterialBatchStatus = com.xjb.linti.ui.MaterialBatchStatus
@@ -113,7 +114,7 @@ internal fun MaterialQuestionScreen(
     )
     if (state.ocrConfirm != null) LintiConfirmationSheet(
         "使用 AI 识别扫描 PDF？",
-        "扫描页将发送至当前配置的 AI 模型提取文字（需支持视觉多模态）；已有文字层页面保留本地提取结果。请求可能产生 Token 费用。",
+        "扫描页将发送至当前 AI 模型识别（可能产生 Token 费用），文字层页面保留本地提取。",
         "同意并识别",
         onDismiss = coordinator::dismissMaterialOcrConfirm,
         onConfirm = coordinator::confirmMaterialPdfOcr,
@@ -171,19 +172,24 @@ internal fun MaterialQuestionFormContent(
     val allBatchesDone = !loading && batches.isNotEmpty() && doneCount == batches.size && onOpenReview != null
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("material-form"),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(
+            start = LintiSpacing.md,
+            end = LintiSpacing.md,
+            top = LintiSpacing.xxs,
+            bottom = LintiSpacing.lg,
+        ),
+        verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
     ) {
         item(key = "material-form-body", contentType = "material_form_body") {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
                 destinationSlot?.invoke()
-                LintiCard(shapeRadius = LintiCorners.card) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LintiCard(shapeRadius = LintiRadius.lg) {
+                    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
                         Text("出题依据", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
+                            verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
                         ) {
                             AiPresetPill(
                                 label = if (canReference) "主题 / 参照题" else "知识点 / 主题",
@@ -213,15 +219,15 @@ internal fun MaterialQuestionFormContent(
                             label = { Text("材料文字") },
                             minLines = 3,
                             maxLines = 6,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(LintiRadius.lg),
                         )
                         if (fileError != null) {
                             Text(fileError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         }
                     }
                 }
-                LintiCard(shapeRadius = LintiCorners.card) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                LintiCard(shapeRadius = LintiRadius.lg) {
+                    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -247,10 +253,10 @@ internal fun MaterialQuestionFormContent(
                 if (loading) {
                     LintiCard(
                         containerColor = palette.primaryPale,
-                        borderColor = palette.primary.copy(alpha = 0.25f),
-                        shapeRadius = LintiCorners.card,
+                        borderColor = palette.hairlineStrong,
+                        shapeRadius = LintiRadius.lg,
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
                             CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                             Text(
                                 text = loadingText.ifBlank { "正在处理中，请稍候…" },
@@ -273,7 +279,7 @@ internal fun MaterialQuestionFormContent(
                     LintiCard(
                         containerColor = palette.errorSoft,
                         borderColor = palette.error.copy(alpha = 0.25f),
-                        shapeRadius = LintiCorners.card,
+                        shapeRadius = LintiRadius.lg,
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(if (error == AiExplanationError.RESPONSE) "返回格式错误" else error.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.titleSmall)
@@ -314,11 +320,15 @@ internal fun MaterialQuestionFormContent(
         }
         if (batches.isNotEmpty()) {
             item(key = "material-batches-summary", contentType = "material_batches_summary") {
-                LintiCard(containerColor = palette.surfaceLow, shapeRadius = LintiCorners.card) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LintiCard(
+                    modifier = Modifier.animateItem(),
+                    containerColor = palette.surfaceLow,
+                    shapeRadius = LintiRadius.lg,
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
                         Text(
                             text = "批次进度：$doneCount / ${batches.size} 批已完成",
-                            style = MaterialTheme.typography.titleSmall,
+                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                             color = palette.textPrimary,
                         )
                         SimpleProgressBar(
@@ -341,13 +351,17 @@ internal fun MaterialQuestionFormContent(
             key = { _, batch -> batch.batch.index },
             contentType = { _, _ -> "material_batch_item" },
         ) { index, batch ->
-            LintiCard(shapeRadius = LintiCorners.card) {
+            LintiCard(modifier = Modifier.animateItem(), shapeRadius = LintiRadius.lg) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("第 ${batch.batch.index} 批：${batch.state}", style = MaterialTheme.typography.bodyMedium, color = palette.textPrimary)
+                    Text(
+                        "第 ${batch.batch.index} 批：${batch.state}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                        color = palette.textPrimary,
+                    )
                     batch.error?.let { reason ->
                         Text(if (reason == AiExplanationError.RESPONSE) "返回格式错误" else reason.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                         Text(aiErrorDetail(reason), style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
                             if (reason.needsSettings || reason == AiExplanationError.UNAUTHORIZED) {
                                 TextButton(onClick = onSettings) { Text("前往设置") }
                             }

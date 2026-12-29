@@ -46,6 +46,7 @@ import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.findActivity
+import com.xjb.linti.ui.theme.LintiSpacing
 
 @Composable
 fun SplitImportScreen(
@@ -75,7 +76,7 @@ fun SplitImportScreen(
 
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         LintiPageHeader(
-            modifier = Modifier.padding(horizontal = 16.dp),
+            modifier = Modifier.padding(horizontal = LintiSpacing.md),
             title = "试题/答案分文件",
             onBack = onBack,
         )
@@ -83,12 +84,12 @@ fun SplitImportScreen(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.md),
+            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
         ) {
             SplitFileSlotCard(
                 title = "试题文件",
-                hint = "支持 TXT、DOCX、PDF（需含可提取文字）",
+                hint = "TXT / DOCX / PDF（含文字层）",
                 slot = split.question,
                 icon = Icons.Outlined.Description,
                 enabled = !split.isMatching,
@@ -105,7 +106,7 @@ fun SplitImportScreen(
             )
             SplitFileSlotCard(
                 title = "答案文件",
-                hint = "支持 TXT、CSV、XLSX（首个工作表）",
+                hint = "TXT / CSV / XLSX（首个工作表）",
                 slot = split.answer,
                 icon = Icons.Outlined.TableChart,
                 enabled = !split.isMatching,
@@ -135,7 +136,7 @@ fun SplitImportScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 20.dp, vertical = 12.dp),
+                        .padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
                 ) {
                     PrimaryActionButton(
                         text = if (split.isMatching) "正在匹配…" else "匹配并校对",
@@ -166,7 +167,7 @@ private fun SplitFileSlotCard(
 ) {
     val palette = LocalLintiPalette.current
     LintiCard {
-        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = icon,
@@ -174,7 +175,7 @@ private fun SplitFileSlotCard(
                     tint = palette.primary,
                     modifier = Modifier.width(22.dp),
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(LintiSpacing.xs))
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
