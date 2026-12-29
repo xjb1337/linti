@@ -7,7 +7,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -73,6 +73,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.data.import.DocumentKind
@@ -91,7 +92,6 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.StudyFeature
-import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiRadius
 import com.xjb.linti.ui.theme.LintiSpacing
@@ -981,23 +981,23 @@ private fun CorePracticeBentoGrid(
                 modifier = Modifier.weight(1f).testTag("home-tile-chapters"),
             )
         }
-        ThinDivider()
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
         ) {
-            TrainingShortcut("随机", Icons.Outlined.Shuffle, onRandom)
-            TrainingShortcut("专项", StudyFeature.TOPIC.icon, onTopic)
-            TrainingShortcut("背题", StudyFeature.RECITE.icon, onRecite)
-            TrainingShortcut("真题", Icons.Outlined.Description, onPastPapers)
-            TrainingShortcut("收藏", Icons.Outlined.BookmarkBorder, onFavorites)
-            TrainingShortcut("笔记", Icons.Outlined.EditNote, onNotes)
-            TrainingShortcut("考试记录", StudyFeature.EXAM_HISTORY.icon, onExamHistory)
-            TrainingShortcut("AI 出题", StudyFeature.AI_QUESTIONS.icon, onAiQuestions)
-            TrainingShortcut("题库详情", Icons.Outlined.FolderOpen, onBankDetail)
+            HomeSecondaryPracticeGridCard(
+                bookmarkCount = bank.favoriteCount,
+                noteCount = bank.noteCount,
+                onRandom = onRandom,
+                onTopic = onTopic,
+                onRecite = onRecite,
+                onPastPapers = onPastPapers,
+                onFavorites = onFavorites,
+                onNotes = onNotes,
+                onExamHistory = onExamHistory,
+                onBankDetail = onBankDetail,
+            )
+            HomeCompactAiEntryCard(onClick = onAiQuestions)
         }
     }
 }
@@ -1066,35 +1066,255 @@ private fun CompactPracticeTile(
     }
 }
 
+internal fun formatGridCountBadge(count: Int): String? = when {
+    count <= 0 -> null
+    count > 99 -> "99+"
+    else -> count.toString()
+}
+
 @Composable
-private fun TrainingShortcut(
+private fun HomeSecondaryPracticeGridCard(
+    bookmarkCount: Int,
+    noteCount: Int,
+    onRandom: () -> Unit,
+    onTopic: () -> Unit,
+    onRecite: () -> Unit,
+    onPastPapers: () -> Unit,
+    onFavorites: () -> Unit,
+    onNotes: () -> Unit,
+    onExamHistory: () -> Unit,
+    onBankDetail: () -> Unit,
+) {
+    val palette = LocalLintiPalette.current
+    val isDark = palette.background.luminance() < 0.25f
+    val borderColor = (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.78f)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home-secondary-grid"),
+        shape = RoundedCornerShape(LintiRadius.lg),
+        color = palette.surface,
+        border = BorderStroke(LintiBorders.hairline, borderColor),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = LintiSpacing.xxs, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(modifier = Modifier.fillMaxWidth()) {
+                HomeGridActionCell(
+                    label = "随机",
+                    icon = Icons.Outlined.Shuffle,
+                    iconColor = palette.primary,
+                    iconBackground = palette.primaryPale,
+                    onClick = onRandom,
+                    modifier = Modifier.weight(1f).testTag("home-grid-random"),
+                )
+                HomeGridActionCell(
+                    label = "专项",
+                    icon = StudyFeature.TOPIC.icon,
+                    iconColor = StudyFeature.TOPIC.iconColor(palette),
+                    iconBackground = StudyFeature.TOPIC.iconBackground(palette),
+                    onClick = onTopic,
+                    modifier = Modifier.weight(1f).testTag("home-grid-topic"),
+                )
+                HomeGridActionCell(
+                    label = "背题",
+                    icon = StudyFeature.RECITE.icon,
+                    iconColor = StudyFeature.RECITE.iconColor(palette),
+                    iconBackground = StudyFeature.RECITE.iconBackground(palette),
+                    onClick = onRecite,
+                    modifier = Modifier.weight(1f).testTag("home-grid-recite"),
+                )
+                HomeGridActionCell(
+                    label = "真题",
+                    icon = Icons.Outlined.Description,
+                    iconColor = palette.textPrimary,
+                    iconBackground = palette.surfaceContainer,
+                    onClick = onPastPapers,
+                    modifier = Modifier.weight(1f).testTag("home-grid-past-papers"),
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth()) {
+                HomeGridActionCell(
+                    label = "收藏",
+                    icon = Icons.Outlined.BookmarkBorder,
+                    iconColor = StudyFeature.FAVORITES.iconColor(palette),
+                    iconBackground = StudyFeature.FAVORITES.iconBackground(palette),
+                    badge = formatGridCountBadge(bookmarkCount),
+                    badgeColor = palette.warning,
+                    badgeBackground = palette.warningSoft,
+                    onClick = onFavorites,
+                    modifier = Modifier.weight(1f).testTag("home-grid-favorites"),
+                )
+                HomeGridActionCell(
+                    label = "笔记",
+                    icon = Icons.Outlined.EditNote,
+                    iconColor = palette.aiAccent,
+                    iconBackground = palette.aiSoft,
+                    badge = formatGridCountBadge(noteCount),
+                    badgeColor = palette.aiAccent,
+                    badgeBackground = palette.aiSoft,
+                    onClick = onNotes,
+                    modifier = Modifier.weight(1f).testTag("home-grid-notes"),
+                )
+                HomeGridActionCell(
+                    label = "考试记录",
+                    icon = StudyFeature.EXAM_HISTORY.icon,
+                    iconColor = StudyFeature.EXAM_HISTORY.iconColor(palette),
+                    iconBackground = StudyFeature.EXAM_HISTORY.iconBackground(palette),
+                    onClick = onExamHistory,
+                    modifier = Modifier.weight(1f).testTag("home-grid-exam-history"),
+                )
+                HomeGridActionCell(
+                    label = "题库详情",
+                    icon = Icons.Outlined.FolderOpen,
+                    iconColor = palette.textSecondary,
+                    iconBackground = palette.surfaceContainer,
+                    onClick = onBankDetail,
+                    modifier = Modifier.weight(1f).testTag("home-grid-bank-detail"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeGridActionCell(
     label: String,
     icon: ImageVector,
+    iconColor: Color,
+    iconBackground: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badge: String? = null,
+    badgeColor: Color = LocalLintiPalette.current.primary,
+    badgeBackground: Color = LocalLintiPalette.current.primaryPale,
+) {
+    val palette = LocalLintiPalette.current
+    Column(
+        modifier = modifier
+            .heightIn(min = 60.dp)
+            .clip(RoundedCornerShape(LintiRadius.md))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(RoundedCornerShape(LintiRadius.md))
+                    .background(iconBackground),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = iconColor, modifier = Modifier.size(18.dp))
+            }
+            if (badge != null) {
+                val badgeShape = RoundedCornerShape(LintiRadius.pill)
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        lineHeight = 12.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = badgeColor,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .offset(x = 7.dp, y = (-5).dp)
+                        .clip(badgeShape)
+                        .background(badgeBackground)
+                        .border(LintiBorders.hairline, palette.surface, badgeShape)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                )
+            }
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+            fontWeight = FontWeight.Medium,
+            color = palette.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun HomeCompactAiEntryCard(
     onClick: () -> Unit,
 ) {
     val palette = LocalLintiPalette.current
     val isDark = palette.background.luminance() < 0.25f
-    val borderColor = (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.75f)
-    val pillShape = RoundedCornerShape(LintiRadius.pill)
-    Row(
+    val borderColor = (if (isDark) palette.hairlineStrong else palette.line).copy(alpha = 0.78f)
+    val shape = RoundedCornerShape(LintiRadius.lg)
+    Surface(
         modifier = Modifier
-            .heightIn(min = 48.dp)
-            .clip(pillShape)
-            .background(palette.surface)
-            .border(LintiBorders.hairline, borderColor, pillShape)
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(shape)
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xxs),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
+            .testTag("home-ai-entry"),
+        shape = shape,
+        color = palette.surface,
+        border = BorderStroke(LintiBorders.hairline, borderColor),
+        tonalElevation = 0.dp,
+        shadowElevation = 0.dp,
     ) {
-        Icon(icon, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(15.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Medium,
-            color = palette.textPrimary,
-            maxLines = 1,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = LintiSpacing.sm, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(LintiRadius.md))
+                    .background(palette.aiSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.AutoAwesome,
+                    contentDescription = null,
+                    tint = palette.aiAccent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "AI 出题",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "知识点 / 材料智能出题",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Icon(
+                imageVector = Icons.Outlined.ChevronRight,
+                contentDescription = null,
+                tint = palette.textTertiary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 

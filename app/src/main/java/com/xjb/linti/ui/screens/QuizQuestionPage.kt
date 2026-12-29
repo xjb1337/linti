@@ -54,6 +54,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Draw
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
@@ -159,6 +161,10 @@ internal fun QuizQuestionPage(
     onHighlightModeChange: ((Boolean) -> Unit)? = null,
     materialExpanded: Boolean? = null,
     onMaterialExpandedChange: ((Boolean) -> Unit)? = null,
+    hasNote: Boolean = false,
+    scratchpadOpen: Boolean = false,
+    onOpenScratchpad: (() -> Unit)? = null,
+    onOpenQuickNote: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
@@ -283,24 +289,92 @@ internal fun QuizQuestionPage(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                if (pageState.mode != PracticeMode.EXAM) IconButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        updateHighlightMode(!resolvedHighlightMode)
-                    },
-                    modifier = Modifier
-                        .size(48.dp)
-                        .semantics {
-                            contentDescription = if (resolvedHighlightMode) "退出标重点模式" else "标重点"
-                        }
-                        .testTag("quiz-highlight-toggle"),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.BorderColor,
-                        contentDescription = null,
-                        tint = if (resolvedHighlightMode) palette.warning else palette.textSecondary,
-                        modifier = Modifier.size(19.dp),
-                    )
+                    if (onOpenScratchpad != null) {
+                        val emphasizeScratchpad = shouldEmphasizeScratchpad(question)
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenScratchpad()
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .semantics {
+                                    contentDescription = if (scratchpadOpen) "关闭草稿纸" else "草稿纸"
+                                }
+                                .testTag("quiz-quick-scratchpad"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Draw,
+                                contentDescription = null,
+                                tint = when {
+                                    scratchpadOpen -> palette.primary
+                                    emphasizeScratchpad -> palette.primary.copy(alpha = 0.85f)
+                                    else -> palette.textSecondary
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    if (pageState.mode != PracticeMode.EXAM && onOpenQuickNote != null) {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenQuickNote()
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .semantics {
+                                    contentDescription = if (hasNote) "查看笔记" else "笔记"
+                                }
+                                .testTag("quiz-quick-note"),
+                        ) {
+                            Box(
+                                modifier = Modifier.size(24.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.EditNote,
+                                    contentDescription = null,
+                                    tint = if (hasNote) palette.primary else palette.textSecondary,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                if (hasNote) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.aiAccent),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (pageState.mode != PracticeMode.EXAM) {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                updateHighlightMode(!resolvedHighlightMode)
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .semantics {
+                                    contentDescription = if (resolvedHighlightMode) "退出标重点模式" else "标重点"
+                                }
+                                .testTag("quiz-highlight-toggle"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.BorderColor,
+                                contentDescription = null,
+                                tint = if (resolvedHighlightMode) palette.warning else palette.textSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
         val highlightsFlow = remember(question.questionId) {

@@ -109,4 +109,81 @@ class BankBatchAndHomeLogicTest {
         assertFalse(shouldEmphasizeScratchpad(question(QuestionType.JUDGE, "地球是圆的")))
         assertFalse(shouldEmphasizeScratchpad(null))
     }
+
+    @Test
+    fun quizSheetToolsFormSymmetricGridForPracticeAndExam() {
+        assertEquals(4, quizSheetGridColumns(1.0f))
+        assertEquals(4, quizSheetGridColumns(1.34f))
+        assertEquals(3, quizSheetGridColumns(1.35f))
+
+        val practiceTools = quizSheetToolIds(
+            isExam = false,
+            hasCurrentQuestion = true,
+            canOpenNote = true,
+            canRetry = true,
+            canEdit = true,
+            canToggleEyeCare = true,
+            canOpenShortcuts = true,
+        )
+        assertEquals(
+            listOf(
+                QuizToolActionId.SCRATCHPAD,
+                QuizToolActionId.NOTE,
+                QuizToolActionId.FLAG,
+                QuizToolActionId.MASTERED,
+                QuizToolActionId.RETRY,
+                QuizToolActionId.EDIT,
+                QuizToolActionId.EYE_CARE,
+                QuizToolActionId.SHORTCUTS,
+            ),
+            practiceTools,
+        )
+
+        val examTools = quizSheetToolIds(
+            isExam = true,
+            hasCurrentQuestion = true,
+            canOpenNote = true,
+            canRetry = true,
+            canEdit = true,
+            canToggleEyeCare = true,
+            canOpenShortcuts = true,
+        )
+        assertEquals(
+            listOf(
+                QuizToolActionId.SCRATCHPAD,
+                QuizToolActionId.FLAG,
+                QuizToolActionId.EYE_CARE,
+                QuizToolActionId.SHORTCUTS,
+            ),
+            examTools,
+        )
+
+        val practiceWithoutQuestion = quizSheetToolIds(
+            isExam = false,
+            hasCurrentQuestion = false,
+            canOpenNote = false,
+            canRetry = false,
+            canEdit = true,
+            canToggleEyeCare = false,
+            canOpenShortcuts = true,
+        )
+        assertEquals(
+            listOf(
+                QuizToolActionId.SCRATCHPAD,
+                QuizToolActionId.FLAG,
+                QuizToolActionId.MASTERED,
+                QuizToolActionId.SHORTCUTS,
+            ),
+            practiceWithoutQuestion,
+        )
+    }
+
+    @Test
+    fun homeSecondaryGridCountBadgeFormatsZeroAndOverflow() {
+        assertEquals(null, formatGridCountBadge(-1))
+        assertEquals(null, formatGridCountBadge(0))
+        assertEquals("1", formatGridCountBadge(1))
+        assertEquals("99", formatGridCountBadge(99))
+        assertEquals("99+", formatGridCountBadge(100))
+    }
 }

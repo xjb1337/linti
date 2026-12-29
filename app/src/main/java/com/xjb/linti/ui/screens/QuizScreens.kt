@@ -688,9 +688,6 @@ fun QuizScreen(
         QuizHeader(
             quiz = quiz,
             viewModel = viewModel,
-            hasNote = currentHasNote,
-            scratchpadOpen = showScratchpad,
-            eyeCarePaper = eyeCarePaper,
             onBack = { handleBack() },
             onSetReciting = { reciting ->
                 autoNextCancelToken++
@@ -703,27 +700,6 @@ fun QuizScreen(
             onOpenSettings = {
                 autoNextCancelToken++
                 showSettings = true
-            },
-            onOpenNote = {
-                autoNextCancelToken++
-                quiz.currentQuestion?.questionId?.let { noteDialogFor = it }
-            },
-            onOpenScratchpad = {
-                autoNextCancelToken++
-                showScratchpad = !showScratchpad
-            },
-            onToggleMastered = {
-                autoNextCancelToken++
-                viewModel.toggleCurrentMastered()
-            },
-            onToggleEyeCarePaper = onToggleEyeCarePaper,
-            onRetryQuestion = {
-                autoNextCancelToken++
-                showRetryConfirm = true
-            },
-            onEditQuestion = {
-                autoNextCancelToken++
-                quiz.currentQuestion?.questionId?.let(onEditQuestion)
             },
             onWarningChange = { countdownWarning = it },
         )
@@ -901,6 +877,20 @@ fun QuizScreen(
                             },
                             materialExpanded = materialExpanded,
                             onMaterialExpandedChange = { materialExpanded = it },
+                            hasNote = if (page == pagerState.currentPage) currentHasNote else false,
+                            scratchpadOpen = showScratchpad,
+                            onOpenScratchpad = {
+                                autoNextCancelToken++
+                                showScratchpad = !showScratchpad
+                            },
+                            onOpenQuickNote = if (quiz.mode != PracticeMode.EXAM) {
+                                {
+                                    autoNextCancelToken++
+                                    noteDialogFor = qid
+                                }
+                            } else {
+                                null
+                            },
                         )
                     }
                 }
@@ -1287,8 +1277,10 @@ fun QuizScreen(
     }
 
     if (showSettings) {
+        val currentId = quiz.currentQuestion?.questionId
+        val currentCommitted = currentId != null && currentId in quiz.committedIds
         LintiSheet(
-            title = "练习偏好",
+            title = "答题工具",
             onDismiss = { showSettings = false },
         ) {
             QuizSettingsSheet(
@@ -1302,6 +1294,56 @@ fun QuizScreen(
                 onAutoNext = viewModel::setAutoNextOnCorrect,
                 onAutoNextDelayMs = viewModel::setAutoNextDelayMs,
                 onShuffleOptions = viewModel::setShufflePracticeOptions,
+                hasNote = currentHasNote,
+                scratchpadOpen = showScratchpad,
+                eyeCarePaper = eyeCarePaper,
+                currentCommitted = currentCommitted,
+                onOpenScratchpad = {
+                    showSettings = false
+                    autoNextCancelToken++
+                    showScratchpad = !showScratchpad
+                },
+                onOpenNote = if (quiz.mode != PracticeMode.EXAM && currentId != null) {
+                    {
+                        showSettings = false
+                        autoNextCancelToken++
+                        noteDialogFor = currentId
+                    }
+                } else {
+                    null
+                },
+                onToggleFlag = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    viewModel.toggleCurrentFlag()
+                },
+                onToggleMastered = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    autoNextCancelToken++
+                    viewModel.toggleCurrentMastered()
+                },
+                onRetryQuestion = if (quiz.mode != PracticeMode.EXAM) {
+                    {
+                        showSettings = false
+                        autoNextCancelToken++
+                        showRetryConfirm = true
+                    }
+                } else {
+                    null
+                },
+                onEditQuestion = if (quiz.mode != PracticeMode.EXAM && currentId != null) {
+                    {
+                        showSettings = false
+                        autoNextCancelToken++
+                        onEditQuestion(currentId)
+                    }
+                } else {
+                    null
+                },
+                onToggleEyeCarePaper = onToggleEyeCarePaper,
+                onOpenShortcutHelp = {
+                    showSettings = false
+                    showShortcutHelp = true
+                },
             )
         }
     }
