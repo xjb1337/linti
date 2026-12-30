@@ -77,9 +77,6 @@ import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.formatDateTime
-import com.xjb.linti.ui.theme.LintiBorders
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.delay
@@ -192,12 +189,12 @@ fun FavoritesScreen(
         LazyColumn(
             state = pageListState,
             contentPadding = PaddingValues(
-                start = LintiSpacing.md,
-                end = LintiSpacing.md,
+                start = 20.dp,
+                end = 20.dp,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = LintiSpacing.lg,
+                bottom = 24.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             item {
                 LintiPageHeader(
@@ -210,11 +207,7 @@ fun FavoritesScreen(
                 )
             }
             item {
-                LintiCard(
-                    modifier = Modifier.animateItem(),
-                    containerColor = LocalLintiPalette.current.primaryPale,
-                    borderColor = LocalLintiPalette.current.primarySoft,
-                ) {
+                LintiCard(containerColor = LocalLintiPalette.current.primaryPale, borderColor = LocalLintiPalette.current.primarySoft) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             Icons.Outlined.BookmarkBorder,
@@ -241,7 +234,6 @@ fun FavoritesScreen(
             if (filtered.isEmpty()) {
                 item {
                     EmptyState(
-                        modifier = Modifier.animateItem(),
                         title = "还没有收藏题",
                         action = {
                             OutlinedActionButton(text = "返回练习", compact = true, onClick = onBack)
@@ -251,8 +243,7 @@ fun FavoritesScreen(
             } else {
                 items(filtered, key = { "fav-${it.questionId}" }, contentType = { "favorite_item" }) { item ->
                     LintiCard(
-                        modifier = Modifier.animateItem(),
-                        shapeRadius = LintiRadius.lg,
+                        shapeRadius = 15.dp,
                         onClick = {
                             viewModel.launchTask {
                                 val result = viewModel.startSingleQuestionQuiz(
@@ -339,12 +330,12 @@ fun NotesScreen(
         LazyColumn(
             state = pageListState,
             contentPadding = PaddingValues(
-                start = LintiSpacing.md,
-                end = LintiSpacing.md,
+                start = 20.dp,
+                end = 20.dp,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = LintiSpacing.lg,
+                bottom = 24.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             item {
                 LintiPageHeader(
@@ -359,7 +350,6 @@ fun NotesScreen(
             if (filtered.isEmpty()) {
                 item {
                     EmptyState(
-                        modifier = Modifier.animateItem(),
                         title = "还没有复习笔记",
                         action = {
                             OutlinedActionButton(text = "返回练习", compact = true, onClick = onBack)
@@ -369,8 +359,7 @@ fun NotesScreen(
             } else {
                 items(filtered, key = { "note-${it.questionId}" }, contentType = { "note_item" }) { item ->
                     LintiCard(
-                        modifier = Modifier.animateItem(),
-                        shapeRadius = LintiRadius.lg,
+                        shapeRadius = 15.dp,
                         onClick = {
                             viewModel.launchTask {
                                 val result = viewModel.startSingleQuestionQuiz(
@@ -416,7 +405,7 @@ fun NotesScreen(
                                 color = LocalLintiPalette.current.textPrimary,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(LintiRadius.md))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(LocalLintiPalette.current.aiSoft)
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                             )
@@ -562,12 +551,12 @@ fun SearchScreen(
             state = pageListState,
             modifier = Modifier.testTag("search-list"),
             contentPadding = PaddingValues(
-                start = LintiSpacing.md,
-                end = LintiSpacing.md,
+                start = 20.dp,
+                end = 20.dp,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = LintiSpacing.lg,
+                bottom = 24.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             item {
                 LintiPageHeader(
@@ -592,7 +581,7 @@ fun SearchScreen(
                 )
             }
             if (query.isNotBlank()) item(key = "search-scope", contentType = "filter") {
-                Row(Modifier.animateItem().fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf("全部", "题干", "知识点", "答案", "解析").forEach { field ->
                         LintiFilterChip(searchScope == field, { searchScope = field }, field)
                     }
@@ -601,7 +590,6 @@ fun SearchScreen(
             item(key = "search-filters") {
                 Row(
                     modifier = Modifier
-                        .animateItem()
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
                         .testTag("search-filter-row"),
@@ -648,7 +636,6 @@ fun SearchScreen(
                 item(key = "search-recent-history") {
                     Column(
                         modifier = Modifier
-                            .animateItem()
                             .fillMaxWidth()
                             .testTag("search-recent-section"),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -666,7 +653,7 @@ fun SearchScreen(
                             Box(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
-                                    .clip(RoundedCornerShape(LintiRadius.md))
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable(role = Role.Button) { SearchHistoryStore.clear() }
                                     .padding(horizontal = 10.dp)
                                     .testTag("search-recent-clear"),
@@ -697,7 +684,7 @@ fun SearchScreen(
                                             .heightIn(min = 36.dp)
                                             .clip(CircleShape)
                                             .background(palette.surface)
-                                            .border(LintiBorders.hairline, palette.line, CircleShape)
+                                            .border(1.dp, palette.line.copy(alpha = 0.7f), CircleShape)
                                             .padding(horizontal = 12.dp, vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -734,7 +721,6 @@ fun SearchScreen(
             if (results.isEmpty() && collection?.loading != true) {
                 item {
                     EmptyState(
-                        modifier = Modifier.animateItem(),
                         title = "没有找到匹配题目",
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 28.dp),
                         action = {
@@ -775,7 +761,6 @@ fun SearchScreen(
                 }
                 items(results, key = { "search-${it.id}" }, contentType = { "search_result" }) { question ->
                     SearchResultRow(
-                        modifier = Modifier.animateItem(),
                         question = question,
                         query = query,
                         isWrong = question.id in wrongIds,
@@ -800,7 +785,6 @@ fun SearchScreen(
 
 @Composable
 private fun SearchResultRow(
-    modifier: Modifier = Modifier,
     question: Question,
     query: String,
     isWrong: Boolean,
@@ -826,11 +810,7 @@ private fun SearchResultRow(
         buildHighlightedText(optionsText, query, highlightColor, highlightBg)
     }
 
-    LintiCard(
-        modifier = modifier,
-        shapeRadius = LintiRadius.lg,
-        onClick = onClick,
-    ) {
+    LintiCard(shapeRadius = 16.dp, onClick = onClick) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

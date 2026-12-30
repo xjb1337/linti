@@ -143,8 +143,6 @@ export function createApiClient(callbacks = {}) {
    * @param {{
    *   method?: string,
    *   body?: any,
-   *   rawBody?: BodyInit,
-   *   extraHeaders?: Record<string, string>,
    *   timeoutMs?: number,
    *   ignoreAuthRedirect?: boolean,
    *   silentConnection?: boolean,
@@ -154,8 +152,6 @@ export function createApiClient(callbacks = {}) {
     const {
       method = 'GET',
       body,
-      rawBody,
-      extraHeaders,
       timeoutMs = DEFAULT_TIMEOUT_MS,
       ignoreAuthRedirect = false,
       silentConnection = false,
@@ -176,22 +172,11 @@ export function createApiClient(callbacks = {}) {
     };
 
     const scope = callbacks.getSessionScope?.();
-    if (
-      scope &&
-      method !== 'GET' &&
-      (path.startsWith('/api/exam/') || path.startsWith('/api/import/') || path.startsWith('/api/questions/'))
-    ) {
+    if (scope && path.startsWith('/api/exam/') && method !== 'GET') {
       init.headers['X-Linti-Session-Scope'] = scope;
     }
 
-    if (extraHeaders && typeof extraHeaders === 'object') {
-      for (const [key, value] of Object.entries(extraHeaders)) {
-        if (value !== undefined && value !== null) init.headers[key] = String(value);
-      }
-    }
-    if (rawBody !== undefined && rawBody !== null) {
-      init.body = rawBody;
-    } else if (body !== undefined) {
+    if (body !== undefined) {
       init.headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
@@ -769,132 +754,6 @@ export function createApiClient(callbacks = {}) {
       }
       const query = qs.toString();
       return request(query ? `/api/papers?${query}` : '/api/papers', { method: 'GET' });
-    },
-
-    /* ── Import Studio (A7) ────────────────────────────────── */
-    getImportOverview() {
-      return request('/api/import/overview', { method: 'GET' });
-    },
-
-    getImportSessions() {
-      return request('/api/import/sessions', { method: 'GET' });
-    },
-
-    getImportSession(jobId) {
-      return request(`/api/import/sessions/${encodeURIComponent(String(jobId))}`, { method: 'GET' });
-    },
-
-    getImportTasks() {
-      return request('/api/import/tasks', { method: 'GET' });
-    },
-
-    getRecentImported() {
-      return request('/api/import/recent', { method: 'GET' });
-    },
-
-    enqueuePasteImport(payload = {}) {
-      return request('/api/import/paste', {
-        method: 'POST',
-        body: {
-          text: String(payload.text ?? ''),
-          method: String(payload.method || 'LOCAL').toUpperCase(),
-        },
-      });
-    },
-
-    uploadImportFile(file, method = 'LOCAL') {
-      const fileName = encodeURIComponent(String(file?.name || 'upload.bin'));
-      return request('/api/import/upload', {
-        method: 'POST',
-        rawBody: file,
-        extraHeaders: {
-          'Content-Type': (file && file.type) || 'application/octet-stream',
-          'X-Linti-File-Name': fileName,
-          'X-Linti-Import-Method': String(method || 'LOCAL').toUpperCase(),
-        },
-        timeoutMs: 120000,
-      });
-    },
-
-    updateImportTarget(jobId, payload = {}) {
-      return request(`/api/import/sessions/${encodeURIComponent(String(jobId))}/target`, {
-        method: 'PUT',
-        body: {
-          baseRevision: Number(payload.baseRevision ?? 0),
-          bankId: payload.bankId === null || payload.bankId === undefined ? null : Number(payload.bankId),
-          chapterId: payload.chapterId === null || payload.chapterId === undefined ? null : Number(payload.chapterId),
-          newBankName: payload.newBankName === null || payload.newBankName === undefined ? null : String(payload.newBankName),
-        },
-      });
-    },
-
-    updateImportDraft(jobId, index, payload = {}) {
-      const body = { ...payload, baseRevision: Number(payload.baseRevision ?? 0) };
-      return request(
-        `/api/import/sessions/${encodeURIComponent(String(jobId))}/drafts/${encodeURIComponent(String(index))}`,
-        { method: 'PUT', body },
-      );
-    },
-
-    confirmImportDraft(jobId, index, payload = {}) {
-      return request(
-        `/api/import/sessions/${encodeURIComponent(String(jobId))}/drafts/${encodeURIComponent(String(index))}/confirm`,
-        {
-          method: 'POST',
-          body: {
-            baseRevision: Number(payload.baseRevision ?? 0),
-            bankId: payload.bankId === null || payload.bankId === undefined ? null : Number(payload.bankId),
-            chapterId: payload.chapterId === null || payload.chapterId === undefined ? null : Number(payload.chapterId),
-            newBankName: payload.newBankName === null || payload.newBankName === undefined ? null : String(payload.newBankName),
-          },
-        },
-      );
-    },
-
-    skipImportDraft(jobId, index, payload = {}) {
-      return request(
-        `/api/import/sessions/${encodeURIComponent(String(jobId))}/drafts/${encodeURIComponent(String(index))}/skip`,
-        {
-          method: 'POST',
-          body: { baseRevision: Number(payload.baseRevision ?? 0) },
-        },
-      );
-    },
-
-    confirmImportSession(jobId, payload = {}) {
-      const body = {
-        baseRevision: Number(payload.baseRevision ?? 0),
-        bankId: payload.bankId === null || payload.bankId === undefined ? null : Number(payload.bankId),
-        chapterId: payload.chapterId === null || payload.chapterId === undefined ? null : Number(payload.chapterId),
-        newBankName: payload.newBankName === null || payload.newBankName === undefined ? null : String(payload.newBankName),
-      };
-      if (Array.isArray(payload.indices)) body.indices = payload.indices;
-      return request(`/api/import/sessions/${encodeURIComponent(String(jobId))}/confirm`, {
-        method: 'POST',
-        body,
-      });
-    },
-
-    skipImportDuplicates(jobId, payload = {}) {
-      return request(`/api/import/sessions/${encodeURIComponent(String(jobId))}/skip-duplicates`, {
-        method: 'POST',
-        body: { baseRevision: Number(payload.baseRevision ?? 0) },
-      });
-    },
-
-    deleteImportSession(jobId) {
-      return request(`/api/import/sessions/${encodeURIComponent(String(jobId))}`, { method: 'DELETE' });
-    },
-
-    getQuestionEdit(questionId) {
-      return request(`/api/questions/${encodeURIComponent(String(questionId))}/edit`, { method: 'GET' });
-    },
-
-    saveQuestionEdit(questionId, payload = {}) {
-      return request(`/api/questions/${encodeURIComponent(String(questionId))}/edit`, {
-        method: 'PUT',
-        body: payload,
-      });
     },
 
     /* ── Lightweight SSE Sync Stream ───────────────────────── */

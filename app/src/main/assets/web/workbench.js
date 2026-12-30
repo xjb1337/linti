@@ -14,7 +14,6 @@ import {
   icon,
   clearChildren,
 } from './state.js';
-import { patchRoot } from './dom-patch.js';
 
 function formatTopicTypeHint(typeCounts) {
   if (!typeCounts || typeof typeCounts !== 'object') return '按题型 / 标签专项突破';
@@ -438,6 +437,7 @@ function renderConfigDrawer(mode, meta, state, ctx) {
  */
 export function renderWorkbench(root, ctx) {
   const { state } = ctx;
+  clearChildren(root);
 
   const activeBank = state.banks.find((b) => b.id === state.activeBankId) || null;
   const meta = state.bankMeta;
@@ -454,7 +454,7 @@ export function renderWorkbench(root, ctx) {
         h('div', { className: 'empty-sub' }, '正在同步题库与学习进度…'),
       ),
     );
-    patchRoot(root, wrapper);
+    root.appendChild(wrapper);
     return;
   }
 
@@ -477,7 +477,7 @@ export function renderWorkbench(root, ctx) {
         ),
       ),
     );
-    patchRoot(root, wrapper);
+    root.appendChild(wrapper);
     return;
   }
 
@@ -501,7 +501,7 @@ export function renderWorkbench(root, ctx) {
         ),
       ),
     );
-    patchRoot(root, wrapper);
+    root.appendChild(wrapper);
     return;
   }
 
@@ -866,5 +866,5 @@ export function renderWorkbench(root, ctx) {
   );
 
   wrapper.append(heroCard, examBanner, quickGrid, modeSection);
-  patchRoot(root, wrapper);
+  root.appendChild(wrapper);
 }

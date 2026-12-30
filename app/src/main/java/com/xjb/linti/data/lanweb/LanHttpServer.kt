@@ -468,8 +468,7 @@ class LanHttpServer(
             0L
         }
 
-        val bodyLimit = bodyLimitForPath(decodedPath)
-        if (contentLength > bodyLimit) {
+        if (contentLength > MAX_BODY_BYTES.toLong()) {
             return ParseResult.Error(
                 HttpResponse.error(
                     status = 413,
@@ -722,12 +721,6 @@ class LanHttpServer(
         private const val READ_CHUNK_BYTES = 8 * 1024
         const val MAX_HEADER_BYTES = 16 * 1024
         const val MAX_BODY_BYTES = 1024 * 1024
-        const val MAX_IMPORT_UPLOAD_BYTES = 20 * 1024 * 1024
-
-        fun bodyLimitForPath(path: String): Long = when (path) {
-            "/api/import/upload" -> MAX_IMPORT_UPLOAD_BYTES.toLong()
-            else -> MAX_BODY_BYTES.toLong()
-        }
 
         fun isPassiveProbePath(path: String): Boolean = path in PASSIVE_PROBE_PATHS
     }

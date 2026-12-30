@@ -5,7 +5,6 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -50,9 +48,6 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.QuestionDraftEditor
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.findActivity
-import com.xjb.linti.ui.theme.LintiBorders
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.util.UUID
 
@@ -174,8 +169,8 @@ fun QuestionEditScreen(
     val palette = LocalLintiPalette.current
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         LintiPageHeader(
-            modifier = Modifier.padding(horizontal = LintiSpacing.md),
-            title = if (newBankId != null) "新增题目" else "编辑题目",
+            modifier = Modifier.padding(horizontal = 16.dp),
+            title = if (newBankId != null) "新增题目" else "编辑本题",
             onBack = handleBack,
         )
         when {
@@ -193,7 +188,7 @@ fun QuestionEditScreen(
                 EmptyState(
                     title = "题目不存在",
                     message = "该题可能已被删除。",
-                    modifier = Modifier.padding(LintiSpacing.md),
+                    modifier = Modifier.padding(20.dp),
                     action = {
                         OutlinedActionButton(text = "返回", onClick = onBack)
                     },
@@ -204,26 +199,17 @@ fun QuestionEditScreen(
                     modifier = Modifier
                         .weight(1f)
                         .verticalScroll(rememberScrollState())
-                        .padding(LintiSpacing.md),
+                        .padding(20.dp),
                 ) {
                     if (newBankId == null) {
                         Box {
                             OutlinedButton(
                                 onClick = { bankMenu = true },
                                 modifier = Modifier.fillMaxWidth().testTag("question-bank-picker"),
-                                shape = RoundedCornerShape(LintiRadius.md),
                             ) {
                                 Text("所属题库：" + (banks.firstOrNull { it.id == bankId }?.name ?: "当前题库"))
                             }
-                            DropdownMenu(
-                                expanded = bankMenu,
-                                onDismissRequest = { bankMenu = false },
-                                shape = RoundedCornerShape(LintiRadius.md),
-                                containerColor = palette.surface,
-                                tonalElevation = 0.dp,
-                                shadowElevation = 0.dp,
-                                border = BorderStroke(LintiBorders.hairline, palette.line),
-                            ) {
+                            DropdownMenu(expanded = bankMenu, onDismissRequest = { bankMenu = false }) {
                                 banks.forEach { bank ->
                                     DropdownMenuItem(
                                         text = { Text(bank.name) },
@@ -235,25 +221,13 @@ fun QuestionEditScreen(
                                 }
                             }
                         }
-                        Spacer(Modifier.height(LintiSpacing.sm))
+                        Spacer(Modifier.height(12.dp))
                     }
                     Box {
-                        OutlinedButton(
-                            onClick = { chapterMenu = true },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(LintiRadius.md),
-                        ) {
+                        OutlinedButton(onClick = { chapterMenu = true }, modifier = Modifier.fillMaxWidth()) {
                             Text("章节：" + (chapters.firstOrNull { it.id == chapterId }?.name ?: "未分类"))
                         }
-                        DropdownMenu(
-                            expanded = chapterMenu,
-                            onDismissRequest = { chapterMenu = false },
-                            shape = RoundedCornerShape(LintiRadius.md),
-                            containerColor = palette.surface,
-                            tonalElevation = 0.dp,
-                            shadowElevation = 0.dp,
-                            border = BorderStroke(LintiBorders.hairline, palette.line),
-                        ) {
+                        DropdownMenu(expanded = chapterMenu, onDismissRequest = { chapterMenu = false }) {
                             (listOf(null to "未分类") + chapters.map { it.id to it.name }).forEach { (id, name) ->
                                 DropdownMenuItem(
                                     text = { Text(name) },
@@ -265,7 +239,7 @@ fun QuestionEditScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(LintiSpacing.sm))
+                    Spacer(Modifier.height(12.dp))
                     QuestionDraftEditor(
                         draft = draft,
                         index = 0,
@@ -275,32 +249,20 @@ fun QuestionEditScreen(
                         imageControls = {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 val enabled = !addingImage && draft.images.size < 4
-                                OutlinedButton(
-                                    enabled = enabled,
-                                    shape = RoundedCornerShape(LintiRadius.md),
-                                    onClick = {
-                                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                    },
-                                ) { Text("相册") }
-                                OutlinedButton(
-                                    enabled = enabled,
-                                    shape = RoundedCornerShape(LintiRadius.md),
-                                    onClick = { filePicker.launch(arrayOf("image/*")) },
-                                ) { Text("文件") }
-                                OutlinedButton(
-                                    enabled = enabled,
-                                    shape = RoundedCornerShape(LintiRadius.md),
-                                    onClick = {
-                                        val directory = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
-                                        val file = java.io.File.createTempFile("question-", ".jpg", directory)
-                                        cameraPath = file.absolutePath
-                                        camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file))
-                                    },
-                                ) { Text("拍照") }
+                                OutlinedButton(enabled = enabled, onClick = {
+                                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                }) { Text("相册") }
+                                OutlinedButton(enabled = enabled, onClick = { filePicker.launch(arrayOf("image/*")) }) { Text("文件") }
+                                OutlinedButton(enabled = enabled, onClick = {
+                                    val directory = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+                                    val file = java.io.File.createTempFile("question-", ".jpg", directory)
+                                    cameraPath = file.absolutePath
+                                    camera.launch(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file))
+                                }) { Text("拍照") }
                             }
                         },
                     )
-                    Spacer(Modifier.height(LintiSpacing.xs))
+                    Spacer(Modifier.height(8.dp))
                 }
                 Surface(
                     color = palette.surface,
@@ -311,10 +273,10 @@ fun QuestionEditScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
                         ) {
                             PrimaryActionButton(
-                                text = "保存",
+                                text = "保存修改",
                                 modifier = Modifier.fillMaxWidth(),
                                 enabled = !saveLocked && !addingImage,
                                 onClick = { save() },
@@ -329,7 +291,7 @@ fun QuestionEditScreen(
     if (confirmDiscard) {
         LintiConfirmationSheet(
             title = "放弃未保存的修改？",
-            message = "离开后未保存的修改将丢失。",
+            message = "离开后当前编辑内容将不会保存。",
             confirmLabel = "放弃修改",
             danger = true,
             onDismiss = { confirmDiscard = false },

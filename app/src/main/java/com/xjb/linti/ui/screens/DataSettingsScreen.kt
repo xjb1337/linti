@@ -48,8 +48,6 @@ import com.xjb.linti.ui.components.LintiConfirmationSheet
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.ThinDivider
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.time.LocalDate
@@ -79,24 +77,19 @@ fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     LintiCollapsingPage("数据备份", pageListState, onBack = onBack) {
         LazyColumn(
             state = pageListState,
-            contentPadding = PaddingValues(
-                start = LintiSpacing.md,
-                end = LintiSpacing.md,
-                top = LocalEdgeToEdgeTopPadding.current,
-                bottom = LintiSpacing.lg,
-            ),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 LintiPageHeader(title = "数据备份", onBack = onBack)
             }
             item {
-                LintiCard(shapeRadius = LintiRadius.lg) {
+                LintiCard(shapeRadius = 20.dp) {
                     Column {
                         DataActionRow(
                             icon = Icons.Outlined.Upload,
                             title = "导出备份",
-                            subtitle = if (backupBusy) "正在处理备份，请稍候…" else "题库、学习记录、草稿与题图",
+                            subtitle = if (backupBusy) "正在处理备份，请稍候…" else "包含题库、学习记录、待校对草稿及其题图",
                             enabled = !backupBusy,
                             busy = backupBusy,
                             onClick = { exportLauncher.launch("linti-backup-${LocalDate.now()}.zip") },
@@ -105,7 +98,7 @@ fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                         DataActionRow(
                             icon = Icons.Outlined.FileDownload,
                             title = "导入分享题库包",
-                            subtitle = if (shareBusy) "正在导入分享题库…" else "新增独立题库，不覆盖本机",
+                            subtitle = if (shareBusy) "正在导入分享题库…" else "导入好友分享的单题库 .zip，新增为独立题库，不覆盖本机数据",
                             enabled = !shareBusy,
                             busy = shareBusy,
                             onClick = { shareImportLauncher.launch(arrayOf("application/zip", "application/octet-stream")) },
@@ -125,13 +118,13 @@ fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     SectionHeader(title = "危险操作", trailingColor = palette.error)
                     LintiCard(
-                        shapeRadius = LintiRadius.lg,
-                        borderColor = palette.error.copy(alpha = 0.45f),
+                        shapeRadius = 20.dp,
+                        borderColor = palette.error.copy(alpha = 0.28f),
                     ) {
                         DataActionRow(
                             icon = Icons.Outlined.Restore,
                             title = "恢复备份",
-                            subtitle = if (backupBusy) "正在处理备份，请稍候…" else "替换本机数据，建议先备份",
+                            subtitle = if (backupBusy) "正在处理备份，请稍候…" else "替换本机数据，不可撤销；建议先导出备份",
                             enabled = !backupBusy,
                             busy = backupBusy,
                             danger = true,
@@ -151,8 +144,8 @@ fun DataSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
     if (restoreUri != null) {
         LintiConfirmationSheet(
             "恢复本机数据？",
-            "• 覆盖当前题库、学习记录与待校对草稿\n• 清空未入库的 AI 出题草稿\n• 操作不可撤销，建议先导出当前数据",
-            "恢复备份",
+            "这会替换当前题库、学习记录和待校对草稿，并清空未入库的 AI 出题草稿。旧版备份可能缺少草稿。该操作不可撤销，建议先导出当前数据。",
+            "确认恢复",
             danger = true,
             onDismiss = { pendingRestoreUri = null },
             onConfirm = {
@@ -180,16 +173,16 @@ private fun DataActionRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clip(RoundedCornerShape(LintiRadius.lg))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .alpha(if (enabled || busy) 1f else 0.5f)
-            .padding(vertical = LintiSpacing.xs, horizontal = 2.dp),
+            .padding(vertical = 11.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
                 .size(38.dp)
-                .clip(RoundedCornerShape(LintiRadius.md))
+                .clip(RoundedCornerShape(11.dp))
                 .background(accentBg),
             contentAlignment = Alignment.Center,
         ) {
@@ -208,7 +201,7 @@ private fun DataActionRow(
                 )
             }
         }
-        Spacer(Modifier.width(LintiSpacing.sm))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,

@@ -54,8 +54,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlin.math.hypot
 import org.json.JSONArray
@@ -242,7 +240,6 @@ fun ScratchpadOverlay(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     normalizedCoordinates: Boolean = false,
-    onClear: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val density = LocalDensity.current
@@ -250,6 +247,7 @@ fun ScratchpadOverlay(
     var colorIndex by remember { mutableIntStateOf(0) }
     var eraserMode by remember { mutableStateOf(false) }
     val redo = remember { androidx.compose.runtime.mutableStateListOf<StrokePath>() }
+    var showClearConfirm by remember { mutableStateOf(false) }
     val activePointBuffer = remember { ArrayList<StrokePoint>() }
     val activePath = remember { Path() }
     var activePathCanvasW by remember { mutableFloatStateOf(0f) }
@@ -426,33 +424,33 @@ fun ScratchpadOverlay(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Surface(
                 color = palette.surface.copy(alpha = 0.96f),
-                shape = RoundedCornerShape(LintiRadius.xl),
+                shape = RoundedCornerShape(18.dp),
                 shadowElevation = 2.dp,
             ) {
                 Row(
                     modifier = Modifier
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = LintiSpacing.xs, vertical = LintiSpacing.xxs),
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     listOf(3f to "细", 6f to "粗").forEach { (w, label) ->
                         val selected = !eraserMode && widthDp == w
                         Box(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(LintiRadius.lg))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(if (selected) palette.primaryPale else palette.surface)
                                 .clickable {
                                     eraserMode = false
                                     widthDp = w
                                 }
-                                .padding(horizontal = LintiSpacing.xs)
+                                .padding(horizontal = 10.dp)
                                 .semantics {
                                     contentDescription = "笔粗$label"
                                     role = Role.Button
@@ -528,10 +526,7 @@ fun ScratchpadOverlay(
                         Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = "恢复一笔")
                     }
                     IconButton(
-                        onClick = {
-                            redo.clear()
-                            if (onClear != null) onClear() else onStrokesChange(emptyList())
-                        },
+                        onClick = { showClearConfirm = true },
                         enabled = strokes.isNotEmpty(),
                         modifier = Modifier.size(48.dp).testTag("quiz-scratchpad-clear"),
                     ) {
@@ -550,6 +545,20 @@ fun ScratchpadOverlay(
                     }
                 }
             }
+        }
+        if (showClearConfirm && strokes.isNotEmpty()) {
+            LintiConfirmationSheet(
+                title = "清空本题草稿？",
+                message = "将清除本题所有手写笔迹，清空后不可撤销。",
+                confirmLabel = "清空草稿",
+                danger = true,
+                onConfirm = {
+                    showClearConfirm = false
+                    redo.clear()
+                    onStrokesChange(emptyList())
+                },
+                onDismiss = { showClearConfirm = false },
+            )
         }
     }
 }

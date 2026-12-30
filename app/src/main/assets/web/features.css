@@ -33,7 +33,7 @@
   font-family: var(--font-mono);
   font-size: 0.88em;
   padding: 1px 5px;
-  border-radius: var(--radius-xs);
+  border-radius: 5px;
   background: var(--surface-container);
   color: var(--text-primary);
   border: 1px solid var(--line);
@@ -62,7 +62,7 @@
   display: inline-block;
   margin-bottom: 6px;
   padding: 1px 6px;
-  border-radius: var(--radius-xs);
+  border-radius: 4px;
   font-size: 11px;
   font-weight: 600;
   color: var(--text-tertiary);
@@ -114,7 +114,7 @@
   padding: 8px 14px;
   gap: 10px;
   max-width: calc(100vw - 24px);
-  border: 1px solid color-mix(in srgb, var(--on-hero) 14%, transparent);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .hl-toolbar-hint {
@@ -125,15 +125,15 @@
 }
 
 .hl-dot-btn.is-current {
-  box-shadow: 0 0 0 2px var(--hero-container), 0 0 0 4px var(--on-hero);
+  box-shadow: 0 0 0 2px var(--hero-container), 0 0 0 4px #FFFFFF;
 }
 
 .hl-delete-one-btn {
-  color: var(--hero-error);
+  color: #FCA5A5;
 }
 
 .hl-delete-one-btn:hover {
-  color: color-mix(in srgb, var(--hero-error) 65%, var(--on-hero));
+  color: #FEE2E2;
 }
 
 .hl-close-btn {
@@ -142,14 +142,14 @@
   justify-content: center;
   width: 26px;
   height: 26px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   color: var(--on-hero);
   opacity: 0.78;
 }
 
 .hl-close-btn:hover {
   opacity: 1;
-  background: color-mix(in srgb, var(--on-hero) 14%, transparent);
+  background: rgba(255, 255, 255, 0.14);
 }
 
 /* Needs Review status pill & toolbar button */
@@ -216,7 +216,7 @@
   justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   color: var(--text-secondary);
   transition: background 120ms var(--ease), color 120ms var(--ease);
 }
@@ -250,16 +250,16 @@
 .sp-color-dot {
   width: 22px;
   height: 22px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   border: 2px solid transparent;
   transition: transform 120ms var(--ease), box-shadow 120ms var(--ease);
   flex-shrink: 0;
 }
 
 .sp-color-dot.sp-color-ink { background: var(--text-primary); }
-.sp-color-dot.sp-color-blue { background: var(--pen-blue); }
-.sp-color-dot.sp-color-red { background: var(--pen-red); }
-.sp-color-dot.sp-color-green { background: var(--pen-green); }
+.sp-color-dot.sp-color-blue { background: #2563EB; }
+.sp-color-dot.sp-color-red { background: #DC2626; }
+.sp-color-dot.sp-color-green { background: #16A34A; }
 
 .sp-color-dot.is-active {
   transform: scale(1.14);
@@ -270,7 +270,7 @@
   min-width: 28px;
   height: 26px;
   padding: 0 7px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-secondary);
@@ -424,12 +424,12 @@
   display: inline-block;
   width: 12px;
   height: 10px;
-  border-radius: var(--radius-xs);
+  border-radius: 3px;
 }
 .stats-swatch.is-bar { background: var(--primary); opacity: 0.72; }
 .stats-swatch.is-line {
   height: 3px;
-  border-radius: var(--radius-pill);
+  border-radius: 99px;
   background: var(--success);
 }
 
@@ -525,14 +525,14 @@
 
 .stats-progress-track {
   height: 7px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   background: var(--surface-container);
   overflow: hidden;
 }
 
 .stats-progress-fill {
   height: 100%;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   background: var(--primary);
   transition: width 220ms var(--ease);
 }
@@ -577,7 +577,7 @@
   font-size: 11.5px;
   font-weight: 700;
   padding: 1px 7px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   font-variant-numeric: tabular-nums;
 }
 .stats-weak-pill.is-weak { background: var(--error-soft); color: var(--error); }
@@ -600,7 +600,7 @@
   align-items: center;
   gap: 6px;
   padding: 5px 11px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   font-size: 12.5px;
   background: var(--surface-low);
   border: 1px solid var(--line);
@@ -619,7 +619,7 @@
   color: var(--text-tertiary);
 }
 
-@media (max-width: 959px) {
+@media (max-width: 960px) {
   .stats-page {
     padding: 14px 14px 96px;
   }
@@ -666,7 +666,7 @@
 .wb-quick-icon {
   width: 38px;
   height: 38px;
-  border-radius: var(--radius-lg);
+  border-radius: 10px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
@@ -712,7 +712,7 @@
   display: inline-flex;
   align-items: center;
   padding: 3px;
-  border-radius: var(--radius-md);
+  border-radius: 10px;
   background: var(--surface-alt, color-mix(in srgb, var(--text-primary) 5%, transparent));
   border: 1px solid var(--line);
   gap: 2px;
@@ -725,7 +725,7 @@
   font-size: 12.5px;
   font-weight: 500;
   padding: 5px 10px;
-  border-radius: var(--radius-sm);
+  border-radius: 7px;
   cursor: pointer;
   white-space: nowrap;
   transition: background 0.14s ease, color 0.14s ease;
@@ -774,7 +774,7 @@
   display: inline-flex;
   align-items: center;
   padding: 3px 9px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
   background: var(--primary-soft);
@@ -811,14 +811,14 @@
 
 .fc-progress-track {
   height: 6px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
   overflow: hidden;
 }
 
 .fc-progress-fill {
   height: 100%;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   background: var(--primary);
   transition: width 0.24s ease;
 }
@@ -826,7 +826,7 @@
 .fc-card {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
+  border-radius: 18px;
   padding: 24px 26px;
   min-height: 260px;
   display: flex;
@@ -861,7 +861,7 @@
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   font-size: 11.5px;
   font-weight: 600;
 }
@@ -898,7 +898,7 @@
 
 .fc-shared-stem {
   padding: 12px 14px;
-  border-radius: var(--radius-lg);
+  border-radius: 12px;
   background: color-mix(in srgb, var(--text-primary) 4%, transparent);
   border: 1px solid var(--line);
   margin-bottom: 10px;
@@ -928,7 +928,7 @@
 .fc-image-btn {
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: 10px;
   overflow: hidden;
   background: transparent;
   cursor: zoom-in;
@@ -955,7 +955,7 @@
   align-items: flex-start;
   gap: 10px;
   padding: 9px 12px;
-  border-radius: var(--radius-md);
+  border-radius: 10px;
   background: color-mix(in srgb, var(--text-primary) 3%, transparent);
   border: 1px solid var(--line);
   font-size: 14.5px;
@@ -989,7 +989,7 @@
 
 .fc-answer-box {
   padding: 12px 16px;
-  border-radius: var(--radius-lg);
+  border-radius: 12px;
   background: var(--success-soft);
   border: 1px solid color-mix(in srgb, var(--success) 25%, transparent);
   margin-bottom: 12px;
@@ -1069,7 +1069,7 @@
   justify-content: center;
   gap: 3px;
   padding: 12px 8px;
-  border-radius: var(--radius-lg);
+  border-radius: 12px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text-primary);
@@ -1144,7 +1144,7 @@
 .papers-empty-card {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
+  border-radius: 18px;
   padding: 40px 24px;
   text-align: center;
   display: flex;
@@ -1158,7 +1158,7 @@
 .papers-empty-icon {
   width: 60px;
   height: 60px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   background: var(--success-soft);
   color: var(--success);
   display: grid;
@@ -1232,7 +1232,7 @@
   display: inline-flex;
   align-items: center;
   padding: 3px 9px;
-  border-radius: var(--radius-pill);
+  border-radius: 999px;
   font-size: 12px;
   font-weight: 600;
   background: var(--primary-soft);
@@ -1256,7 +1256,7 @@
   max-width: 420px;
   padding: 0 12px;
   height: 38px;
-  border-radius: var(--radius-md);
+  border-radius: 10px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text-tertiary);
@@ -1318,7 +1318,7 @@
 .paper-card {
   background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: 14px;
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
@@ -1353,7 +1353,7 @@
   display: inline-flex;
   align-items: center;
   padding: 2px 7px;
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   font-size: 11px;
   font-weight: 600;
 }
@@ -1417,7 +1417,7 @@
   flex-wrap: wrap;
 }
 
-@media (max-width: 959px) {
+@media (max-width: 960px) {
   .wb-quick-grid {
     grid-template-columns: minmax(0, 1fr);
   }

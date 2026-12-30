@@ -14,9 +14,13 @@
   gap: 28px;
   padding: 30px 34px;
   border-radius: var(--radius-xl);
-  background: radial-gradient(circle at 88% 18%, color-mix(in srgb, var(--hero-accent) 16%, transparent), transparent 46%), var(--hero-container);
+  background: radial-gradient(circle at 88% 18%, rgba(96, 165, 250, 0.16), transparent 46%), var(--hero-container);
   color: var(--on-hero);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-float);
+}
+
+[data-theme="paper"] .wb-hero-card {
+  background: radial-gradient(circle at 88% 18%, rgba(138, 180, 232, 0.16), transparent 46%), var(--hero-container);
 }
 
 .wb-hero-left {
@@ -39,7 +43,7 @@
 }
 
 .wb-ring-track {
-  stroke: color-mix(in srgb, var(--on-hero) 13%, transparent);
+  stroke: rgba(255, 255, 255, 0.13);
 }
 
 .wb-ring-fill {
@@ -121,7 +125,7 @@
 }
 
 .wb-metric-value.is-accent { color: var(--hero-accent); }
-.wb-metric-value.is-warn { color: var(--hero-warning); }
+.wb-metric-value.is-warn { color: #FBBF24; }
 
 .wb-metric-label {
   font-size: 11.5px;
@@ -146,11 +150,11 @@
   padding: 0 24px;
   border-radius: var(--radius-md);
   background: var(--hero-accent);
-  color: var(--on-hero-accent);
+  color: #0B1220;
   font-size: 15px;
   font-weight: 700;
   white-space: nowrap;
-  box-shadow: none;
+  box-shadow: 0 8px 24px -10px rgba(96, 165, 250, 0.7);
   transition: transform 130ms var(--ease), filter 150ms var(--ease);
 }
 
@@ -177,7 +181,7 @@
 
 .wb-hero-switch-link:hover {
   color: var(--on-hero);
-  background: color-mix(in srgb, var(--on-hero) 8%, transparent);
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .wb-section {
@@ -242,7 +246,7 @@
 .wb-mode-icon {
   width: 38px;
   height: 38px;
-  border-radius: var(--radius-lg);
+  border-radius: 11px;
   background: var(--surface-container);
   color: var(--primary);
   display: inline-flex;
@@ -311,7 +315,7 @@
 .wb-mode-gear-btn {
   width: 30px;
   height: 30px;
-  border-radius: var(--radius-md);
+  border-radius: 8px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -386,12 +390,6 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-
-.wb-config-title-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .wb-config-title {
@@ -526,7 +524,7 @@
   right: 10px;
   bottom: -1px;
   height: 2.5px;
-  border-radius: var(--radius-pill);
+  border-radius: 2px;
   background: var(--primary);
 }
 
@@ -587,7 +585,7 @@
   right: 6px;
   width: 26px;
   height: 26px;
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -623,7 +621,7 @@
 .lib-select {
   min-height: 34px;
   padding: 0 10px;
-  border-radius: var(--radius-md);
+  border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--surface-low);
   color: var(--text-primary);
@@ -680,7 +678,7 @@
 }
 
 .lib-item-card:hover {
-  border-color: var(--hairline-strong);
+  border-color: var(--surface-highest);
   box-shadow: var(--shadow-card);
 }
 
@@ -739,13 +737,6 @@
 .lib-badge.is-mastered { background: var(--surface-container); color: var(--text-secondary); }
 .lib-badge.is-ai { background: var(--ai-soft); color: var(--ai-accent); }
 .lib-badge.is-bank { background: var(--surface-low); border: 1px solid var(--line); color: var(--text-secondary); }
-.lib-badge.is-type.type-badge-xpair,
-.lib-badge.is-xpair,
-.lib-badge.is-type.is-xpair {
-  background: var(--xpair-soft);
-  color: var(--xpair-accent);
-  border: 1px solid var(--xpair-border);
-}
 
 .lib-chapter-text,
 .lib-time-text {
@@ -763,7 +754,7 @@
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--line);
+  background: var(--surface-highest);
 }
 
 .history-dot.is-correct { background: var(--success); }
@@ -926,7 +917,7 @@
   max-height: 120px;
   max-width: 180px;
   object-fit: contain;
-  border-radius: var(--radius-sm);
+  border-radius: 6px;
 }
 
 .lib-note-editor {
@@ -957,7 +948,7 @@
   width: 100%;
   min-height: 76px;
   padding: 10px 12px;
-  border-radius: var(--radius-md);
+  border-radius: 8px;
   border: 1px solid var(--line);
   background: var(--surface);
   color: var(--text-primary);
@@ -993,7 +984,7 @@
 }
 
 .lib-fav-btn.is-active {
-  color: var(--star);
+  color: #D97706;
   background: var(--warning-soft);
 }
 
@@ -1014,8 +1005,3 @@
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
 }
-
-/* Library small helpers */
-.lib-note-save-btn { min-width: 72px; }
-.lib-option-text { flex: 1; line-height: 1.5; }
-.lib-scope-toggle { flex-shrink: 0; }

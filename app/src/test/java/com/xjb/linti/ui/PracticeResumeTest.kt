@@ -12,12 +12,8 @@ import com.xjb.linti.domain.ExamConfig
 import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.QuizClock
-import com.xjb.linti.ui.components.StrokePath
-import com.xjb.linti.ui.components.StrokePoint
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -217,52 +213,5 @@ class PracticeResumeTest {
         val result = recreated.resumeLastPractice()
         assertFalse(result.started)
         assertNull(recreated.lastPracticeSession.value)
-    }
-
-    @Test fun dismissLastPracticeWithUndoEmitsFiveSecondActionAndRestoresSession() = runBlocking {
-        assertTrue(viewModel.startTopicQuiz(setOf(1L), setOf(QuestionType.MULTI), 2).started)
-        val toastDeferred = async(start = CoroutineStart.UNDISPATCHED) { viewModel.messages.first() }
-        viewModel.dismissLastPracticeWithUndo()
-        val toast = withTimeout(5_000) { toastDeferred.await() }
-        assertEquals("已移除续练入口", toast.message)
-        assertEquals(ToastTone.Neutral, toast.tone)
-        assertEquals("撤销", toast.actionLabel)
-        assertEquals(5000L, toast.durationMs)
-        assertNull(viewModel.lastPracticeSession.value)
-        toast.onAction?.invoke()
-        assertEquals(PracticeMode.TOPIC, viewModel.lastPracticeSession.value?.mode)
-    }
-
-    @Test fun clearScratchpadWithUndoRestoresSingleQuestionStrokes() = runBlocking {
-        val stroke = StrokePath(listOf(StrokePoint(0.2f, 0.3f), StrokePoint(0.4f, 0.5f)))
-        viewModel.setScratchpadStrokes(7L, 1L, listOf(stroke))
-        val toastDeferred = async(start = CoroutineStart.UNDISPATCHED) { viewModel.messages.first() }
-        viewModel.clearScratchpadWithUndo(7L, 1L)
-        val toast = withTimeout(5_000) { toastDeferred.await() }
-        assertEquals("已清空本题草稿", toast.message)
-        assertEquals("撤销", toast.actionLabel)
-        assertEquals(5000L, toast.durationMs)
-        assertNull(viewModel.scratchpadState.value.strokesByQuestion[1L])
-        toast.onAction?.invoke()
-        assertEquals(listOf(stroke), viewModel.scratchpadState.value.strokesByQuestion[1L])
-    }
-
-    @Test fun markQuestionsReviewedBatchRestoresReviewFieldsOnUndo() = runBlocking {
-        val original = requireNotNull(db.questionDao().getById(1L))
-        val reasonsJson = """["缺少答案"]"""
-        db.questionDao().update(original.copy(needsReview = true, reviewReasonsJson = reasonsJson))
-        val toastDeferred = async(start = CoroutineStart.UNDISPATCHED) { viewModel.messages.first() }
-        viewModel.markQuestionsReviewedBatch(setOf(1L))
-        val toast = withTimeout(5_000) { toastDeferred.await() }
-        assertEquals("已标记 1 题为已复核", toast.message)
-        assertEquals(ToastTone.Success, toast.tone)
-        assertEquals("撤销", toast.actionLabel)
-        assertEquals(5000L, toast.durationMs)
-        assertFalse(db.questionDao().getById(1L)?.needsReview ?: true)
-        toast.onAction?.invoke()
-        withTimeout(5_000) {
-            while (db.questionDao().getById(1L)?.needsReview != true) delay(10)
-        }
-        assertEquals(reasonsJson, db.questionDao().getById(1L)?.reviewReasonsJson)
     }
 }

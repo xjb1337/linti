@@ -57,8 +57,6 @@ import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.formatDuration
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.formatScore
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 
 @Composable
 fun ResultScreen(
@@ -76,10 +74,10 @@ fun ResultScreen(
 
     if (data == null) {
         Column(modifier = Modifier.fillMaxSize()) {
-            LintiPageHeader(modifier = Modifier.padding(horizontal = LintiSpacing.md), title = "成绩报告", onBack = onClose)
+            LintiPageHeader(modifier = Modifier.padding(horizontal = 16.dp), title = "成绩报告", onBack = onClose)
             EmptyState(
                 title = "没有可显示的成绩",
-                modifier = Modifier.padding(LintiSpacing.md),
+                modifier = Modifier.padding(20.dp),
                 action = {
                     OutlinedActionButton(text = "返回", onClick = onClose)
                 },
@@ -100,14 +98,14 @@ fun ResultScreen(
         LazyColumn(
         state = pageListState,
             contentPadding = PaddingValues(
-                start = LintiSpacing.md,
-                end = LintiSpacing.md,
+                start = 20.dp,
+                end = 20.dp,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = LintiSpacing.lg,
+                bottom = 24.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item(key = "result-header") {
+            item {
                 LintiPageHeader(
                     title = "成绩报告",
                     subtitle = "${data.bankName} · ${data.mode.label}",
@@ -118,11 +116,11 @@ fun ResultScreen(
                 )
             }
             if (data.autoSubmitted) {
-                item(key = "result-auto-submitted") {
-                    WarningNote(message = "已到时自动交卷", modifier = Modifier.animateItem())
+                item {
+                    WarningNote(message = "已到时自动交卷")
                 }
             }
-            item(key = "result-hero") {
+            item {
                 val palette = LocalLintiPalette.current
                 val passTint = if (data.grading.passed) palette.heroSuccess else palette.heroError
                 var entered by remember(data.sessionId) { mutableStateOf(false) }
@@ -134,9 +132,9 @@ fun ResultScreen(
                 )
                 val fontScale = LocalDensity.current.fontScale
                 LintiCard(
-                    modifier = Modifier.fillMaxWidth().animateItem(),
+                    modifier = Modifier.fillMaxWidth(),
                     containerColor = palette.heroContainer,
-                    shapeRadius = LintiRadius.xl,
+                    shapeRadius = 24.dp,
                 ) {
                     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
                         val stackRing = maxWidth < 310.dp || fontScale >= 1.3f
@@ -149,15 +147,21 @@ fun ResultScreen(
                         val scoreSummary: @Composable (Modifier) -> Unit = { summaryModifier ->
                             Column(
                                 modifier = summaryModifier,
-                                verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                Text(
+                                    text = "${data.bankName} · ${data.mode.label}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = palette.heroSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     Text(
                                         text = formatScore(animatedScore.toDouble()),
                                         style = MaterialTheme.typography.displaySmall.copy(
                                             fontSize = scoreFontSize,
                                             lineHeight = scoreLineHeight,
-                                            fontFeatureSettings = "tnum",
                                         ),
                                         fontWeight = FontWeight.Bold,
                                         color = passTint,
@@ -166,7 +170,7 @@ fun ResultScreen(
                                     )
                                     Text(
                                         text = " / ${formatScore(data.grading.maxScore)} 分",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                        style = MaterialTheme.typography.titleMedium,
                                         color = palette.heroSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
@@ -200,7 +204,7 @@ fun ResultScreen(
                         }
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
                             if (stackRing) {
                                 scoreSummary(Modifier.fillMaxWidth())
@@ -214,7 +218,7 @@ fun ResultScreen(
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 ) {
                                     scoreSummary(Modifier.weight(1f))
                                     accuracyRing()
@@ -222,20 +226,17 @@ fun ResultScreen(
                             }
                             Text(
                                 text = "用时 ${formatDuration(data.durationSeconds)} · 共 ${data.questions.size} 题 · 限时 ${data.config.durationMinutes} 分钟",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                style = MaterialTheme.typography.labelMedium,
                                 color = palette.heroSecondary,
                             )
                         }
                     }
                 }
             }
-            item(key = "result-actions") {
+            item {
                 val wrong = data.grading.wrongCount
                 val unanswered = data.grading.unansweredCount
-                Column(
-                    modifier = Modifier.animateItem(),
-                    verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryActionButton(
                         text = when {
                             wrong > 0 -> "回看错题 $wrong 道"
@@ -282,9 +283,8 @@ fun ResultScreen(
                     }
                 }
             }
-            item(key = "result-metrics") {
+            item {
                 MetricStrip(
-                    modifier = Modifier.animateItem(),
                     items = listOf(
                         MetricItem("${data.grading.correctCount}", "正确", LocalLintiPalette.current.success),
                         MetricItem("${data.grading.wrongCount}", "错误", LocalLintiPalette.current.error),
@@ -295,21 +295,17 @@ fun ResultScreen(
             }
             if (focusTags.isNotEmpty()) {
                 item(key = "review-tags", contentType = "review-tags") {
-                    Column(modifier = Modifier.animateItem()) {
-                        SectionHeader(title = "失分题目涉及的标签")
-                        Text(
-                            focusTags.joinToString("  ·  ") { it.key + " " + it.value + " 题" },
-                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                        )
-                    }
+                    SectionHeader(title = "失分题目涉及的标签")
+                    Text(focusTags.joinToString("  ·  ") { it.key + " " + it.value + " 题" },
+                        style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            item(key = "result-type-stats-header") {
-                SectionHeader(title = "分题型统计", trailing = "答对 / 总数")
+            item {
+                SectionHeader(title = "分题型统计", trailing = "完全答对 / 题数")
             }
-            item(key = "result-type-stats") {
-                LintiCard(modifier = Modifier.animateItem()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
+            item {
+                LintiCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         data.grading.typeStats.filter { it.total > 0 }.sortedByDescending { it.maxScore - it.score }.forEach { stats ->
                             TypeStatsRow(stats)
                         }
@@ -323,12 +319,9 @@ fun ResultScreen(
                     }
                 }
             }
-            item(key = "result-bottom-actions") {
+            item {
                 val hasSubFilter = data.grading.wrongCount > 0 || data.grading.unansweredCount > 0
-                Column(
-                    modifier = Modifier.animateItem(),
-                    verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                     if (availableBankId != null) {
                         OutlinedActionButton(
                             text = "再考一次",
@@ -375,7 +368,7 @@ fun TypeStatsRow(stats: TypeStats) {
             )
             Text(
                 text = "${stats.correct} / ${stats.total} · ${formatPercent(stats.accuracy)}",
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelMedium,
                 color = if (stats.accuracy >= 0.6) LocalLintiPalette.current.success else LocalLintiPalette.current.error,
             )
         }
@@ -388,7 +381,7 @@ fun TypeStatsRow(stats: TypeStats) {
         Text(
             text = "得分 ${formatScore(stats.score)} / ${formatScore(stats.maxScore)} · " +
                 "错误 ${stats.wrong} · 未做 ${stats.unanswered}",
-            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            style = MaterialTheme.typography.labelSmall,
             color = LocalLintiPalette.current.textSecondary,
         )
     }

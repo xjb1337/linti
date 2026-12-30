@@ -19,7 +19,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -44,13 +43,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BatterySaver
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.ErrorOutline
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PowerSettingsNew
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -73,7 +68,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -81,7 +75,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -102,8 +95,6 @@ import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LintiBorders
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.bestOnColor
@@ -236,130 +227,373 @@ internal fun LanWebScreenContent(
         else runCatching { QrCodeEncoder.encode(state.qrUrl) }.getOrNull()
     }
 
-    val notices = buildList {
-        state.errorMessage?.let { message ->
-            add(
-                LanWebNotice(
-                    key = "error",
-                    text = message,
-                    icon = Icons.Outlined.ErrorOutline,
-                    tone = palette.error,
-                    background = palette.errorSoft,
-                    tag = "lanweb-error-banner",
-                    onDismiss = onDismissError,
-                ),
-            )
-        }
-        if (state.idleStoppedNotice) {
-            add(
-                LanWebNotice(
-                    key = "idle",
-                    text = "已空闲 30 分钟，服务已自动关闭",
-                    icon = Icons.Outlined.PowerSettingsNew,
-                    tone = palette.warning,
-                    background = palette.warningSoft,
-                    tag = "lanweb-idle-banner",
-                    onDismiss = onDismissIdleNotice,
-                ),
-            )
-        }
-        if (showBatteryOptimizationHint) {
-            add(
-                LanWebNotice(
-                    key = "battery",
-                    text = "手机息屏后可能休眠断连，建议允许后台无限制运行",
-                    icon = Icons.Outlined.BatterySaver,
-                    tone = palette.warning,
-                    background = palette.warningSoft,
-                    tag = "lanweb-battery-banner",
-                    actionLabel = "去设置",
-                    onAction = onRequestIgnoreBatteryOptimizations,
-                    actionTag = "lanweb-battery-action",
-                ),
-            )
-        }
-        if (state.notificationPermissionDenied) {
-            add(
-                LanWebNotice(
-                    key = "notification",
-                    text = "未授予通知权限，服务仍可运行，但通知栏不显示快捷停止入口",
-                    icon = Icons.Outlined.NotificationsOff,
-                    tone = palette.warning,
-                    background = palette.warningSoft,
-                    tag = "lanweb-notification-banner",
-                ),
-            )
-        }
-    }
-
     LintiCollapsingPage("电脑 / 平板刷题", pageListState, onBack = onBack) {
         LazyColumn(
             state = pageListState,
             contentPadding = PaddingValues(
-                start = LintiSpacing.md,
-                end = LintiSpacing.md,
+                start = 20.dp,
+                end = 20.dp,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = LintiSpacing.lg,
+                bottom = 28.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            item(key = "lanweb-header") {
+            item {
                 LintiPageHeader(title = "电脑 / 平板刷题", onBack = onBack)
             }
 
-            if (notices.isNotEmpty()) {
-                item(key = "lanweb-notices") {
-                    LanWebNoticePill(
-                        notices = notices,
-                        modifier = Modifier.animateItem(),
-                    )
-                }
-            }
-
-            if (state.running) {
-                item(key = "lanweb-connection") {
-                    LanWebConnectionCard(
-                        state = state,
-                        qrMatrix = qrMatrix,
-                        onRefreshCredentials = onRefreshCredentials,
-                        onSelectAddress = onSelectAddress,
-                        onCopyUrl = onCopyUrl,
-                        onRefreshAddresses = onRefreshAddresses,
-                        modifier = Modifier.animateItem(),
-                    )
-                }
-            }
-
-            item(key = "lanweb-hero") {
+            item {
                 LanWebHeroCard(
                     state = state,
                     onToggle = { if (state.running) onStop() else onStart() },
-                    modifier = Modifier.animateItem(),
                 )
             }
 
-            if (!state.running) {
-                item(key = "lanweb-guide") {
-                    Column(
-                        modifier = Modifier.animateItem(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+            if (state.errorMessage != null) {
+                item {
+                    NoticeBanner(
+                        text = state.errorMessage,
+                        contentColor = palette.error,
+                        backgroundColor = palette.errorSoft,
+                        onDismiss = onDismissError,
+                        testTag = "lanweb-error-banner",
+                    )
+                }
+            }
+
+            if (state.idleStoppedNotice) {
+                item {
+                    NoticeBanner(
+                        text = "已空闲 30 分钟，服务已自动关闭",
+                        contentColor = palette.warning,
+                        backgroundColor = palette.warningSoft,
+                        onDismiss = onDismissIdleNotice,
+                        testTag = "lanweb-idle-banner",
+                    )
+                }
+            }
+
+            if (showBatteryOptimizationHint) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.warningSoft)
+                            .border(
+                                LintiBorders.hairline,
+                                palette.warning.copy(alpha = 0.22f),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+                            .testTag("lanweb-battery-banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Icon(
+                            Icons.Outlined.BatterySaver,
+                            contentDescription = null,
+                            tint = palette.warning,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "手机息屏后可能休眠断连，建议允许后台无限制运行。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.warning,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(
+                            onClick = onRequestIgnoreBatteryOptimizations,
+                            shape = CircleShape,
+                            border = BorderStroke(LintiBorders.hairline, palette.warning.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = Color.Transparent,
+                                contentColor = palette.warning,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("lanweb-battery-action"),
+                        ) {
+                            Text(
+                                text = "去设置",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.notificationPermissionDenied) {
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.warningSoft)
+                            .border(
+                                LintiBorders.hairline,
+                                palette.warning.copy(alpha = 0.22f),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("lanweb-notification-banner"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            Icons.Outlined.NotificationsOff,
+                            contentDescription = null,
+                            tint = palette.warning,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "未授予通知权限，服务仍可运行，但通知栏不显示快捷停止入口。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.warning,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+
+            item {
+                AnimatedVisibility(
+                    visible = state.running,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        LintiCard(shapeRadius = 20.dp) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                if (qrMatrix != null) {
+                                    Surface(
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = Color.White,
+                                        border = BorderStroke(LintiBorders.hairline, palette.line),
+                                        tonalElevation = 0.dp,
+                                        shadowElevation = 0.dp,
+                                    ) {
+                                        QrCodeCanvas(
+                                            matrix = qrMatrix,
+                                            modifier = Modifier
+                                                .padding(8.dp)
+                                                .size(196.dp)
+                                                .aspectRatio(1f)
+                                                .testTag("lanweb-qr"),
+                                        )
+                                    }
+                                    Text(
+                                        text = "手机或平板相机扫码即可免密进入",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textSecondary,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(64.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.warningSoft),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.WifiOff,
+                                            contentDescription = null,
+                                            tint = palette.warning,
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                    }
+                                    Text(
+                                        text = "未检测到可用的局域网地址",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = palette.textPrimary,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    Text(
+                                        text = "请先连接 Wi-Fi 或开启个人热点，再点击重新检测",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textSecondary,
+                                        textAlign = TextAlign.Center,
+                                    )
+                                    OutlinedActionButton(
+                                        text = "重新检测网络",
+                                        icon = Icons.Outlined.Refresh,
+                                        onClick = onRefreshAddresses,
+                                    )
+                                }
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SectionHeader(title = "配对码与访问地址")
+                            LintiCard(shapeRadius = 20.dp) {
+                                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "6 位配对码",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = palette.textSecondary,
+                                            )
+                                            Spacer(Modifier.height(4.dp))
+                                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                                val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
+                                                val maxFitSp = ((maxWidth.value / 5.4f) / fontScale).coerceIn(18f, 32f)
+                                                Text(
+                                                    text = formatPinForDisplay(state.pin),
+                                                    style = MaterialTheme.typography.displaySmall.copy(
+                                                        fontFamily = FontFamily.Monospace,
+                                                        letterSpacing = 1.5.sp,
+                                                        fontSize = maxFitSp.sp,
+                                                    ),
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    color = palette.textPrimary,
+                                                    modifier = Modifier.testTag("lanweb-pin"),
+                                                )
+                                            }
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = "刷新后会立即断开旧设备",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.textTertiary,
+                                            )
+                                        }
+                                        OutlinedActionButton(
+                                            text = "刷新",
+                                            icon = Icons.Outlined.Refresh,
+                                            compact = true,
+                                            onClick = onRefreshCredentials,
+                                            modifier = Modifier.testTag("lanweb-refresh-pin"),
+                                        )
+                                    }
+
+                                    state.baseUrl?.let { url ->
+                                        ThinDivider()
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "浏览器访问地址",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = palette.textSecondary,
+                                                )
+                                                Spacer(Modifier.height(3.dp))
+                                                Text(
+                                                    text = url,
+                                                    style = MaterialTheme.typography.titleMedium.copy(
+                                                        fontFamily = FontFamily.Monospace,
+                                                    ),
+                                                    color = palette.primary,
+                                                    modifier = Modifier.testTag("lanweb-url"),
+                                                )
+                                            }
+                                            IconButton(
+                                                onClick = { onCopyUrl(url) },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.primaryPale)
+                                                    .testTag("lanweb-copy-url"),
+                                            ) {
+                                                Icon(
+                                                    Icons.Outlined.ContentCopy,
+                                                    contentDescription = "复制访问地址",
+                                                    tint = palette.primary,
+                                                    modifier = Modifier.size(19.dp),
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    if (state.addresses.size > 1) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                text = "切换网卡地址",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.textSecondary,
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                            ) {
+                                                state.addresses.forEachIndexed { index, option ->
+                                                    LintiFilterChip(
+                                                        selected = index == state.selectedAddressIndex,
+                                                        onClick = { onSelectAddress(index) },
+                                                        label = "${option.label} · ${option.ip}",
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (state.addresses.isNotEmpty() &&
+                                        state.addresses.all { it.interfaceName.lowercase().startsWith("tun") }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .background(palette.warningSoft)
+                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                                .testTag("lanweb-vpn-hint"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.WifiOff,
+                                                contentDescription = null,
+                                                tint = palette.warning,
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                            Text(
+                                                text = "仅检测到 VPN/组网地址，若无法访问请切换同一 Wi-Fi、开启热点或关闭路由器 AP 隔离。",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.warning,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!state.running) {
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         SectionHeader(title = "使用方式")
-                        LintiCard(shapeRadius = LintiRadius.lg) {
-                            Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
+                        LintiCard(shapeRadius = 20.dp) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 GuideStepRow(
                                     number = "1",
-                                    text = "手机与电脑或平板连接同一 Wi-Fi 或热点",
+                                    text = "确保手机与电脑或平板连接同一 Wi-Fi 或热点",
                                 )
                                 ThinDivider()
                                 GuideStepRow(
                                     number = "2",
-                                    text = "开启服务后扫码或输入 6 位配对码",
+                                    text = "开启服务后扫码免密进入，或输入地址与 6 位配对码",
                                 )
                                 ThinDivider()
                                 GuideStepRow(
                                     number = "3",
-                                    text = "作答、错题、收藏与笔记实时同步回本机",
+                                    text = "作答、错题、收藏与笔记会实时同步回本机题库",
                                 )
                             }
                         }
@@ -367,370 +601,13 @@ internal fun LanWebScreenContent(
                 }
             }
 
-            item(key = "lanweb-footnote") {
+            item {
                 Text(
-                    text = "仅在局域网开放；关闭服务或刷新配对码后旧会话立即失效。",
+                    text = "服务仅在局域网内开放，关闭服务或刷新配对码后旧会话立即失效。",
                     style = MaterialTheme.typography.bodySmall,
                     color = palette.textSecondary,
-                    modifier = Modifier.padding(horizontal = LintiSpacing.xxs),
+                    modifier = Modifier.padding(horizontal = 4.dp),
                 )
-            }
-        }
-    }
-}
-
-private data class LanWebNotice(
-    val key: String,
-    val text: String,
-    val icon: ImageVector,
-    val tone: Color,
-    val background: Color,
-    val tag: String,
-    val onDismiss: (() -> Unit)? = null,
-    val actionLabel: String? = null,
-    val onAction: (() -> Unit)? = null,
-    val actionTag: String? = null,
-)
-
-@Composable
-private fun LanWebNoticePill(
-    notices: List<LanWebNotice>,
-    modifier: Modifier = Modifier,
-) {
-    if (notices.isEmpty()) return
-    val palette = LocalLintiPalette.current
-    var expanded by remember(notices.map { it.key }) { mutableStateOf(false) }
-    val hasError = notices.any { it.key == "error" }
-    val summaryTone = if (hasError) palette.error else palette.warning
-    val summaryBackground = if (hasError) palette.errorSoft else palette.warningSoft
-    val summaryIcon = if (hasError) Icons.Outlined.ErrorOutline else Icons.Outlined.WarningAmber
-    val shape = RoundedCornerShape(LintiRadius.pill)
-    val firstText = notices.first().text
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(summaryBackground)
-                .border(LintiBorders.hairline, summaryTone.copy(alpha = 0.35f), shape)
-                .clickable { expanded = !expanded }
-                .padding(horizontal = LintiSpacing.sm, vertical = 9.dp)
-                .testTag("lanweb-status-pill"),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-        ) {
-            Icon(
-                imageVector = summaryIcon,
-                contentDescription = null,
-                tint = summaryTone,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = if (notices.size == 1) firstText else "${notices.size} 条提示 · $firstText",
-                style = MaterialTheme.typography.labelMedium,
-                color = summaryTone,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Icon(
-                imageVector = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                contentDescription = if (expanded) "收起提示" else "展开提示",
-                tint = summaryTone,
-                modifier = Modifier.size(18.dp),
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically(),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                notices.forEach { notice -> LanWebNoticeRow(notice) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LanWebNoticeRow(notice: LanWebNotice) {
-    val shape = RoundedCornerShape(LintiRadius.md)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(notice.background)
-            .border(LintiBorders.hairline, notice.tone.copy(alpha = 0.35f), shape)
-            .padding(
-                start = LintiSpacing.sm,
-                end = if (notice.onDismiss != null) 2.dp else LintiSpacing.sm,
-                top = 6.dp,
-                bottom = 6.dp,
-            )
-            .testTag(notice.tag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-    ) {
-        Icon(
-            imageVector = notice.icon,
-            contentDescription = null,
-            tint = notice.tone,
-            modifier = Modifier.size(16.dp),
-        )
-        Text(
-            text = notice.text,
-            style = MaterialTheme.typography.labelSmall,
-            color = notice.tone,
-            modifier = Modifier.weight(1f),
-        )
-        if (notice.actionLabel != null && notice.onAction != null) {
-            OutlinedButton(
-                onClick = notice.onAction,
-                shape = RoundedCornerShape(LintiRadius.pill),
-                border = BorderStroke(LintiBorders.hairline, notice.tone.copy(alpha = 0.45f)),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = Color.Transparent,
-                    contentColor = notice.tone,
-                ),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .then(if (notice.actionTag != null) Modifier.testTag(notice.actionTag) else Modifier),
-            ) {
-                Text(
-                    text = notice.actionLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                )
-            }
-        }
-        if (notice.onDismiss != null) {
-            IconButton(
-                onClick = notice.onDismiss,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = "关闭提示",
-                    tint = notice.tone,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun LanWebConnectionCard(
-    state: LanWebUiState,
-    qrMatrix: QrMatrix?,
-    onRefreshCredentials: () -> Unit,
-    onSelectAddress: (Int) -> Unit,
-    onCopyUrl: (String) -> Unit,
-    onRefreshAddresses: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalLintiPalette.current
-    LintiCard(
-        modifier = modifier.fillMaxWidth(),
-        shapeRadius = LintiRadius.xl,
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
-        ) {
-            if (qrMatrix != null) {
-                Surface(
-                    shape = RoundedCornerShape(LintiRadius.lg),
-                    color = Color.White,
-                    border = BorderStroke(LintiBorders.hairline, palette.line),
-                    tonalElevation = 0.dp,
-                    shadowElevation = 0.dp,
-                ) {
-                    QrCodeCanvas(
-                        matrix = qrMatrix,
-                        modifier = Modifier
-                            .padding(6.dp)
-                            .size(168.dp)
-                            .aspectRatio(1f)
-                            .testTag("lanweb-qr"),
-                    )
-                }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(RoundedCornerShape(LintiRadius.lg))
-                        .background(palette.warningSoft),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        Icons.Outlined.WifiOff,
-                        contentDescription = null,
-                        tint = palette.warning,
-                        modifier = Modifier.size(26.dp),
-                    )
-                }
-                Text(
-                    text = "未检测到可用的局域网地址",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = palette.textPrimary,
-                    textAlign = TextAlign.Center,
-                )
-                Text(
-                    text = "连接 Wi-Fi 或开启热点后重新检测",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = palette.textSecondary,
-                    textAlign = TextAlign.Center,
-                )
-                OutlinedActionButton(
-                    text = "重新检测网络",
-                    icon = Icons.Outlined.Refresh,
-                    onClick = onRefreshAddresses,
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "6 位配对码",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = palette.textSecondary,
-                    )
-                    Spacer(Modifier.height(2.dp))
-                    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                        val fontScale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceAtLeast(1f)
-                        val maxFitSp = ((maxWidth.value / 5.4f) / fontScale).coerceIn(18f, 30f)
-                        Text(
-                            text = formatPinForDisplay(state.pin),
-                            style = MaterialTheme.typography.displaySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                letterSpacing = 1.2.sp,
-                                fontSize = maxFitSp.sp,
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false,
-                            color = palette.textPrimary,
-                            modifier = Modifier.testTag("lanweb-pin"),
-                        )
-                    }
-                    Text(
-                        text = "刷新后立即断开旧设备",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textTertiary,
-                    )
-                }
-                OutlinedActionButton(
-                    text = "刷新",
-                    icon = Icons.Outlined.Refresh,
-                    compact = true,
-                    onClick = onRefreshCredentials,
-                    modifier = Modifier.testTag("lanweb-refresh-pin"),
-                )
-            }
-
-            state.baseUrl?.let { url ->
-                ThinDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "浏览器访问地址",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.textSecondary,
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = url,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            color = palette.primary,
-                            modifier = Modifier.testTag("lanweb-url"),
-                        )
-                    }
-                    IconButton(
-                        onClick = { onCopyUrl(url) },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(palette.primaryPale)
-                            .testTag("lanweb-copy-url"),
-                    ) {
-                        Icon(
-                            Icons.Outlined.ContentCopy,
-                            contentDescription = "复制访问地址",
-                            tint = palette.primary,
-                            modifier = Modifier.size(19.dp),
-                        )
-                    }
-                }
-            }
-
-            if (state.addresses.size > 1) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = "切换网卡地址",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.textSecondary,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                        verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
-                    ) {
-                        state.addresses.forEachIndexed { index, option ->
-                            LintiFilterChip(
-                                selected = index == state.selectedAddressIndex,
-                                onClick = { onSelectAddress(index) },
-                                label = "${option.label} · ${option.ip}",
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (state.addresses.isNotEmpty() &&
-                state.addresses.all { it.interfaceName.lowercase().startsWith("tun") }
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(LintiRadius.md))
-                        .background(palette.warningSoft)
-                        .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs)
-                        .testTag("lanweb-vpn-hint"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                ) {
-                    Icon(
-                        Icons.Outlined.WifiOff,
-                        contentDescription = null,
-                        tint = palette.warning,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "仅检测到 VPN/组网地址，无法访问时请切换同一 Wi-Fi 或关闭 AP 隔离",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = palette.warning,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
             }
         }
     }
@@ -740,7 +617,6 @@ private fun LanWebConnectionCard(
 private fun LanWebHeroCard(
     state: LanWebUiState,
     onToggle: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
     val indicatorColor = when {
@@ -771,11 +647,11 @@ private fun LanWebHeroCard(
     }
 
     LintiCard(
-        modifier = modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth(),
         containerColor = palette.heroContainer,
-        shapeRadius = LintiRadius.xl,
+        shapeRadius = 24.dp,
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -898,6 +774,48 @@ private fun QrCodeCanvas(
             }
         }
         drawPath(path = cached, color = Color.Black)
+    }
+}
+
+@Composable
+private fun NoticeBanner(
+    text: String,
+    contentColor: Color,
+    backgroundColor: Color,
+    onDismiss: () -> Unit,
+    testTag: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(backgroundColor)
+            .border(
+                LintiBorders.hairline,
+                contentColor.copy(alpha = 0.22f),
+                RoundedCornerShape(14.dp),
+            )
+            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = contentColor,
+            modifier = Modifier.weight(1f),
+        )
+        IconButton(
+            onClick = onDismiss,
+            modifier = Modifier.size(48.dp),
+        ) {
+            Icon(
+                Icons.Outlined.Close,
+                contentDescription = "关闭提示",
+                tint = contentColor,
+                modifier = Modifier.size(16.dp),
+            )
+        }
     }
 }
 

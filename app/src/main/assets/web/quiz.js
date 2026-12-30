@@ -38,7 +38,6 @@ import {
   saveQuizSnapshot,
   scheduleQuizSnapshotSave,
 } from './state.js';
-import { patchRoot } from './dom-patch.js';
 import { renderMarkdown } from './markdown.js';
 
 const DEFAULT_JUDGE_OPTIONS = [
@@ -2493,6 +2492,7 @@ export function renderQuizMain(root, ctx) {
 
   // Hide stale floating highlight bar on full re-render
   hideHighlightToolbar();
+  clearChildren(root);
 
   const actions = buildActions(ctx);
   if (typeof ctx.onRegisterHandlers === 'function') {
@@ -2526,7 +2526,7 @@ export function renderQuizMain(root, ctx) {
         ),
       ),
     );
-    patchRoot(root, [topBar, emptyWrap].filter(Boolean));
+    root.append(...[topBar, emptyWrap].filter(Boolean));
     return actions;
   }
 
@@ -2868,7 +2868,7 @@ export function renderQuizMain(root, ctx) {
   const inner = h('div', { className: 'quiz-main-inner' });
   inner.append(...[conflictBanner, card, explanationEl, noteBadgeEl, navBar].filter(Boolean));
 
-  patchRoot(root, [topBar, inner, mobileBar].filter(Boolean));
+  root.append(...[topBar, inner, mobileBar].filter(Boolean));
   return actions;
 }
 

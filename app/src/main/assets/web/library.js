@@ -8,7 +8,6 @@
  */
 
 import { resolveSafeImageUrl } from './api.js';
-import { patchChildren, patchRoot } from './dom-patch.js';
 import {
   QUESTION_DISPLAY_TYPES,
   TYPE_LABELS,
@@ -34,10 +33,6 @@ function renderTypeBadge(item) {
 
 const SEARCH_DEBOUNCE_MS = 300;
 const DEFAULT_PAGE_SIZE = 20;
-const BROWSE_CHUNK_SIZE = 200;
-const MAX_BROWSE_ITEMS = 5000;
-const BROWSE_ROW_HEIGHT = 88;
-const BROWSE_OVERSCAN = 6;
 const MAX_SESSION_IDS = 500;
 
 const BROWSE_FILTERS = [
@@ -70,11 +65,8 @@ const browseState = {
   filter: 'all',
   type: '',
   chapterId: '',
-  nextPage: 1,
-  fullyLoaded: false,
-  loadingMore: false,
-  selectedId: null,
-  scrollTop: 0,
+  page: 1,
+  pageSize: DEFAULT_PAGE_SIZE,
   loading: false,
   pendingRefresh: false,
   error: '',
@@ -89,9 +81,6 @@ const browseState = {
   reqSeq: 0,
   debounceTimer: null,
 };
-
-let browseScrollRafId = null;
-let browseResetScrollNextPaint = false;
 
 const wrongState = {
   scope: 'current', // 'current' | 'all'
@@ -462,60 +451,41 @@ function getBrowseKey(state) {
     browseState.filter,
     browseState.type,
     browseState.chapterId,
+    browseState.page,
   ].join('|');
 }
-
-function buildBrowseParams() {
-  const params = {
-    filter: browseState.filter,
-    pageSize: BROWSE_CHUNK_SIZE,
-  };
-  if (browseState.scope === 'current' && activeBankIdForBrowse !== null) {
-    params.bankId = activeBankIdForBrowse;
-  }
-  if (browseState.q.trim()) params.q = browseState.q.trim();
-  if (browseState.type) params.type = browseState.type;
-  if (browseState.chapterId !== '') params.chapterId = browseState.chapterId;
-  return params;
-}
-
-let activeBankIdForBrowse = null;
 
 async function fetchBrowse(ctx, root) {
   const seq = ++browseState.reqSeq;
   browseState.loading = true;
-  browseState.loadingMore = false;
   browseState.error = '';
-  browseState.fullyLoaded = false;
-  browseState.nextPage = 1;
-  browseResetScrollNextPaint = true;
-  activeBankIdForBrowse = ctx.state.activeBankId;
   const key = getBrowseKey(ctx.state);
   browseState.loadedKey = key;
   paintBankBrowse(root, ctx);
 
   try {
-    const params = buildBrowseParams();
-    params.page = 1;
+    const params = {
+      filter: browseState.filter,
+      page: browseState.page,
+      pageSize: browseState.pageSize,
+    };
+    if (browseState.scope === 'current' && ctx.state.activeBankId !== null) {
+      params.bankId = ctx.state.activeBankId;
+    }
+    if (browseState.q.trim()) params.q = browseState.q.trim();
+    if (browseState.type) params.type = browseState.type;
+    if (browseState.chapterId !== '') params.chapterId = browseState.chapterId;
+
     const res = await ctx.api.browseQuestions(params);
     if (seq !== browseState.reqSeq) return;
-    browseState.items = Array.isArray(res?.items) ? res.items.slice(0, MAX_BROWSE_ITEMS) : [];
-    browseState.total = Number(res?.total) || browseState.items.length;
-    browseState.matchedIds = Array.isArray(res?.matchedIds)
-      ? res.matchedIds
-      : browseState.items.map((it) => it.id);
-    browseState.nextPage = 2;
-    browseState.fullyLoaded = browseState.items.length >= browseState.total ||
-      browseState.items.length < BROWSE_CHUNK_SIZE;
-    if (browseState.selectedId !== null && !browseState.items.some((it) => it.id === browseState.selectedId)) {
-      browseState.selectedId = null;
-    }
+    browseState.items = Array.isArray(res?.items) ? res.items : [];
+    browseState.total = Number(res?.total) || 0;
+    browseState.matchedIds = Array.isArray(res?.matchedIds) ? res.matchedIds : [];
   } catch (err) {
     if (seq !== browseState.reqSeq) return;
     if (err.status !== 401) {
       browseState.error = err.message || '加载题库列表失败';
     }
-    browseState.fullyLoaded = true;
   } finally {
     if (seq === browseState.reqSeq) {
       browseState.loading = false;
@@ -527,63 +497,11 @@ async function fetchBrowse(ctx, root) {
       if (ctx.state.route === 'bank') {
         paintBankBrowse(root, ctx);
       }
-      if (!browseState.fullyLoaded) {
-        loadMoreBrowse(ctx, root, seq);
-      }
     }
   }
 }
 
-async function loadMoreBrowse(ctx, root, seq) {
-  if (seq !== browseState.reqSeq || browseState.fullyLoaded || browseState.loadingMore) return;
-  browseState.loadingMore = true;
-  if (ctx.state.route === 'bank') paintBankBrowse(root, ctx);
-  let stop = false;
-  try {
-    const params = buildBrowseParams();
-    params.page = browseState.nextPage;
-    const res = await ctx.api.browseQuestions(params);
-    if (seq !== browseState.reqSeq) return;
-    const more = Array.isArray(res?.items) ? res.items : [];
-    if (more.length === 0) {
-      browseState.fullyLoaded = true;
-      stop = true;
-    } else {
-      const seen = new Set(browseState.items.map((it) => it.id));
-      for (const item of more) {
-        if (browseState.items.length >= MAX_BROWSE_ITEMS) {
-          browseState.fullyLoaded = true;
-          break;
-        }
-        if (!seen.has(item.id)) {
-          browseState.items.push(item);
-          seen.add(item.id);
-        }
-      }
-      browseState.nextPage += 1;
-      if (browseState.items.length >= browseState.total || more.length < BROWSE_CHUNK_SIZE) {
-        browseState.fullyLoaded = true;
-      }
-    }
-  } catch (err) {
-    if (seq !== browseState.reqSeq) return;
-    if (err.status !== 401) {
-      browseState.error = err.message || '加载更多题目失败';
-    }
-    browseState.fullyLoaded = true;
-    stop = true;
-  } finally {
-    if (seq === browseState.reqSeq) {
-      browseState.loadingMore = false;
-      if (ctx.state.route === 'bank') paintBankBrowse(root, ctx);
-      if (!stop && !browseState.fullyLoaded) {
-        loadMoreBrowse(ctx, root, seq);
-      }
-    }
-  }
-}
-
-function paintBankBrowseLegacy(root, ctx) {
+function paintBankBrowse(root, ctx) {
   const activeEl = document.activeElement;
   const restoreSearchFocus = activeEl && activeEl.id === 'bank-search-input';
   const selStart = restoreSearchFocus ? activeEl.selectionStart : null;
@@ -935,496 +853,13 @@ function paintBankBrowseLegacy(root, ctx) {
       header,
       toolbar,
       listWrap,
-    ),
-  );
-
-  if (restoreSearchFocus) {
-    const nextInput = document.getElementById('bank-search-input');
-    if (nextInput) {
-      nextInput.focus();
-      if (selStart !== null && selEnd !== null) {
-        try {
-          nextInput.setSelectionRange(selStart, selEnd);
-        } catch {
-          // Ignore selection errors on search inputs in older engines.
-        }
-      }
-    }
-  }
-}
-
-function renderBrowseRow(item, index, keyword, ctx, root) {
-  const selected = browseState.selectedId === item.id;
-  const rerender = () => paintBankBrowse(root, ctx);
-  return h(
-    'div',
-    {
-      className: `w2-bank-row${selected ? ' is-selected' : ''}`,
-      role: 'listitem',
-      dataset: { patchKey: `bank-row-${item.id}` },
-      style: {
-        position: 'absolute',
-        top: `${index * BROWSE_ROW_HEIGHT}px`,
-        left: '0',
-        right: '0',
-        height: `${BROWSE_ROW_HEIGHT}px`,
-      },
-    },
-    h(
-      'button',
-      {
-        type: 'button',
-        className: 'w2-bank-row-main',
-        onClick: () => {
-          browseState.selectedId = browseState.selectedId === item.id ? null : item.id;
-          rerender();
-        },
-      },
-      h(
-        'div',
-        { className: 'lib-item-meta' },
-        h(
-          'div',
-          { className: 'lib-meta-left' },
-          h(
-            'span',
-            { className: 'lib-num' },
-            item.sourceNumber !== undefined && item.sourceNumber !== null && item.sourceNumber !== ''
-              ? `#${item.sourceNumber}`
-              : `#${item.id}`,
-          ),
-          browseState.scope === 'all' && item.bankName
-            ? h('span', { className: 'lib-badge is-bank' }, item.bankName)
-            : null,
-          renderTypeBadge(item),
-          item.chapterName ? h('span', { className: 'lib-chapter-text' }, item.chapterName) : null,
-          item.isWrongPending ? h('span', { className: 'lib-badge is-wrong' }, `错 ${item.wrongCount || 1} 次`) : null,
-          item.isMastered ? h('span', { className: 'lib-badge is-mastered' }, '已斩') : null,
-          item.needsReview ? h('span', { className: 'lib-badge is-warn' }, '待复核') : null,
-          renderRecentDots(item.recentHistory),
-        ),
-      ),
-      h('div', { className: 'w2-bank-row-stem' }, safeRenderHighlighted(item.stem, item.highlights, keyword)),
-      item.note
-        ? h('div', { className: 'lib-note-preview w2-bank-row-note' }, icon('note', { size: 12 }), h('span', null, item.note))
-        : null,
-    ),
-    h(
-      'button',
-      {
-        type: 'button',
-        className: `icon-btn icon-btn-sm lib-fav-btn${item.isFavorite ? ' is-active' : ''}`,
-        title: item.isFavorite ? '取消收藏' : '收藏本题',
-        'aria-label': item.isFavorite ? '取消收藏' : '收藏本题',
-        'aria-pressed': String(Boolean(item.isFavorite)),
-        onClick: async () => {
-          try {
-            const desired = !item.isFavorite;
-            const res = typeof ctx.api.setFavorite === 'function'
-              ? await ctx.api.setFavorite(item.id, desired)
-              : await ctx.api.toggleFavorite(item.id);
-            item.isFavorite = typeof res?.isFavorite === 'boolean' ? res.isFavorite : desired;
-            ctx.toast(item.isFavorite ? '已加入收藏' : '已取消收藏', 'success');
-            rerender();
-          } catch (err) {
-            if (err.status !== 401) ctx.toast(err.message || '操作失败', 'error');
-          }
-        },
-      },
-      icon('star', { size: 16, filled: Boolean(item.isFavorite) }),
-    ),
-  );
-}
-
-function renderBrowseDetail(item, keyword, ctx, root) {
-  const rerender = () => paintBankBrowse(root, ctx);
-  return h(
-    'section',
-    {
-      className: 'lib-item-card w2-bank-detail',
-      dataset: { patchKey: 'bank-detail-panel' },
-    },
-    h(
-      'div',
-      { className: 'w2-bank-detail-head' },
-      h(
-        'div',
-        { className: 'lib-item-meta' },
-        h(
-          'div',
-          { className: 'lib-meta-left' },
-          h(
-            'span',
-            { className: 'lib-num' },
-            item.sourceNumber !== undefined && item.sourceNumber !== null && item.sourceNumber !== ''
-              ? `#${item.sourceNumber}`
-              : `#${item.id}`,
-          ),
-          renderTypeBadge(item),
-          item.isWrongPending ? h('span', { className: 'lib-badge is-wrong' }, `错 ${item.wrongCount || 1} 次`) : null,
-          item.isMastered ? h('span', { className: 'lib-badge is-mastered' }, '已斩') : null,
-          item.needsReview ? h('span', { className: 'lib-badge is-warn' }, '待复核') : null,
-        ),
-      ),
-      h(
-        'div',
-        { className: 'w2-bank-detail-actions' },
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'btn btn-secondary btn-sm',
-            onClick: () => startSessionFromIds(ctx, browseState.matchedIds, {
-              focusId: item.id,
-              bankId: item.bankId,
-              practiceMode: 'answer',
-              label: '题库跳转练习',
-            }),
-          },
-          icon('play', { size: 13, filled: true }),
-          '从此题开始刷',
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: 'icon-btn icon-btn-sm',
-            'aria-label': '关闭详情',
-            title: '关闭详情',
-            onClick: () => {
-              browseState.selectedId = null;
-              rerender();
-            },
-          },
-          icon('close', { size: 15 }),
-        ),
-      ),
-    ),
-    h('div', { className: 'w2-bank-detail-stem' }, safeRenderHighlighted(item.stem, item.highlights, keyword)),
-    renderDetailBody(item, keyword, browseState, ctx, rerender),
-  );
-}
-
-function paintBankBrowse(root, ctx) {
-  const activeEl = document.activeElement;
-  const restoreSearchFocus = activeEl && activeEl.id === 'bank-search-input';
-  const selStart = restoreSearchFocus ? activeEl.selectionStart : null;
-  const selEnd = restoreSearchFocus ? activeEl.selectionEnd : null;
-
-  const { state } = ctx;
-  const hasBank = state.activeBankId !== null;
-  const chapters = browseState.scope === 'current' && Array.isArray(state.bankMeta?.chapters)
-    ? state.bankMeta.chapters
-    : [];
-  const rerender = () => paintBankBrowse(root, ctx);
-
-  const searchInput = h('input', {
-    id: 'bank-search-input',
-    type: 'search',
-    className: 'lib-search-input',
-    placeholder: '搜索题干、选项、解析或知识点（支持空格多关键词）…',
-    value: browseState.q,
-    'aria-label': '搜索题目',
-    onInput: (e) => {
-      browseState.q = e.target.value;
-      if (browseState.debounceTimer) window.clearTimeout(browseState.debounceTimer);
-      browseState.debounceTimer = window.setTimeout(() => {
+      renderPagination(browseState.page, browseState.pageSize, browseState.total, (p) => {
+        browseState.page = p;
         fetchBrowse(ctx, root);
-      }, SEARCH_DEBOUNCE_MS);
-    },
-    onKeydown: (e) => {
-      if (e.key === 'Enter' && !e.isComposing) {
-        if (browseState.debounceTimer) window.clearTimeout(browseState.debounceTimer);
-        fetchBrowse(ctx, root);
-      }
-    },
-  });
-
-  const header = h(
-    'header',
-    { className: 'lib-page-header' },
-    h(
-      'div',
-      { className: 'lib-header-title-wrap' },
-      h('h1', { className: 'lib-page-title' }, '题库与搜题'),
-      h(
-        'span',
-        { className: 'lib-count-badge' },
-        browseState.loadingMore
-          ? `共 ${browseState.total} 题 · 载入中`
-          : `共 ${browseState.total} 题`,
-      ),
-    ),
-    h(
-      'div',
-      { className: 'lib-header-actions' },
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'btn btn-secondary btn-sm',
-          onClick: () => ctx.navigate?.('papers'),
-        },
-        icon('fileText', { size: 15 }),
-        '真题套卷',
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'btn btn-secondary btn-sm',
-          disabled: browseState.matchedIds.length === 0,
-          onClick: () => startSessionFromIds(ctx, browseState.matchedIds, {
-            practiceMode: 'recite',
-            label: '筛选背题浏览',
-          }),
-        },
-        icon('eye', { size: 15 }),
-        '背题浏览',
-      ),
-      h(
-        'button',
-        {
-          type: 'button',
-          className: 'btn btn-primary btn-sm',
-          disabled: browseState.matchedIds.length === 0,
-          onClick: () => startSessionFromIds(ctx, browseState.matchedIds, {
-            practiceMode: 'answer',
-            label: '筛选结果练习',
-          }),
-        },
-        icon('play', { size: 14, filled: true }),
-        '筛选结果一键开练',
-      ),
-    ),
-  );
-
-  const typeSelect = h(
-    'select',
-    {
-      className: 'lib-select',
-      'aria-label': '按题型筛选',
-      onChange: (e) => {
-        browseState.type = e.target.value;
-        fetchBrowse(ctx, root);
-      },
-    },
-    h('option', { value: '', selected: browseState.type === '' }, '全部题型'),
-    ...QUESTION_DISPLAY_TYPES.map((t) =>
-      h('option', { value: t, selected: browseState.type === t }, TYPE_LABELS[t] || t),
-    ),
-  );
-
-  const chapterSelect = chapters.length > 0
-    ? h(
-        'select',
-        {
-          className: 'lib-select',
-          'aria-label': '按章节筛选',
-          onChange: (e) => {
-            browseState.chapterId = e.target.value;
-            fetchBrowse(ctx, root);
-          },
-        },
-        h('option', { value: '', selected: browseState.chapterId === '' }, '全部章节'),
-        ...chapters.map((ch) =>
-          h(
-            'option',
-            { value: String(ch.id), selected: browseState.chapterId === String(ch.id) },
-            `${ch.name} (${ch.count ?? 0})`,
-          ),
-        ),
-      )
-    : null;
-
-  const toolbar = h(
-    'section',
-    { className: 'lib-toolbar-card' },
-    h(
-      'div',
-      { className: 'lib-search-row' },
-      renderScopeToggle(browseState.scope, hasBank, (nextScope) => {
-        if (browseState.scope === nextScope) return;
-        browseState.scope = nextScope;
-        browseState.chapterId = '';
-        fetchBrowse(ctx, root);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       }),
-      h(
-        'div',
-        { className: 'lib-search-box' },
-        icon('search', { size: 16, className: 'lib-search-icon' }),
-        searchInput,
-        browseState.q
-          ? h(
-              'button',
-              {
-                type: 'button',
-                className: 'lib-search-clear',
-                'aria-label': '清空搜索',
-                onClick: () => {
-                  browseState.q = '';
-                  if (browseState.debounceTimer) window.clearTimeout(browseState.debounceTimer);
-                  fetchBrowse(ctx, root);
-                },
-              },
-              icon('close', { size: 14 }),
-            )
-          : null,
-      ),
-    ),
-    h(
-      'div',
-      { className: 'lib-filter-row' },
-      h(
-        'div',
-        { className: 'chip-group lib-filter-chips' },
-        ...BROWSE_FILTERS.map((f) =>
-          h(
-            'button',
-            {
-              type: 'button',
-              className: `filter-chip${browseState.filter === f.id ? ' is-active' : ''}`,
-              onClick: () => {
-                if (browseState.filter === f.id) return;
-                browseState.filter = f.id;
-                fetchBrowse(ctx, root);
-              },
-            },
-            f.label,
-          ),
-        ),
-        h(
-          'button',
-          {
-            type: 'button',
-            className: `filter-chip${browseState.type === 'X_PAIR' ? ' is-active' : ''}`,
-            'aria-pressed': String(browseState.type === 'X_PAIR'),
-            onClick: () => {
-              browseState.type = browseState.type === 'X_PAIR' ? '' : 'X_PAIR';
-              fetchBrowse(ctx, root);
-            },
-          },
-          'X型配对',
-        ),
-      ),
-      h('div', { className: 'lib-select-group' }, typeSelect, chapterSelect),
     ),
   );
-
-  const keyword = browseState.q.trim();
-  const selectedItem = browseState.items.find((it) => it.id === browseState.selectedId) || null;
-  const detailPanel = selectedItem ? renderBrowseDetail(selectedItem, keyword, ctx, root) : null;
-
-  let listSection;
-  let listScroll = null;
-  let rowsHost = null;
-  if (browseState.loading && browseState.items.length === 0) {
-    listSection = h(
-      'div',
-      { className: 'lib-list' },
-      h('div', { className: 'empty-card' }, h('div', { className: 'boot-spinner', 'aria-hidden': 'true' })),
-    );
-  } else if (browseState.error && browseState.items.length === 0) {
-    listSection = h(
-      'div',
-      { className: 'lib-list' },
-      h(
-        'div',
-        { className: 'empty-card' },
-        h('div', { className: 'empty-title' }, browseState.error),
-        h(
-          'button',
-          { type: 'button', className: 'btn btn-primary btn-sm', onClick: () => fetchBrowse(ctx, root) },
-          '重试',
-        ),
-      ),
-    );
-  } else if (browseState.items.length === 0) {
-    listSection = h(
-      'div',
-      { className: 'lib-list' },
-      h(
-        'div',
-        { className: 'empty-card' },
-        icon('search', { size: 28, className: 'empty-icon' }),
-        h('div', { className: 'empty-title' }, '没有符合条件的题目'),
-        h('div', { className: 'empty-sub' }, '试试清空关键词或切换筛选状态'),
-      ),
-    );
-  } else {
-    listScroll = h('div', {
-      className: 'lib-list w2-bank-scroll',
-      role: 'list',
-      'aria-label': '题目列表（窗口化渲染）',
-    });
-    rowsHost = h('div', { className: 'w2-bank-rows' });
-    rowsHost.style.height = `${browseState.items.length * BROWSE_ROW_HEIGHT}px`;
-    listScroll.appendChild(rowsHost);
-    listSection = listScroll;
-  }
-
-  const listMeta = h(
-    'div',
-    { className: 'w2-bank-list-meta' },
-    browseState.loadingMore
-      ? `已载入 ${browseState.items.length} / ${browseState.total} 题，后台继续加载…`
-      : browseState.items.length > 0
-        ? `已载入 ${browseState.items.length} / ${browseState.total} 题 · 千题列表仅渲染可见行`
-        : '',
-  );
-
-  patchRoot(
-    root,
-    h(
-      'div',
-      { className: 'lib-page w2-bank-page' },
-      header,
-      toolbar,
-      detailPanel,
-      listSection,
-      listMeta,
-    ),
-  );
-
-  if (listScroll && rowsHost) {
-    const liveScroll = (typeof root.querySelector === 'function' && root.querySelector('.w2-bank-scroll')) || listScroll;
-    const liveRows = (typeof root.querySelector === 'function' && root.querySelector('.w2-bank-rows')) || rowsHost;
-    liveRows.style.height = `${browseState.items.length * BROWSE_ROW_HEIGHT}px`;
-    const drawWindow = () => {
-      const viewport = Number(liveScroll.clientHeight) || 560;
-      const scrollTop = Number(liveScroll.scrollTop) || 0;
-      const start = Math.max(0, Math.floor(scrollTop / BROWSE_ROW_HEIGHT) - BROWSE_OVERSCAN);
-      const end = Math.min(
-        browseState.items.length,
-        Math.ceil((scrollTop + viewport) / BROWSE_ROW_HEIGHT) + BROWSE_OVERSCAN,
-      );
-      const rows = [];
-      for (let i = start; i < end; i += 1) {
-        rows.push(renderBrowseRow(browseState.items[i], i, keyword, ctx, root));
-      }
-      patchChildren(liveRows, rows);
-    };
-    liveScroll.onscroll = () => {
-      browseState.scrollTop = Number(liveScroll.scrollTop) || 0;
-      if (typeof window.requestAnimationFrame === 'function') {
-        if (browseScrollRafId !== null) window.cancelAnimationFrame(browseScrollRafId);
-        browseScrollRafId = window.requestAnimationFrame(() => {
-          browseScrollRafId = null;
-          drawWindow();
-        });
-      } else {
-        drawWindow();
-      }
-    };
-    if (browseResetScrollNextPaint) {
-      browseResetScrollNextPaint = false;
-      browseState.scrollTop = 0;
-      liveScroll.scrollTop = 0;
-    } else if (browseState.scrollTop > 0) {
-      liveScroll.scrollTop = browseState.scrollTop;
-    }
-    drawWindow();
-  }
 
   if (restoreSearchFocus) {
     const nextInput = document.getElementById('bank-search-input');
@@ -1448,6 +883,7 @@ export function renderBankBrowse(root, ctx) {
   if (browseState.lastBankId !== ctx.state.activeBankId && browseState.scope === 'current') {
     browseState.lastBankId = ctx.state.activeBankId;
     browseState.chapterId = '';
+    browseState.page = 1;
   }
   const key = getBrowseKey(ctx.state);
   if (browseState.loadedKey !== key && !browseState.loading) {
@@ -1520,6 +956,7 @@ function paintWrongBook(root, ctx) {
   const selStart = restoreSearchFocus ? activeEl.selectionStart : null;
   const selEnd = restoreSearchFocus ? activeEl.selectionEnd : null;
 
+  clearChildren(root);
   const { state } = ctx;
   const hasBank = state.activeBankId !== null;
   const rerender = () => paintWrongBook(root, ctx);
@@ -1918,7 +1355,7 @@ function paintWrongBook(root, ctx) {
     }
   }
 
-  patchRoot(root, h('div', { className: 'lib-page' }, header, toolbar, batchBar, listWrap));
+  root.appendChild(h('div', { className: 'lib-page' }, header, toolbar, batchBar, listWrap));
 
   if (restoreSearchFocus) {
     const nextInput = document.getElementById('wrong-search-input');
@@ -2015,6 +1452,7 @@ function paintCollections(root, ctx) {
   const selStart = restoreSearchFocus ? activeEl.selectionStart : null;
   const selEnd = restoreSearchFocus ? activeEl.selectionEnd : null;
 
+  clearChildren(root);
   const { state } = ctx;
   const hasBank = state.activeBankId !== null;
   const tab = collectionsState.tab;
@@ -2352,8 +1790,7 @@ function paintCollections(root, ctx) {
     }
   }
 
-  patchRoot(
-    root,
+  root.appendChild(
     h(
       'div',
       { className: 'lib-page' },

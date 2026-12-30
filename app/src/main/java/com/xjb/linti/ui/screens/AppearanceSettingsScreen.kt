@@ -89,7 +89,6 @@ import com.xjb.linti.domain.ThemeColorSource
 import com.xjb.linti.domain.ThemeSeedPreset
 import com.xjb.linti.domain.ThemeSeedPresets
 import com.xjb.linti.ui.LintiViewModel
-import com.xjb.linti.ui.components.DangerActionButton
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiChoiceSheet
 import com.xjb.linti.ui.components.LintiCollapsingPage
@@ -105,8 +104,6 @@ import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiCorners
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.bestOnColor
@@ -1028,7 +1025,7 @@ private fun FontFamilySheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(LintiRadius.lg))
+                        .clip(RoundedCornerShape(10.dp))
                         .selectable(selected = customSelected, role = Role.RadioButton) {
                             onSelect(AppFontFamily.CUSTOM)
                         }
@@ -1053,42 +1050,6 @@ private fun FontFamilySheet(
                         Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除自定义字体", tint = palette.error)
                     }
                 }
-                if (showDeleteConfirm) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(LintiRadius.md))
-                            .background(palette.surfaceContainer)
-                            .padding(LintiSpacing.sm),
-                        verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                    ) {
-                        Text(
-                            text = "删除后将恢复默认字体，可随时重新导入。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            OutlinedActionButton(
-                                text = "取消",
-                                compact = true,
-                                onClick = { showDeleteConfirm = false },
-                                modifier = Modifier.weight(1f),
-                            )
-                            DangerActionButton(
-                                text = "确认删除",
-                                onClick = {
-                                    showDeleteConfirm = false
-                                    onDeleteCustom()
-                                },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
                 ThinDivider()
             }
             OutlinedActionButton(
@@ -1097,6 +1058,19 @@ private fun FontFamilySheet(
                 modifier = Modifier.fillMaxWidth().testTag("appearance-font-import-button"),
             )
         }
+    }
+    if (showDeleteConfirm) {
+        LintiConfirmationSheet(
+            title = "删除自定义字体？",
+            message = "删除后将恢复默认字体，可随时重新导入本地字体文件。",
+            confirmLabel = "确认删除",
+            danger = true,
+            onConfirm = {
+                showDeleteConfirm = false
+                onDeleteCustom()
+            },
+            onDismiss = { showDeleteConfirm = false },
+        )
     }
 }
 
@@ -1112,7 +1086,7 @@ private fun FontFamilyOptionRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(LintiRadius.lg))
+            .clip(RoundedCornerShape(10.dp))
             .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 6.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,

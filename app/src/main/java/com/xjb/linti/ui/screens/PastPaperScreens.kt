@@ -62,7 +62,6 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
 import androidx.compose.foundation.layout.PaddingValues
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
-import com.xjb.linti.ui.theme.LintiSpacing
 import android.util.Log
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
@@ -141,19 +140,18 @@ fun PastPaperListContent(papers: List<PastPaper>, onBack: () -> Unit, onCreate: 
         LazyColumn(
             state = pageListState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = LocalEdgeToEdgeTopPadding.current, bottom = LintiSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
+            contentPadding = PaddingValues(top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(contentType = "paper_list_header") {
-                LintiPageHeader(title = "真题", onBack = onBack, modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = LintiSpacing.md),
+                LintiPageHeader(title = "真题", onBack = onBack, modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp),
                     actions = { TextButton(onClick = onCreate) { Text("新建") } })
             }
             if (papers.isEmpty()) {
                 item(key = "paper-empty", contentType = "paper_empty") {
                     EmptyState(
-                        modifier = Modifier.animateItem(),
                         title = "还没有真题卷",
-                        message = "按年份整理，可整卷顺序练习",
+                        message = "按年份整理真题卷后，可还原整卷顺序练习。",
                         action = {
                             PrimaryActionButton(
                                 text = "新建真题卷",
@@ -166,10 +164,10 @@ fun PastPaperListContent(papers: List<PastPaper>, onBack: () -> Unit, onCreate: 
                 grouped.forEach { (year, group) ->
                     item(key = "year-$year", contentType = "paper_year_header") {
                         Text("${year}年", style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.animateItem().padding(start = LintiSpacing.md, end = LintiSpacing.md, top = LintiSpacing.xs).testTag("paper-year-$year"))
+                            modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 8.dp).testTag("paper-year-$year"))
                     }
                     items(group, key = { "paper-${it.id}" }, contentType = { "paper_row" }) { paper ->
-                        LintiCard(modifier = Modifier.animateItem().fillMaxWidth().padding(horizontal = LintiSpacing.md).testTag("paper-${paper.id}"), onClick = { onOpen(paper.id) }) {
+                        LintiCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("paper-${paper.id}"), onClick = { onOpen(paper.id) }) {
                             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(paper.name, style = MaterialTheme.typography.titleMedium)
@@ -212,8 +210,8 @@ fun PastPaperFormContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = LintiSpacing.md, end = LintiSpacing.md, bottom = LintiSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+                .padding(start = 20.dp, end = 20.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             OutlinedTextField(value = year, onValueChange = { year = it.filter(Char::isDigit) }, label = { Text("年份") },
                 singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth().testTag("paper-form-year"))
@@ -264,14 +262,14 @@ fun PastPaperDetailContent(
         LazyColumn(
             state = pageListState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = LocalEdgeToEdgeTopPadding.current, bottom = LintiSpacing.lg),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
+            contentPadding = PaddingValues(top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(contentType = "paper_detail_header") {
                 LintiPageHeader(
                     title = paper.name,
                     onBack = onBack,
-                    modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = LintiSpacing.md),
+                    modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp),
                     actions = {
                         IconButton(onClick = onEdit) { Icon(Icons.Outlined.Edit, "编辑卷") }
                         IconButton(onClick = { deleting = true }) { Icon(Icons.Outlined.DeleteOutline, "删除卷") }
@@ -279,7 +277,7 @@ fun PastPaperDetailContent(
                 )
             }
             item(contentType = "paper_detail_meta") {
-                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = LintiSpacing.md), verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${paper.year}年")
                         StatusPill(paper.source.label)
@@ -295,9 +293,8 @@ fun PastPaperDetailContent(
             if (ordered.isEmpty()) {
                 item(key = "paper-detail-empty", contentType = "paper_detail_empty") {
                     EmptyState(
-                        modifier = Modifier.animateItem(),
                         title = "试卷暂无题目",
-                        message = "点击「加题」从当前题库添加",
+                        message = "点击「加题」从当前题库加入真题。",
                         action = {
                             OutlinedActionButton(text = "加题", compact = true, onClick = onAdd)
                         },
@@ -306,7 +303,7 @@ fun PastPaperDetailContent(
             } else {
                 items(ordered, key = { it.questionId }, contentType = { "paper_detail_item" }) { item ->
                     val question = byId[item.questionId]
-                    if (question != null) LintiCard(modifier = Modifier.animateItem().fillMaxWidth().padding(horizontal = LintiSpacing.md).testTag("paper-item-${item.questionId}")) {
+                    if (question != null) LintiCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("paper-item-${item.questionId}")) {
                         Column {
                             Text("${item.originalNumber}. ${question.stem}", style = MaterialTheme.typography.bodyLarge)
                             if (editingNumber?.questionId == item.questionId) {
@@ -356,13 +353,13 @@ fun PastPaperQuestionSelectionContent(questions: List<Question>, onBack: () -> U
         LazyColumn(
             state = pageListState,
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(top = LocalEdgeToEdgeTopPadding.current, bottom = LintiSpacing.lg),
+            contentPadding = PaddingValues(top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
         ) {
             item(contentType = "paper_select_header") {
                 LintiPageHeader(
                     title = "加题",
                     onBack = onBack,
-                    modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = LintiSpacing.md),
+                    modifier = Modifier.background(LocalLintiPalette.current.background).padding(horizontal = 16.dp),
                     actions = {
                         TextButton(enabled = selected.isNotEmpty(), onClick = { onAdd(selected) }) { Text("加入 (${selected.size})") }
                     },
@@ -371,15 +368,14 @@ fun PastPaperQuestionSelectionContent(questions: List<Question>, onBack: () -> U
             if (selectable.isEmpty()) {
                 item(key = "paper-select-empty", contentType = "paper_select_empty") {
                     EmptyState(
-                        modifier = Modifier.animateItem(),
                         title = "没有可加入的题目",
-                        message = "当前题库暂无可添加题目",
+                        message = "当前题库暂无可添加的非 AI 题目。",
                     )
                 }
             } else {
                 items(selectable, key = { it.id }, contentType = { "paper_selectable_question" }) { question ->
                     val toggle = { selected = if (question.id in selected) selected - question.id else selected + question.id }
-                    Row(modifier = Modifier.animateItem().fillMaxWidth().clickable { toggle() }.padding(horizontal = LintiSpacing.md, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(modifier = Modifier.fillMaxWidth().clickable { toggle() }.padding(horizontal = 20.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = question.id in selected, onCheckedChange = { toggle() }, modifier = Modifier.testTag("paper-select-${question.id}"))
                         Text(question.stem, modifier = Modifier.weight(1f).padding(start = 8.dp))
                     }

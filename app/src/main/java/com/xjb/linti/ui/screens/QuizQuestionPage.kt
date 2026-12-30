@@ -54,8 +54,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BorderColor
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
-import androidx.compose.material.icons.outlined.Draw
-import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.LocalFireDepartment
 import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.Icon
@@ -112,11 +110,7 @@ import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.formatScore
-import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiMotion
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
-import com.xjb.linti.ui.theme.bestOnColor
 import kotlinx.coroutines.launch
 
 internal data class QuizPageSlice(
@@ -159,12 +153,6 @@ internal fun QuizQuestionPage(
     onFollowUpFocusChanged: (Boolean) -> Unit = {},
     highlightMode: Boolean? = null,
     onHighlightModeChange: ((Boolean) -> Unit)? = null,
-    materialExpanded: Boolean? = null,
-    onMaterialExpandedChange: ((Boolean) -> Unit)? = null,
-    hasNote: Boolean = false,
-    scratchpadOpen: Boolean = false,
-    onOpenScratchpad: (() -> Unit)? = null,
-    onOpenQuickNote: (() -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
@@ -180,6 +168,7 @@ internal fun QuizQuestionPage(
         if (idx >= 0) "${idx + 1}/${groupMembersWithIndex.size}" else null
     }
     val isXPair = question.isXPairMatch
+    val (xPairFg, xPairBg) = xPairColors(palette)
     var localHighlightMode by rememberSaveable(question.questionId) { mutableStateOf(false) }
     val resolvedHighlightMode = highlightMode ?: localHighlightMode
     val updateHighlightMode: (Boolean) -> Unit = { next ->
@@ -240,8 +229,6 @@ internal fun QuizQuestionPage(
                     outcomeProvider = viewModel::outcomeFor,
                     fontScale = fontScale,
                     onJumpToIndex = { targetIndex -> viewModel.goToQuestion(targetIndex) },
-                    materialExpanded = materialExpanded,
-                    onMaterialExpandedChange = onMaterialExpandedChange,
                 )
             }
             Row(
@@ -254,8 +241,8 @@ internal fun QuizQuestionPage(
                 if (!isXPair) {
                     QuizTypeBadge(
                         text = question.type.label,
-                        color = palette.primary,
-                        background = palette.primaryPale,
+                        color = if (isXPair) xPairFg else palette.primary,
+                        background = if (isXPair) xPairBg else palette.primaryPale,
                     )
                 }
                 Text(
@@ -289,92 +276,24 @@ internal fun QuizQuestionPage(
                     )
                 }
                 Spacer(Modifier.weight(1f))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                if (pageState.mode != PracticeMode.EXAM) IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        updateHighlightMode(!resolvedHighlightMode)
+                    },
+                    modifier = Modifier
+                        .size(48.dp)
+                        .semantics {
+                            contentDescription = if (resolvedHighlightMode) "退出标重点模式" else "标重点"
+                        }
+                        .testTag("quiz-highlight-toggle"),
                 ) {
-                    if (onOpenScratchpad != null) {
-                        val emphasizeScratchpad = shouldEmphasizeScratchpad(question)
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenScratchpad()
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .semantics {
-                                    contentDescription = if (scratchpadOpen) "关闭草稿纸" else "草稿纸"
-                                }
-                                .testTag("quiz-quick-scratchpad"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Draw,
-                                contentDescription = null,
-                                tint = when {
-                                    scratchpadOpen -> palette.primary
-                                    emphasizeScratchpad -> palette.primary.copy(alpha = 0.85f)
-                                    else -> palette.textSecondary
-                                },
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                    if (pageState.mode != PracticeMode.EXAM && onOpenQuickNote != null) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onOpenQuickNote()
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .semantics {
-                                    contentDescription = if (hasNote) "查看笔记" else "笔记"
-                                }
-                                .testTag("quiz-quick-note"),
-                        ) {
-                            Box(
-                                modifier = Modifier.size(24.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.EditNote,
-                                    contentDescription = null,
-                                    tint = if (hasNote) palette.primary else palette.textSecondary,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                                if (hasNote) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .size(5.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.aiAccent),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    if (pageState.mode != PracticeMode.EXAM) {
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                updateHighlightMode(!resolvedHighlightMode)
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .semantics {
-                                    contentDescription = if (resolvedHighlightMode) "退出标重点模式" else "标重点"
-                                }
-                                .testTag("quiz-highlight-toggle"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.BorderColor,
-                                contentDescription = null,
-                                tint = if (resolvedHighlightMode) palette.warning else palette.textSecondary,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Outlined.BorderColor,
+                        contentDescription = null,
+                        tint = if (resolvedHighlightMode) palette.warning else palette.textSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
                 }
             }
         val highlightsFlow = remember(question.questionId) {
@@ -636,46 +555,36 @@ internal fun XPairGroupHeader(
     outcomeProvider: (Long) -> QuestionOutcome,
     fontScale: Float,
     onJumpToIndex: (Int) -> Unit,
-    materialExpanded: Boolean? = null,
-    onMaterialExpandedChange: ((Boolean) -> Unit)? = null,
 ) {
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
-    val xPairFg = palette.xPairAccent
-    val xPairBg = palette.xPairSoft
-    val xPairBorder = palette.xPairBorder
-    val onXPairFg = bestOnColor(xPairFg)
+    val (xPairFg, xPairBg) = xPairColors(palette)
     val members = groupMembers.ifEmpty {
         val fallbackIdx = quiz.questions.indexOfFirst { it.questionId == currentQuestion.questionId }.coerceAtLeast(0)
         listOf(fallbackIdx to currentQuestion)
     }
     val currentPos = members.indexOfFirst { it.second.questionId == currentQuestion.questionId }.coerceAtLeast(0) + 1
-    var localStemExpanded by rememberSaveable(quiz.sessionToken, currentQuestion.groupId ?: currentQuestion.questionId) {
+    var stemExpanded by rememberSaveable(quiz.sessionToken, currentQuestion.groupId ?: currentQuestion.questionId) {
         mutableStateOf(false)
-    }
-    val stemExpanded = materialExpanded ?: localStemExpanded
-    val updateStemExpanded: (Boolean) -> Unit = { next ->
-        if (materialExpanded == null) localStemExpanded = next
-        onMaterialExpandedChange?.invoke(next)
     }
     val sharedStem = currentQuestion.sharedStem?.takeIf { it.isNotBlank() }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(LintiRadius.lg))
-            .background(xPairBg)
-            .border(LintiBorders.hairline, xPairBorder, RoundedCornerShape(LintiRadius.lg))
-            .padding(horizontal = LintiSpacing.sm, vertical = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(xPairBg.copy(alpha = if (palette.background.luminance() < 0.25f) 0.72f else 0.8f))
+            .border(1.dp, xPairFg.copy(alpha = 0.24f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag("quiz-xpair-header"),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = LintiSpacing.xxs),
+                .padding(top = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
                 text = "X型配对 · 共用备选答案",
@@ -727,13 +636,13 @@ internal fun XPairGroupHeader(
                                 .clip(CircleShape)
                                 .background(if (isCurrent) xPairFg else palette.surface.copy(alpha = 0.9f))
                                 .border(
-                                    width = LintiBorders.hairline,
-                                    color = if (isCurrent) xPairFg else xPairBorder,
+                                    width = 1.dp,
+                                    color = if (isCurrent) xPairFg else xPairFg.copy(alpha = 0.25f),
                                     shape = CircleShape,
                                 )
-                                .padding(horizontal = LintiSpacing.sm, vertical = 5.dp),
+                                .padding(horizontal = 12.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             if (dotColor != Color.Transparent && !isCurrent) {
                                 Box(
@@ -747,7 +656,7 @@ internal fun XPairGroupHeader(
                                 text = "${idx + 1}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isCurrent) onXPairFg else palette.textPrimary,
+                                color = if (isCurrent) palette.onPrimary else palette.textPrimary,
                                 maxLines = 1,
                             )
                         }
@@ -759,12 +668,12 @@ internal fun XPairGroupHeader(
             Box(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(LintiRadius.md))
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        updateStemExpanded(!stemExpanded)
+                        stemExpanded = !stemExpanded
                     }
-                    .padding(horizontal = LintiSpacing.xxs)
+                    .padding(horizontal = 4.dp)
                     .testTag("quiz-xpair-stem-toggle"),
                 contentAlignment = Alignment.CenterStart,
             ) {
@@ -882,7 +791,7 @@ internal fun EssayAnswerContent(
             label = { Text(if (allowReveal) "你的答案（可不填）" else "你的答案") },
             readOnly = shown,
             minLines = 2,
-            shape = RoundedCornerShape(12.dp),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .onFocusChanged { onInputFocusChanged(it.isFocused) },
@@ -993,7 +902,7 @@ private fun QuizTypeBadge(
         fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
+            .clip(RoundedCornerShape(5.dp))
             .background(background)
             .padding(horizontal = 7.dp, vertical = 3.dp),
     )

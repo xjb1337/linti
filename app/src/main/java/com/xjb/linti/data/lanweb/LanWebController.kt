@@ -18,7 +18,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -44,14 +43,8 @@ class LanWebController(
         }.getOrNull()
     },
     private val aiExplanationRepository: AiExplanationRepository? = null,
-    private val allowedPreviewRoots: List<File> = emptyList(),
 ) {
     private val authManager = LanAuthManager(nowProvider = clock)
-    private val importService = LanImportService(
-        repository = repository,
-        allowedPreviewRoots = allowedPreviewRoots,
-        clock = clock,
-    )
     private val router = LanApiRouter(
         repository = repository,
         authManager = authManager,
@@ -63,7 +56,6 @@ class LanWebController(
         onSessionChanged = ::syncSessions,
         aiExplanationRepository = aiExplanationRepository,
         allowedHostProvider = { _state.value.addresses.mapTo(mutableSetOf()) { it.ip } },
-        importService = importService,
     )
     private val server = LanHttpServer(
         handler = router,
@@ -240,10 +232,6 @@ class LanWebController(
 
     fun clearError() {
         updateState { if (it.errorMessage == null) it else it.copy(errorMessage = null) }
-    }
-
-    fun attachImportQueue(queue: LanImportQueue?) {
-        importService.attachQueue(queue)
     }
 
     fun clearIdleNotice() {

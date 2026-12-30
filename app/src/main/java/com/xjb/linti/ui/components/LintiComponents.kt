@@ -46,7 +46,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.ChevronRight
-import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -87,18 +86,15 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiCorners
+import com.xjb.linti.ui.theme.LintiElevation
 import com.xjb.linti.ui.theme.LintiMotion
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalUnconsumedTopInset
@@ -251,12 +247,26 @@ fun LintiCard(
         Modifier
     }
     val shape = RoundedCornerShape(shapeRadius)
+    val isDark = palette.background.luminance() < 0.25f
     val isHero = containerColor == palette.heroContainer
     val resolvedBorder = when {
         borderColor == Color.Transparent -> null
         borderColor != Color.Unspecified -> BorderStroke(LintiBorders.hairline, borderColor)
-        isHero -> BorderStroke(LintiBorders.hairline, palette.onHeroContainer.copy(alpha = 0.14f))
-        else -> BorderStroke(LintiBorders.hairline, palette.line)
+        isHero -> if (isDark) {
+            BorderStroke(LintiBorders.hairline, palette.line.copy(alpha = 0.85f))
+        } else {
+            null
+        }
+        else -> BorderStroke(
+            LintiBorders.hairline,
+            if (isDark) palette.line.copy(alpha = 0.72f) else palette.line.copy(alpha = 0.55f),
+        )
+    }
+    val resolvedShadow = when {
+        isDark -> 0.dp
+        isHero -> LintiElevation.heroLight
+        containerColor == palette.surface -> LintiElevation.cardLight
+        else -> 0.dp
     }
     Surface(
         modifier = modifier
@@ -270,9 +280,9 @@ fun LintiCard(
         shape = shape,
         border = resolvedBorder,
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
+        shadowElevation = resolvedShadow,
     ) {
-        Box(Modifier.padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm)) {
+        Box(Modifier.padding(horizontal = 18.dp, vertical = 16.dp)) {
             content()
         }
     }
@@ -376,7 +386,7 @@ fun PrimaryActionButton(
             }
             .heightIn(min = 50.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(LintiRadius.md),
+        shape = CircleShape,
         elevation = ButtonDefaults.buttonElevation(
             defaultElevation = 0.dp,
             pressedElevation = 0.dp,
@@ -441,11 +451,11 @@ fun OutlinedActionButton(
             }
             .heightIn(min = if (compact) 48.dp else 50.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(LintiRadius.md),
+        shape = CircleShape,
         border = BorderStroke(
-            width = LintiBorders.hairline,
+            width = 1.dp,
             color = if (enabled) {
-                palette.line
+                palette.textSecondary.copy(alpha = 0.38f)
             } else {
                 palette.line.copy(alpha = 0.55f)
             },
@@ -499,7 +509,7 @@ fun DangerActionButton(
             }
             .heightIn(min = 50.dp),
         enabled = enabled,
-        shape = RoundedCornerShape(LintiRadius.md),
+        shape = CircleShape,
         elevation = ButtonDefaults.buttonElevation(
             defaultElevation = 0.dp,
             pressedElevation = 0.dp,
@@ -556,7 +566,7 @@ fun FeatureTile(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(LintiRadius.lg))
+            .clip(RoundedCornerShape(14.dp))
             .clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = contentDesc ?: label
@@ -569,7 +579,7 @@ fun FeatureTile(
             Box(
                 modifier = Modifier
                     .size(44.dp)
-                    .clip(RoundedCornerShape(LintiRadius.lg))
+                    .clip(RoundedCornerShape(14.dp))
                     .background(iconBackground)
                     .align(Alignment.Center),
                 contentAlignment = Alignment.Center,
@@ -629,7 +639,7 @@ fun LintiSearchField(
             Icon(Icons.Outlined.Search, contentDescription = null, tint = palette.textSecondary, modifier = Modifier.size(20.dp))
         },
         singleLine = true,
-        shape = RoundedCornerShape(LintiRadius.md),
+        shape = CircleShape,
         textStyle = MaterialTheme.typography.bodyMedium,
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = palette.primary,
@@ -775,7 +785,7 @@ fun LintiProgressRing(
 @Composable
 fun LintiPulseSkeleton(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = LintiRadius.md,
+    cornerRadius: Dp = 8.dp,
 ) {
     val palette = LocalLintiPalette.current
     val transition = rememberInfiniteTransition(label = "skeleton-pulse")
@@ -802,147 +812,33 @@ fun EmptyState(
     title: String,
     modifier: Modifier = Modifier,
     message: String? = null,
-    contentPadding: PaddingValues = PaddingValues(horizontal = LintiSpacing.md, vertical = LintiSpacing.lg),
+    contentPadding: PaddingValues = PaddingValues(28.dp),
     action: (@Composable () -> Unit)? = null,
-    icon: ImageVector? = Icons.Outlined.Inbox,
-    primaryActionLabel: String? = null,
-    onPrimaryAction: (() -> Unit)? = null,
-    secondaryActionLabel: String? = null,
-    onSecondaryAction: (() -> Unit)? = null,
 ) {
-    val palette = LocalLintiPalette.current
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(contentPadding),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        if (icon != null) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(LintiRadius.lg))
-                    .background(palette.surfaceContainer)
-                    .border(LintiBorders.hairline, palette.line, RoundedCornerShape(LintiRadius.lg)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = palette.primary,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-            Spacer(Modifier.height(LintiSpacing.sm))
-        }
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
-            color = palette.textPrimary,
+            color = LocalLintiPalette.current.textPrimary,
             textAlign = TextAlign.Center,
         )
         if (message != null) {
-            Spacer(Modifier.height(LintiSpacing.xxs))
+            Spacer(Modifier.height(6.dp))
             Text(
                 text = message,
                 style = MaterialTheme.typography.bodySmall,
-                color = palette.textSecondary,
+                color = LocalLintiPalette.current.textSecondary,
                 textAlign = TextAlign.Center,
             )
         }
-        if (primaryActionLabel != null || secondaryActionLabel != null) {
-            Spacer(Modifier.height(LintiSpacing.sm))
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (secondaryActionLabel != null && onSecondaryAction != null) {
-                    OutlinedButton(
-                        onClick = onSecondaryAction,
-                        shape = RoundedCornerShape(LintiRadius.md),
-                        border = BorderStroke(LintiBorders.hairline, palette.line),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = Color.Transparent,
-                            contentColor = palette.textPrimary,
-                        ),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            text = secondaryActionLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-                if (primaryActionLabel != null && onPrimaryAction != null) {
-                    Button(
-                        onClick = onPrimaryAction,
-                        shape = RoundedCornerShape(LintiRadius.md),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        elevation = ButtonDefaults.buttonElevation(
-                            defaultElevation = 0.dp,
-                            pressedElevation = 0.dp,
-                            focusedElevation = 0.dp,
-                            hoveredElevation = 0.dp,
-                            disabledElevation = 0.dp,
-                        ),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = palette.primary,
-                            contentColor = palette.onPrimary,
-                        ),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    ) {
-                        Text(
-                            text = primaryActionLabel,
-                            style = MaterialTheme.typography.labelLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        } else if (action != null) {
-            Spacer(Modifier.height(LintiSpacing.sm))
+        if (action != null) {
+            Spacer(Modifier.height(16.dp))
             action()
-        }
-    }
-}
-
-@Composable
-fun LintiKeycap(
-    keys: List<String>,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalLintiPalette.current
-    val dark = palette.background.luminance() < 0.25f
-    val keycapColor = if (dark) palette.surfaceHigh else palette.surfaceContainer
-    val borderColor = if (dark) palette.hairlineStrong.copy(alpha = 0.85f) else palette.line
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        keys.forEach { key ->
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(LintiRadius.xs))
-                    .background(keycapColor)
-                    .border(LintiBorders.hairline, borderColor, RoundedCornerShape(LintiRadius.xs))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = key,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontFamily = FontFamily.Monospace,
-                        letterSpacing = 0.sp,
-                    ),
-                    color = palette.textPrimary,
-                    maxLines = 1,
-                )
-            }
         }
     }
 }
@@ -959,10 +855,10 @@ fun WarningNote(
         color = palette.warning,
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(LintiRadius.md))
+            .clip(RoundedCornerShape(10.dp))
             .background(palette.warningSoft)
-            .border(LintiBorders.hairline, palette.warning.copy(alpha = 0.35f), RoundedCornerShape(LintiRadius.md))
-            .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
+            .border(LintiBorders.hairline, palette.warning.copy(alpha = 0.22f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
     )
 }
 
@@ -998,7 +894,7 @@ fun LintiMenuRow(
                 scaleX = scale
                 scaleY = scale
             }
-            .clip(RoundedCornerShape(LintiRadius.lg))
+            .clip(RoundedCornerShape(12.dp))
             .clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
             .padding(vertical = 11.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1006,7 +902,7 @@ fun LintiMenuRow(
         Box(
             modifier = Modifier
                 .size(38.dp)
-                .clip(RoundedCornerShape(LintiRadius.md))
+                .clip(RoundedCornerShape(11.dp))
                 .background(palette.primaryPale),
             contentAlignment = Alignment.Center,
         ) {
@@ -1017,7 +913,7 @@ fun LintiMenuRow(
                 modifier = Modifier.size(19.dp),
             )
         }
-        Spacer(Modifier.width(LintiSpacing.sm))
+        Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -1127,7 +1023,7 @@ fun LintiFilterChip(
         border = FilterChipDefaults.filterChipBorder(
             enabled = enabled,
             selected = selected,
-            borderColor = palette.line,
+            borderColor = palette.line.copy(alpha = 0.45f),
             selectedBorderColor = Color.Transparent,
             borderWidth = LintiBorders.hairline,
             selectedBorderWidth = 0.dp,
@@ -1156,7 +1052,7 @@ fun SettingSwitchRow(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(LintiRadius.lg))
+            .clip(RoundedCornerShape(12.dp))
             .toggleable(
                 value = checked,
                 enabled = enabled,

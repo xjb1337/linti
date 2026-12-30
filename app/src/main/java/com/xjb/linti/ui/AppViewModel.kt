@@ -95,11 +95,10 @@ class LintiViewModel(
 ) : AndroidViewModel(application) {
     private val repository = container.repository
 
-    // 兼容旧调用方读取 message；新代码统一消费结构化 Toast 事件。
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
-    private val _toastEvents = Channel<UiToastEvent>(Channel.BUFFERED)
-    val messages: Flow<UiToastEvent> = _toastEvents.receiveAsFlow()
+    private val _messages = Channel<String>(Channel.BUFFERED)
+    val messages: Flow<String> = _messages.receiveAsFlow()
     private var importBatchNoticeSeq = 0L
     private val _importBatchNotice = MutableStateFlow<ImportBatchNotice?>(null)
     val importBatchNotice: StateFlow<ImportBatchNotice?> = _importBatchNotice.asStateFlow()
@@ -143,6 +142,12 @@ class LintiViewModel(
         onMessage = ::showMessage,
     )
 
+    private val lanWebCoordinator = LanWebCoordinator(
+        application = application,
+        controller = container.lanWebController,
+        scope = viewModelScope,
+    )
+
     private val importOcr = ImportOcrCoordinator(
         application = application,
         container = container,
@@ -151,14 +156,6 @@ class LintiViewModel(
         queryDisplayName = ::queryDisplayName,
         releaseQuestionImages = ::releaseQuestionImages,
         onMessage = ::showMessage,
-        onToast = ::showToast,
-    )
-
-    private val lanWebCoordinator = LanWebCoordinator(
-        application = application,
-        controller = container.lanWebController,
-        scope = viewModelScope,
-        importQueue = importOcr,
     )
 
     internal val aiQuestionCoordinator: AiQuestionCoordinator = AiQuestionCoordinator(
@@ -374,43 +371,13 @@ class LintiViewModel(
         if (ids.isEmpty()) return
         viewModelScope.launch {
             try {
-                val previous = repository.getQuestionReviewSnapshots(ids)
-                    .filter { it.needsReview }
                 val updated = markQuestionsReviewed(ids)
-                if (updated > 0) {
-                    showToast(
-                        UiToastEvent(
-                            message = "已标记 $updated 题为已复核",
-                            tone = ToastTone.Success,
-                            actionLabel = "撤销",
-                            durationMs = 5000L,
-                            onAction = {
-                                viewModelScope.launch {
-                                    try {
-                                        repository.restoreQuestionsReviewState(previous)
-                                    } catch (cancelled: CancellationException) {
-                                        throw cancelled
-                                    } catch (error: Exception) {
-                                        Log.w("AppViewModel", "restoreQuestionsReviewState failed", error)
-                                        showToast(UiToastEvent("撤销失败，请重试", ToastTone.Error))
-                                    }
-                                }
-                            },
-                        ),
-                    )
-                } else {
-                    showMessage("所选题目均已复核")
-                }
+                showMessage(if (updated > 0) "已标记 $updated 题为已复核" else "所选题目均已复核")
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("AppViewModel", "markQuestionsReviewedBatch failed", error)
-                showToast(
-                    UiToastEvent(
-                        message = error.message?.takeIf { it.isNotBlank() } ?: "标记已复核失败",
-                        tone = ToastTone.Error,
-                    ),
-                )
+                showMessage(error.message?.takeIf { it.isNotBlank() } ?: "标记已复核失败")
             }
         }
     }
@@ -562,18 +529,6 @@ class LintiViewModel(
     fun leaveQuiz() = quizExam.leaveQuiz()
     fun dismissLastPractice() = quizExam.dismissLastPractice()
     fun undoDismissPractice() = quizExam.undoDismissPractice()
-    fun dismissLastPracticeWithUndo() {
-        if (quizExam.lastPracticeSession.value == null) return
-        quizExam.dismissLastPractice()
-        showToast(
-            UiToastEvent(
-                message = "已移除续练入口",
-                actionLabel = "撤销",
-                durationMs = 5000L,
-                onAction = { quizExam.undoDismissPractice() },
-            ),
-        )
-    }
     suspend fun resumeLastPractice(): QuizStartResult = quizExam.resumeLastPractice()
     suspend fun sequenceRoundComplete(bankId: Long): Boolean = quizExam.sequenceRoundComplete(bankId)
     suspend fun restartSequenceRound(bankId: Long) = quizExam.restartSequenceRound(bankId)
@@ -1162,12 +1117,8 @@ class LintiViewModel(
     }
 
     fun showMessage(text: String) {
-        showToast(UiToastEvent(message = text))
-    }
-
-    fun showToast(event: UiToastEvent) {
-        _message.value = event.message
-        _toastEvents.trySend(event)
+        _message.value = text
+        _messages.trySend(text)
     }
 
     fun setScratchpadStrokes(
@@ -1181,29 +1132,6 @@ class LintiViewModel(
         _scratchpadState.value = ScratchpadSessionState(
             sessionToken = sessionToken,
             strokesByQuestion = updated,
-        )
-    }
-
-    fun clearScratchpadWithUndo(sessionToken: Long, questionId: Long) {
-        val current = _scratchpadState.value
-        if (current.sessionToken != sessionToken) return
-        val previous = current.strokesByQuestion[questionId].orEmpty()
-        if (previous.isEmpty()) return
-        _scratchpadState.value = current.copy(strokesByQuestion = current.strokesByQuestion - questionId)
-        showToast(
-            UiToastEvent(
-                message = "已清空本题草稿",
-                actionLabel = "撤销",
-                durationMs = 5000L,
-                onAction = {
-                    val latest = _scratchpadState.value
-                    if (latest.sessionToken == sessionToken) {
-                        _scratchpadState.value = latest.copy(
-                            strokesByQuestion = latest.strokesByQuestion + (questionId to previous),
-                        )
-                    }
-                },
-            ),
         )
     }
 
@@ -1475,13 +1403,11 @@ class LintiViewModel(
 
     private fun queryDisplayName(uri: Uri): String? {
         val resolver = getApplication<Application>().contentResolver
-        return runCatching {
-            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
-                }
-        }.getOrNull()
+        return resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { cursor ->
+                val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
+            }
     }
 
     class Factory(

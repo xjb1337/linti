@@ -2,7 +2,6 @@ package com.xjb.linti.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -12,12 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -40,7 +39,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -58,14 +56,11 @@ import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
-import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.SettingSwitchRow
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.theme.LintiBorders
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
@@ -125,13 +120,8 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
         LazyColumn(
             state = pageListState,
             modifier = Modifier.testTag("ai-settings-list"),
-            contentPadding = PaddingValues(
-                start = LintiSpacing.md,
-                end = LintiSpacing.md,
-                top = LocalEdgeToEdgeTopPadding.current,
-                bottom = LintiSpacing.lg,
-            ),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 LintiPageHeader(title = "AI 服务", subtitle = "出题 · 解析 · 导题 · 识图", onBack = handleBack)
@@ -145,7 +135,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                 }
             }
             item {
-                LintiCard(shapeRadius = LintiRadius.lg) {
+                LintiCard(shapeRadius = 20.dp) {
                     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -237,7 +227,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                 )
                             },
                             textStyle = MaterialTheme.typography.bodyMedium,
-                            shape = RoundedCornerShape(LintiRadius.md),
+                            shape = RoundedCornerShape(12.dp),
                         )
                         if (isCustomMode) {
                             OutlinedTextField(
@@ -268,7 +258,7 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                     )
                                 },
                                 textStyle = MaterialTheme.typography.bodyMedium,
-                                shape = RoundedCornerShape(LintiRadius.md),
+                                shape = RoundedCornerShape(12.dp),
                             )
                             OutlinedTextField(
                                 value = model,
@@ -290,16 +280,16 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                     )
                                 },
                                 textStyle = MaterialTheme.typography.bodyMedium,
-                                shape = RoundedCornerShape(LintiRadius.md),
+                                shape = RoundedCornerShape(12.dp),
                             )
                             Text(
-                                text = "OpenAI 兼容接口（仅 HTTPS）；识图请选多模态模型",
+                                text = "支持 OpenAI /v1/chat/completions 兼容服务（仅 HTTPS）；粘贴完整 /chat/completions 地址会自动识别。拍照与扫描 PDF 将直接调用此模型，如需识图请选用支持多模态的模型（如 gpt-4o、gemini-2.5-flash、qwen-vl 等）。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalLintiPalette.current.textSecondary,
                             )
                         } else {
                             Text(
-                                text = "DeepSeek 通用密钥；识图需多模态模型",
+                                text = "通用密钥：支持 deepseek-flash 导题/出题/解析；拍照与扫描 PDF 识图需配置支持视觉多模态的模型",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = LocalLintiPalette.current.textSecondary,
                             )
@@ -307,36 +297,17 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                         if (hasSavedCustomEndpoint) {
                             val activeBase = settings.baseUrl.ifBlank { AiEndpointValidator.OFFICIAL_BASE_URL }
                             val activeModel = settings.model.ifBlank { "默认模型" }
-                            val palette = LocalLintiPalette.current
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(LintiRadius.md))
-                                    .background(palette.surfaceContainer)
-                                    .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                            ) {
-                                Text(
-                                    text = "${settings.provider.label} · $activeModel · $activeBase",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedActionButton(
-                                    text = "恢复默认",
-                                    compact = true,
-                                    modifier = Modifier.testTag("reset-default-ai-endpoint"),
-                                    onClick = {
-                                        viewModel.resetAiEndpointToDefault()
-                                        provider = AiProvider.DEEPSEEK
-                                        baseUrl = ""
-                                        model = ""
-                                    },
-                                )
-                            }
+                            WarningNote("当前使用自定义配置（${settings.provider.label} · $activeBase · $activeModel），可一键恢复默认 DeepSeek。")
+                            OutlinedActionButton(
+                                text = "恢复默认 DeepSeek",
+                                modifier = Modifier.fillMaxWidth().testTag("reset-default-ai-endpoint"),
+                                onClick = {
+                                    viewModel.resetAiEndpointToDefault()
+                                    provider = AiProvider.DEEPSEEK
+                                    baseUrl = ""
+                                    model = ""
+                                },
+                            )
                         }
                         connectionTest.message?.let { resultMsg ->
                             if (connectionTest.isSuccess == false) {
@@ -379,8 +350,8 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                                     .testTag("clear-ai-api-key"),
-                                shape = RoundedCornerShape(LintiRadius.md),
-                                border = BorderStroke(LintiBorders.hairline, palette.error.copy(alpha = 0.6f)),
+                                shape = CircleShape,
+                                border = BorderStroke(LintiBorders.hairline, palette.error.copy(alpha = 0.45f)),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = palette.errorSoft,
                                     contentColor = palette.error,
@@ -394,45 +365,32 @@ fun AiServiceSettingsScreen(viewModel: LintiViewModel, onBack: () -> Unit) {
                                 )
                             }
                         }
-                    }
-                }
-            }
-            item(key = "ai-behavior") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SectionHeader(title = "解析与兜底")
-                    LintiCard(shapeRadius = LintiRadius.lg) {
-                        Column {
-                            AiExplanationReasoningSettings(
-                                selected = settings.aiExplanationReasoningEffort,
-                                onSelect = viewModel::setAiExplanationReasoningEffort,
+                        ThinDivider()
+                        AiExplanationReasoningSettings(
+                            selected = settings.aiExplanationReasoningEffort,
+                            onSelect = viewModel::setAiExplanationReasoningEffort,
+                        )
+                        ThinDivider()
+                        SettingSwitchRow(
+                            title = "本地失败时自动用 AI 兜底",
+                            checked = settings.callAiOnlyWhenLocalFails,
+                            onCheckedChange = viewModel::setCallAiOnlyWhenLocalFails,
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                Icons.Outlined.Lock,
+                                contentDescription = null,
+                                tint = LocalLintiPalette.current.success,
+                                modifier = Modifier.size(15.dp),
                             )
-                            ThinDivider()
-                            SettingSwitchRow(
-                                title = "本地失败时自动用 AI 兜底",
-                                checked = settings.callAiOnlyWhenLocalFails,
-                                onCheckedChange = viewModel::setCallAiOnlyWhenLocalFails,
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "本机加密存储 · 仅 HTTPS",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LocalLintiPalette.current.textSecondary,
                             )
                         }
                     }
-                }
-            }
-            item(key = "ai-security") {
-                Row(
-                    modifier = Modifier.padding(horizontal = LintiSpacing.xxs),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        Icons.Outlined.Lock,
-                        contentDescription = null,
-                        tint = LocalLintiPalette.current.success,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = "本机加密存储 · 仅 HTTPS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = LocalLintiPalette.current.textSecondary,
-                    )
                 }
             }
         }

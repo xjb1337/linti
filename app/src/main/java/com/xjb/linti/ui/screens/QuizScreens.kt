@@ -73,6 +73,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -115,9 +116,11 @@ internal fun shouldUseQuizWideLayout(width: androidx.compose.ui.unit.Dp): Boolea
     width >= QuizWideScreenBreakpoint
 
 internal fun xPairColors(palette: LintiPalette): Pair<Color, Color> =
-    palette.xPairAccent to palette.xPairSoft
-
-internal fun xPairBorderColor(palette: LintiPalette): Color = palette.xPairBorder
+    if (palette.background.luminance() < 0.25f) {
+        Color(0xFF5EEAD4) to Color(0xFF133330)
+    } else {
+        Color(0xFF0F766E) to Color(0xFFE6F4F2)
+    }
 
 private class PagerScrollGuard {
     var target: Int? = null
@@ -165,14 +168,6 @@ fun QuizScreen(
     var loadedNoteKey by remember { mutableStateOf<Pair<Long, Int>?>(null) }
     var showNoteDiscardConfirm by rememberSaveable { mutableStateOf(false) }
     var showScratchpad by rememberSaveable { mutableStateOf(false) }
-    var showShortcutHelp by rememberSaveable { mutableStateOf(false) }
-    var materialExpanded by rememberSaveable(quiz.sessionToken, quiz.currentQuestion?.questionId) {
-        mutableStateOf(
-            quiz.currentQuestion?.let { question ->
-                !question.isXPairMatch && !question.sharedStem.isNullOrBlank()
-            } == true,
-        )
-    }
     var showRoundSummary by rememberSaveable(quiz.sessionToken) { mutableStateOf(false) }
     var replayStarting by remember(quiz.sessionToken) { mutableStateOf(false) }
     var completionNotified by rememberSaveable(quiz.sessionToken) { mutableStateOf(false) }
@@ -194,7 +189,7 @@ fun QuizScreen(
     val hasOpenOverlay = showSettings || showAnswerSheet || showSubmitConfirm ||
         showExitConfirm || showRetryConfirm || noteDialogFor != null ||
         showNoteDiscardConfirm || showScratchpad || highlightClearSheetOpen ||
-        showRoundSummary || showShortcutHelp || hasInputFocus || hasFollowUpFocus
+        showRoundSummary || hasInputFocus || hasFollowUpFocus
     val latestReciting by rememberUpdatedState(quiz.reciting)
     val latestHasOverlay by rememberUpdatedState(hasOpenOverlay || highlightModeQuestionId != null)
     val volumeNavEnabled = quiz.active && quiz.currentQuestion != null && volumeKeyNavigation && !hasOpenOverlay
@@ -281,83 +276,6 @@ fun QuizScreen(
         }
     }
     val onConfirmOrNextAction by rememberUpdatedState(confirmOrNext)
-    val eliminateByIndex: (Int) -> Boolean = { index ->
-        val question = quiz.currentQuestion
-        if (question == null || (quiz.reciting && quiz.canSwitchRecite) || quiz.revealed(question.questionId)) {
-            false
-        } else {
-            val optionKey = when (question.type) {
-                QuestionType.SINGLE, QuestionType.MULTI -> question.options.getOrNull(index)?.label
-                QuestionType.JUDGE -> when (index) {
-                    0 -> "true"
-                    1 -> "false"
-                    else -> null
-                }
-                QuestionType.FILL, QuestionType.ESSAY -> null
-            }
-            if (optionKey != null) {
-                viewModel.toggleEliminated(question.questionId, optionKey)
-                true
-            } else {
-                false
-            }
-        }
-    }
-    val onEliminateByIndex by rememberUpdatedState(eliminateByIndex)
-    val favoriteAction: () -> Boolean = {
-        if (quiz.currentQuestion == null) {
-            false
-        } else {
-            viewModel.toggleCurrentBookmark()
-            true
-        }
-    }
-    val onFavoriteAction by rememberUpdatedState(favoriteAction)
-    val noteAction: () -> Boolean = {
-        val questionId = quiz.currentQuestion?.questionId
-        if (quiz.mode != PracticeMode.EXAM && questionId != null) {
-            autoNextCancelToken++
-            noteDialogFor = questionId
-            true
-        } else {
-            false
-        }
-    }
-    val onNoteAction by rememberUpdatedState(noteAction)
-    val masteredAction: () -> Boolean = {
-        val questionId = quiz.currentQuestion?.questionId
-        if (quiz.mode != PracticeMode.EXAM && questionId != null) {
-            viewModel.toggleMastered(questionId)
-            true
-        } else {
-            false
-        }
-    }
-    val onMasteredAction by rememberUpdatedState(masteredAction)
-    val materialAction: () -> Boolean = {
-        val question = quiz.currentQuestion
-        if (question != null && !question.sharedStem.isNullOrBlank()) {
-            materialExpanded = !materialExpanded
-            true
-        } else {
-            false
-        }
-    }
-    val onMaterialAction by rememberUpdatedState(materialAction)
-    val helpAction: () -> Boolean = {
-        showShortcutHelp = true
-        true
-    }
-    val onHelpAction by rememberUpdatedState(helpAction)
-    val flagAction: () -> Boolean = {
-        if (quiz.mode == PracticeMode.EXAM && quiz.currentQuestion != null) {
-            viewModel.toggleCurrentFlag()
-            true
-        } else {
-            false
-        }
-    }
-    val onFlagAction by rememberUpdatedState(flagAction)
     val volumeRegistration = remember {
         VolumeKeyDispatcher.register(
             enabled = volumeNavEnabled,
@@ -366,13 +284,6 @@ fun QuizScreen(
             keyboardEnabled = keyboardNavEnabled,
             onSelectOption = { index -> onSelectOptionByIndex(index) },
             onConfirmOrNext = { onConfirmOrNextAction() },
-            onToggleEliminate = { index -> onEliminateByIndex(index) },
-            onFavorite = { onFavoriteAction() },
-            onNote = { onNoteAction() },
-            onMastered = { onMasteredAction() },
-            onToggleMaterial = { onMaterialAction() },
-            onToggleHelp = { onHelpAction() },
-            onToggleFlag = { onFlagAction() },
         )
     }
     SideEffect {
@@ -385,10 +296,6 @@ fun QuizScreen(
 
     fun handleBack() {
         autoNextCancelToken++
-        if (showShortcutHelp) {
-            showShortcutHelp = false
-            return
-        }
         if (showScratchpad) {
             showScratchpad = false
             return
@@ -688,6 +595,7 @@ fun QuizScreen(
         QuizHeader(
             quiz = quiz,
             viewModel = viewModel,
+            hasNote = currentHasNote,
             onBack = { handleBack() },
             onSetReciting = { reciting ->
                 autoNextCancelToken++
@@ -700,6 +608,10 @@ fun QuizScreen(
             onOpenSettings = {
                 autoNextCancelToken++
                 showSettings = true
+            },
+            onOpenNote = {
+                autoNextCancelToken++
+                quiz.currentQuestion?.questionId?.let { noteDialogFor = it }
             },
             onWarningChange = { countdownWarning = it },
         )
@@ -729,10 +641,7 @@ fun QuizScreen(
             var wideSplitFraction by rememberSaveable(quiz.sessionToken, sharedGroupKey) {
                 mutableFloatStateOf(0.42f)
             }
-            val showSharedStem = currentVisible != null &&
-                !currentVisible.isXPairMatch &&
-                !currentVisible.sharedStem.isNullOrBlank() &&
-                materialExpanded
+            val showSharedStem = currentVisible != null && !currentVisible.isXPairMatch && !currentVisible.sharedStem.isNullOrBlank()
             val clampedSplit = splitFraction.coerceIn(0.20f, 0.65f)
             val clampedWideSplit = wideSplitFraction.coerceIn(0.28f, 0.60f)
             val sharedStemPane: @Composable (Modifier, QuizQuestion) -> Unit = { paneModifier, question ->
@@ -874,22 +783,6 @@ fun QuizScreen(
                                     highlightModeQuestionId == qid -> null
                                     else -> highlightModeQuestionId
                                 }
-                            },
-                            materialExpanded = materialExpanded,
-                            onMaterialExpandedChange = { materialExpanded = it },
-                            hasNote = if (page == pagerState.currentPage) currentHasNote else false,
-                            scratchpadOpen = showScratchpad,
-                            onOpenScratchpad = {
-                                autoNextCancelToken++
-                                showScratchpad = !showScratchpad
-                            },
-                            onOpenQuickNote = if (quiz.mode != PracticeMode.EXAM) {
-                                {
-                                    autoNextCancelToken++
-                                    noteDialogFor = qid
-                                }
-                            } else {
-                                null
                             },
                         )
                     }
@@ -1164,40 +1057,83 @@ fun QuizScreen(
                                     )
                                 }
                             }
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .heightIn(min = 48.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        autoNextCancelToken++
-                                        showAnswerSheet = true
+                            BoxWithConstraints(modifier = Modifier.weight(1f)) {
+                                val showCounts = maxWidth >= (if (questions.size >= 100) 184.dp else 154.dp) * fontScaleFactor && fontScaleFactor < 1.35f
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            autoNextCancelToken++
+                                            showAnswerSheet = true
+                                        }
+                                        .padding(horizontal = 8.dp)
+                                        .testTag("quiz-answer-sheet-button")
+                                        .semantics {
+                                            contentDescription =
+                                                "答题卡，已做 $doneCount/" + questions.size +
+                                                    " 题，答对 " + roundSummary.correct + " 题，答错 " + roundSummary.wrong + " 题"
+                                            role = Role.Button
+                                        },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center,
+                                ) {
+                                    Icon(
+                                        Icons.Outlined.GridView,
+                                        contentDescription = null,
+                                        tint = palette.primary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "${quiz.committedIds.size}/${questions.size}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = palette.primary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (showCounts) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Check,
+                                                contentDescription = null,
+                                                tint = palette.success,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = "${roundSummary.correct}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.success,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        Spacer(Modifier.width(5.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Icon(
+                                                Icons.Outlined.Close,
+                                                contentDescription = null,
+                                                tint = palette.error,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = "${roundSummary.wrong}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.error,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
-                                    .padding(horizontal = 8.dp)
-                                    .testTag("quiz-answer-sheet-button")
-                                    .semantics {
-                                        contentDescription = "答题卡，已做 ${quiz.committedIds.size}/${questions.size} 题"
-                                        role = Role.Button
-                                    },
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    Icons.Outlined.GridView,
-                                    contentDescription = null,
-                                    tint = palette.primary,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text(
-                                    text = "${quiz.committedIds.size}/${questions.size}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                    color = palette.primary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                }
                             }
                             val primaryAction = primaryNavigation
                             val primaryEnabled = primaryAction != QuizPrimaryNavigationAction.Disabled
@@ -1277,8 +1213,6 @@ fun QuizScreen(
     }
 
     if (showSettings) {
-        val currentId = quiz.currentQuestion?.questionId
-        val currentCommitted = currentId != null && currentId in quiz.committedIds
         LintiSheet(
             title = "答题工具",
             onDismiss = { showSettings = false },
@@ -1289,67 +1223,40 @@ fun QuizScreen(
                 autoNext = autoNext,
                 autoNextDelayMs = autoNextDelayMs,
                 shuffleOptions = shuffleOptions,
+                eyeCarePaper = eyeCarePaper,
+                hasNote = currentHasNote,
+                scratchpadOpen = showScratchpad,
+                onToggleScratchpad = {
+                    autoNextCancelToken++
+                    showSettings = false
+                    showScratchpad = !showScratchpad
+                },
+                onOpenNote = {
+                    autoNextCancelToken++
+                    showSettings = false
+                    noteDialogFor = quiz.currentQuestion?.questionId
+                },
+                onToggleEyeCarePaper = onToggleEyeCarePaper,
+                onEditQuestion = { questionId ->
+                    showSettings = false
+                    onEditQuestion(questionId)
+                },
+                onRetry = {
+                    showSettings = false
+                    showRetryConfirm = true
+                },
+                onToggleMastered = {
+                    quiz.currentQuestion?.questionId?.let(viewModel::toggleMastered)
+                },
+                onToggleFlag = viewModel::toggleCurrentFlag,
                 onFontScale = viewModel::setFontScale,
                 onStudySettings = { showSettings = false; onStudySettings() },
                 onAutoNext = viewModel::setAutoNextOnCorrect,
                 onAutoNextDelayMs = viewModel::setAutoNextDelayMs,
                 onShuffleOptions = viewModel::setShufflePracticeOptions,
-                hasNote = currentHasNote,
-                scratchpadOpen = showScratchpad,
-                eyeCarePaper = eyeCarePaper,
-                currentCommitted = currentCommitted,
-                onOpenScratchpad = {
-                    showSettings = false
-                    autoNextCancelToken++
-                    showScratchpad = !showScratchpad
-                },
-                onOpenNote = if (quiz.mode != PracticeMode.EXAM && currentId != null) {
-                    {
-                        showSettings = false
-                        autoNextCancelToken++
-                        noteDialogFor = currentId
-                    }
-                } else {
-                    null
-                },
-                onToggleFlag = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    viewModel.toggleCurrentFlag()
-                },
-                onToggleMastered = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    autoNextCancelToken++
-                    viewModel.toggleCurrentMastered()
-                },
-                onRetryQuestion = if (quiz.mode != PracticeMode.EXAM) {
-                    {
-                        showSettings = false
-                        autoNextCancelToken++
-                        showRetryConfirm = true
-                    }
-                } else {
-                    null
-                },
-                onEditQuestion = if (quiz.mode != PracticeMode.EXAM && currentId != null) {
-                    {
-                        showSettings = false
-                        autoNextCancelToken++
-                        onEditQuestion(currentId)
-                    }
-                } else {
-                    null
-                },
-                onToggleEyeCarePaper = onToggleEyeCarePaper,
-                onOpenShortcutHelp = {
-                    showSettings = false
-                    showShortcutHelp = true
-                },
+                onDismiss = { showSettings = false },
             )
         }
-    }
-
-    if (showShortcutHelp) {
-        QuizShortcutHelpSheet(onDismiss = { showShortcutHelp = false })
     }
 
     if (showRetryConfirm) {

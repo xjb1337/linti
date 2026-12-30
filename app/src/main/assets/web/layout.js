@@ -19,7 +19,6 @@ import {
 const NAV_ITEMS = [
   { route: 'study', label: '学习', shortLabel: '学习', iconName: 'home' },
   { route: 'bank', label: '题库与搜题', shortLabel: '题库', iconName: 'search' },
-  { route: 'import', label: '电脑导题', shortLabel: '导题', iconName: 'clipboardCheck' },
   { route: 'flashcards', label: '闪卡复习', shortLabel: '闪卡', iconName: 'layers' },
   { route: 'papers', label: '真题套卷', shortLabel: '套卷', iconName: 'fileText' },
   { route: 'wrong', label: '错题本', shortLabel: '错题', iconName: 'alert' },
@@ -123,7 +122,6 @@ export function renderSidebar(props = {}) {
     onThemeChange,
     onFontChange,
     onOpenShortcuts,
-    onOpenCommandPalette,
     onLogout,
     onRetryConnection,
     onToggleSidebar,
@@ -230,20 +228,6 @@ export function renderSidebar(props = {}) {
       icon('chevronDown', { size: 16, className: 'sidebar-bank-chevron' }),
       ),
 
-      h('button', {
-        type: 'button',
-        className: 'w2-cmd-trigger',
-        title: '打开命令面板 (Ctrl / ⌘ + K)',
-        'aria-label': '打开命令面板',
-        onClick: () => {
-          if (typeof onOpenCommandPalette === 'function') onOpenCommandPalette();
-        },
-      },
-      icon('search', { size: 15 }),
-      h('span', { className: 'w2-cmd-trigger-label' }, '命令面板'),
-      h('kbd', { className: 'keycap w2-keycap' }, 'Ctrl K'),
-      ),
-
       h('nav', { className: 'sidebar-nav' }, ...navButtons),
     ),
 
@@ -319,7 +303,6 @@ export function renderMobileShellHeader(props = {}) {
     onLogout,
     onRetryConnection,
     onToggleSidebar,
-    onOpenCommandPalette,
   } = props;
 
   const bankLabel = resolveActiveBankName(banks, activeBankId, activeBankName);
@@ -413,14 +396,6 @@ export function renderMobileShellHeader(props = {}) {
     h('div', { className: 'mobile-header-right' },
       h('button', {
         type: 'button',
-        className: 'icon-btn mobile-cmd-btn',
-        'aria-label': '打开命令面板',
-        onClick: () => {
-          if (typeof onOpenCommandPalette === 'function') onOpenCommandPalette();
-        },
-      }, icon('search', { size: 18 })),
-      h('button', {
-        type: 'button',
         className: 'mobile-dot-btn',
         title: dotTitle,
         'aria-label': dotTitle,
@@ -458,7 +433,7 @@ export function renderMobileBottomNav(props = {}) {
     hidden,
   },
   h('div', { className: 'mobile-bottom-capsule' },
-    ...NAV_ITEMS.filter((item) => item.route !== 'import').map((item) => {
+    ...NAV_ITEMS.map((item) => {
       const active = isNavItemActive(item.route, route, quizMode);
       const showWrongBadge = item.route === 'wrong' && Number(pendingWrong) > 0;
       const showExamBadge = item.route === 'exam' && Boolean(hasExamDraft);

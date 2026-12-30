@@ -90,9 +90,6 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
-import com.xjb.linti.ui.theme.LintiBorders
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -245,9 +242,10 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
         val plannedBatches = remember(counts, xPairGroups) {
             runCatching { AiQuestionBatchPlanner.plan(counts, xPairGroups).size }.getOrDefault(0)
         }
+        val summary = remember(counts, xPairGroups) { formatQuestionCountsSummary(counts, xPairGroups) }
         LintiConfirmationSheet(
             title = "分批生成确认",
-            message = "将分 $plannedBatches 批生成，已生成的草稿会自动保留。",
+            message = "本次（$summary）将自动分 $plannedBatches 批调用 AI，预计消耗较多 token。若中途某批失败，前面已生成的草稿会自动保留。",
             confirmLabel = "开始生成",
             onDismiss = { confirmLargeBatch = false },
             onConfirm = {
@@ -274,16 +272,13 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
 
     Column(Modifier.fillMaxSize().imePadding()) {
         LintiPageHeader(
-            modifier = Modifier.padding(horizontal = LintiSpacing.md),
+            modifier = Modifier.padding(horizontal = 16.dp),
             title = if (editing != null) "编辑草稿" else if (review) "待校对" else "AI 出题",
             onBack = goBack,
             actions = {
                 if (editing == null) {
                     TextButton(onClick = { review = !review }) {
-                        Text(
-                            if (review) "出题" else "待校对 (${drafts.size})",
-                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                        )
+                        Text(if (review) "出题" else "待校对 (${drafts.size})")
                     }
                 }
             },
@@ -456,12 +451,12 @@ internal fun AiDestinationContent(
 ) {
     val palette = LocalLintiPalette.current
     var showSheet by remember { mutableStateOf(false) }
-    LintiCard(shapeRadius = LintiRadius.lg, borderColor = palette.hairlineStrong) {
-        Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
+    LintiCard(shapeRadius = 18.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text("存到", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                 if (locked) {
@@ -480,7 +475,7 @@ internal fun AiDestinationContent(
                         modifier = Modifier.weight(1f).testTag("ai-destination"),
                         enabled = enabled,
                         icon = Icons.Outlined.ExpandMore,
-                        contentPadding = PaddingValues(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xs),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                     )
                 }
             }
@@ -492,7 +487,7 @@ internal fun AiDestinationContent(
                     enabled = editable && enabled,
                     label = { Text("题库名称") },
                     singleLine = true,
-                    shape = RoundedCornerShape(LintiRadius.lg),
+                    shape = RoundedCornerShape(12.dp),
                 )
             }
         }
@@ -532,11 +527,11 @@ internal fun AiQuestionCountsGrid(
 ) {
     val totalCount = counts.values.sum()
     val rows = remember { QuestionType.entries.chunked(2) }
-    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         rows.forEach { rowTypes ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 rowTypes.forEach { type ->
                     val value = counts[type] ?: 0
@@ -571,17 +566,12 @@ private fun AiQuestionCountCell(
 ) {
     val palette = LocalLintiPalette.current
     val active = count > 0
-    val shape = RoundedCornerShape(LintiRadius.lg)
+    val shape = RoundedCornerShape(14.dp)
     Row(
         modifier = modifier
             .clip(shape)
             .background(if (active) palette.primarySoft.copy(alpha = 0.72f) else palette.surfaceContainer)
-            .border(
-                LintiBorders.hairline,
-                if (active) palette.primary.copy(alpha = 0.35f) else palette.line,
-                shape,
-            )
-            .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xxs),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -625,7 +615,7 @@ internal fun AiPresetPill(
     val isDark = palette.background.luminance() < 0.25f
     val selectedBg = if (isDark) palette.primarySoft else palette.heroContainer
     val selectedFg = if (isDark) palette.primary else palette.onHeroContainer
-    val shape = RoundedCornerShape(LintiRadius.pill)
+    val shape = RoundedCornerShape(999.dp)
     Box(
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -637,7 +627,7 @@ internal fun AiPresetPill(
             modifier = Modifier
                 .clip(shape)
                 .background(if (selected) selectedBg else palette.surfaceContainer)
-                .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xxs),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -661,24 +651,29 @@ private fun AiXPairGroupStepper(
     val palette = LocalLintiPalette.current
     val (xPairFg, xPairBg) = xPairColors(palette)
     val active = groupCount > 0
-    val shape = RoundedCornerShape(LintiRadius.lg)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(shape)
+            .clip(RoundedCornerShape(14.dp))
             .background(if (active) xPairBg else palette.surfaceContainer)
-            .border(LintiBorders.hairline, if (active) palette.xPairBorder else palette.line, shape)
-            .padding(horizontal = LintiSpacing.sm, vertical = LintiSpacing.xxs),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            text = "X型配对（组）",
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (active) xPairFg else palette.textSecondary,
-            maxLines = 1,
-            modifier = Modifier.weight(1f),
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "X型配对（组）",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (active) xPairFg else palette.textSecondary,
+                maxLines = 1,
+            )
+            Text(
+                text = "每组含 2~3 道多选小题，自动分批生成",
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textTertiary,
+                maxLines = 1,
+            )
+        }
         EditableNumberStepper(
             value = groupCount,
             min = 0,
@@ -763,27 +758,22 @@ internal fun AiQuestionFormContent(
                 .weight(1f)
                 .fillMaxWidth()
                 .testTag("ai-form"),
-            contentPadding = PaddingValues(
-                start = LintiSpacing.md,
-                end = LintiSpacing.md,
-                top = LintiSpacing.xxs,
-                bottom = LintiSpacing.lg,
-            ),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (destinationSlot != null) {
                 item(key = "ai-destination-card", contentType = "ai_destination") {
-                    Box(Modifier.animateItem()) { destinationSlot.invoke() }
+                    destinationSlot.invoke()
                 }
             }
             item(key = "ai-source-card", contentType = "ai_source") {
-                LintiCard(shapeRadius = LintiRadius.lg) {
-                    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
+                LintiCard(shapeRadius = 18.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("出题依据", style = MaterialTheme.typography.titleMedium, color = palette.textPrimary)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                            verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             AiPresetPill(
                                 label = "知识点 / 主题",
@@ -818,7 +808,7 @@ internal fun AiQuestionFormContent(
                                 placeholder = { Text("例如：HTTP 与 TCP 核心考点") },
                                 minLines = 1,
                                 maxLines = 4,
-                                shape = RoundedCornerShape(LintiRadius.lg),
+                                shape = RoundedCornerShape(12.dp),
                             )
                         } else {
                             OutlinedTextField(
@@ -828,7 +818,7 @@ internal fun AiQuestionFormContent(
                                 enabled = !loading,
                                 label = { Text("搜索题目") },
                                 singleLine = true,
-                                shape = RoundedCornerShape(LintiRadius.lg),
+                                shape = RoundedCornerShape(12.dp),
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -837,7 +827,7 @@ internal fun AiQuestionFormContent(
                             ) {
                                 Text(
                                     text = "已选 ${selected.size} / 5",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    style = MaterialTheme.typography.labelMedium,
                                     color = if (selected.isNotEmpty()) palette.primary else palette.textSecondary,
                                 )
                                 if (selected.isNotEmpty()) {
@@ -875,15 +865,14 @@ internal fun AiQuestionFormContent(
                         val toggle = { onSelected(if (checked) selected - question.id else selected + question.id) }
                         Row(
                             modifier = Modifier
-                                .animateItem()
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(LintiRadius.lg))
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(if (checked) palette.primaryPale else palette.surface)
                                 .border(
-                                    LintiBorders.hairline,
+                                    1.dp,
                                     if (checked) palette.primary.copy(alpha = 0.35f) else palette.line.copy(alpha = 0.65f),
-                                    RoundedCornerShape(LintiRadius.lg),
+                                    RoundedCornerShape(12.dp),
                                 )
                                 .toggleable(
                                     value = checked,
@@ -891,9 +880,9 @@ internal fun AiQuestionFormContent(
                                     role = Role.Checkbox,
                                     onValueChange = { toggle() },
                                 )
-                                .padding(horizontal = LintiSpacing.xs, vertical = LintiSpacing.xxs),
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Checkbox(checked = checked, enabled = enabled, onCheckedChange = null)
                             Text(
@@ -909,8 +898,8 @@ internal fun AiQuestionFormContent(
                     if (filtered.size > 80) {
                         item(key = "ai-ref-more", contentType = "ai_ref_more") {
                             Text(
-                                text = "仅显示前 80 题 · 共 ${filtered.size} 题",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                text = "仅展示前 80 题（共 ${filtered.size} 题），可输入关键词缩小范围",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = palette.textTertiary,
                                 modifier = Modifier.padding(horizontal = 4.dp),
                             )
@@ -919,8 +908,8 @@ internal fun AiQuestionFormContent(
                 }
             }
             item(key = "ai-counts-card", contentType = "ai_counts") {
-                LintiCard(shapeRadius = LintiRadius.lg) {
-                    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
+                LintiCard(shapeRadius = 18.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -944,8 +933,8 @@ internal fun AiQuestionFormContent(
                         }
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs),
-                            verticalArrangement = Arrangement.spacedBy(LintiSpacing.xxs),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
                             AI_COUNT_PRESETS.forEach { preset ->
                                 val isMatched = xPairGroups == preset.xPairGroups &&
@@ -986,23 +975,32 @@ internal fun AiQuestionFormContent(
         if (loading) {
             item(key = "ai-loading-card", contentType = "ai_loading") {
                 LintiCard(
-                    modifier = Modifier.animateItem(),
                     containerColor = palette.primaryPale,
-                    borderColor = palette.hairlineStrong,
-                    shapeRadius = LintiRadius.lg,
+                    borderColor = palette.primary.copy(alpha = 0.25f),
+                    shapeRadius = 16.dp,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text(
-                            text = if (progress != null && progress.totalBatches > 1) {
-                                "正在生成第 ${progress.currentBatch} / ${progress.totalBatches} 批 · 已保存 ${progress.savedCount} 题 · ${elapsedSeconds}s…"
-                            } else {
-                                "正在生成（$countsSummary）· ${elapsedSeconds}s…"
-                            },
-                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                            color = palette.primary,
-                            modifier = Modifier.weight(1f),
-                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = if (progress != null && progress.totalBatches > 1) {
+                                    "正在生成第 ${progress.currentBatch} / ${progress.totalBatches} 批 · 已保存 ${progress.savedCount} 题 · ${elapsedSeconds}s…"
+                                } else {
+                                    "正在生成（$countsSummary）· ${elapsedSeconds}s…"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.primary,
+                            )
+                            Text(
+                                text = if (progress != null && progress.totalBatches > 1) {
+                                    "分批生成中，已完成的草稿会实时保存，离开页面也会继续"
+                                } else {
+                                    "思考强度较高时约需 10–30 秒，离开页面也会继续"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                            )
+                        }
                         if (onCancel != null) {
                             TextButton(
                                 onClick = onCancel,
@@ -1018,10 +1016,9 @@ internal fun AiQuestionFormContent(
         if (error != null || !errorDetail.isNullOrBlank()) {
             item(key = "ai-error-card", contentType = "ai_error") {
                 LintiCard(
-                    modifier = Modifier.animateItem(),
                     containerColor = palette.errorSoft,
                     borderColor = palette.error.copy(alpha = 0.25f),
-                    shapeRadius = LintiRadius.lg,
+                    shapeRadius = 16.dp,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (error != null) {
@@ -1056,7 +1053,7 @@ internal fun AiQuestionFormContent(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = LintiSpacing.md, vertical = LintiSpacing.sm),
+                        .padding(horizontal = 20.dp, vertical = 12.dp),
                 ) {
                     PrimaryActionButton(
                         text = when {
@@ -1147,40 +1144,27 @@ internal fun AiDraftListContent(
     }
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("ai-review"),
-        contentPadding = PaddingValues(
-            start = LintiSpacing.md,
-            end = LintiSpacing.md,
-            top = LintiSpacing.xs,
-            bottom = LintiSpacing.lg,
-        ),
-        verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item(key = "ai-draft-header", contentType = "ai_draft_header") {
+        item(contentType = "ai_draft_header") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        "共 ${drafts.size} 题",
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(enabled = hasApprovableDrafts, onClick = onApproveAll) { Text("全部通过") }
+                    Text("待校对 ${drafts.size} 题", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    TextButton(enabled = hasApprovableDrafts, onClick = onApproveAll) { Text("通过全部可入库题目") }
                 }
                 if (invalidDrafts.isNotEmpty()) {
                     Text(
-                        "已隔离 ${invalidDrafts.size} 条损坏草稿",
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        "已隔离 ${invalidDrafts.size} 条损坏草稿；可逐条删除，正常草稿不受影响",
+                        style = MaterialTheme.typography.bodySmall,
                         color = palette.warning,
                     )
                 }
             }
         }
         if (loadError != null) {
-            item(key = "ai-draft-load-error", contentType = "ai_draft_load_error") {
-                LintiCard(
-                    modifier = Modifier.animateItem(),
-                    containerColor = palette.warningSoft,
-                    shapeRadius = LintiRadius.lg,
-                ) {
+            item(contentType = "ai_draft_load_error") {
+                LintiCard(containerColor = palette.warningSoft, shapeRadius = 14.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(loadError, color = palette.warning, modifier = Modifier.weight(1f))
                         if (onRetry != null) TextButton(onClick = onRetry) { Text("重试") }
@@ -1189,35 +1173,25 @@ internal fun AiDraftListContent(
             }
         }
         if (loading && drafts.isEmpty() && invalidDrafts.isEmpty()) {
-            item(key = "ai-draft-loading", contentType = "ai_draft_loading") {
-                Row(
-                    modifier = Modifier.animateItem(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
-                ) {
+            item(contentType = "ai_draft_loading") {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     CircularProgressIndicator(Modifier.size(20.dp))
                     Text("正在读取草稿…", color = palette.textSecondary)
                 }
             }
         } else if (drafts.isEmpty() && invalidDrafts.isEmpty() && loadError == null) {
-            item(key = "ai-draft-empty", contentType = "ai_draft_empty") {
-                Text("暂无待校对题目", color = palette.textSecondary, modifier = Modifier.animateItem())
-            }
+            item(contentType = "ai_draft_empty") { Text("暂无待校对题目", color = palette.textSecondary) }
         }
         items(invalidDrafts, key = { "invalid-${it.id}" }, contentType = { "ai_draft_invalid" }) { issue ->
-            LintiCard(
-                modifier = Modifier.animateItem(),
-                containerColor = palette.warningSoft,
-                shapeRadius = LintiRadius.lg,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
+            LintiCard(containerColor = palette.warningSoft, shapeRadius = 14.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("草稿 #${issue.id} 无法显示", fontWeight = FontWeight.Medium, color = palette.warning)
                         Text(issue.category, style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
                     }
                     if (onDiscardInvalid != null) {
                         TextButton(onClick = { pendingDiscardInvalidId = issue.id }) {
-                            Text("删除", color = palette.error)
+                            Text("删除损坏草稿", color = palette.error)
                         }
                     }
                 }
@@ -1236,13 +1210,9 @@ internal fun AiDraftListContent(
                 (groupMembers.indexOfFirst { it.id == draft.id }.coerceAtLeast(0)) + 1
             } else 0
             val groupAllValid = groupMembers.isNotEmpty() && groupMembers.all { it.problems.isEmpty() }
-            LintiCard(
-                modifier = Modifier.animateItem(),
-                shapeRadius = LintiRadius.lg,
-                borderColor = if (isXPair) palette.xPairBorder else palette.line,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
+            LintiCard(shapeRadius = 18.dp) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         StatusPill(
                             text = typeLabel,
                             color = if (isXPair) xPairFg else palette.primary,
@@ -1328,7 +1298,7 @@ internal fun AiDraftListContent(
     pendingDiscardDraft?.let { target ->
         LintiConfirmationSheet(
             title = "丢弃这道草稿？",
-            message = "丢弃后不可恢复。",
+            message = "丢弃后无法撤销，可重新使用 AI 生成。",
             confirmLabel = "确认丢弃",
             danger = true,
             onDismiss = { pendingDiscardDraft = null },
@@ -1361,20 +1331,16 @@ private fun AiDraftEditContent(draft: AiQuestionDraft, onSave: (AiDraftFields) -
     var acceptedText by remember(draft.id) { mutableStateOf(fields.acceptedAnswers.joinToString("\n") { it.joinToString(" | ") }) }
     val problems = AiDraftValidator.validate(fields)
     Column(
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(LintiSpacing.md),
-        verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (problems.isNotEmpty()) {
-            LintiCard(
-                containerColor = palette.warningSoft,
-                borderColor = palette.warning.copy(alpha = 0.25f),
-                shapeRadius = LintiRadius.lg,
-            ) {
+            LintiCard(containerColor = palette.warningSoft, borderColor = palette.warning.copy(alpha = 0.25f), shapeRadius = 14.dp) {
                 Text(problems.joinToString("；"), color = palette.warning, style = MaterialTheme.typography.bodySmall)
             }
         }
         val isShared = fields.isSharedOptions
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (isShared) {
                 LintiFilterChip(
                     selected = fields.type == QuestionType.SINGLE.name,
@@ -1402,13 +1368,13 @@ private fun AiDraftEditContent(draft: AiQuestionDraft, onSave: (AiDraftFields) -
             modifier = Modifier.fillMaxWidth(),
             label = { Text("题干") },
             minLines = 2,
-            shape = RoundedCornerShape(LintiRadius.lg),
+            shape = RoundedCornerShape(12.dp),
         )
         if (fields.type == QuestionType.JUDGE.name) {
             if (fields.options.isNotEmpty() || fields.invalidOptions) {
                 TextButton(onClick = { fields = fields.copy(options = emptyList(), invalidOptions = false) }) { Text("清除判断题选项") }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("true" to "正确", "false" to "错误").forEach { (value, label) ->
                     LintiFilterChip(
                         selected = com.xjb.linti.data.import.SplitFileMatcher.strictJudge(fields.answer) == value,
@@ -1428,24 +1394,24 @@ private fun AiDraftEditContent(draft: AiQuestionDraft, onSave: (AiDraftFields) -
                 }
             }
             if (editingSharedOptions) {
-                Text("共用备选答案", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
+                Text("共用备选答案（保存后同步至同组小题）", style = MaterialTheme.typography.labelMedium, color = palette.textSecondary)
             }
             optionList.forEachIndexed { index, option ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(LintiSpacing.xs)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
                         value = option.label,
                         onValueChange = { value -> updateOptionList(optionList.toMutableList().also { it[index] = option.copy(label = value) }) },
                         modifier = Modifier.width(74.dp),
                         label = { Text("标签") },
                         singleLine = true,
-                        shape = RoundedCornerShape(LintiRadius.lg),
+                        shape = RoundedCornerShape(12.dp),
                     )
                     OutlinedTextField(
                         value = option.text,
                         onValueChange = { value -> updateOptionList(optionList.toMutableList().also { it[index] = option.copy(text = value) }) },
                         modifier = Modifier.weight(1f),
                         label = { Text("选项") },
-                        shape = RoundedCornerShape(LintiRadius.lg),
+                        shape = RoundedCornerShape(12.dp),
                     )
                     TextButton(onClick = { updateOptionList(optionList.filterIndexed { i, _ -> i != index }) }) { Text("删除") }
                 }
@@ -1456,7 +1422,7 @@ private fun AiDraftEditContent(draft: AiQuestionDraft, onSave: (AiDraftFields) -
                 onValueChange = { fields = fields.copy(answer = it) },
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("答案") },
-                shape = RoundedCornerShape(LintiRadius.lg),
+                shape = RoundedCornerShape(12.dp),
             )
         }
         if (fields.type in listOf(QuestionType.FILL.name, QuestionType.ESSAY.name) && (fields.options.isNotEmpty() || fields.invalidOptions)) {
@@ -1473,7 +1439,7 @@ private fun AiDraftEditContent(draft: AiQuestionDraft, onSave: (AiDraftFields) -
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("每空一行，同义写法用 | 分隔") },
                 minLines = 2,
-                shape = RoundedCornerShape(LintiRadius.lg),
+                shape = RoundedCornerShape(12.dp),
             )
         } else if (fields.type == QuestionType.ESSAY.name) {
             OutlinedTextField(
@@ -1482,7 +1448,7 @@ private fun AiDraftEditContent(draft: AiQuestionDraft, onSave: (AiDraftFields) -
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("参考答案") },
                 minLines = 2,
-                shape = RoundedCornerShape(LintiRadius.lg),
+                shape = RoundedCornerShape(12.dp),
             )
         }
         if (fields.material) {
@@ -1492,7 +1458,7 @@ private fun AiDraftEditContent(draft: AiQuestionDraft, onSave: (AiDraftFields) -
                 modifier = Modifier.fillMaxWidth(),
                 label = { Text("出处") },
                 minLines = 2,
-                shape = RoundedCornerShape(LintiRadius.lg),
+                shape = RoundedCornerShape(12.dp),
             )
             Text("材料原文：${fields.materialText}", style = MaterialTheme.typography.bodySmall, color = palette.textSecondary)
         }
@@ -1505,7 +1471,7 @@ private fun AiDraftEditContent(draft: AiQuestionDraft, onSave: (AiDraftFields) -
             modifier = Modifier.fillMaxWidth(),
             label = { Text("解析") },
             minLines = 2,
-            shape = RoundedCornerShape(LintiRadius.lg),
+            shape = RoundedCornerShape(12.dp),
         )
         PrimaryActionButton(
             text = "保存修改",

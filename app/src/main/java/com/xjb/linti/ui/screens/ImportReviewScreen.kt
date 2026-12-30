@@ -10,19 +10,16 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -82,18 +79,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isAltPressed
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isMetaPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
@@ -148,8 +136,6 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.findActivity
 import com.xjb.linti.ui.theme.LocalLintiPalette
-import com.xjb.linti.ui.theme.isExpanded
-import com.xjb.linti.ui.theme.rememberLintiWindowSize
 import com.xjb.linti.data.import.PdfPageRenderer
 import com.xjb.linti.data.import.PdfPageSubsetExtractor
 import kotlin.math.roundToInt
@@ -173,8 +159,6 @@ fun ImportReviewScreen(
     val context = LocalContext.current
     val palette = LocalLintiPalette.current
     val uiScope = rememberCoroutineScope()
-    val windowSize = rememberLintiWindowSize()
-    val isExpanded = windowSize.isExpanded
 
     val longSetSaver = remember { listSaver<Set<Long>, Long>(save = { it.toList() }, restore = { it.toSet() }) }
     val localIdTracker = remember(state.jobId, state.fileName) { DraftLocalIdTracker() }
@@ -186,13 +170,7 @@ fun ImportReviewScreen(
         state.fileName,
         stateSaver = longSetSaver,
     ) { mutableStateOf<Set<Long>>(emptySet()) }
-    var confirmedExpanded by rememberSaveable(state.jobId, state.fileName) { mutableStateOf(false) }
-    var confirmedExpansionInitialized by rememberSaveable(state.jobId, state.fileName) {
-        mutableStateOf(false)
-    }
-    var selectedDraftIndex by rememberSaveable(state.jobId, state.fileName) { mutableIntStateOf(0) }
-    var leftPaneFraction by rememberSaveable(state.jobId, state.fileName) { mutableFloatStateOf(0.42f) }
-    var reviewPaneTab by rememberSaveable(state.jobId, state.fileName) { mutableStateOf(true) }
+    var confirmedExpanded by rememberSaveable(state.jobId, state.fileName) { mutableStateOf(true) }
     var viewingSourceIndex by rememberSaveable(state.jobId, state.fileName) { mutableStateOf<Int?>(null) }
     var reviewFilter by rememberSaveable(state.jobId, state.fileName) {
         mutableStateOf(ReviewFilter.ALL)
@@ -432,81 +410,15 @@ fun ImportReviewScreen(
         "失败"
     }
     val failedMetric = if (failedLabel == "失败页") failedPages.size else state.failedCount
-    val hasNoticeSummary = duplicateResult.hasDuplicates ||
-        state.warnings.isNotEmpty() ||
-        state.error != null ||
-        state.aiFailures.isNotEmpty()
-    val headerItemsBeforeFocus = 3 + (if (hasNoticeSummary) 1 else 0)
+    val headerItemsBeforeFocus = 3 +
+        (if (duplicateResult.hasDuplicates) 1 else 0) +
+        (if (state.warnings.isNotEmpty()) 1 else 0) +
+        (if (state.error != null) 1 else 0) +
+        (if (state.aiFailures.isNotEmpty()) 1 else 0)
 
     LaunchedEffect(focusedDraftLocalId, draftFocusRequestId, headerItemsBeforeFocus) {
         if (focusedDraftLocalId != null && focusedDraftIndex != null) {
             listState.animateScrollToItem(headerItemsBeforeFocus)
-        }
-    }
-
-    LaunchedEffect(state.jobId, state.fileName, blockingAnalysis.count, pending.size) {
-        if (!confirmedExpansionInitialized) {
-            confirmedExpanded = blockingAnalysis.count == 0 && pending.isEmpty()
-            confirmedExpansionInitialized = true
-        }
-    }
-
-    LaunchedEffect(state.drafts.size) {
-        selectedDraftIndex = if (state.drafts.isEmpty()) {
-            0
-        } else {
-            selectedDraftIndex.coerceIn(0, state.drafts.lastIndex)
-        }
-    }
-
-    LaunchedEffect(focusedDraftIndex) {
-        if (focusedDraftIndex != null) {
-            selectedDraftIndex = focusedDraftIndex
-            reviewPaneTab = true
-        }
-    }
-
-    fun orderedReviewDraftIndices(): List<Int> {
-        val order = buildList {
-            addAll(blockingAnalysis.issues.map { it.index })
-            addAll(pending.map { it.first })
-            addAll(confirmed.map { it.first })
-            addAll(state.drafts.indices)
-        }
-        return order.distinct().filter { it in state.drafts.indices }
-    }
-
-    fun selectRelativeDraft(step: Int) {
-        val order = orderedReviewDraftIndices()
-        if (order.isEmpty()) return
-        val currentPos = order.indexOf(selectedDraftIndex).let { if (it < 0) 0 else it }
-        selectedDraftIndex = order[(currentPos + step + order.size) % order.size]
-        reviewPaneTab = true
-    }
-
-    fun saveSelectedDraftAndAdvance(advance: Boolean = true) {
-        val index = selectedDraftIndex.takeIf { it in state.drafts.indices } ?: return
-        val saved = viewModel.saveImportDraft(index)
-        if (!saved) {
-            val latest = viewModel.importState.value
-            val reason = latest.blockingAnalysis.issues.firstOrNull { it.index == index }?.reason
-                ?: "本题仍有问题，请继续检查"
-            draftFocusTarget = importBlockingFocusTarget(reason)
-            draftFocusRequestId++
-            viewModel.showMessage("仍需处理：$reason")
-            return
-        }
-        viewModel.showMessage("已确认本题")
-        if (advance) {
-            val nextBlocking = viewModel.importState.value.blockingAnalysis.issues
-                .firstOrNull { it.index != index }
-            if (nextBlocking != null) {
-                selectedDraftIndex = nextBlocking.index
-                draftFocusTarget = importBlockingFocusTarget(nextBlocking.reason)
-                draftFocusRequestId++
-            } else {
-                selectRelativeDraft(1)
-            }
         }
     }
 
@@ -562,32 +474,7 @@ fun ImportReviewScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .imePadding()
-            .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                if (keyEvent.isCtrlPressed || keyEvent.isMetaPressed || keyEvent.isAltPressed) {
-                    return@onPreviewKeyEvent false
-                }
-                when (keyEvent.key) {
-                    Key.N -> {
-                        if (isExpanded) {
-                            saveSelectedDraftAndAdvance(advance = true)
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    Key.P -> {
-                        if (isExpanded) {
-                            selectRelativeDraft(-1)
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                    else -> false
-                }
-            },
+            .imePadding(),
     ) {
         LintiPageHeader(
             modifier = Modifier.padding(horizontal = 16.dp),
@@ -695,261 +582,6 @@ fun ImportReviewScreen(
             )
         }
 
-        if (isExpanded) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-            ) {
-                val widthPx = with(LocalDensity.current) { maxWidth.toPx() }.coerceAtLeast(1f)
-                val fraction = leftPaneFraction.coerceIn(0.28f, 0.62f)
-                Row(modifier = Modifier.fillMaxSize()) {
-                    Column(
-                        modifier = Modifier
-                            .weight(fraction)
-                            .fillMaxHeight()
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (hasNoticeSummary) {
-                            ReviewNoticeSummary(
-                                duplicateResult = duplicateResult,
-                                warnings = state.warnings,
-                                error = state.error,
-                                aiFailures = state.aiFailures,
-                                failedCount = state.failedCount,
-                                failedLabel = failedLabel,
-                                onSkipDuplicates = { showSkipDuplicatesConfirm = true },
-                            )
-                        }
-                        ReviewSourcePane(
-                            state = state,
-                            draftIndex = selectedDraftIndex,
-                            onOpenFull = { viewingSourceIndex = selectedDraftIndex },
-                        )
-                        TargetBankSection(
-                            selectedBankId = state.targetBankId,
-                            newBankName = state.newBankName,
-                            banks = banks.map { it.id to it.name },
-                            chapters = targetChapters,
-                            selectedChapterId = state.targetChapterId,
-                            onSelectBank = viewModel::updateImportTargetBank,
-                            onNewBankNameChange = viewModel::updateImportNewBankName,
-                            onSelectChapter = viewModel::updateImportTargetChapter,
-                            focusNewBankNameRequest = targetFocusRequestId,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .width(12.dp)
-                            .fillMaxHeight()
-                            .pointerInput(widthPx) {
-                                detectDragGestures { change, dragAmount ->
-                                    change.consume()
-                                    leftPaneFraction = (leftPaneFraction + dragAmount.x / widthPx)
-                                        .coerceIn(0.28f, 0.62f)
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight(0.72f)
-                                .clip(CircleShape)
-                                .background(palette.line),
-                        )
-                    }
-                    Column(
-                        modifier = Modifier
-                            .weight(1f - fraction)
-                            .fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            ReviewEditorModeSwitch(
-                                formSelected = reviewPaneTab,
-                                onSelectForm = { reviewPaneTab = true },
-                                onSelectList = { reviewPaneTab = false },
-                            )
-                            Spacer(Modifier.weight(1f))
-                            Text(
-                                text = "需修正 ${blockingAnalysis.count} · 待确认 ${pending.size} · 已确认 ${confirmed.size}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.textSecondary,
-                                maxLines = 1,
-                            )
-                        }
-                        if (reviewPaneTab) {
-                            val draft = state.drafts.getOrNull(selectedDraftIndex)
-                            if (draft == null) {
-                                EmptyState(title = "当前没有可校对题目")
-                            } else {
-                                val localId = draftLocalIds.getOrNull(selectedDraftIndex) ?: selectedDraftIndex.toLong()
-                                val focusHere = focusedDraftIndex == selectedDraftIndex
-                                val blockingReason = if (focusHere) {
-                                    focusedBlockingReason
-                                } else {
-                                    blockingIssuesByIndex[selectedDraftIndex]?.reason
-                                }
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                ) {
-                                    ReviewDraftSwitcher(
-                                        currentIndex = selectedDraftIndex,
-                                        totalCount = state.drafts.size,
-                                        sourceNumber = draft.sourceNumber,
-                                        onPrevious = { selectRelativeDraft(-1) },
-                                        onNext = { selectRelativeDraft(1) },
-                                        onSave = { saveSelectedDraftAndAdvance(advance = true) },
-                                        saveLabel = if (blockingAnalysis.issues.none { it.index != selectedDraftIndex }) {
-                                            "确认并完成"
-                                        } else {
-                                            "确认并下一题"
-                                        },
-                                    )
-                                    val dupMatch = duplicateResult.matches[selectedDraftIndex]
-                                    ReviewDraftFormCard(
-                                        draft = draft,
-                                        index = selectedDraftIndex,
-                                        state = state,
-                                        duplicateMatch = dupMatch,
-                                        blockingReason = blockingReason,
-                                        editorKey = localId,
-                                        focusTarget = if (focusHere) draftFocusTarget else DraftEditorFocusTarget.NONE,
-                                        focusRequestId = if (focusHere) draftFocusRequestId else 0,
-                                        onUpdate = { viewModel.updateImportDraft(selectedDraftIndex, it) },
-                                        onViewSource = { viewingSourceIndex = selectedDraftIndex },
-                                        onResolveConflict = { useExternal ->
-                                            viewModel.resolveSplitConflict(selectedDraftIndex, useExternal)
-                                        },
-                                    )
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        OutlinedActionButton(
-                                            text = "跳过此题",
-                                            compact = true,
-                                            onClick = { performBatchDelete(setOf(selectedDraftIndex)) },
-                                        )
-                                        if (dupMatch != null) {
-                                            OutlinedActionButton(
-                                                text = "确认重复并跳过",
-                                                compact = true,
-                                                onClick = {
-                                                    val removed = performBatchDelete(setOf(selectedDraftIndex))
-                                                    skippedDuplicateCount += removed
-                                                },
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.weight(1f).fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                item(key = "expanded-filter-chips") {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                    ) {
-                                        LintiFilterChip(
-                                            reviewFilter == ReviewFilter.BLOCKING,
-                                            { selectReviewFilter(ReviewFilter.BLOCKING) },
-                                            "需修正 ${blockingAnalysis.count}",
-                                        )
-                                        LintiFilterChip(
-                                            reviewFilter == ReviewFilter.PENDING,
-                                            { selectReviewFilter(ReviewFilter.PENDING) },
-                                            "待确认 ${pending.size}",
-                                        )
-                                        LintiFilterChip(
-                                            reviewFilter == ReviewFilter.DUPLICATE,
-                                            { selectReviewFilter(ReviewFilter.DUPLICATE) },
-                                            "重复 ${duplicateResult.duplicateCount}",
-                                        )
-                                        LintiFilterChip(
-                                            reviewFilter == ReviewFilter.ALL,
-                                            { selectReviewFilter(ReviewFilter.ALL) },
-                                            "全部 ${state.drafts.size}",
-                                        )
-                                    }
-                                }
-                                val listIndices = if (reviewFilter == ReviewFilter.ALL) {
-                                    orderedReviewDraftIndices()
-                                } else {
-                                    filteredDraftIndices
-                                }
-                                items(
-                                    listIndices,
-                                    key = { "expanded-draft-${draftLocalIds.getOrNull(it) ?: it}" },
-                                ) { index ->
-                                    val itemDraft = state.drafts.getOrNull(index) ?: return@items
-                                    val isFocused = index == selectedDraftIndex
-                                    LintiCard(
-                                        shapeRadius = 12.dp,
-                                        containerColor = if (isFocused) palette.primaryPale else palette.surface,
-                                        borderColor = if (isFocused) {
-                                            palette.primary.copy(alpha = 0.5f)
-                                        } else {
-                                            palette.line.copy(alpha = 0.65f)
-                                        },
-                                        onClick = {
-                                            selectedDraftIndex = index
-                                            reviewPaneTab = true
-                                        },
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = itemDraft.stem.ifBlank { "（空题干）" },
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = palette.textPrimary,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                                Text(
-                                                    text = buildList {
-                                                        add("#${itemDraft.sourceNumber.ifBlank { (index + 1).toString() }}")
-                                                        add(itemDraft.type.label)
-                                                        blockingIssuesByIndex[index]?.let { add("需修正") }
-                                                        if (itemDraft.needsReview) add("待确认") else add("已确认")
-                                                        if (duplicateResult.matches[index] != null) add("重复")
-                                                    }.joinToString(" · "),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = palette.textSecondary,
-                                                    maxLines = 1,
-                                                )
-                                            }
-                                            StatusPill(
-                                                text = if (itemDraft.needsReview) "待确认" else "已确认",
-                                                color = if (itemDraft.needsReview) palette.warning else palette.success,
-                                                background = if (itemDraft.needsReview) palette.warningSoft else palette.successSoft,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } else {
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f),
@@ -961,7 +593,7 @@ fun ImportReviewScreen(
             verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             item(key = "review-target-bank") {
-                ReviewTargetBar(
+                TargetBankSection(
                     selectedBankId = state.targetBankId,
                     newBankName = state.newBankName,
                     banks = banks.map { it.id to it.name },
@@ -1024,123 +656,32 @@ fun ImportReviewScreen(
                     )
                 }
             }
-            if (hasNoticeSummary) {
-                item(key = "review-notice-summary") {
-                    ReviewNoticeSummary(
-                        duplicateResult = duplicateResult,
-                        warnings = state.warnings,
-                        error = state.error,
-                        aiFailures = state.aiFailures,
-                        failedCount = state.failedCount,
-                        failedLabel = failedLabel,
+            if (duplicateResult.hasDuplicates) {
+                item(key = "review-duplicates") {
+                    DuplicateAlertBanner(
+                        result = duplicateResult,
                         onSkipDuplicates = { showSkipDuplicatesConfirm = true },
                     )
                 }
             }
-
-            val firstPendingIndex = blockingAnalysis.issues.firstOrNull()?.index
-                ?: pending.firstOrNull()?.first
-            if (reviewFilter == ReviewFilter.ALL &&
-                firstPendingIndex != null &&
-                firstPendingIndex != focusedDraftIndex
-            ) {
-                val firstDraft = state.drafts[firstPendingIndex]
-                val firstLocalId = draftLocalIds.getOrNull(firstPendingIndex) ?: firstPendingIndex.toLong()
-                val firstIssue = blockingIssuesByIndex[firstPendingIndex]
-                item(
-                    key = "review-first-pending-$firstLocalId",
-                    contentType = "review_first_pending",
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(palette.primaryPale.copy(alpha = 0.72f))
-                            .border(
-                                1.dp,
-                                palette.primary.copy(alpha = 0.38f),
-                                RoundedCornerShape(16.dp),
-                            )
-                            .padding(horizontal = 8.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "首道待处理 · 第 ${firstDraft.sourceNumber.ifBlank { (firstPendingIndex + 1).toString() }} 题",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.textPrimary,
-                                )
-                                firstIssue?.let { issue ->
-                                    Text(
-                                        text = issue.reason,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = palette.error,
-                                    )
-                                }
-                            }
-                            if (firstIssue != null) {
-                                OutlinedActionButton(
-                                    text = "定位修正",
-                                    compact = true,
-                                    onClick = { focusBlockingDraft(firstPendingIndex, firstIssue.reason) },
-                                )
-                            }
-                        }
-                        duplicateResult.matches[firstPendingIndex]?.let { DuplicateDraftTagRow(it) }
-                        QuestionDraftEditor(
-                            draft = firstDraft,
-                            index = firstPendingIndex,
-                            onChange = { viewModel.updateImportDraft(firstPendingIndex, it) },
-                            showConfirmActions = false,
-                            editorKey = firstLocalId,
-                        )
-                        state.ocrSource?.let { source ->
-                            OcrSourceRow(
-                                source = source,
-                                page = state.sourcePages[firstPendingIndex],
-                                snippet = firstDraft.rawSnippet,
-                                hasOriginal = state.hasOcrOriginal(firstPendingIndex),
-                                flat = true,
-                                onView = { viewingSourceIndex = firstPendingIndex },
-                            )
-                        }
-                        val firstProblem = state.splitProblems[firstPendingIndex]
-                        if (firstProblem is SplitDraftProblem.Conflict) {
-                            SplitConflictActions(
-                                problem = firstProblem,
-                                onUseExternal = {
-                                    viewModel.resolveSplitConflict(firstPendingIndex, useExternalAnswer = true)
-                                },
-                                onKeepInline = {
-                                    viewModel.resolveSplitConflict(firstPendingIndex, useExternalAnswer = false)
-                                },
-                            )
-                        }
-                        if (firstDraft.needsReview) {
-                            PrimaryActionButton(
-                                text = "确认此题",
-                                modifier = Modifier.fillMaxWidth(),
-                                onClick = {
-                                    val saved = viewModel.saveImportDraft(firstPendingIndex)
-                                    if (saved) {
-                                        viewModel.showMessage("已确认此题")
-                                    } else {
-                                        val reason = viewModel.importState.value.blockingAnalysis.issues
-                                            .firstOrNull { it.index == firstPendingIndex }
-                                            ?.reason
-                                            ?: "本题仍有问题，请继续检查"
-                                        focusBlockingDraft(firstPendingIndex, reason)
-                                    }
-                                },
-                            )
-                        }
-                    }
+            if (state.warnings.isNotEmpty()) {
+                item(key = "review-warnings") {
+                    WarningNote(
+                        message = state.warnings.joinToString("；"),
+                    )
+                }
+            }
+            if (state.error != null) {
+                item(key = "review-error") {
+                    WarningNote(message = state.error.orEmpty())
+                }
+            }
+            if (state.aiFailures.isNotEmpty()) {
+                item(key = "review-ai-failures") {
+                    ImportFailuresCard(
+                        failures = state.aiFailures,
+                        retainedCount = state.drafts.size,
+                    )
                 }
             }
 
@@ -1362,7 +903,7 @@ fun ImportReviewScreen(
                 }
                 if (confirmedExpanded) {
                     items(
-                        confirmed.filterNot { it.first == firstPendingIndex },
+                        confirmed,
                         key = { "confirmed-${draftLocalIds.getOrNull(it.first) ?: it.first}" },
                         contentType = { "confirmed_draft" },
                     ) { pair ->
@@ -1443,7 +984,7 @@ fun ImportReviewScreen(
                     }
                 }
                 items(
-                    pending.filterNot { it.first == firstPendingIndex },
+                    pending,
                     key = { "pending-${draftLocalIds.getOrNull(it.first) ?: it.first}" },
                     contentType = { "pending_draft" },
                 ) { pair ->
@@ -1503,7 +1044,6 @@ fun ImportReviewScreen(
                 }
             }
 
-        }
         }
 
         if (batchMode) {
@@ -2117,6 +1657,19 @@ private fun TargetBankSection(
     }
 }
 
+internal fun ImportUiState.hasOcrOriginal(index: Int): Boolean = when (ocrSource) {
+    OcrImportSource.IMAGE -> ocrPreviewImages(index).isNotEmpty()
+    OcrImportSource.PDF -> pdfPreviewPath != null
+    null -> false
+}
+
+internal fun ImportUiState.ocrPreviewImages(index: Int): List<String> {
+    if (sourcePages[index] != null) {
+        return listOfNotNull(originalImagePreviewPathFor(index))
+    }
+    return originalPreviewPaths.ifEmpty { listOfNotNull(originalPreviewPath) }
+}
+
 @Composable
 private fun OcrSourceRow(
     source: OcrImportSource,
@@ -2174,6 +1727,15 @@ private fun OcrSourceRow(
             rowContent()
         }
     }
+}
+
+internal fun ocrSourceLabel(source: OcrImportSource, page: Int?): String = when (source) {
+    OcrImportSource.IMAGE -> when {
+        page == null -> "来源：未定位原图"
+        page > 1 -> "来源：第 $page 张图"
+        else -> "来源：原图"
+    }
+    OcrImportSource.PDF -> page?.let { "来源：第 $it 页" } ?: "来源：未定位原页"
 }
 
 // 原文对照查看：全屏可缩放/平移/翻页查看原图或 PDF 原页（临时文件，不入库）
@@ -2470,6 +2032,19 @@ private fun OcrSourceViewer(
             }
         }
     }
+}
+
+internal fun formatReviewAnswer(type: QuestionType, answer: String): String {
+    val trimmed = answer.trim()
+    if (trimmed.isBlank()) return "—"
+    if (type == QuestionType.JUDGE) {
+        return when (trimmed.lowercase()) {
+            "true", "t", "yes", "y", "1", "对", "正确", "√" -> "正确"
+            "false", "f", "no", "n", "0", "错", "错误", "×" -> "错误"
+            else -> trimmed
+        }
+    }
+    return trimmed
 }
 
 private enum class ReviewFilter {

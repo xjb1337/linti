@@ -20,7 +20,6 @@ import {
 } from './state.js';
 import { renderAnswerSheet } from './sheet.js';
 import { renderMarkdown } from './markdown.js';
-import { patchChildren } from './dom-patch.js';
 
 const DESKTOP_MEDIA = '(min-width: 960px)';
 
@@ -221,7 +220,8 @@ export function createCompanionController(ctx = {}) {
     if (collapseBtn) {
       collapseBtn.setAttribute('aria-label', isDesktop ? '收起伴学栏' : '关闭伴学栏');
       collapseBtn.title = isDesktop ? '收起伴学栏 (G)' : '关闭 (Esc)';
-      patchChildren(collapseBtn, [icon(isDesktop ? 'panelRight' : 'close', { size: 17 })]);
+      clearChildren(collapseBtn);
+      collapseBtn.appendChild(icon(isDesktop ? 'panelRight' : 'close', { size: 17 }));
     }
   }
 
@@ -547,15 +547,15 @@ export function createCompanionController(ctx = {}) {
 
   function renderAiStatus() {
     if (!aiStatusEl) return;
-    const setStatus = (node) => patchChildren(aiStatusEl, node ? [node] : []);
+    clearChildren(aiStatusEl);
 
     if (!activeQuestion) {
-      setStatus(h('div', { className: 'companion-empty' }, '暂无当前题目'));
+      aiStatusEl.appendChild(h('div', { className: 'companion-empty' }, '暂无当前题目'));
       return;
     }
 
     if (aiState.status === 'idle' || aiState.status === 'loading') {
-      setStatus(
+      aiStatusEl.appendChild(
         h(
           'div',
           { className: 'ai-loading-card' },
@@ -567,7 +567,7 @@ export function createCompanionController(ctx = {}) {
     }
 
     if (aiState.status === 'unconfigured') {
-      setStatus(
+      aiStatusEl.appendChild(
         h(
           'div',
           { className: 'ai-guide-card' },
@@ -594,7 +594,7 @@ export function createCompanionController(ctx = {}) {
     }
 
     if (aiState.status === 'generating') {
-      setStatus(
+      aiStatusEl.appendChild(
         h(
           'div',
           { className: 'ai-generating-card' },
@@ -610,7 +610,7 @@ export function createCompanionController(ctx = {}) {
     }
 
     if (aiState.status === 'error') {
-      setStatus(
+      aiStatusEl.appendChild(
         h(
           'div',
           { className: 'ai-error-card' },
@@ -644,7 +644,7 @@ export function createCompanionController(ctx = {}) {
     }
 
     if (aiState.status === 'empty') {
-      setStatus(
+      aiStatusEl.appendChild(
         h(
           'div',
           { className: 'ai-empty-card' },
@@ -671,7 +671,7 @@ export function createCompanionController(ctx = {}) {
       if (cached.provider) metaParts.push(cached.provider);
       if (cached.model) metaParts.push(cached.model);
 
-      setStatus(
+      aiStatusEl.appendChild(
         h(
           'section',
           { className: 'ai-explanation-card' },
@@ -707,22 +707,20 @@ export function createCompanionController(ctx = {}) {
         ),
       );
     }
-    setStatus(null);
   }
 
   function renderAiThread() {
     if (!aiThreadEl) return;
-    const nodes = [];
+    clearChildren(aiThreadEl);
 
     if (aiState.messages.length === 0 && !aiState.followUpLoading && !aiState.followUpFailed) {
-      patchChildren(aiThreadEl, nodes);
       return;
     }
 
     for (const msg of aiState.messages) {
       const isUser = msg.role === 'USER';
       if (isUser) {
-        nodes.push(
+        aiThreadEl.appendChild(
           h(
             'div',
             { className: 'ai-msg is-user' },
@@ -731,7 +729,7 @@ export function createCompanionController(ctx = {}) {
           ),
         );
       } else {
-        nodes.push(
+        aiThreadEl.appendChild(
           h(
             'div',
             { className: 'ai-msg is-assistant' },
@@ -752,7 +750,7 @@ export function createCompanionController(ctx = {}) {
     }
 
     if (aiState.followUpLoading) {
-      nodes.push(
+      aiThreadEl.appendChild(
         h(
           'div',
           { className: 'ai-msg is-assistant' },
@@ -770,7 +768,7 @@ export function createCompanionController(ctx = {}) {
 
     if (aiState.followUpFailed) {
       const failed = aiState.followUpFailed;
-      nodes.push(
+      aiThreadEl.appendChild(
         h(
           'div',
           { className: 'ai-followup-error' },
@@ -795,8 +793,6 @@ export function createCompanionController(ctx = {}) {
         ),
       );
     }
-
-    patchChildren(aiThreadEl, nodes);
 
     window.requestAnimationFrame(() => {
       if (aiScrollEl) {
@@ -1043,14 +1039,12 @@ export function createCompanionController(ctx = {}) {
 
   function renderNoteClearButton() {
     if (!noteClearWrap) return;
+    clearChildren(noteClearWrap);
     const hasContent = Boolean(noteTextareaEl && noteTextareaEl.value.length > 0);
-    if (!hasContent) {
-      patchChildren(noteClearWrap, []);
-      return;
-    }
+    if (!hasContent) return;
 
     if (!noteClearConfirming) {
-      patchChildren(noteClearWrap, [
+      noteClearWrap.appendChild(
         h(
           'button',
           {
@@ -1070,11 +1064,11 @@ export function createCompanionController(ctx = {}) {
           },
           '清空',
         ),
-      ]);
+      );
       return;
     }
 
-    patchChildren(noteClearWrap, [
+    noteClearWrap.appendChild(
       h(
         'div',
         { className: 'note-clear-confirm' },
@@ -1104,7 +1098,7 @@ export function createCompanionController(ctx = {}) {
           '取消',
         ),
       ),
-    ]);
+    );
   }
 
   function updateNoteMeta() {

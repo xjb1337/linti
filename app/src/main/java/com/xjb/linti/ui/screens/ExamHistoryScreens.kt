@@ -57,6 +57,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.ExamAccuracyPoint
 import com.xjb.linti.domain.ExamHistoryDetail
 import com.xjb.linti.domain.ExamHistoryEntry
+import com.xjb.linti.domain.PracticeMode
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
 import com.xjb.linti.ui.components.LintiCard
@@ -74,8 +75,6 @@ import com.xjb.linti.ui.formatDuration
 import com.xjb.linti.ui.formatPercent
 import com.xjb.linti.ui.formatScore
 import com.xjb.linti.ui.formatShortDate
-import com.xjb.linti.ui.theme.LintiRadius
-import com.xjb.linti.ui.theme.LintiSpacing
 import kotlin.math.roundToInt
 
 // 模考历史只展示交卷时保存的成绩快照；加载中、空列表与读取失败分别呈现。
@@ -96,14 +95,14 @@ fun ExamHistoryScreen(
         LazyColumn(
         state = pageListState,
             contentPadding = PaddingValues(
-                start = LintiSpacing.md,
-                end = LintiSpacing.md,
+                start = 20.dp,
+                end = 20.dp,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = LintiSpacing.lg,
+                bottom = 24.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(11.dp),
         ) {
-            item(key = "exam-history-header") {
+            item {
                 LintiPageHeader(
                     title = "模考历史",
                     onBack = onBack,
@@ -121,21 +120,15 @@ fun ExamHistoryScreen(
                 )
             }
             if (accuracyPoints.any { it.accuracy != null }) {
-                item(key = "exam-accuracy-chart") {
-                    ExamAccuracyChartCard(
-                        points = accuracyPoints,
-                        modifier = Modifier.animateItem(),
-                    )
-                }
+                item { ExamAccuracyChartCard(points = accuracyPoints) }
             }
             when {
                 state.entries.isEmpty() && state.loading -> item {
-                    ExamHistoryStatusCard(title = "正在载入", modifier = Modifier.animateItem())
+                    ExamHistoryStatusCard(title = "正在载入")
                 }
                 state.entries.isEmpty() && state.failed -> item {
                     ExamHistoryStatusCard(
                         title = "读取失败",
-                        modifier = Modifier.animateItem(),
                         action = {
                             OutlinedActionButton(text = "重试", onClick = { viewModel.refreshExamHistory() }, compact = true)
                         },
@@ -144,7 +137,6 @@ fun ExamHistoryScreen(
                 state.entries.isEmpty() -> item {
                     ExamHistoryStatusCard(
                         title = "还没有模考记录",
-                        modifier = Modifier.animateItem(),
                         action = {
                             OutlinedActionButton(text = "返回练习", onClick = onBack, compact = true)
                         },
@@ -153,7 +145,6 @@ fun ExamHistoryScreen(
                 else -> items(state.entries, key = { it.sessionId }, contentType = { "exam_history_row" }) { entry ->
                     ExamHistoryRow(
                         entry = entry,
-                        modifier = Modifier.animateItem(),
                         onClick = { onOpenSession(entry.sessionId) },
                         onDelete = { pendingDeleteId = entry.sessionId },
                     )
@@ -195,22 +186,18 @@ private fun ExamHistoryStatusCard(
     title: String,
     message: String? = null,
     action: (@Composable () -> Unit)? = null,
-    modifier: Modifier = Modifier,
 ) {
-    EmptyState(title = title, message = message, action = action, modifier = modifier)
+    EmptyState(title = title, message = message, action = action)
 }
 
 // 「最近 10 次模考正确率」：横轴按场次等距（从旧到新），未知值断线、真实 0 照常画点。
 @Composable
-private fun ExamAccuracyChartCard(
-    points: List<ExamAccuracyPoint>,
-    modifier: Modifier = Modifier,
-) {
+private fun ExamAccuracyChartCard(points: List<ExamAccuracyPoint>) {
     val palette = LocalLintiPalette.current
     var selectedSessionId by rememberSaveable { mutableStateOf<Long?>(null) }
     val selected = points.firstOrNull { it.sessionId == selectedSessionId }
 
-    LintiCard(modifier = modifier) {
+    LintiCard {
         Column {
             Text(
                 text = "最近 10 次模考正确率",
@@ -227,12 +214,12 @@ private fun ExamAccuracyChartCard(
                     Text(
                         text = formatDateTime(point.submittedAt),
                         modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelMedium,
                         color = palette.textSecondary,
                     )
                     Text(
                         text = point.accuracy?.let(::formatPercent) ?: "—",
-                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.titleMedium,
                         color = palette.primary,
                     )
                 }
@@ -399,12 +386,11 @@ private fun examAccuracyPointDescription(point: ExamAccuracyPoint): String =
 @Composable
 private fun ExamHistoryRow(
     entry: ExamHistoryEntry,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onDelete: () -> Unit = {},
 ) {
     val palette = LocalLintiPalette.current
-    LintiCard(modifier = modifier, shapeRadius = LintiRadius.lg, onClick = onClick) {
+    LintiCard(shapeRadius = 15.dp, onClick = onClick) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -427,13 +413,13 @@ private fun ExamHistoryRow(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "交卷 ${formatDateTime(entry.submittedAt)}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary,
                     modifier = Modifier.weight(1f),
                 )
                 Text(
                     text = examHistoryScoreText(entry.score, entry.maxScore),
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.primary,
                 )
@@ -487,14 +473,14 @@ fun ExamHistoryDetailScreen(
         LazyColumn(
         state = pageListState,
             contentPadding = PaddingValues(
-                start = LintiSpacing.md,
-                end = LintiSpacing.md,
+                start = 20.dp,
+                end = 20.dp,
                 top = LocalEdgeToEdgeTopPadding.current,
-                bottom = LintiSpacing.lg,
+                bottom = 24.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item(key = "exam-detail-header") {
+            item {
                 LintiPageHeader(
                     title = "模考成绩",
                     onBack = onBack,
@@ -502,18 +488,12 @@ fun ExamHistoryDetailScreen(
             }
             when {
                 detail != null -> {
-                    item(key = "exam-detail-score") {
-                        ExamHistoryDetailScoreCard(detail, modifier = Modifier.animateItem())
-                    }
-                    item(key = "exam-detail-metrics") {
-                        ExamHistoryDetailMetrics(detail, modifier = Modifier.animateItem())
-                    }
+                    item { ExamHistoryDetailScoreCard(detail) }
+                    item { ExamHistoryDetailMetrics(detail) }
                     if (detail.typeStats.isNotEmpty()) {
-                        item(key = "exam-detail-stats-header") {
-                            SectionHeader(title = "分题型统计", trailing = "答对 / 总数", modifier = Modifier.animateItem())
-                        }
-                        item(key = "exam-detail-stats") {
-                            LintiCard(modifier = Modifier.animateItem()) {
+                        item { SectionHeader(title = "分题型统计", trailing = "完全答对 / 题数") }
+                        item {
+                            LintiCard {
                                 ExamHistoryDetailTypeStats(detail)
                             }
                         }
@@ -521,18 +501,18 @@ fun ExamHistoryDetailScreen(
                     // 旧场次没有原卷快照：保留成绩页，隐藏回看入口；
                     // 有原卷则「全部试题」恒可看，有错题再加「本场错题」
                     if (detail.hasPaper) {
-                        item(key = "exam-detail-all-questions") {
+                        item {
                             OutlinedActionButton(
                                 text = "全部试题",
-                                modifier = Modifier.fillMaxWidth().animateItem(),
+                                modifier = Modifier.fillMaxWidth(),
                                 onClick = { onReviewPaper(detail.sessionId, false) },
                             )
                         }
                         if (detail.wrongCount > 0) {
-                            item(key = "exam-detail-wrong-questions") {
+                            item {
                                 OutlinedActionButton(
                                     text = "本场错题",
-                                    modifier = Modifier.fillMaxWidth().animateItem(),
+                                    modifier = Modifier.fillMaxWidth(),
                                     onClick = { onReviewPaper(detail.sessionId, true) },
                                 )
                             }
@@ -540,12 +520,11 @@ fun ExamHistoryDetailScreen(
                     }
                 }
                 current == null || current.loading -> item {
-                    ExamHistoryStatusCard(title = "正在载入", modifier = Modifier.animateItem())
+                    ExamHistoryStatusCard(title = "正在载入")
                 }
                 current.failed -> item {
                     ExamHistoryStatusCard(
                         title = "读取失败",
-                        modifier = Modifier.animateItem(),
                         action = {
                             OutlinedActionButton(
                                 text = "重试",
@@ -558,7 +537,6 @@ fun ExamHistoryDetailScreen(
                     ExamHistoryStatusCard(
                         title = "没有找到这场记录",
                         message = "记录可能已被清理。",
-                        modifier = Modifier.animateItem(),
                         action = {
                             OutlinedActionButton(text = "返回列表", onClick = onBack)
                         },
@@ -570,24 +548,17 @@ fun ExamHistoryDetailScreen(
 }
 
 @Composable
-private fun ExamHistoryDetailScoreCard(
-    detail: ExamHistoryDetail,
-    modifier: Modifier = Modifier,
-) {
+private fun ExamHistoryDetailScoreCard(detail: ExamHistoryDetail) {
     val palette = LocalLintiPalette.current
     val passColor = when (detail.passed) {
         true -> palette.success
         false -> palette.error
         null -> palette.textPrimary
     }
-    LintiCard(
-        modifier = modifier,
-        containerColor = palette.surface,
-        borderColor = palette.hairlineStrong,
-    ) {
+    LintiCard(containerColor = palette.primaryPale, borderColor = palette.primarySoft) {
         Column {
             Text(
-                text = detail.bankName,
+                text = "${detail.bankName} · ${PracticeMode.EXAM.label}",
                 style = MaterialTheme.typography.labelMedium,
                 color = palette.textSecondary,
             )
@@ -597,13 +568,12 @@ private fun ExamHistoryDetailScoreCard(
                     text = detail.score?.let(::formatScore) ?: "—",
                     style = MaterialTheme.typography.headlineLarge.copy(
                         fontSize = MaterialTheme.typography.headlineLarge.fontSize * 2.2f,
-                        fontFeatureSettings = "tnum",
                     ),
                     color = passColor,
                 )
                 Text(
                     text = " / ${detail.maxScore?.let(::formatScore) ?: "—"} 分",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                    style = MaterialTheme.typography.bodyMedium,
                     color = palette.textSecondary,
                     modifier = Modifier.padding(bottom = 9.dp),
                 )
@@ -627,7 +597,7 @@ private fun ExamHistoryDetailScoreCard(
             Spacer(Modifier.height(10.dp))
             Text(
                 text = "开始 ${formatDateTime(detail.startedAt)} · 交卷 ${formatDateTime(detail.submittedAt)}",
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary,
             )
             Spacer(Modifier.height(3.dp))
@@ -636,7 +606,7 @@ private fun ExamHistoryDetailScoreCard(
                     "用时 " + (detail.durationSeconds?.let(::formatDuration) ?: "—"),
                     detail.totalQuestions?.let { "共 $it 题" },
                 ).joinToString(" · "),
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                style = MaterialTheme.typography.labelSmall,
                 color = palette.textSecondary,
             )
         }
@@ -644,13 +614,9 @@ private fun ExamHistoryDetailScoreCard(
 }
 
 @Composable
-private fun ExamHistoryDetailMetrics(
-    detail: ExamHistoryDetail,
-    modifier: Modifier = Modifier,
-) {
+private fun ExamHistoryDetailMetrics(detail: ExamHistoryDetail) {
     val palette = LocalLintiPalette.current
     MetricStrip(
-        modifier = modifier,
         items = listOf(
             MetricItem("${detail.correctCount}", "正确", palette.success),
             MetricItem("${detail.wrongCount}", "错误", palette.error),
@@ -662,7 +628,7 @@ private fun ExamHistoryDetailMetrics(
 
 @Composable
 private fun ExamHistoryDetailTypeStats(detail: ExamHistoryDetail) {
-    Column(verticalArrangement = Arrangement.spacedBy(LintiSpacing.sm)) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         detail.typeStats.filter { it.total > 0 }.forEach { stats ->
             TypeStatsRow(stats)
         }
