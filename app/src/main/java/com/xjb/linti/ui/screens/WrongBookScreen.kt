@@ -23,7 +23,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
@@ -53,6 +52,7 @@ import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiCollapsingPage
 import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
+import com.xjb.linti.ui.components.LintiSnackbarHost
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.StatusPill
@@ -121,12 +121,7 @@ fun WrongBookScreen(
                 }
             },
             onDetail = { detailQuestionId = it },
-        )
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 12.dp),
+            snackbarHostState = snackbarHostState,
         )
     }
     detailQuestionId?.let { id -> QuestionExplanationDetail(id, viewModel) { detailQuestionId = null } }
@@ -144,6 +139,7 @@ internal fun WrongBookContent(
     onRemove: (Long) -> Unit,
     now: Long = System.currentTimeMillis(),
     onDetail: (Long) -> Unit = {},
+    snackbarHostState: SnackbarHostState? = null,
 ) {
     var bankFilter by rememberSaveable(initialBankId) { mutableStateOf(initialBankId) }
     var timeFilter by rememberSaveable { mutableStateOf(WrongTimeFilter.ALL) }
@@ -353,12 +349,13 @@ internal fun WrongBookContent(
     val pageListState = rememberLazyListState()
     LintiCollapsingPage("错题本", pageListState, onBack = onBack) {
         Column(Modifier.fillMaxSize()) {
-            LazyColumn(
-                modifier = Modifier.weight(1f),
-                state = pageListState,
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = pageListState,
+                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = LocalEdgeToEdgeTopPadding.current, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                 item { LintiPageHeader(title = "错题本", subtitle = selectedBankName ?: "全部题库", onBack = onBack) }
                 item(key = "wrong-filter-summary", contentType = "controls") {
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -410,6 +407,15 @@ internal fun WrongBookContent(
                             onDetail = { onDetail(item.wrongItem.questionId) },
                         )
                     }
+                }
+                }
+                if (snackbarHostState != null) {
+                    LintiSnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 4.dp),
+                    )
                 }
             }
             if (!showMastered && filtered.isNotEmpty()) {

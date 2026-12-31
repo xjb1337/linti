@@ -171,8 +171,10 @@ export function createApiClient(callbacks = {}) {
       signal: controller.signal,
     };
 
+    const upperMethod = String(method || 'GET').toUpperCase();
     const scope = callbacks.getSessionScope?.();
-    if (scope && path.startsWith('/api/exam/') && method !== 'GET') {
+    const isAuthEntry = path === '/api/auth/pair' || path === '/api/auth/logout';
+    if (scope && upperMethod !== 'GET' && upperMethod !== 'HEAD' && !isAuthEntry) {
       init.headers['X-Linti-Session-Scope'] = scope;
     }
 
@@ -660,8 +662,16 @@ export function createApiClient(callbacks = {}) {
       });
     },
 
-    discardExamDraft(draftId) {
-      return request(`/api/exam/drafts/${encodeURIComponent(String(draftId))}`, {
+    discardExamDraft(draftId, baseRevision = null) {
+      const qs = new URLSearchParams();
+      if (baseRevision !== undefined && baseRevision !== null && baseRevision !== '') {
+        const rev = Number(baseRevision);
+        if (Number.isFinite(rev) && rev >= 0) {
+          qs.set('baseRevision', String(Math.floor(rev)));
+        }
+      }
+      const query = qs.toString();
+      return request(`/api/exam/drafts/${encodeURIComponent(String(draftId))}${query ? `?${query}` : ''}`, {
         method: 'DELETE',
       });
     },
@@ -763,6 +773,7 @@ export function createApiClient(callbacks = {}) {
       }
       const AUTH_PROBE_COOLDOWN_MS = 60_000;
       const DEGRADED_RETRY_DELAY_MS = 60_000;
+      const DEGRADE_AFTER_ERRORS = 3;
       const DEGRADED_MESSAGE = '实时同步连接数已满或受限，仍可手动刷新';
 
       let closed = false;
@@ -772,6 +783,7 @@ export function createApiClient(callbacks = {}) {
       let consecutiveErrors = 0;
       let probingAuth = false;
       let authValidConfirmed = false;
+      let degradedEmitted = false;
       let lastAuthProbeAt = 0;
       let lastRev = Number(sinceRev || 0);
 
@@ -797,6 +809,7 @@ export function createApiClient(callbacks = {}) {
       }
 
       function emitDegraded() {
+        degradedEmitted = true;
         onStatus?.('degraded', {
           consecutiveErrors,
           reason: 'SSE_RESTRICTED',
@@ -817,19 +830,23 @@ export function createApiClient(callbacks = {}) {
           if (payload && payload.authenticated === false) {
             closed = true;
             clearRetry();
+            cleanupVisibility();
             onUnauthorized?.(new ApiError('会话已失效，请重新配对', 401, 'UNAUTHORIZED', payload));
             return;
           }
           if (payload && payload.authenticated === true) {
             authValidConfirmed = true;
             lastAuthProbeAt = now();
-            emitDegraded();
-            nextDelay = DEGRADED_RETRY_DELAY_MS;
+            if (consecutiveErrors >= DEGRADE_AFTER_ERRORS) {
+              emitDegraded();
+              nextDelay = DEGRADED_RETRY_DELAY_MS;
+            }
           }
         } catch (err) {
           if (err?.code === 'SESSION_CHANGED' || err?.status === 401) {
             closed = true;
             clearRetry();
+            cleanupVisibility();
             return;
           }
         } finally {
@@ -842,13 +859,52 @@ export function createApiClient(callbacks = {}) {
         if (closed) return;
         consecutiveErrors += 1;
         const currentNow = now();
-        if (authValidConfirmed && currentNow - lastAuthProbeAt < AUTH_PROBE_COOLDOWN_MS) {
+        if (degradedEmitted && authValidConfirmed && currentNow - lastAuthProbeAt < AUTH_PROBE_COOLDOWN_MS) {
           emitDegraded();
           schedule(DEGRADED_RETRY_DELAY_MS);
           return;
         }
         onStatus?.('error', { consecutiveErrors, reason: null, message: '' });
-        probeAuthOnFailure();
+        if (
+          consecutiveErrors === 1 ||
+          consecutiveErrors >= DEGRADE_AFTER_ERRORS ||
+          !authValidConfirmed ||
+          currentNow - lastAuthProbeAt >= AUTH_PROBE_COOLDOWN_MS
+        ) {
+          probeAuthOnFailure();
+        } else {
+          schedule();
+        }
+      }
+
+      function reconnectNow() {
+        if (closed) return;
+        const isOpen = es && es.readyState === 1;
+        const isConnecting = es && es.readyState === 0;
+        if (isOpen || isConnecting) return;
+        clearRetry();
+        retryIdx = 0;
+        consecutiveErrors = 0;
+        authValidConfirmed = false;
+        degradedEmitted = false;
+        lastAuthProbeAt = 0;
+        connect();
+      }
+
+      function onVisibilityChange() {
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          reconnectNow();
+        }
+      }
+
+      function cleanupVisibility() {
+        if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+          document.removeEventListener('visibilitychange', onVisibilityChange);
+        }
+      }
+
+      if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', onVisibilityChange);
       }
 
       function connect() {
@@ -866,6 +922,7 @@ export function createApiClient(callbacks = {}) {
           retryIdx = 0;
           consecutiveErrors = 0;
           authValidConfirmed = false;
+          degradedEmitted = false;
           lastAuthProbeAt = 0;
           onStatus?.('open', { consecutiveErrors: 0, reason: null, message: '' });
         };
@@ -894,9 +951,11 @@ export function createApiClient(callbacks = {}) {
 
       return {
         getLastRev: () => lastRev,
+        reconnectNow,
         close() {
           closed = true;
           clearRetry();
+          cleanupVisibility();
           if (es) {
             try { es.close(); } catch { /* ignore */ }
             es = null;

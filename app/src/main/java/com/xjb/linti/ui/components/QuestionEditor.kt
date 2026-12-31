@@ -159,8 +159,8 @@ internal fun QuestionDraftEditor(
             val palette = LocalLintiPalette.current
             val isSharedOptions = draft.groupType == QuestionGroupType.SHARED_OPTIONS
             val isXPair = draft.isXPairMatch
-            val xPairFg = if (palette.background.luminance() < 0.25f) Color(0xFF5EEAD4) else Color(0xFF0F766E)
-            val xPairBg = if (palette.background.luminance() < 0.25f) Color(0xFF133330) else Color(0xFFE6F4F2)
+            val xPairFg = palette.xPairAccent
+            val xPairBg = palette.xPairSoft
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {

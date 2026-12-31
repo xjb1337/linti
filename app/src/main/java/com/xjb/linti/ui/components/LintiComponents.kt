@@ -57,6 +57,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -1090,6 +1093,27 @@ fun SettingSwitchRow(
                 uncheckedTrackColor = palette.surfaceHigh,
                 uncheckedBorderColor = palette.line,
             ),
+        )
+    }
+}
+
+@Composable
+fun LintiSnackbarHost(
+    hostState: SnackbarHostState,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    SnackbarHost(
+        hostState = hostState,
+        modifier = modifier,
+    ) { data ->
+        Snackbar(
+            snackbarData = data,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            shape = RoundedCornerShape(16.dp),
+            containerColor = palette.heroContainer,
+            contentColor = palette.onHeroContainer,
+            actionColor = palette.heroAccent,
         )
     }
 }

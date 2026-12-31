@@ -77,6 +77,7 @@ import {
   renderFlashcardsView,
   handleFlashcardsKeydown,
   resetFlashcardViewCache,
+  shouldSuppressFlashcardSyncEvent,
 } from './flashcards.js';
 import {
   renderPapersView,
@@ -250,12 +251,19 @@ function updateThemeControlsState() {
 
 function applyServerPreferences(prefs) {
   if (!prefs || typeof prefs !== 'object') return;
+  const nextMasteryThreshold = !('masteryThreshold' in prefs)
+    ? state.preferences.masteryThreshold
+    : (prefs.masteryThreshold === null || prefs.masteryThreshold === undefined
+      ? null
+      : (Number.isFinite(Number(prefs.masteryThreshold)) && Number(prefs.masteryThreshold) > 0
+        ? Math.floor(Number(prefs.masteryThreshold))
+        : null));
   state.preferences = {
     ...state.preferences,
     autoAdvanceOnCorrect: prefs.autoAdvanceOnCorrect !== false,
     autoAdvanceDelayMs: Number(prefs.autoAdvanceDelayMs) || 1200,
     eyeCarePaperMode: Boolean(prefs.eyeCarePaperMode),
-    masteryThreshold: Number(prefs.masteryThreshold) || 2,
+    masteryThreshold: nextMasteryThreshold,
     skipMasteredInPractice: prefs.skipMasteredInPractice !== false,
     shufflePracticeOptions: Boolean(prefs.shufflePracticeOptions),
   };
@@ -402,9 +410,12 @@ function startSyncStream() {
       const lowerTopic = topic.toLowerCase();
       const isStaleInit = lowerTopic === 'init' && Boolean(data.stale);
       if (isStaleInit || lowerTopic === 'flashcards' || lowerTopic === 'questions' || lowerTopic === 'banks') {
-        resetFlashcardViewCache();
-        if (state.route === 'flashcards') {
-          renderRouteContent();
+        const suppressEcho = !isStaleInit && lowerTopic === 'flashcards' && shouldSuppressFlashcardSyncEvent();
+        if (!suppressEcho) {
+          resetFlashcardViewCache();
+          if (state.route === 'flashcards') {
+            renderRouteContent();
+          }
         }
       }
       if (isStaleInit || lowerTopic === 'questions' || lowerTopic === 'banks') {
@@ -1741,7 +1752,7 @@ function mountQuizWorkspace() {
         if (target.state) target.state.note = content;
       }
       const hasNote = Boolean(content && String(content).trim());
-      const activeQ = currentQuizQuestion();
+      const activeQ = getCurrentQuestion();
       if (quizMainHostEl && state.route === 'quiz' && activeQ && String(activeQ.id) === String(questionId)) {
         const noteBtn = quizMainHostEl.querySelector('[data-quiz-action="note"]');
         if (noteBtn) {
@@ -1763,7 +1774,7 @@ function mountQuizWorkspace() {
       if (target) {
         target.hasAiExplanation = Boolean(hasExplanation);
       }
-      const activeQ = currentQuizQuestion();
+      const activeQ = getCurrentQuestion();
       if (quizMainHostEl && state.route === 'quiz' && activeQ && String(activeQ.id) === String(questionId)) {
         const aiBtn = quizMainHostEl.querySelector('[data-quiz-action="ai"]');
         if (aiBtn) {
@@ -2164,7 +2175,7 @@ function openBankPicker() {
     if (String(nextBankId) === String(state.activeBankId)) return;
     state.activeBankId = nextBankId;
     state.selectedMode = null;
-    resetFlashcardViewCache();
+    resetFlashcardViewCache({ resetScope: true });
     resetPapersViewCache();
     resetLibraryCacheForBankChange();
     await loadBankMeta(nextBankId, true);
@@ -2478,6 +2489,7 @@ function renderPair() {
 
 function renderOverlays() {
   if (!overlayRoot) return;
+  closeOverlayModals(overlayRoot);
   clearChildren(overlayRoot);
 
   if (state.shortcutsOpen) {
@@ -3066,6 +3078,11 @@ document.addEventListener('visibilitychange', () => {
   } else if (state.view !== 'boot') {
     recordUserActivity();
     checkHeartbeat();
+    if (syncStream && typeof syncStream.reconnectNow === 'function') {
+      syncStream.reconnectNow();
+    } else if (state.view === 'app') {
+      startSyncStream();
+    }
   }
 });
 
