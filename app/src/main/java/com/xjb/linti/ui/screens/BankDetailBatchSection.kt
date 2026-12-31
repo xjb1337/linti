@@ -132,6 +132,10 @@ fun BankDetailBatchSection(
         )
     }
 
+    val needsReviewIds = remember(questions) {
+        questions.asSequence().filter { it.needsReview }.mapTo(HashSet()) { it.id }
+    }
+
     val filtered = remember(questions, activeFilter, masteredIds) {
         filterBankQuestions(questions, activeFilter, masteredIds)
     }
@@ -274,8 +278,8 @@ fun BankDetailBatchSection(
                             .fillMaxWidth()
                             .testTag("bank-batch-move-bank-btn"),
                     )
-                    val selectedReviewIds = selectedIds.filterTo(HashSet()) { id ->
-                        questions.any { it.id == id && it.needsReview }
+                    val selectedReviewIds = remember(selectedIds, needsReviewIds) {
+                        selectedIds.filterTo(HashSet()) { it in needsReviewIds }
                     }
                     if (selectedReviewIds.isNotEmpty()) {
                         OutlinedActionButton(

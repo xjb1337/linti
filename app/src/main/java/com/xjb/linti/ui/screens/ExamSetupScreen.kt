@@ -80,10 +80,12 @@ fun ExamSetupScreen(
     var passScoreText by remember(bankId) { mutableStateOf("60") }
     var starting by remember(bankId) { mutableStateOf(false) }
     var showDiscardConfirm by remember(bankId) { mutableStateOf(false) }
+    var skippedMasteredCount by remember(bankId) { mutableStateOf(0) }
     val bankName = banks.firstOrNull { it.id == bankId }?.name ?: "题库"
 
     LaunchedEffect(bankId) {
         val setup = viewModel.examSetupData(bankId)
+        skippedMasteredCount = viewModel.skippedMasteredExamCount(bankId)
         available = QuestionDisplayType.entries.associateWith { setup.countAvailable(it) }
         countInputs = QuestionDisplayType.entries.associateWith { setup.config.countFor(it).toString() }
         pointsInputs = QuestionDisplayType.entries.associateWith { formatScore(setup.config.pointsFor(it)) }
@@ -196,6 +198,11 @@ fun ExamSetupScreen(
                 item {
                     EmptyState(
                         title = "暂无可组卷题目",
+                        message = if (skippedMasteredCount > 0) {
+                            "已自动跳过 $skippedMasteredCount 道已斩题，可在学习设置中关闭跳过已斩题"
+                        } else {
+                            null
+                        },
                         action = {
                             OutlinedActionButton(text = "返回题库", onClick = onBack, compact = true)
                         },
@@ -226,7 +233,14 @@ fun ExamSetupScreen(
                         )
                     }
                 }
-                Text("按可用题量分配，预设及格线为总分的 60%", style = MaterialTheme.typography.labelSmall)
+                Text(
+                    text = if (skippedMasteredCount > 0) {
+                        "按可用题量分配，预设及格线为总分的 60% · 已跳过 $skippedMasteredCount 道已斩题"
+                    } else {
+                        "按可用题量分配，预设及格线为总分的 60%"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                )
             }
             item {
                 SectionHeader(title = "题型与分值", trailing = "共 ${availableQuestionCount ?: "—"} 题")
@@ -454,6 +468,7 @@ fun ExamSetupScreen(
                                     onQuiz()
                                 } else {
                                     val refreshed = viewModel.examSetupData(bankId)
+                                    skippedMasteredCount = viewModel.skippedMasteredExamCount(bankId)
                                     available = QuestionDisplayType.entries.associateWith { refreshed.countAvailable(it) }
                                     viewModel.showMessage(result.message ?: "无法开始考试")
                                 }

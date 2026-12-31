@@ -19,15 +19,7 @@ object ExamEligibility {
     }
 
     private fun validChoiceAnswer(question: Question): Boolean {
-        val effectiveOptions = if (
-            question.groupType == QuestionGroupType.SHARED_OPTIONS &&
-            question.options.isEmpty() &&
-            question.sharedOptions.isNotEmpty()
-        ) {
-            question.sharedOptions
-        } else {
-            question.options
-        }
+        val effectiveOptions = question.effectiveOptions()
         val labels = effectiveOptions.map { it.label.uppercase(Locale.ROOT) }
         if (labels.size < 2 || labels.distinct().size != labels.size ||
             labels.any { it.length != 1 || it[0] !in AnswerNormalizer.ANSWER_LETTERS } ||

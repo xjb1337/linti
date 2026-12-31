@@ -140,6 +140,28 @@ class FlashcardAnswerTest {
         assertTrue(withoutExplanation is FlashcardAnswer.Resolved)
     }
 
+    @Test
+    fun `shared options fallback and labels beyond H resolve cleanly`() {
+        val shared = ('A'..'J').map { QuestionOption(it.toString(), "共用选项 $it") }
+        val xPair = Question(
+            type = QuestionType.MULTI,
+            stem = "请选出匹配项",
+            options = emptyList(),
+            sharedOptions = shared,
+            groupType = QuestionGroupType.SHARED_OPTIONS,
+            answer = "I, J",
+            explanation = "解析",
+        )
+        assertEquals(shared, xPair.effectiveOptions())
+        assertEquals(
+            FlashcardAnswer.Resolved(
+                highlightedLabels = setOf("I", "J"),
+                explanation = "解析",
+            ),
+            resolveFlashcardAnswer(xPair),
+        )
+    }
+
     private fun question(
         type: QuestionType,
         answer: String,

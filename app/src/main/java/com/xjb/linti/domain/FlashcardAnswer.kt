@@ -33,7 +33,7 @@ private fun resolveChoice(
 ): FlashcardAnswer {
     val answer = Normalizer.normalize(question.answer, Normalizer.Form.NFKC)
         .uppercase(Locale.ROOT)
-    if (answer.isEmpty() || answer.any { it !in 'A'..'H' && !it.isWhitespace() && it !in CHOICE_SEPARATORS }) {
+    if (answer.isEmpty() || answer.any { it !in AnswerNormalizer.ANSWER_LETTERS && !it.isWhitespace() && it !in CHOICE_SEPARATORS }) {
         return FlashcardAnswer.Unresolvable(question.answer, explanation)
     }
 
@@ -44,7 +44,7 @@ private fun resolveChoice(
         return FlashcardAnswer.Unresolvable(question.answer, explanation)
     }
 
-    val optionLabels = question.options.map { normalizeLabel(it.label) }.toSet()
+    val optionLabels = question.effectiveOptions().map { normalizeLabel(it.label) }.toSet()
     if (!optionLabels.containsAll(letters)) {
         return FlashcardAnswer.Unresolvable(question.answer, explanation)
     }

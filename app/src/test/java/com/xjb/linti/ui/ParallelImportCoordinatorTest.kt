@@ -14,7 +14,6 @@ import com.xjb.linti.data.import.AiClient
 import com.xjb.linti.data.import.AiConfigurationException
 import com.xjb.linti.data.import.AiParseResult
 import com.xjb.linti.data.import.DocumentKind
-import com.xjb.linti.data.import.PdfImportDecision
 import com.xjb.linti.domain.DraftQuestion
 import com.xjb.linti.domain.ImportJob
 import com.xjb.linti.domain.ImportMethod
@@ -88,14 +87,14 @@ class ParallelImportCoordinatorTest {
                 val override = aiClientProviderOverride
                 if (override != null) override() else fakeAiClient
             },
-            queryDisplayName = { uri -> uri.lastPathSegment?.substringAfterLast('/') },
+            queryDisplayName = { uri -> uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast('\\') },
             releaseQuestionImages = {},
             onMessage = { msg -> messageHistory.update { it + msg } },
         )
     }
 
     @After
-    fun tearDown() = runBlocking {
+    fun tearDown(): Unit = runBlocking {
         fakeAiClient.releaseAll()
         coordinator.onCleared()
         scope.cancel()
@@ -336,7 +335,7 @@ class ParallelImportCoordinatorTest {
     // ===== 3. Queue capacity cap (MAX_IN_FLIGHT_IMPORTS = 6) =====
 
     @Test
-    fun queueCapacityCapRejectsSeventhTaskExplicitly() = runBlocking {
+    fun queueCapacityCapRejectsSeventhTaskExplicitly(): Unit = runBlocking {
         assertEquals(6, ImportOcrCoordinator.MAX_IN_FLIGHT_IMPORTS)
         val gates = (1..6).map { idx -> fakeAiClient.hold("q$idx.pdf") }
 
@@ -450,6 +449,8 @@ class ParallelImportCoordinatorTest {
 
             // User opens an active review draft after the foreground task started
             assertTrue(coordinator.importFromText(SINGLE_QUESTION_TEXT, ImportMethod.LOCAL_ONLY))
+            val pendingJobId = db.importJobDao().getAll().first { it.status == ImportStatus.REVIEW.name }.id
+            assertTrue(coordinator.openImportJobForReview(pendingJobId))
             val activeJobId = coordinator.importState.value.jobId
             val activeStem = coordinator.importState.value.drafts.single().stem
             assertNotNull(activeJobId)
@@ -478,7 +479,7 @@ class ParallelImportCoordinatorTest {
     // ===== 5. Per-task cancel, cancelAll, background, dismiss, clearError =====
 
     @Test
-    fun perTaskControlsManageRunningQueuedAndFailedTasksIndependently() = runBlocking {
+    fun perTaskControlsManageRunningQueuedAndFailedTasksIndependently(): Unit = runBlocking {
         val gate1 = fakeAiClient.hold("c1.pdf")
         val gate2 = fakeAiClient.hold("c2.pdf")
         val gate3 = fakeAiClient.hold("c3.pdf")
@@ -564,7 +565,7 @@ class ParallelImportCoordinatorTest {
     // ===== 6. Per-task failure & retry =====
 
     @Test
-    fun perTaskFailureIsolatesRetryAndQueueFullRetryPreservesFailedEntry() = runBlocking {
+    fun perTaskFailureIsolatesRetryAndQueueFullRetryPreservesFailedEntry(): Unit = runBlocking {
         val gateKeep = fakeAiClient.hold("keep.pdf")
         fakeAiClient.failWith("fail1.pdf", IOException("timeout 1"), attempt = 1)
         fakeAiClient.failWith("fail2.pdf", IOException("timeout 2"), attempt = 1)
@@ -731,7 +732,7 @@ class ParallelImportCoordinatorTest {
     // ===== 8. cleanStaleAiImportFiles =====
 
     @Test
-    fun cleanStaleAiImportFilesDeletesOnlyUnreferencedStaleFilesAndAbortsOnCorruptDraft() = runBlocking {
+    fun cleanStaleAiImportFilesDeletesOnlyUnreferencedStaleFilesAndAbortsOnCorruptDraft(): Unit = runBlocking {
         // Wait for init's async cleanup (on missing ai_import) so it cannot race file creation or cleanupRunning.
         withTimeout(TIMEOUT_MS) {
             scope.coroutineContext[Job]!!.children.toList().forEach { it.join() }

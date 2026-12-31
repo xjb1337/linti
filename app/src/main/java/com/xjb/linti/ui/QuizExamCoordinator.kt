@@ -238,7 +238,7 @@ internal class QuizExamCoordinator(
         mode: PracticeMode,
         questions: List<Question>,
         masteredIds: Set<Long>,
-        bookmarkedIds: Set<Long> = emptySet(),
+        bookmarkedIds: Set<Long>? = null,
         startIndex: Int = 0,
         answers: Map<Long, String> = emptyMap(),
         committedIds: Set<Long> = emptySet(),
@@ -252,6 +252,16 @@ internal class QuizExamCoordinator(
         seed: Long = resume?.shuffleSeed ?: newPracticeSeed(),
     ): List<QuizQuestion> {
         val quizQuestions = preBuiltQuizQuestions ?: buildPracticeQuestions(questions, seed)
+        val resolvedBookmarkedIds = bookmarkedIds ?: run {
+            val batchIds = quizQuestions.mapTo(HashSet()) { it.questionId }
+            if (batchIds.isEmpty()) {
+                emptySet()
+            } else if (bankId != null) {
+                repository.getFavoriteIdsForBank(bankId).intersect(batchIds)
+            } else {
+                repository.getAllFavoriteIds().intersect(batchIds)
+            }
+        }
         // 题目被编辑后不把旧选项、旧作答套给新题面。仅记录版本值，不复制图片和正文。
         val versions = withContext(Dispatchers.Default) {
             quizQuestions.associate { q ->
@@ -281,7 +291,7 @@ internal class QuizExamCoordinator(
             mode = mode,
             questions = quizQuestions,
             config = ExamConfig(passScore = 0.0),
-            bookmarkedIds = bookmarkedIds,
+            bookmarkedIds = resolvedBookmarkedIds,
             startIndex = startIndex,
             answers = answers.filterKeys { it in previous } + restored,
             committedIds = committedIds.intersect(previous) + savedCommitted,
@@ -480,9 +490,11 @@ internal class QuizExamCoordinator(
     }
 
     suspend fun topicSetupData(): TopicSetupData = withContext(Dispatchers.IO) {
+        val allQuestions = repository.getQuestionsForTopicSetup()
+        val masteredIds = if (shouldSkipMastered()) repository.getMasteredQuestionIds() else emptySet()
         TopicSetupData(
             banks = repository.getBanks(),
-            questions = repository.getAllQuestions(),
+            questions = filterMasteredQuestions(allQuestions, masteredIds),
             chapters = repository.getAllChapters(),
         )
     }
@@ -534,7 +546,7 @@ internal class QuizExamCoordinator(
         if (bankIds.isEmpty()) return QuizStartResult(false, "请选择至少一个题库")
         if (types.isEmpty()) return QuizStartResult(false, "请选择至少一个题型")
         val candidates = TopicPractice.eligibleQuestions(
-            allQuestions = repository.getAllQuestions(),
+            allQuestions = repository.getQuestionsForTopicSetupByBanks(bankIds),
             bankIds = bankIds,
             types = types,
             chapterIds = chapterIds,
@@ -542,10 +554,12 @@ internal class QuizExamCoordinator(
         val masteredIds = repository.getMasteredQuestionIds()
         val filteredCandidates = filterMasteredQuestions(candidates, masteredIds)
         if (filteredCandidates.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
-        val drawn = when (val result = TopicPractice.drawQuestions(filteredCandidates, minOf(count, filteredCandidates.size), random)) {
+        val drawResult = when (val result = TopicPractice.drawQuestions(filteredCandidates, minOf(count, filteredCandidates.size), random)) {
             is TopicDrawResult.Failure -> return QuizStartResult(false, result.message)
-            is TopicDrawResult.Success -> result.questions
+            is TopicDrawResult.Success -> result
         }
+        val drawn = repository.getQuestionsByIds(drawResult.questions.map { it.id })
+        if (drawn.isEmpty()) return QuizStartResult(false, "所选题目已失效")
         val bankId = bankIds.singleOrNull()
         val bankName = bankId?.let { repository.getBank(it)?.name } ?: "专项练习"
         launchPracticeQuiz(
@@ -555,7 +569,7 @@ internal class QuizExamCoordinator(
             questions = drawn,
             masteredIds = masteredIds,
         )
-        return QuizStartResult(true)
+        return QuizStartResult(true, warnings = listOfNotNull(drawResult.warning))
     }
 
     suspend fun startTopicQuizByDisplayType(
@@ -568,7 +582,7 @@ internal class QuizExamCoordinator(
         if (bankIds.isEmpty()) return QuizStartResult(false, "请选择至少一个题库")
         if (displayTypes.isEmpty()) return QuizStartResult(false, "请选择至少一个题型")
         val candidates = TopicPractice.eligibleQuestionsByDisplayType(
-            allQuestions = repository.getAllQuestions(),
+            allQuestions = repository.getQuestionsForTopicSetupByBanks(bankIds),
             bankIds = bankIds,
             displayTypes = displayTypes,
             chapterIds = chapterIds,
@@ -576,10 +590,12 @@ internal class QuizExamCoordinator(
         val masteredIds = repository.getMasteredQuestionIds()
         val filteredCandidates = filterMasteredQuestions(candidates, masteredIds)
         if (filteredCandidates.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
-        val drawn = when (val result = TopicPractice.drawQuestions(filteredCandidates, minOf(count, filteredCandidates.size), random)) {
+        val drawResult = when (val result = TopicPractice.drawQuestions(filteredCandidates, minOf(count, filteredCandidates.size), random)) {
             is TopicDrawResult.Failure -> return QuizStartResult(false, result.message)
-            is TopicDrawResult.Success -> result.questions
+            is TopicDrawResult.Success -> result
         }
+        val drawn = repository.getQuestionsByIds(drawResult.questions.map { it.id })
+        if (drawn.isEmpty()) return QuizStartResult(false, "所选题目已失效")
         val bankId = bankIds.singleOrNull()
         val bankName = bankId?.let { repository.getBank(it)?.name } ?: "专项练习"
         launchPracticeQuiz(
@@ -589,7 +605,7 @@ internal class QuizExamCoordinator(
             questions = drawn,
             masteredIds = masteredIds,
         )
-        return QuizStartResult(true)
+        return QuizStartResult(true, warnings = listOfNotNull(drawResult.warning))
     }
 
     suspend fun startWeakPointQuiz(
@@ -603,7 +619,7 @@ internal class QuizExamCoordinator(
         if (bankIds.isEmpty()) return QuizStartResult(false, "请先导入题库")
         val types = type?.let(::setOf) ?: QuestionType.entries.toSet()
         val candidates = TopicPractice.eligibleQuestions(
-            allQuestions = repository.getAllQuestions(),
+            allQuestions = repository.getQuestionsForTopicSetupByBanks(bankIds),
             bankIds = bankIds,
             types = types,
             tag = tag,
@@ -611,10 +627,12 @@ internal class QuizExamCoordinator(
         val masteredIds = repository.getMasteredQuestionIds()
         val filteredCandidates = filterMasteredQuestions(candidates, masteredIds)
         if (filteredCandidates.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
-        val drawn = when (val result = TopicPractice.drawQuestions(filteredCandidates, minOf(filteredCandidates.size, maxCount), random)) {
+        val drawResult = when (val result = TopicPractice.drawQuestions(filteredCandidates, minOf(filteredCandidates.size, maxCount), random)) {
             is TopicDrawResult.Failure -> return QuizStartResult(false, result.message)
-            is TopicDrawResult.Success -> result.questions
+            is TopicDrawResult.Success -> result
         }
+        val drawn = repository.getQuestionsByIds(drawResult.questions.map { it.id })
+        if (drawn.isEmpty()) return QuizStartResult(false, "所选题目已失效")
         val title = when {
             tag != null -> "薄弱练习 · $tag"
             type != null -> "薄弱练习 · ${type.label}题"
@@ -627,7 +645,7 @@ internal class QuizExamCoordinator(
             questions = drawn,
             masteredIds = masteredIds,
         )
-        return QuizStartResult(true)
+        return QuizStartResult(true, warnings = listOfNotNull(drawResult.warning))
     }
 
     suspend fun startSingleQuestionQuiz(
@@ -677,8 +695,18 @@ internal class QuizExamCoordinator(
         return QuizStartResult(true)
     }
 
+    suspend fun skippedMasteredExamCount(bankId: Long): Int {
+        if (!shouldSkipMastered()) return 0
+        val masteredIds = repository.getMasteredQuestionIds()
+        if (masteredIds.isEmpty()) return 0
+        val allQuestions = repository.getQuestionsForTopicSetup(bankId)
+        return allQuestions.count { it.id in masteredIds && ExamEligibility.isEligible(it) }
+    }
+
     suspend fun examSetupData(bankId: Long): ExamSetupData {
-        val questions = repository.getQuestions(bankId)
+        val allQuestions = repository.getQuestionsForTopicSetup(bankId)
+        val masteredIds = if (shouldSkipMastered()) repository.getMasteredQuestionIds() else emptySet()
+        val questions = filterMasteredQuestions(allQuestions, masteredIds)
         val available = ExamEligibility.availableCounts(questions)
         val eligible = questions.filter(ExamEligibility::isEligible)
         val availableByDisplayType = QuestionDisplayType.entries.associateWith { displayType ->
@@ -731,10 +759,7 @@ internal class QuizExamCoordinator(
             val masteredIds = repository.getMasteredQuestionIds()
             val questions = filterMasteredQuestions(allQuestions, masteredIds)
             if (questions.isEmpty()) return QuizStartResult(false, MASTERED_EMPTY_MESSAGE)
-            val wrongIds = repository.getWrongRows()
-                .filter { it.wrongItem.bankId == bankId }
-                .map { it.wrongItem.questionId }
-                .toSet()
+            val wrongIds = repository.getWrongQuestionIdsForBank(bankId)
             val answeredIds = repository.getAnsweredQuestionIds(bankId)
             val built: ExamBuildResult = examBuilder.build(
                 config = config,

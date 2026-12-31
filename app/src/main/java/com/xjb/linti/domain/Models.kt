@@ -121,6 +121,9 @@ val Question.isXPairMatch: Boolean
 val Question.displayType: QuestionDisplayType
     get() = if (isXPairMatch) QuestionDisplayType.X_PAIR else QuestionDisplayType.fromBase(type)
 
+fun Question.effectiveOptions(): List<QuestionOption> =
+    if (options.isNotEmpty()) options else sharedOptions
+
 data class DraftQuestion(
     val sourceNumber: String,
     val type: QuestionType,

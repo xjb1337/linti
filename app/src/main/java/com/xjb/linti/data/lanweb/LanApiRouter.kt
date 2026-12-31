@@ -38,6 +38,8 @@ import com.xjb.linti.domain.WrongQuestionItem
 import com.xjb.linti.domain.displayType
 import com.xjb.linti.domain.parseKnowledgeTags
 import com.xjb.linti.ui.AiFollowUpPreset
+import java.io.IOException
+import java.net.Socket
 import java.time.Instant
 import java.time.ZoneId
 import java.util.Locale
@@ -88,9 +90,15 @@ class LanApiRouter(
     // Fallback per-auth-session map for legacy callers that do not send practiceSessionId (bounded + TTL).
     private val legacySessionLabelMaps = LinkedHashMap<String, LegacyLabelEntry>()
 
-    // Active SSE stream jobs tracked per auth session token for immediate revocation on logout/rotation.
+    // Active SSE stream registrations (job + underlying socket) tracked per auth session token
+    // for immediate revocation on logout/rotation, preventing half-open TCP write blocks from leaking SSE slots.
+    private class SseStreamRegistration(
+        val job: Job,
+        val socket: Socket?,
+    )
+
     private val activeSseLock = Any()
-    private val activeSseStreams = HashMap<String, MutableSet<Job>>()
+    private val activeSseStreams = HashMap<String, MutableSet<SseStreamRegistration>>()
 
     // Fixed striped mutexes serializing mistake-reason / favorite edits with answer commits / wrong resolves.
     private val questionLockStripes = Array(LAN_LOCK_STRIPE_COUNT) { Mutex() }
@@ -277,12 +285,16 @@ class LanApiRouter(
             }
             return HttpResponse.error(401, "Unauthorized", "UNAUTHORIZED", "请先配对登录")
         }
-        if (method != "GET" && !authManager.isSameOrigin(request)) {
+        if (method != "GET" && method != "HEAD" && !authManager.isSameOrigin(request)) {
             return HttpResponse.error(403, "Forbidden", "FORBIDDEN_ORIGIN", "拒绝跨源请求")
         }
 
-        val expectedScope = request.header("X-Linti-Session-Scope")
-        if (expectedScope != null && expectedScope != session.sessionScope) {
+        val expectedScope = request.header("X-Linti-Session-Scope")?.trim()
+        if (method != "GET" && method != "HEAD") {
+            if (expectedScope.isNullOrEmpty() || expectedScope != session.sessionScope) {
+                return HttpResponse.error(401, "Unauthorized", "SESSION_CHANGED", "配对已变更，请重新连接")
+            }
+        } else if (expectedScope != null && expectedScope != session.sessionScope) {
             return HttpResponse.error(401, "Unauthorized", "SESSION_CHANGED", "配对已变更，请重新连接")
         }
 
@@ -2075,7 +2087,9 @@ class LanApiRouter(
 
         return HttpResponse.sse { output ->
             val streamJob = currentCoroutineContext().job
-            registerSseJob(sessionToken, streamJob)
+            val streamSocket = currentCoroutineContext()[SseSocketContextElement]?.socket
+            val registration = SseStreamRegistration(job = streamJob, socket = streamSocket)
+            registerSseStream(sessionToken, registration)
             try {
                 if (!authManager.isSessionValid(sessionToken, clock())) {
                     return@sse
@@ -2127,7 +2141,7 @@ class LanApiRouter(
                     }
                 }
             } finally {
-                unregisterSseJob(sessionToken, streamJob)
+                unregisterSseStream(sessionToken, registration)
             }
         }
     }
@@ -2320,36 +2334,47 @@ class LanApiRouter(
         return legacyEntry?.labelMapByQuestion?.get(questionId).orEmpty()
     }
 
-    private fun registerSseJob(sessionToken: String, job: Job) {
+    private fun registerSseStream(sessionToken: String, registration: SseStreamRegistration) {
         synchronized(activeSseLock) {
-            activeSseStreams.getOrPut(sessionToken) { LinkedHashSet() }.add(job)
+            activeSseStreams.getOrPut(sessionToken) { LinkedHashSet() }.add(registration)
         }
     }
 
-    private fun unregisterSseJob(sessionToken: String, job: Job) {
+    private fun unregisterSseStream(sessionToken: String, registration: SseStreamRegistration) {
         synchronized(activeSseLock) {
-            val jobs = activeSseStreams[sessionToken] ?: return
-            jobs.remove(job)
-            if (jobs.isEmpty()) {
+            val registrations = activeSseStreams[sessionToken] ?: return
+            registrations.remove(registration)
+            if (registrations.isEmpty()) {
                 activeSseStreams.remove(sessionToken)
             }
         }
     }
 
+    private fun closeSseRegistration(registration: SseStreamRegistration) {
+        registration.socket?.let { socket ->
+            try {
+                socket.close()
+            } catch (_: IOException) {
+                // Ignored while revoking SSE stream.
+            }
+        }
+        registration.job.cancel()
+    }
+
     private fun closeSseStreamsForSession(sessionToken: String) {
-        val toCancel = synchronized(activeSseLock) {
+        val toClose = synchronized(activeSseLock) {
             activeSseStreams.remove(sessionToken)?.toList().orEmpty()
         }
-        toCancel.forEach { it.cancel() }
+        toClose.forEach(::closeSseRegistration)
     }
 
     fun closeAllSseStreams() {
-        val toCancel = synchronized(activeSseLock) {
+        val toClose = synchronized(activeSseLock) {
             val all = activeSseStreams.values.flatten()
             activeSseStreams.clear()
             all
         }
-        toCancel.forEach { it.cancel() }
+        toClose.forEach(::closeSseRegistration)
     }
 
     private fun removeSessionLabelMaps(sessionToken: String) {
@@ -2647,7 +2672,10 @@ class LanApiRouter(
             emptyList()
         }
 
-        val snapshot = repository.flashcardSnapshot(bankId)
+        val snapshot = repository.flashcardSnapshot(
+            bankId = bankId,
+            excludeMastered = quizPreferences.skipMasteredInPractice.value,
+        )
         val dailyNewLimit = quizPreferences.dailyNewCards.value
         val zone = ZoneId.systemDefault()
         val quizClock = QuizClock { clock() }
@@ -2748,6 +2776,7 @@ class LanApiRouter(
                 clock = quizClock,
                 zone = zone,
                 bankId = bankId,
+                excludeMastered = quizPreferences.skipMasteredInPractice.value,
             )
         } catch (_: IllegalArgumentException) {
             return HttpResponse.error(404, "Not Found", "QUESTION_NOT_FOUND", "题目不存在")

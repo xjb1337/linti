@@ -59,6 +59,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -103,7 +104,18 @@ internal class ImportOcrCoordinator(
     private val cleanupRunning = AtomicBoolean(false)
     private val lastCleanupAtMs = AtomicLong(0L)
 
+    private data class PendingReviewDraftWrite(
+        val jobId: Long,
+        val snapshot: ImportReviewSnapshot,
+        val seq: Long,
+        val immediate: Boolean = false,
+    )
+
     private val draftPersistMutex = Mutex()
+    private val draftPersistSeq = AtomicLong(0L)
+    private val draftPersistLock = Any()
+    private var latestPendingDraftWrite: PendingReviewDraftWrite? = null
+    private val draftPersistChannel = Channel<PendingReviewDraftWrite>(Channel.CONFLATED)
     private val confirmingGuard = AtomicBoolean(false)
     private val draftLocalIdTracker = DraftLocalIdTracker()
     private val _draftLocalIds = MutableStateFlow<List<Long>>(emptyList())
@@ -120,6 +132,26 @@ internal class ImportOcrCoordinator(
 
     init {
         scheduleStaleAiImportCleanup()
+        startDraftPersistLoop()
+    }
+
+    private fun startDraftPersistLoop() {
+        container.appScope.launch(Dispatchers.IO) {
+            for (first in draftPersistChannel) {
+                var current = first
+                if (!current.immediate) {
+                    val deadlineNs = System.nanoTime() + DRAFT_PERSIST_DEBOUNCE_MS * 1_000_000L
+                    while (true) {
+                        val remainingMs = (deadlineNs - System.nanoTime()) / 1_000_000L
+                        if (remainingMs <= 0L) break
+                        val next = withTimeoutOrNull(remainingMs) { draftPersistChannel.receive() } ?: break
+                        current = next
+                        if (current.immediate) break
+                    }
+                }
+                persistPendingReviewDraft(current)
+            }
+        }
     }
 
     private fun resetDraftLocalIds(count: Int) {
@@ -534,10 +566,14 @@ internal class ImportOcrCoordinator(
             active
         }
         jobs.forEach { it.cancel() }
+        val pending = synchronized(draftPersistLock) { latestPendingDraftWrite }
+        if (pending != null) {
+            draftPersistChannel.trySend(pending.copy(immediate = true))
+        }
     }
 
     private fun provisionalFileName(uri: Uri, kind: DocumentKind?): String =
-        uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: when (kind) {
+        uri.lastPathSegment?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotBlank() } ?: when (kind) {
             DocumentKind.CAMERA -> "拍照导题.jpg"
             DocumentKind.IMAGE -> "图片导题.jpg"
             DocumentKind.PDF -> "导入文件.pdf"
@@ -925,6 +961,7 @@ internal class ImportOcrCoordinator(
 
     suspend fun openImportJobForReview(jobId: Long): Boolean {
         return try {
+            flushPendingReviewDraft()
             val lookup = draftPersistMutex.withLock {
                 repository.lookupImportReviewDraft(jobId)
             }
@@ -1000,9 +1037,13 @@ internal class ImportOcrCoordinator(
         }
 
     fun deleteImportJob(jobId: Long) {
+        cancelPendingReviewDraft(jobId)
         scope.launch(Dispatchers.IO) {
             try {
-                val snapshot = draftPersistMutex.withLock { repository.deletePendingImportReview(jobId) }
+                val snapshot = draftPersistMutex.withLock {
+                    cancelPendingReviewDraft(jobId)
+                    repository.deletePendingImportReview(jobId)
+                }
                 snapshot?.originalPreviewPath?.let { File(it).delete() }
                 snapshot?.originalPreviewPaths?.forEach { File(it).delete() }
                 snapshot?.pdfPreviewPath?.let { File(it).delete() }
@@ -1040,24 +1081,59 @@ internal class ImportOcrCoordinator(
         aiTruncated = aiTruncated,
     )
 
-    private fun schedulePersistReviewDraft() {
+    private fun cancelPendingReviewDraft(jobId: Long? = null) {
+        synchronized(draftPersistLock) {
+            if (jobId == null || latestPendingDraftWrite?.jobId == jobId) {
+                latestPendingDraftWrite = null
+            }
+        }
+    }
+
+    internal suspend fun flushPendingReviewDraft(expectedJobId: Long? = null) {
+        val pending = synchronized(draftPersistLock) {
+            latestPendingDraftWrite?.takeIf { expectedJobId == null || it.jobId == expectedJobId }
+        } ?: return
+        withContext(Dispatchers.IO) {
+            persistPendingReviewDraft(pending)
+        }
+    }
+
+    private suspend fun persistPendingReviewDraft(candidate: PendingReviewDraftWrite) {
+        try {
+            draftPersistMutex.withLock {
+                val active = synchronized(draftPersistLock) { latestPendingDraftWrite }
+                if (active == null || active.jobId != candidate.jobId || active.seq > candidate.seq) {
+                    return
+                }
+                repository.saveImportReviewDraft(active.jobId, active.snapshot)
+                synchronized(draftPersistLock) {
+                    if (latestPendingDraftWrite?.seq == active.seq) {
+                        latestPendingDraftWrite = null
+                    }
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Log.w(TAG, "saveImportReviewDraft failed", error)
+            onMessage("校对草稿保存失败：${error.message ?: "请重试"}")
+        }
+    }
+
+    private fun schedulePersistReviewDraft(immediate: Boolean = false) {
         val state = _importState.value
         val jobId = state.jobId ?: return
         if (state.isConfirming || state.confirmedBankId != null || state.drafts.isEmpty()) return
-        val snapshot = state.toReviewSnapshot()
-        // 在调用顺序中进入互斥队列，避免较早的编辑在较新的编辑之后保存。
-        container.appScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                draftPersistMutex.withLock {
-                    repository.saveImportReviewDraft(jobId, snapshot)
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w(TAG, "saveImportReviewDraft failed", error)
-                onMessage("校对草稿保存失败：${error.message ?: "请重试"}")
-            }
+        val write = PendingReviewDraftWrite(
+            jobId = jobId,
+            snapshot = state.toReviewSnapshot(),
+            seq = draftPersistSeq.incrementAndGet(),
+            immediate = immediate,
+        )
+        synchronized(draftPersistLock) {
+            latestPendingDraftWrite = write
         }
+        draftPersistChannel.trySend(write)
     }
 
     suspend fun importFromUri(
@@ -2133,6 +2209,8 @@ internal class ImportOcrCoordinator(
                 return ConfirmImportResult.Failure(message)
             }
             _importState.update { it.copy(isConfirming = true, error = null) }
+            flushPendingReviewDraft(state.jobId)
+            cancelPendingReviewDraft(state.jobId)
             val result = try {
                 container.confirmImportUseCase.execute(
                     drafts = state.drafts,
@@ -2363,7 +2441,7 @@ internal class ImportOcrCoordinator(
             if (state.isManualEntry && !state.hasManualEntryContent()) {
                 deleteImportJob(state.jobId)
             } else {
-                schedulePersistReviewDraft()
+                schedulePersistReviewDraft(immediate = true)
             }
             resetDraftLocalIds(0)
             _importState.value = ImportUiState()
@@ -2529,6 +2607,7 @@ internal class ImportOcrCoordinator(
         const val MAX_IN_FLIGHT_IMPORTS = 6
         const val STALE_AI_IMPORT_MAX_AGE_MS = 60L * 60L * 1000L
         private const val CLEANUP_THROTTLE_MS = 5L * 60L * 1000L
+        private const val DRAFT_PERSIST_DEBOUNCE_MS = 400L
         private const val MAX_BATCH_IMAGES = 20
         private const val PASTE_IMPORT_LABEL = "文本粘贴导入"
         private const val PASTE_IMPORT_FILE_NAME = "paste_import.txt"

@@ -965,12 +965,13 @@ private fun AnswerFeedback(
     ) {
         value = viewModel.loadNote(question.questionId)
     }
-    val relatedIds by produceState(
-        initialValue = emptyList<Long>(),
-        key1 = question.questionId,
-        key2 = showRelatedQuizButton,
-    ) {
-        value = if (showRelatedQuizButton) viewModel.findRelatedQuestionIds(question.questionId) else emptyList()
+    var cachedRelatedIds by remember(question.questionId, showRelatedQuizButton) {
+        mutableStateOf(
+            if (showRelatedQuizButton) viewModel.peekCachedRelatedQuestionIds(question.questionId) else null,
+        )
+    }
+    var loadingRelated by remember(question.questionId, showRelatedQuizButton) {
+        mutableStateOf(false)
     }
     val comparison = remember(question, userAnswer, reciting) {
         buildQuizAnswerComparison(question, userAnswer, reciting)
@@ -1124,14 +1125,45 @@ private fun AnswerFeedback(
                 ) {
                     Text(if (notePreview.isBlank()) "写笔记" else "编辑笔记")
                 }
-                if (showRelatedQuizButton && relatedIds.isNotEmpty()) {
+                if (showRelatedQuizButton) {
+                    val knownRelated = cachedRelatedIds
+                    val hasCheckedEmpty = knownRelated != null && knownRelated.isEmpty()
                     TextButton(
-                        onClick = { viewModel.startRelatedQuiz(question.bankId, relatedIds) },
+                        enabled = !loadingRelated && !hasCheckedEmpty,
+                        onClick = {
+                            if (knownRelated != null) {
+                                if (knownRelated.isNotEmpty()) {
+                                    viewModel.startRelatedQuiz(question.bankId, knownRelated)
+                                }
+                            } else {
+                                loadingRelated = true
+                                viewModel.launchTask {
+                                    try {
+                                        val ids = viewModel.findRelatedQuestionIds(question.questionId)
+                                        cachedRelatedIds = ids
+                                        if (ids.isNotEmpty()) {
+                                            viewModel.startRelatedQuiz(question.bankId, ids)
+                                        } else {
+                                            viewModel.showMessage("本题库中暂未找到相似题")
+                                        }
+                                    } finally {
+                                        loadingRelated = false
+                                    }
+                                }
+                            }
+                        },
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("quiz-related-button"),
                     ) {
-                        Text("相似题 (${relatedIds.size})")
+                        Text(
+                            when {
+                                loadingRelated -> "查找相似题…"
+                                knownRelated == null -> "查看相似题"
+                                knownRelated.isEmpty() -> "暂无相似题"
+                                else -> "相似题 (${knownRelated.size})"
+                            },
+                        )
                     }
                 }
             }
