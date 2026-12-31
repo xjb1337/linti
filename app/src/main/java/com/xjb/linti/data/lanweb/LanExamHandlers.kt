@@ -448,7 +448,11 @@ internal class LanExamHandlers(
         request: HttpRequest? = null,
         now: Long = System.currentTimeMillis(),
     ): HttpResponse {
-        val baseRevision = if (request != null && request.body.isNotEmpty()) {
+        val rawQueryBaseRevision = request?.queryParams?.get("baseRevision")?.trim()?.takeIf { it.isNotEmpty() }
+        val baseRevision = if (rawQueryBaseRevision != null) {
+            rawQueryBaseRevision.toLongOrNull()?.takeIf { it >= 0L }
+                ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "baseRevision 参数无效")
+        } else if (request != null && request.body.isNotEmpty()) {
             val body = parseJsonObject(request)
                 ?: return HttpResponse.error(400, "Bad Request", "INVALID_JSON", "请求体不是合法 JSON")
             if (body.has("baseRevision") && !body.isNull("baseRevision")) {
@@ -459,20 +463,19 @@ internal class LanExamHandlers(
             }
         } else {
             null
-        }
+        } ?: return HttpResponse.error(400, "Bad Request", "INVALID_PARAM", "缺少 baseRevision")
+
         val summary = repository.examDrafts.first().firstOrNull { it.draftId == draftId }
             ?: return HttpResponse.error(404, "Not Found", "DRAFT_NOT_FOUND", "考试进度不存在")
         return withDraftLock(summary.bankId) {
-            if (baseRevision != null) {
-                val existing = repository.getExamDraft(summary.bankId)
-                if (existing == null || existing.draftId != draftId || existing.revision != baseRevision) {
-                    return@withDraftLock revisionConflictResponse(
-                        reason = if (existing == null) "DRAFT_NOT_FOUND" else if (existing.draftId != draftId) "DRAFT_MISMATCH" else "STALE_REVISION",
-                        message = if (existing == null) "考试进度已不存在" else "手机端已有更新的作答进度",
-                        latestDraft = existing,
-                        now = now,
-                    )
-                }
+            val existing = repository.getExamDraft(summary.bankId)
+            if (existing == null || existing.draftId != draftId || existing.revision != baseRevision) {
+                return@withDraftLock revisionConflictResponse(
+                    reason = if (existing == null) "DRAFT_NOT_FOUND" else if (existing.draftId != draftId) "DRAFT_MISMATCH" else "STALE_REVISION",
+                    message = if (existing == null) "考试进度已不存在" else "手机端已有更新的作答进度",
+                    latestDraft = existing,
+                    now = now,
+                )
             }
             val deleted = repository.discardExamDraft(draftId)
             if (!deleted) {

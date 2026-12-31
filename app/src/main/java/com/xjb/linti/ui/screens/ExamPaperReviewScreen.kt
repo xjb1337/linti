@@ -66,6 +66,7 @@ import com.xjb.linti.domain.ExamPaperQuestion
 import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.effectiveOptions
 import com.xjb.linti.domain.matchesCurrentQuestion
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.EmptyState
@@ -402,6 +403,31 @@ private fun ExamPaperQuestionPage(
                 maxLines = 1,
             )
         }
+        val sharedStem = question.sharedStem?.trim()?.takeIf { it.isNotEmpty() }
+        if (sharedStem != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(palette.surfaceContainer)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("exam-paper-shared-stem"),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "共用题干",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                )
+                SelectionContainer {
+                    Text(
+                        text = sharedStem,
+                        style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale),
+                        color = palette.textPrimary,
+                    )
+                }
+            }
+        }
         SelectionContainer {
             Text(
                 text = question.stem,
@@ -412,7 +438,7 @@ private fun ExamPaperQuestionPage(
         QuestionImages(question.images)
         when (question.type) {
             QuestionType.SINGLE, QuestionType.MULTI -> {
-                question.options.forEach { option ->
+                question.effectiveOptions().forEach { option ->
                     ReadOnlyReviewChoiceRow(
                         badge = option.label,
                         text = option.text,

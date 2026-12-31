@@ -28,6 +28,12 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+internal class SseSocketContextElement(val socket: Socket) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<SseSocketContextElement>
+}
 
 class LanHttpServer(
     private val handler: LanHttpHandler,
@@ -308,7 +314,7 @@ class LanHttpServer(
                             }
                             // Launch SSE stream off connectionDispatcher so it never starves regular HTTP requests.
                             try {
-                                val job = scope.launch(Dispatchers.IO) {
+                                val job = scope.launch(Dispatchers.IO + SseSocketContextElement(socket)) {
                                     try {
                                         socket.soTimeout = 0
                                         writeSseHeaders(output, response)

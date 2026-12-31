@@ -4,9 +4,10 @@ import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
 
-/** 按目标长边分档降采样 + 内存缓存：缩略图不解原图，离屏回滚不重解。 */
+/** 按目标长边分档降采样 + 内存缓存：缩略图不解原图，离屏回滚不重解，并发同 key 解码去重。 */
 object ImageBitmaps {
     const val THUMB_MAX_EDGE = 512
     const val DIALOG_MAX_EDGE = 1280
@@ -20,8 +21,11 @@ object ImageBitmaps {
         .toInt()
 
     private val cache = object : LruCache<String, Bitmap>(cacheMaxBytes) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            value.allocationByteCount.coerceAtLeast(1)
     }
+
+    private val keyLocks = ConcurrentHashMap<String, Any>()
 
     fun peek(path: String, maxEdge: Int): Bitmap? = cache.get("$path@$maxEdge")
 
@@ -29,15 +33,27 @@ object ImageBitmaps {
         require(maxEdge > 0) { "maxEdge must be positive" }
         val key = "$path@$maxEdge"
         cache.get(key)?.let { return it }
+        val lock = keyLocks.computeIfAbsent(key) { Any() }
+        return try {
+            synchronized(lock) {
+                cache.get(key)?.let { return it }
+                val bitmap = decodeUncached(path, maxEdge) ?: return null
+                // 淘汰不 recycle：被淘汰的 bitmap 可能仍被界面持有，回收交给 GC
+                cache.put(key, bitmap)
+                bitmap
+            }
+        } finally {
+            keyLocks.remove(key, lock)
+        }
+    }
+
+    private fun decodeUncached(path: String, maxEdge: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         var sample = 1
         while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxEdge) sample *= 2
-        val bitmap = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-        // 淘汰不 recycle：被淘汰的 bitmap 可能仍被界面持有，回收交给 GC
-        cache.put(key, bitmap)
-        return bitmap
+        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
     }
 
     fun trimMemory(level: Int) {

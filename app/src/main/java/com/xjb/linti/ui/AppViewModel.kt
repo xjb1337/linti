@@ -261,6 +261,7 @@ class LintiViewModel(
     val autoNextDelayMs: StateFlow<Long> = container.quizPreferences.autoNextDelayMs
     val shufflePracticeOptions: StateFlow<Boolean> = container.quizPreferences.shufflePracticeOptions
     val skipMasteredInPractice: StateFlow<Boolean> = container.quizPreferences.skipMasteredInPractice
+    val syncRevision: StateFlow<Long> = repository.syncRevision
     val volumeKeyNavigation: StateFlow<Boolean> = container.quizPreferences.volumeKeyNavigation
     val autoCheckUpdates: StateFlow<Boolean> = container.quizPreferences.autoCheckUpdates
     val masteryThreshold: StateFlow<Int?> = container.quizPreferences.masteryThreshold
@@ -496,6 +497,7 @@ class LintiViewModel(
         dailyNewCards = { dailyNewCards },
         excludeMastered = { container.quizPreferences.skipMasteredInPractice.value },
         clockTicker = clockTicker,
+        excludeMasteredFlow = container.quizPreferences.skipMasteredInPractice,
     )
     suspend fun startWeakPointQuiz(
         bankId: Long? = null,
@@ -508,6 +510,7 @@ class LintiViewModel(
     suspend fun startFilteredBankQuiz(bankId: Long, questionIds: List<Long>): QuizStartResult =
         quizExam.startFilteredBankQuiz(bankId, questionIds)
     suspend fun examSetupData(bankId: Long): ExamSetupData = quizExam.examSetupData(bankId)
+    suspend fun skippedMasteredExamCount(bankId: Long): Int = quizExam.skippedMasteredExamCount(bankId)
     suspend fun startExam(bankId: Long, config: ExamConfig): QuizStartResult = quizExam.startExam(bankId, config)
     suspend fun resumeExam(bankId: Long): QuizStartResult = quizExam.resumeExam(bankId)
     suspend fun discardExamDraft(draftId: String): Boolean = quizExam.discardExamDraft(draftId)
@@ -543,14 +546,47 @@ class LintiViewModel(
         quizExam.updateNoteDraft(questionId, text, existing?.original ?: text)
     }
     fun clearNoteDraft(questionId: Long) = quizExam.clearNoteDraft(questionId)
+    private data class RelatedCacheKey(
+        val questionId: Long,
+        val limit: Int,
+        val skipMastered: Boolean,
+        val syncRevision: Long,
+    )
+
+    private val relatedCacheLock = Any()
+    private val relatedQuestionIdsCache = object : LinkedHashMap<RelatedCacheKey, List<Long>>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<RelatedCacheKey, List<Long>>?): Boolean =
+            size > 128
+    }
+
+    fun peekCachedRelatedQuestionIds(questionId: Long, limit: Int = 15): List<Long>? {
+        val key = RelatedCacheKey(
+            questionId = questionId,
+            limit = limit,
+            skipMastered = container.quizPreferences.skipMasteredInPractice.value,
+            syncRevision = repository.syncRevision.value,
+        )
+        return synchronized(relatedCacheLock) { relatedQuestionIdsCache[key] }
+    }
+
     suspend fun findRelatedQuestionIds(questionId: Long, limit: Int = 15): List<Long> {
+        val skipMastered = container.quizPreferences.skipMasteredInPractice.value
+        val revision = repository.syncRevision.value
+        val key = RelatedCacheKey(questionId, limit, skipMastered, revision)
+        synchronized(relatedCacheLock) {
+            relatedQuestionIdsCache[key]?.let { return it }
+        }
         val question = repository.getQuestion(questionId) ?: return emptyList()
-        val excludeIds = if (container.quizPreferences.skipMasteredInPractice.value) {
+        val excludeIds = if (skipMastered) {
             repository.getMasteredQuestionIds()
         } else {
             emptySet()
         }
-        return repository.findRelatedQuestions(question, limit, excludeIds).map { it.id }
+        val ids = repository.findRelatedQuestionIds(question, limit, excludeIds)
+        synchronized(relatedCacheLock) {
+            relatedQuestionIdsCache[key] = ids
+        }
+        return ids
     }
     fun startRelatedQuiz(bankId: Long, relatedIds: List<Long>) {
         if (relatedIds.isEmpty()) return
@@ -779,13 +815,28 @@ class LintiViewModel(
         return true
     }
 
-    suspend fun loadFlashcards(bankId: Long?) = repository.flashcardSnapshot(bankId)
+    suspend fun loadFlashcards(bankId: Long?) = repository.flashcardSnapshot(
+        bankId = bankId,
+        excludeMastered = container.quizPreferences.skipMasteredInPractice.value,
+    )
 
     suspend fun reviewFlashcardWithUndo(questionId: Long, rating: FlashcardRating, bankId: Long?) =
-        repository.reviewFlashcardWithUndo(questionId, rating, clock, flashcardZone, bankId)
+        repository.reviewFlashcardWithUndo(
+            questionId = questionId,
+            rating = rating,
+            clock = clock,
+            zone = flashcardZone,
+            bankId = bankId,
+            excludeMastered = container.quizPreferences.skipMasteredInPractice.value,
+        )
 
     suspend fun undoFlashcardReview(questionId: Long, previous: FlashcardReview?, bankId: Long?) =
-        repository.restoreFlashcardReviewAndSnapshot(questionId, previous, bankId)
+        repository.restoreFlashcardReviewAndSnapshot(
+            questionId = questionId,
+            previous = previous,
+            bankId = bankId,
+            excludeMastered = container.quizPreferences.skipMasteredInPractice.value,
+        )
 
     fun flashcardQueue(snapshot: LintiRepository.FlashcardSnapshot, limit: Int?, tail: List<Long>) =
         FlashcardSchedule.queue(snapshot.questions, snapshot.reviews, limit, clock, flashcardZone, tail)
@@ -834,8 +885,8 @@ class LintiViewModel(
         val today = Instant.ofEpochMilli(clock.nowMillis()).atZone(zone).toLocalDate()
         val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
         val aggregate = repository.studyAggregate(todayStart, zone, today)
-        val pendingWrong = repository.getWrongRows().count { it.wrongItem.pendingReview }
-        val totalQuestions = repository.getAllQuestions().size
+        val pendingWrong = repository.countPendingWrong(null)
+        val totalQuestions = repository.countAllQuestions()
         return StudySummary(
             totalAnswered = aggregate.totalAnswered,
             todayAnswered = aggregate.todayAnswered,

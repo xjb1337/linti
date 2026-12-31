@@ -34,17 +34,22 @@ val ExamPaperQuestion.isXPairMatch: Boolean
 val ExamPaperQuestion.displayType: QuestionDisplayType
     get() = if (isXPairMatch) QuestionDisplayType.X_PAIR else QuestionDisplayType.fromBase(type)
 
+fun ExamPaperQuestion.effectiveOptions(): List<QuestionOption> =
+    if (options.isNotEmpty()) options else sharedOptions
+
 /** 比较回看快照与题库内容，允许模考调整选项顺序和字母。 */
 fun ExamPaperQuestion.matchesCurrentQuestion(current: Question): Boolean {
     if (images != current.images || type != current.type || stem != current.stem || explanation.orEmpty() != current.explanation) return false
-    if (options.map { it.text }.sorted() != current.options.map { it.text }.sorted()) return false
+    val snapshotOptions = effectiveOptions()
+    val currentOptions = current.effectiveOptions()
+    if (snapshotOptions.map { it.text }.sorted() != currentOptions.map { it.text }.sorted()) return false
     if (type == QuestionType.SINGLE || type == QuestionType.MULTI) {
         fun selected(options: List<QuestionOption>, answer: String): List<String> {
             val labels = AnswerNormalizer.lettersIn(answer)
             return options.filter { it.label.uppercase() in labels }.map { it.text }.sorted()
         }
-        val snapshotSelected = selected(options, correctAnswer)
-        val currentSelected = selected(current.options, current.answer)
+        val snapshotSelected = selected(snapshotOptions, correctAnswer)
+        val currentSelected = selected(currentOptions, current.answer)
         return if (snapshotSelected.isEmpty() || currentSelected.isEmpty()) {
             snapshotSelected == currentSelected && correctAnswer == current.answer
         } else snapshotSelected == currentSelected

@@ -79,6 +79,7 @@ import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionOption
 import com.xjb.linti.domain.QuestionOrigin
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.effectiveOptions
 import com.xjb.linti.domain.resolveFlashcardAnswer
 import com.xjb.linti.ui.components.LintiCard
 import com.xjb.linti.ui.components.LintiMarkdownText
@@ -594,6 +595,32 @@ private fun FlashcardCardBody(
             }
         }
         Spacer(Modifier.height(18.dp))
+        val sharedStem = question.sharedStem?.trim()?.takeIf { it.isNotEmpty() }
+        if (sharedStem != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(palette.surfaceContainer)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .testTag("flashcard-shared-stem"),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "共用题干",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textSecondary,
+                )
+                SelectionContainer {
+                    Text(
+                        text = sharedStem,
+                        style = scaledTextStyle(MaterialTheme.typography.bodyMedium, fontScale.factor),
+                        color = palette.textPrimary,
+                    )
+                }
+            }
+            Spacer(Modifier.height(12.dp))
+        }
         SelectionContainer {
             Text(
                 text = question.stem,
@@ -602,9 +629,10 @@ private fun FlashcardCardBody(
             )
         }
         QuestionImages(question.images)
-        if (question.options.isNotEmpty() && question.type != QuestionType.ESSAY) {
+        val displayOptions = question.effectiveOptions()
+        if (displayOptions.isNotEmpty() && question.type != QuestionType.ESSAY) {
             Spacer(Modifier.height(18.dp))
-            question.options.forEach { option ->
+            displayOptions.forEach { option ->
                 val highlighted = showAnswer && normalizeOptionLabel(option.label) in correctLabels
                 FlashcardOptionRow(
                     option = option,

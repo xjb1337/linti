@@ -54,6 +54,7 @@ import com.xjb.linti.domain.FontScale
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionOrigin
 import com.xjb.linti.domain.QuestionType
+import com.xjb.linti.domain.effectiveOptions
 import com.xjb.linti.domain.resolveFlashcardAnswer
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.components.AiExplanationSection
@@ -282,6 +283,32 @@ internal fun ReciteCard(
                 }
             }
             Spacer(Modifier.height(8.dp))
+            val sharedStem = question.sharedStem?.trim()?.takeIf { it.isNotEmpty() }
+            if (sharedStem != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.surfaceContainer)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("recite-shared-stem-${question.id}"),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "共用题干",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                    )
+                    SelectionContainer {
+                        Text(
+                            text = sharedStem,
+                            style = scaledTextStyle(MaterialTheme.typography.bodySmall, fontScale.factor),
+                            color = palette.textPrimary,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+            }
             SelectionContainer {
                 Text(
                     text = question.stem,
@@ -290,10 +317,11 @@ internal fun ReciteCard(
                 )
             }
             QuestionImages(question.images)
-            if (question.options.isNotEmpty() && question.type != QuestionType.ESSAY) {
+            val displayOptions = question.effectiveOptions()
+            if (displayOptions.isNotEmpty() && question.type != QuestionType.ESSAY) {
                 Spacer(Modifier.height(9.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    question.options.forEach { option ->
+                    displayOptions.forEach { option ->
                         val highlighted = showAnswer && normalizeOptionLabel(option.label) in correctLabels
                         val rowBg by animateColorAsState(
                             targetValue = if (highlighted) palette.successSoft else palette.surface,

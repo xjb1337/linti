@@ -31,7 +31,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.xjb.linti.data.repo.LintiRepository
 import com.xjb.linti.domain.BankSummary
 import com.xjb.linti.domain.FlashcardRating
@@ -47,9 +50,18 @@ import com.xjb.linti.ui.components.LintiFilterChip
 import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.theme.LocalLintiPalette
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+
+private fun millisUntilNextLocalMidnight(zone: ZoneId = ZoneId.systemDefault()): Long {
+    val now = Instant.now()
+    val nextMidnight = now.atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant()
+    return (nextMidnight.toEpochMilli() - now.toEpochMilli()).coerceAtLeast(1_000L)
+}
 
 private data class FlashcardUndoState(
     val questionId: Long,
@@ -68,6 +80,8 @@ fun FlashcardsScreen(
     val limit by viewModel.dailyNewCards.collectAsStateWithLifecycle()
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val fontScale by viewModel.fontScale.collectAsStateWithLifecycle()
+    val skipMastered by viewModel.skipMasteredInPractice.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var selectedBankId by rememberSaveable(bankId) { mutableStateOf<Long?>(null) }
     val effectiveBankId = bankId ?: selectedBankId
     val lock = remember(effectiveBankId) { Mutex() }
@@ -84,11 +98,21 @@ fun FlashcardsScreen(
     var rateResetKey by remember(effectiveBankId) { mutableIntStateOf(0) }
     var tick by remember(effectiveBankId) { mutableIntStateOf(0) }
 
-    LaunchedEffect(effectiveBankId) {
-        while (true) {
-            lock.withLock { snapshot = viewModel.loadFlashcards(effectiveBankId) }
-            tick++
-            delay(30_000)
+    LaunchedEffect(effectiveBankId, skipMastered, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            launch {
+                viewModel.syncRevision.collect {
+                    lock.withLock { snapshot = viewModel.loadFlashcards(effectiveBankId) }
+                    tick++
+                }
+            }
+            launch {
+                while (true) {
+                    delay(millisUntilNextLocalMidnight())
+                    lock.withLock { snapshot = viewModel.loadFlashcards(effectiveBankId) }
+                    tick++
+                }
+            }
         }
     }
     // tick 使本地日期变化后，即使数据未变也会重新计算队列。

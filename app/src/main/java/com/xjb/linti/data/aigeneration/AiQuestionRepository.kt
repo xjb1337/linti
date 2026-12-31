@@ -20,6 +20,7 @@ import com.xjb.linti.domain.QuestionType
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import java.util.UUID
 import kotlin.random.Random
 
 sealed interface AiQuestionTarget {
@@ -199,7 +200,14 @@ class AiQuestionRepository(
                     database.questionBankDao().insert(QuestionBankEntity(name = name, createdAt = timestamp, updatedAt = timestamp))
                 }
             }
-            drafts.insertAll(fields.map { result ->
+            val batchPrefix = "b_${now()}_${UUID.randomUUID().toString().replace("-", "").take(8)}_"
+            drafts.insertAll(fields.map { rawResult ->
+                val trimmedGroupKey = rawResult.draftGroupKey?.trim()?.takeIf { it.isNotEmpty() }
+                val result = if (trimmedGroupKey != null) {
+                    rawResult.copy(draftGroupKey = "$batchPrefix$trimmedGroupKey")
+                } else {
+                    rawResult
+                }
                 // SHARED_OPTIONS 草稿须保持同组选项标签一致，避免单题独立乱序清空 answer。
                 val field = if (result.isSharedOptions) result else AiDraftOptionShuffler.shuffleIfSafe(result, random)
                 AiQuestionDraftEntity(bankId = resolvedBankId, payload = AiDraftCodec.encode(field),

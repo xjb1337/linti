@@ -27,7 +27,7 @@ import kotlin.random.Random
 @Config(sdk = [34], application = android.app.Application::class)
 class AiQuestionRepositoryTest {
     private val context = ApplicationProvider.getApplicationContext<Context>()
-    private val dbName = "ai-question-repository-test.db"
+    private val dbName = "t.db"
     private lateinit var db: LintiDatabase
     private lateinit var repo: LintiRepository
     private lateinit var ai: AiQuestionRepository
@@ -55,10 +55,17 @@ class AiQuestionRepositoryTest {
         }
     }
     private fun open() {
-        db = Room.databaseBuilder(context, LintiDatabase::class.java, dbName).allowMainThreadQueries().build()
+        db = Room.databaseBuilder(context, LintiDatabase::class.java, dbName)
+            .setJournalMode(androidx.room.RoomDatabase.JournalMode.TRUNCATE)
+            .allowMainThreadQueries()
+            .build()
         repo = LintiRepository(db); ai = AiQuestionRepository(db, settings, fake) { 123L }
     }
-    @Before fun setup() = runBlocking { context.deleteDatabase(dbName); open(); bank = repo.createBank("虚构题库") }
+    @Before fun setup(): Unit = runBlocking {
+        context.deleteDatabase(dbName)
+        open()
+        bank = repo.createBank("虚构题库")
+    }
     @After fun close() { db.close(); context.deleteDatabase(dbName) }
     private suspend fun generate(count: Int = results.size) =
         ai.generate(AiQuestionTarget.Existing(bank), "虚构主题", emptyList(), mapOf(QuestionType.SINGLE to count))
@@ -324,8 +331,10 @@ class AiQuestionRepositoryTest {
         // 答案不得被单题乱序清空
         assertEquals(listOf("AC", "BDE", "AD"), savedDrafts.map { it.fields.answer })
 
-        // 按组审批 xp-1
-        ai.approveGroup(bank, "xp-1")
+        // 按组审批 xp-1（落库后带批次隔离前缀）
+        val xp1Key = savedDrafts.first().fields.draftGroupKey!!
+        assertTrue(xp1Key.endsWith("_xp-1"))
+        ai.approveGroup(bank, xp1Key)
         assertEquals(1, db.aiQuestionDraftDao().getByBank(bank).size)
         val group1Questions = repo.getQuestions(bank)
         assertEquals(2, group1Questions.size)

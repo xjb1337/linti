@@ -61,6 +61,10 @@ import com.xjb.linti.data.db.QuestionGroupEntity
 import com.xjb.linti.data.db.QuestionHighlightEntity
 import com.xjb.linti.data.db.QuizSessionEntity
 import com.xjb.linti.data.db.QuestionEntity
+import com.xjb.linti.data.db.QuestionHeaderRow
+import com.xjb.linti.data.db.QuestionRelatedRow
+import com.xjb.linti.data.db.QuestionStatRow
+import com.xjb.linti.data.db.QuestionTopicRow
 import com.xjb.linti.data.db.SessionBackfill
 import com.xjb.linti.data.db.WrongItemEntity
 import com.xjb.linti.data.db.questionTypeFromStorage
@@ -789,6 +793,50 @@ class LintiRepository(
 
     suspend fun getQuestions(bankId: Long): List<Question> = attachImages(questionDao.getByBank(bankId))
     suspend fun getAllQuestions(): List<Question> = attachImages(questionDao.getAll())
+    suspend fun countAllQuestions(): Int = questionDao.countAll()
+    suspend fun countPendingWrong(bankId: Long? = null): Int = wrongDao.countPending(bankId)
+    suspend fun getWrongQuestionIdsForBank(bankId: Long): Set<Long> = wrongDao.getQuestionIdsByBank(bankId).toSet()
+
+    suspend fun getQuestionsForTopicSetup(bankId: Long? = null): List<Question> = withContext(Dispatchers.IO) {
+        val rows = if (bankId == null) questionDao.getTopicRowsAll() else questionDao.getTopicRowsByBank(bankId)
+        rows.map { it.toTopicQuestion() }
+    }
+
+    suspend fun getQuestionsForTopicSetupByBanks(bankIds: Set<Long>): List<Question> = withContext(Dispatchers.IO) {
+        if (bankIds.isEmpty()) return@withContext emptyList()
+        val rows = if (bankIds.size == 1) {
+            questionDao.getTopicRowsByBank(bankIds.first())
+        } else {
+            bankIds.toList().chunked(SQL_IN_CHUNK_SIZE).flatMap { questionDao.getTopicRowsByBanks(it) }
+        }
+        rows.map { it.toTopicQuestion() }
+    }
+
+    private fun QuestionTopicRow.toTopicQuestion(): Question = Question(
+        id = id,
+        bankId = bankId,
+        type = questionTypeFromStorage(type),
+        stem = stem,
+        options = JsonCodec.decodeOptions(optionsJson),
+        answer = answer,
+        tags = tags,
+        knowledgePoint = knowledgePoint,
+        needsReview = needsReview,
+        chapterId = chapterId,
+        groupId = groupId,
+        groupOrder = groupOrder,
+        groupType = groupType?.let { runCatching { QuestionGroupType.valueOf(it) }.getOrNull() },
+        sharedOptions = sharedOptionsJson?.let(JsonCodec::decodeOptions).orEmpty(),
+    )
+
+    private fun QuestionStatRow.toStatQuestion(): Question = Question(
+        id = id,
+        bankId = bankId,
+        type = questionTypeFromStorage(type),
+        tags = tags,
+        knowledgePoint = knowledgePoint,
+        chapterId = chapterId,
+    )
     suspend fun getQuestion(questionId: Long): Question? = questionDao.getById(questionId)?.let { attachImages(listOf(it)).first() }
     fun observeQuestion(questionId: Long): Flow<Question?> = combine(
         questionDao.observeById(questionId),
@@ -1024,9 +1072,19 @@ class LintiRepository(
 
     data class FlashcardReviewResult(val previous: FlashcardReview?, val snapshot: FlashcardSnapshot)
 
-    suspend fun flashcardSnapshot(bankId: Long?): FlashcardSnapshot = database.withTransaction {
-        val questions = if (bankId == null) questionDao.getAll() else questionDao.getByBank(bankId)
-        val reviews = if (bankId == null) flashcardDao.getAll() else flashcardDao.getByBank(bankId)
+    suspend fun flashcardSnapshot(
+        bankId: Long?,
+        excludeMastered: Boolean = false,
+    ): FlashcardSnapshot = database.withTransaction {
+        val rawQuestions = if (bankId == null) questionDao.getAll() else questionDao.getByBank(bankId)
+        val questions = if (excludeMastered) {
+            val masteredIds = masteredQuestionDao.getAllIds().toSet()
+            if (masteredIds.isEmpty()) rawQuestions else rawQuestions.filterNot { it.id in masteredIds }
+        } else {
+            rawQuestions
+        }
+        // 始终加载全库复习记录，保障跨题库共享每日新卡额度（introducedToday）。
+        val reviews = flashcardDao.getAll()
         FlashcardSnapshot(attachImages(questions), reviews.map { it.toReview() })
     }
 
@@ -1046,13 +1104,17 @@ class LintiRepository(
         clock: QuizClock,
         zone: ZoneId,
         bankId: Long?,
+        excludeMastered: Boolean = false,
     ): FlashcardReviewResult {
         val result = database.withTransaction {
             val question = requireNotNull(questionDao.getById(questionId)) { "题目不存在" }
             val previous = flashcardDao.get(questionId)?.toReview()
             val review = FlashcardSchedule.review(questionId, question.bankId, previous, rating, clock, zone)
             flashcardDao.upsert(review.toEntity())
-            FlashcardReviewResult(previous = previous, snapshot = flashcardSnapshot(bankId))
+            FlashcardReviewResult(
+                previous = previous,
+                snapshot = flashcardSnapshot(bankId, excludeMastered = excludeMastered),
+            )
         }
         emitSync("flashcards")
         return result
@@ -1062,6 +1124,7 @@ class LintiRepository(
         questionId: Long,
         previous: FlashcardReview?,
         bankId: Long?,
+        excludeMastered: Boolean = false,
     ): FlashcardSnapshot {
         val snapshot = database.withTransaction {
             if (previous != null) {
@@ -1069,7 +1132,7 @@ class LintiRepository(
             } else {
                 flashcardDao.delete(questionId)
             }
-            flashcardSnapshot(bankId)
+            flashcardSnapshot(bankId, excludeMastered = excludeMastered)
         }
         emitSync("flashcards")
         return snapshot
@@ -1310,8 +1373,22 @@ class LintiRepository(
 
     suspend fun markQuestionMastered(questionId: Long, masteredAt: Long) {
         require(questionId > 0 && masteredAt >= 0)
-        masteredQuestionDao.upsert(MasteredQuestionEntity(questionId = questionId, masteredAt = masteredAt))
+        var wrongUpdated = false
+        database.withTransaction {
+            masteredQuestionDao.upsert(MasteredQuestionEntity(questionId = questionId, masteredAt = masteredAt))
+            val existingWrong = wrongDao.getByQuestion(questionId)?.toDomain()
+            if (existingWrong != null) {
+                val updatedWrong = WrongItemStateMachine.markMastered(existingWrong, masteredAt)
+                if (updatedWrong != existingWrong) {
+                    wrongDao.upsert(updatedWrong.toEntity())
+                    wrongUpdated = true
+                }
+            }
+        }
         emitSync("mastery")
+        if (wrongUpdated) {
+            emitSync("wrong")
+        }
     }
 
     suspend fun unmarkQuestionMastered(questionId: Long) {
@@ -1497,22 +1574,38 @@ class LintiRepository(
             .flatMap { attemptDao.statsFor(it) }
             .associateBy { it.questionId }
 
+    suspend fun findRelatedQuestionIds(
+        question: Question,
+        limit: Int = 15,
+        excludeIds: Set<Long> = emptySet(),
+    ): List<Long> {
+        if (limit <= 0) return emptyList()
+        val candidates = withContext(Dispatchers.IO) {
+            questionDao.getRelatedCandidatesByBank(question.bankId)
+        }
+        return withContext(Dispatchers.Default) {
+            rankRelatedCandidateIds(
+                target = QuestionRelatedRow(
+                    id = question.id,
+                    bankId = question.bankId,
+                    stem = question.stem,
+                    tags = question.tags,
+                    knowledgePoint = question.knowledgePoint,
+                ),
+                candidates = if (excludeIds.isEmpty()) candidates else candidates.filterNot { it.id in excludeIds },
+                limit = limit,
+            )
+        }
+    }
+
     suspend fun findRelatedQuestions(
         question: Question,
         limit: Int = 15,
         excludeIds: Set<Long> = emptySet(),
     ): List<Question> {
-        if (limit <= 0) return emptyList()
-        val bankQuestions = withContext(Dispatchers.IO) {
-            questionDao.getByBank(question.bankId).map { it.toDomain() }
-        }
-        return withContext(Dispatchers.Default) {
-            rankRelatedQuestions(
-                target = question,
-                candidates = if (excludeIds.isEmpty()) bankQuestions else bankQuestions.filterNot { it.id in excludeIds },
-                limit = limit,
-            )
-        }
+        val ids = findRelatedQuestionIds(question, limit, excludeIds)
+        if (ids.isEmpty()) return emptyList()
+        return getQuestionsByIds(ids)
     }
 
     suspend fun recentHistoryFor(questionIds: List<Long>, limit: Int = 5): Map<Long, List<Boolean>> {
@@ -1903,38 +1996,55 @@ class LintiRepository(
         today = today,
     )
 
+    private data class TodayReviewRaw(
+        val pendingIds: List<Long>,
+        val questionHeaders: List<QuestionHeaderRow>,
+        val reviewEntities: List<FlashcardReviewEntity>,
+        val masteredIdList: List<Long>,
+    )
+
     fun observeTodayReviewSummary(
         now: () -> Long,
         zone: ZoneId = ZoneId.systemDefault(),
         dailyNewCards: () -> Int? = { null },
         excludeMastered: () -> Boolean = { false },
         clockTicker: Flow<Long> = kotlinx.coroutines.flow.flowOf(0L),
-    ): Flow<TodayReviewSummary> = combine(
-        wrongDao.observePendingIds(),
-        questionDao.observeFlashcardHeaders(),
-        flashcardDao.observeAll(),
-        masteredQuestionDao.observeAllIds(),
-        clockTicker,
-    ) { pendingIds, questionHeaders, reviewEntities, masteredIdList, _ ->
-        val skipMastered = excludeMastered()
-        val masteredIds = if (skipMastered) masteredIdList.toSet() else emptySet()
-        val pendingWrongIds = pendingIds.asSequence()
-            .filter { it !in masteredIds }
-            .toSet()
-        val questions = questionHeaders.map { Question(id = it.id, bankId = it.bankId) }
-        val reviews = reviewEntities.map { it.toReview() }
-        val queue = FlashcardSchedule.queue(
-            questions = questions,
-            reviews = reviews,
-            dailyNewLimit = dailyNewCards(),
-            clock = QuizClock { now() },
-            zone = zone,
-        )
-        TodayReviewSummary(
-            dueFlashcardIds = queue.questions.map { it.id }.toSet(),
-            pendingWrongIds = pendingWrongIds,
-        )
-    }.distinctUntilChanged().flowOn(Dispatchers.IO)
+        excludeMasteredFlow: Flow<Boolean>? = null,
+    ): Flow<TodayReviewSummary> {
+        val skipMasteredFlow = excludeMasteredFlow ?: kotlinx.coroutines.flow.flowOf(false)
+        val baseFlow = combine(
+            wrongDao.observePendingIds(),
+            questionDao.observeFlashcardHeaders(),
+            flashcardDao.observeAll(),
+            masteredQuestionDao.observeAllIds(),
+        ) { pendingIds, questionHeaders, reviewEntities, masteredIdList ->
+            TodayReviewRaw(pendingIds, questionHeaders, reviewEntities, masteredIdList)
+        }
+        return combine(baseFlow, clockTicker, skipMasteredFlow) { raw, _, flowSkipMastered ->
+            val skipMastered = if (excludeMasteredFlow != null) flowSkipMastered else excludeMastered()
+            val masteredIds = if (skipMastered) raw.masteredIdList.toSet() else emptySet()
+            val pendingWrongIds = raw.pendingIds.asSequence()
+                .filter { it !in masteredIds }
+                .toSet()
+            val questions = raw.questionHeaders
+                .asSequence()
+                .filter { it.id !in masteredIds }
+                .map { Question(id = it.id, bankId = it.bankId) }
+                .toList()
+            val reviews = raw.reviewEntities.map { it.toReview() }
+            val queue = FlashcardSchedule.queue(
+                questions = questions,
+                reviews = reviews,
+                dailyNewLimit = dailyNewCards(),
+                clock = QuizClock { now() },
+                zone = zone,
+            )
+            TodayReviewSummary(
+                dueFlashcardIds = queue.questions.map { it.id }.toSet(),
+                pendingWrongIds = pendingWrongIds,
+            )
+        }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }
 
     suspend fun studyStatsData(
         bankId: Long?,
@@ -1943,7 +2053,8 @@ class LintiRepository(
     ): StudyStatsData = withContext(Dispatchers.IO) {
         val attempts = getAttemptStatRecords(bankId)
         val sessions = getLegacySessionRecords(bankId)
-        val questions = if (bankId == null) questionDao.getAll().map { it.toDomain() } else questionDao.getByBank(bankId).map { it.toDomain() }
+        val questions = (if (bankId == null) questionDao.getStatRowsAll() else questionDao.getStatRowsByBank(bankId))
+            .map { it.toStatQuestion() }
         val weakChapters = if (bankId == null) emptyList() else {
             val chapters = chapterDao.getByBank(bankId).map { it.toChapter() }
             StudyStatsCalculator.computeWeakChapters(
@@ -2934,15 +3045,15 @@ class LintiRepository(
  * 2) `parseKnowledgeTags` 交集非空（按交集大小降序）；
  * 3) 题干 `QuestionDeduplicator.diceSimilarity >= 0.35`（按相似度降序）。
  */
-internal fun rankRelatedQuestions(
-    target: Question,
-    candidates: List<Question>,
+internal fun rankRelatedCandidateIds(
+    target: QuestionRelatedRow,
+    candidates: List<QuestionRelatedRow>,
     limit: Int = 15,
-): List<Question> {
+): List<Long> {
     if (limit <= 0) return emptyList()
     val targetKp = target.knowledgePoint?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
     val targetTags = parseKnowledgeTags(target.knowledgePoint, target.tags).toSet()
-    data class Scored(val question: Question, val tier: Int, val tagOverlap: Int, val similarity: Double)
+    data class Scored(val id: Long, val tier: Int, val tagOverlap: Int, val similarity: Double)
     return candidates
         .asSequence()
         .filter { it.id != target.id && it.bankId == target.bankId }
@@ -2955,9 +3066,9 @@ internal fun rankRelatedQuestions(
             }
             val sim = QuestionDeduplicator.diceSimilarity(target.stem, candidate.stem)
             when {
-                sameKp -> Scored(candidate, 0, overlap, sim)
-                overlap > 0 -> Scored(candidate, 1, overlap, sim)
-                sim >= 0.35 -> Scored(candidate, 2, 0, sim)
+                sameKp -> Scored(candidate.id, 0, overlap, sim)
+                overlap > 0 -> Scored(candidate.id, 1, overlap, sim)
+                sim >= 0.35 -> Scored(candidate.id, 2, 0, sim)
                 else -> null
             }
         }
@@ -2965,9 +3076,38 @@ internal fun rankRelatedQuestions(
             compareBy<Scored> { it.tier }
                 .thenByDescending { it.tagOverlap }
                 .thenByDescending { it.similarity }
-                .thenBy { it.question.id },
+                .thenBy { it.id },
         )
         .take(limit)
-        .map { it.question }
+        .map { it.id }
         .toList()
+}
+
+internal fun rankRelatedQuestions(
+    target: Question,
+    candidates: List<Question>,
+    limit: Int = 15,
+): List<Question> {
+    if (limit <= 0) return emptyList()
+    val byId = candidates.associateBy { it.id }
+    val ids = rankRelatedCandidateIds(
+        target = QuestionRelatedRow(
+            id = target.id,
+            bankId = target.bankId,
+            stem = target.stem,
+            tags = target.tags,
+            knowledgePoint = target.knowledgePoint,
+        ),
+        candidates = candidates.map {
+            QuestionRelatedRow(
+                id = it.id,
+                bankId = it.bankId,
+                stem = it.stem,
+                tags = it.tags,
+                knowledgePoint = it.knowledgePoint,
+            )
+        },
+        limit = limit,
+    )
+    return ids.mapNotNull { byId[it] }
 }

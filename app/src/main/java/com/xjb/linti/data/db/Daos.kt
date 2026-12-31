@@ -63,7 +63,7 @@ interface QuestionBankDao {
             b.updated_at AS updatedAt,
             (SELECT COUNT(*) FROM questions q WHERE q.bank_id = b.id) AS questionCount,
             (SELECT COUNT(*) FROM wrong_items w WHERE w.bank_id = b.id) AS wrongCount,
-            (SELECT COUNT(*) FROM wrong_items w WHERE w.bank_id = b.id AND w.pending_review = 1) AS pendingWrongCount,
+            (SELECT COUNT(*) FROM wrong_items w WHERE w.bank_id = b.id AND w.pending_review = 1 AND NOT EXISTS (SELECT 1 FROM mastered_questions m WHERE m.question_id = w.question_id)) AS pendingWrongCount,
             (SELECT COUNT(*) FROM wrong_items w WHERE w.bank_id = b.id AND w.corrected = 1) AS correctedWrongCount,
             (SELECT COUNT(*) FROM favorites f INNER JOIN questions q ON q.id = f.question_id WHERE q.bank_id = b.id) AS favoriteCount,
             (SELECT COUNT(*) FROM notes n INNER JOIN questions q ON q.id = n.question_id WHERE q.bank_id = b.id) AS noteCount,
@@ -145,6 +145,40 @@ data class QuestionHeaderRow(
     val bankId: Long,
 )
 
+data class QuestionStatRow(
+    val id: Long,
+    val bankId: Long,
+    val type: String,
+    val tags: String?,
+    val knowledgePoint: String?,
+    val chapterId: Long?,
+)
+
+data class QuestionRelatedRow(
+    val id: Long,
+    val bankId: Long,
+    val stem: String,
+    val tags: String?,
+    val knowledgePoint: String?,
+)
+
+data class QuestionTopicRow(
+    val id: Long,
+    val bankId: Long,
+    val type: String,
+    val stem: String,
+    val optionsJson: String,
+    val answer: String,
+    val tags: String?,
+    val knowledgePoint: String?,
+    val needsReview: Boolean,
+    val chapterId: Long?,
+    val groupId: Long?,
+    val groupOrder: Int,
+    val groupType: String?,
+    val sharedOptionsJson: String?,
+)
+
 @Dao
 interface QuestionDao {
     @Query("SELECT * FROM questions WHERE id = :id")
@@ -221,6 +255,112 @@ interface QuestionDao {
     @Query("SELECT COUNT(*) FROM questions WHERE bank_id = :bankId")
     suspend fun countByBank(bankId: Long): Int
 
+    @Query("SELECT COUNT(*) FROM questions")
+    suspend fun countAll(): Int
+
+    @Query(
+        """
+        SELECT id, bank_id AS bankId, type, tags, knowledge_point AS knowledgePoint, chapter_id AS chapterId
+        FROM questions
+        ORDER BY id ASC
+        """,
+    )
+    suspend fun getStatRowsAll(): List<QuestionStatRow>
+
+    @Query(
+        """
+        SELECT id, bank_id AS bankId, type, tags, knowledge_point AS knowledgePoint, chapter_id AS chapterId
+        FROM questions
+        WHERE bank_id = :bankId
+        ORDER BY id ASC
+        """,
+    )
+    suspend fun getStatRowsByBank(bankId: Long): List<QuestionStatRow>
+
+    @Query(
+        """
+        SELECT id, bank_id AS bankId, stem, tags, knowledge_point AS knowledgePoint
+        FROM questions
+        WHERE bank_id = :bankId
+        ORDER BY id ASC
+        """,
+    )
+    suspend fun getRelatedCandidatesByBank(bankId: Long): List<QuestionRelatedRow>
+
+    @Query(
+        """
+        SELECT
+            q.id AS id,
+            q.bank_id AS bankId,
+            q.type AS type,
+            q.stem AS stem,
+            q.options_json AS optionsJson,
+            q.answer AS answer,
+            q.tags AS tags,
+            q.knowledge_point AS knowledgePoint,
+            q.needs_review AS needsReview,
+            q.chapter_id AS chapterId,
+            q.group_id AS groupId,
+            q.group_order AS groupOrder,
+            g.group_type AS groupType,
+            g.shared_options_json AS sharedOptionsJson
+        FROM questions q
+        LEFT JOIN question_groups g ON g.id = q.group_id
+        ORDER BY q.id ASC
+        """,
+    )
+    suspend fun getTopicRowsAll(): List<QuestionTopicRow>
+
+    @Query(
+        """
+        SELECT
+            q.id AS id,
+            q.bank_id AS bankId,
+            q.type AS type,
+            q.stem AS stem,
+            q.options_json AS optionsJson,
+            q.answer AS answer,
+            q.tags AS tags,
+            q.knowledge_point AS knowledgePoint,
+            q.needs_review AS needsReview,
+            q.chapter_id AS chapterId,
+            q.group_id AS groupId,
+            q.group_order AS groupOrder,
+            g.group_type AS groupType,
+            g.shared_options_json AS sharedOptionsJson
+        FROM questions q
+        LEFT JOIN question_groups g ON g.id = q.group_id
+        WHERE q.bank_id = :bankId
+        ORDER BY q.id ASC
+        """,
+    )
+    suspend fun getTopicRowsByBank(bankId: Long): List<QuestionTopicRow>
+
+    @Query(
+        """
+        SELECT
+            q.id AS id,
+            q.bank_id AS bankId,
+            q.type AS type,
+            q.stem AS stem,
+            q.options_json AS optionsJson,
+            q.answer AS answer,
+            q.tags AS tags,
+            q.knowledge_point AS knowledgePoint,
+            q.needs_review AS needsReview,
+            q.chapter_id AS chapterId,
+            q.group_id AS groupId,
+            q.group_order AS groupOrder,
+            g.group_type AS groupType,
+            g.shared_options_json AS sharedOptionsJson
+        FROM questions q
+        LEFT JOIN question_groups g ON g.id = q.group_id
+        WHERE q.bank_id IN (:bankIds)
+        ORDER BY q.id ASC
+        """,
+    )
+    suspend fun getTopicRowsByBanks(bankIds: List<Long>): List<QuestionTopicRow>
+
     @Query("DELETE FROM questions WHERE id = :id")
     suspend fun deleteById(id: Long)
 
@@ -256,7 +396,7 @@ interface QuestionDao {
             c.name AS chapterName,
             q.needs_review AS needsReview,
             EXISTS(SELECT 1 FROM question_attempts a WHERE a.question_id = q.id) AS isAnswered,
-            EXISTS(SELECT 1 FROM wrong_items w WHERE w.question_id = q.id AND w.pending_review = 1) AS isWrongPending,
+            EXISTS(SELECT 1 FROM wrong_items w WHERE w.question_id = q.id AND w.pending_review = 1 AND NOT EXISTS (SELECT 1 FROM mastered_questions m WHERE m.question_id = w.question_id)) AS isWrongPending,
             EXISTS(SELECT 1 FROM favorites f WHERE f.question_id = q.id) AS isFavorite
         FROM questions q
         LEFT JOIN chapters c ON c.id = q.chapter_id
@@ -278,7 +418,7 @@ interface QuestionDao {
             c.name AS chapterName,
             q.needs_review AS needsReview,
             EXISTS(SELECT 1 FROM question_attempts a WHERE a.question_id = q.id) AS isAnswered,
-            EXISTS(SELECT 1 FROM wrong_items w WHERE w.question_id = q.id AND w.pending_review = 1) AS isWrongPending,
+            EXISTS(SELECT 1 FROM wrong_items w WHERE w.question_id = q.id AND w.pending_review = 1 AND NOT EXISTS (SELECT 1 FROM mastered_questions m WHERE m.question_id = w.question_id)) AS isWrongPending,
             EXISTS(SELECT 1 FROM favorites f WHERE f.question_id = q.id) AS isFavorite
         FROM questions q
         LEFT JOIN chapters c ON c.id = q.chapter_id
@@ -553,6 +693,7 @@ interface WrongItemDao {
         FROM wrong_items w
         INNER JOIN questions q ON q.id = w.question_id
         INNER JOIN question_banks b ON b.id = w.bank_id
+        WHERE NOT EXISTS (SELECT 1 FROM mastered_questions m WHERE m.question_id = w.question_id)
         ORDER BY w.pending_review DESC, w.last_wrong_at DESC
         """,
     )
@@ -579,12 +720,19 @@ interface WrongItemDao {
         FROM wrong_items w
         INNER JOIN questions q ON q.id = w.question_id
         INNER JOIN question_banks b ON b.id = w.bank_id
+        WHERE NOT EXISTS (SELECT 1 FROM mastered_questions m WHERE m.question_id = w.question_id)
         ORDER BY w.pending_review DESC, w.last_wrong_at DESC
         """,
     )
     suspend fun getRows(): List<WrongQuestionRow>
 
-    @Query("SELECT question_id FROM wrong_items WHERE pending_review = 1")
+    @Query(
+        """
+        SELECT w.question_id FROM wrong_items w
+        WHERE w.pending_review = 1
+          AND NOT EXISTS (SELECT 1 FROM mastered_questions m WHERE m.question_id = w.question_id)
+        """,
+    )
     fun observePendingIds(): Flow<List<Long>>
 
     @Query(
@@ -609,6 +757,7 @@ interface WrongItemDao {
         INNER JOIN questions q ON q.id = w.question_id
         INNER JOIN question_banks b ON b.id = w.bank_id
         WHERE w.pending_review = 1
+          AND NOT EXISTS (SELECT 1 FROM mastered_questions m WHERE m.question_id = w.question_id)
           AND (:bankId IS NULL OR w.bank_id = :bankId)
           AND (:questionId IS NULL OR w.question_id = :questionId)
         ORDER BY w.last_wrong_at DESC
@@ -634,8 +783,24 @@ interface WrongItemDao {
     )
     suspend fun getMistakeReasonsFor(questionIds: List<Long>): List<WrongMistakeReasonRow>
 
-    @Query("SELECT COUNT(*) FROM wrong_items WHERE pending_review = 1 AND (:bankId IS NULL OR bank_id = :bankId)")
+    @Query(
+        """
+        SELECT COUNT(*) FROM wrong_items w
+        WHERE w.pending_review = 1
+          AND NOT EXISTS (SELECT 1 FROM mastered_questions m WHERE m.question_id = w.question_id)
+          AND (:bankId IS NULL OR w.bank_id = :bankId)
+        """,
+    )
     suspend fun countPending(bankId: Long?): Int
+
+    @Query(
+        """
+        SELECT w.question_id FROM wrong_items w
+        WHERE w.bank_id = :bankId
+          AND NOT EXISTS (SELECT 1 FROM mastered_questions m WHERE m.question_id = w.question_id)
+        """,
+    )
+    suspend fun getQuestionIdsByBank(bankId: Long): List<Long>
 
     @Query("DELETE FROM wrong_items")
     suspend fun deleteAll()
