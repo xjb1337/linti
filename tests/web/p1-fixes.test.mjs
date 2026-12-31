@@ -167,7 +167,7 @@ test('subscribeEvents revokes on first failure when auth is invalid', async () =
   assert.equal(timers.filter((t) => !t.cleared).length, 0);
 });
 
-test('subscribeEvents emits degraded status with slow backoff and avoids probe loops when auth is valid', async () => {
+test('subscribeEvents backs off quickly before emitting degraded status and avoids probe loops when auth is valid', async () => {
   resetTimers();
   let nowMs = 1_000_000;
   let authProbes = 0;
@@ -178,11 +178,13 @@ test('subscribeEvents emits degraded status with slow backoff and avoids probe l
     constructor(url) {
       this.url = url;
       this.closed = false;
+      this.readyState = 0;
       instances.push(this);
     }
     addEventListener() {}
     close() {
       this.closed = true;
+      this.readyState = 2;
     }
   }
   globalThis.EventSource = FakeEventSource;
@@ -199,39 +201,66 @@ test('subscribeEvents emits degraded status with slow backoff and avoids probe l
     onStatus: (status, info) => statuses.push({ status, info }),
   });
 
-  // First failure (e.g. 503 SSE_CAPACITY_FULL): probes auth, emits degraded, schedules 60s retry.
+  // First failure: probes auth (for instant revocation check), stays 'error', schedules 2s fast retry.
   instances[0].onerror();
   await new Promise((r) => setImmediate(r));
 
   assert.equal(authProbes, 1);
-  assert.equal(statuses.at(-1).status, 'degraded');
-  assert.match(statuses.at(-1).info.message, /连接数已满|受限/);
+  assert.equal(statuses.at(-1).status, 'error');
   const activeTimers1 = timers.filter((t) => !t.cleared);
   assert.equal(activeTimers1.length, 1);
-  assert.equal(activeTimers1[0].delay, 60_000);
+  assert.equal(activeTimers1[0].delay, 2_000);
 
-  // Simulate retry 10s later (inside 60s cooldown): must NOT re-probe auth!
-  nowMs += 10_000;
+  // Second failure: skips redundant auth probe within cooldown, schedules 4s fast retry.
+  nowMs += 2_000;
   activeTimers1[0].fn();
   assert.equal(instances.length, 2);
   instances[1].onerror();
   await new Promise((r) => setImmediate(r));
 
   assert.equal(authProbes, 1);
-  assert.equal(statuses.at(-1).status, 'degraded');
+  assert.equal(statuses.at(-1).status, 'error');
   const activeTimers2 = timers.filter((t) => !t.cleared);
-  assert.equal(activeTimers2.at(-1).delay, 60_000);
+  assert.equal(activeTimers2.at(-1).delay, 4_000);
+
+  // Third consecutive failure: re-probes auth, emits degraded, schedules 60s retry.
+  nowMs += 4_000;
+  activeTimers2.at(-1).fn();
+  assert.equal(instances.length, 3);
+  instances[2].onerror();
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(authProbes, 2);
+  assert.equal(statuses.at(-1).status, 'degraded');
+  assert.match(statuses.at(-1).info.message, /连接数已满|受限/);
+  const activeTimers3 = timers.filter((t) => !t.cleared);
+  assert.equal(activeTimers3.at(-1).delay, 60_000);
+
+  // Fourth failure inside 60s cooldown: stays degraded and must NOT re-probe auth.
+  nowMs += 10_000;
+  activeTimers3.at(-1).fn();
+  assert.equal(instances.length, 4);
+  instances[3].onerror();
+  await new Promise((r) => setImmediate(r));
+
+  assert.equal(authProbes, 2);
+  assert.equal(statuses.at(-1).status, 'degraded');
+  const activeTimers4 = timers.filter((t) => !t.cleared);
+  assert.equal(activeTimers4.at(-1).delay, 60_000);
 
   // Re-opening resets cooldown and emits open.
-  activeTimers2.at(-1).fn();
+  activeTimers4.at(-1).fn();
   const openInstance = instances.at(-1);
+  openInstance.readyState = 1;
   openInstance.onopen();
   assert.equal(statuses.at(-1).status, 'open');
 
-  // After onopen, next error probes auth fresh again.
+  // After onopen, next error probes auth fresh again with fast retry.
   openInstance.onerror();
   await new Promise((r) => setImmediate(r));
-  assert.equal(authProbes, 2);
+  assert.equal(authProbes, 3);
+  assert.equal(statuses.at(-1).status, 'error');
+  assert.equal(timers.filter((t) => !t.cleared).at(-1).delay, 2_000);
 
   sub.close();
 });

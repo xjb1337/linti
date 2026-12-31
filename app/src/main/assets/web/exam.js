@@ -306,8 +306,11 @@ function getSelectedLetterSet(raw) {
 function openConfirmModal({ title, message, confirmLabel = '确认', cancelLabel = '取消', danger = false, onConfirm }) {
   const overlayRoot = document.getElementById('overlay-root') || document.body;
   let busy = false;
+  let closed = false;
 
   const close = () => {
+    if (closed) return;
+    closed = true;
     backdrop.remove();
     window.removeEventListener('keydown', onKey);
   };
@@ -368,6 +371,7 @@ function openConfirmModal({ title, message, confirmLabel = '确认', cancelLabel
   ),
   );
 
+  backdrop.__lintiClose = close;
   overlayRoot.appendChild(backdrop);
 }
 
@@ -697,13 +701,21 @@ function renderDraftBanner(draft, ctx) {
       onConfirm: async () => {
         exam.discarding = true;
         try {
-          await api.discardExamDraft(draft.draftId);
+          await api.discardExamDraft(draft.draftId, draft.revision);
           exam.draftSummary = null;
           if (exam.setup) exam.setup.activeDraft = null;
           if (typeof ctx.toast === 'function') ctx.toast('已放弃未完成的考试', 'success');
           if (typeof ctx.refreshShellChrome === 'function') ctx.refreshShellChrome();
           await fetchExamSetup(ctx, state.activeBankId, true);
         } catch (err) {
+          if (err?.status === 409) {
+            if (typeof ctx.toast === 'function') {
+              ctx.toast('手机端已有更新的考试进度，正在刷新', 'warning');
+            }
+            if (typeof ctx.refreshShellChrome === 'function') ctx.refreshShellChrome();
+            await fetchExamSetup(ctx, state.activeBankId, true);
+            return;
+          }
           if (typeof ctx.toast === 'function') ctx.toast(err?.message || '放弃失败，请重试', 'error');
           throw err;
         } finally {

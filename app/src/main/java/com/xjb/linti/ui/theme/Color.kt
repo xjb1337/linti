@@ -43,6 +43,8 @@ data class LintiPalette(
     val heroSuccess: Color = Color(0xFF4ADE80),
     val heroError: Color = Color(0xFFFCA5A5),
     val heroWarning: Color = Color(0xFFFCD34D),
+    val xPairAccent: Color = Color(0xFF0F766E),
+    val xPairSoft: Color = Color(0xFFE6F4F2),
 )
 
 /** 深墨清纸 · 默认浅色（纯净冷白石青画布 + 墨黑排版 + 克制钴蓝强调 + 深墨主卡焦点） */
@@ -62,6 +64,7 @@ val DefaultLightPalette = LintiPalette(
     heroContainer = Color(0xFF111827), onHeroContainer = Color(0xFFF8FAFC),
     heroSecondary = Color(0xFF94A3B8), heroAccent = Color(0xFF60A5FA),
     heroSuccess = Color(0xFF4ADE80), heroError = Color(0xFFFCA5A5), heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF0F766E), xPairSoft = Color(0xFFE6F4F2),
 )
 
 /** 深墨清纸 · 默认深色（曜石炭墨分层表面 + 柔和钴蓝高亮） */
@@ -81,6 +84,7 @@ val DefaultDarkPalette = LintiPalette(
     heroContainer = Color(0xFF1A2336), onHeroContainer = Color(0xFFF8FAFC),
     heroSecondary = Color(0xFFA2B1C9), heroAccent = Color(0xFF60A5FA),
     heroSuccess = Color(0xFF4ADE80), heroError = Color(0xFFFCA5A5), heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF5EEAD4), xPairSoft = Color(0xFF133330),
 )
 
 /** 护眼纸张 · 宣纸墨韵（低刺激温润米纸 + 深棕墨字 + 靛蓝点缀） */
@@ -100,6 +104,7 @@ val EyeCarePaperPalette = LintiPalette(
     heroContainer = Color(0xFF272119), onHeroContainer = Color(0xFFFAF6EC),
     heroSecondary = Color(0xFFC2B5A2), heroAccent = Color(0xFF8AB4E8),
     heroSuccess = Color(0xFF4ADE80), heroError = Color(0xFFFCA5A5), heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF145E58), xPairSoft = Color(0xFFE2ECE6),
 )
 
 val JadeLightPalette = LintiPalette(
@@ -128,6 +133,8 @@ val JadeLightPalette = LintiPalette(
     heroSuccess = Color(0xFF4ADE80),
     heroError = Color(0xFFFCA5A5),
     heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF0F766E),
+    xPairSoft = Color(0xFFE6F4F2),
 )
 
 val JadeDarkPalette = LintiPalette(
@@ -156,6 +163,8 @@ val JadeDarkPalette = LintiPalette(
     heroSuccess = Color(0xFF4ADE80),
     heroError = Color(0xFFFCA5A5),
     heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF5EEAD4),
+    xPairSoft = Color(0xFF133330),
 )
 
 val IndigoLightPalette = LintiPalette(
@@ -184,6 +193,8 @@ val IndigoLightPalette = LintiPalette(
     heroSuccess = Color(0xFF4ADE80),
     heroError = Color(0xFFFCA5A5),
     heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF0F766E),
+    xPairSoft = Color(0xFFE6F4F2),
 )
 
 val IndigoDarkPalette = LintiPalette(
@@ -212,6 +223,8 @@ val IndigoDarkPalette = LintiPalette(
     heroSuccess = Color(0xFF4ADE80),
     heroError = Color(0xFFFCA5A5),
     heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF5EEAD4),
+    xPairSoft = Color(0xFF133330),
 )
 
 val RoseLightPalette = LintiPalette(
@@ -240,6 +253,8 @@ val RoseLightPalette = LintiPalette(
     heroSuccess = Color(0xFF4ADE80),
     heroError = Color(0xFFFCA5A5),
     heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF0F766E),
+    xPairSoft = Color(0xFFE6F4F2),
 )
 
 val RoseDarkPalette = LintiPalette(
@@ -268,6 +283,8 @@ val RoseDarkPalette = LintiPalette(
     heroSuccess = Color(0xFF4ADE80),
     heroError = Color(0xFFFCA5A5),
     heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF5EEAD4),
+    xPairSoft = Color(0xFF133330),
 )
 
 val AmberLightPalette = LintiPalette(
@@ -296,6 +313,8 @@ val AmberLightPalette = LintiPalette(
     heroSuccess = Color(0xFF4ADE80),
     heroError = Color(0xFFFCA5A5),
     heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF0F766E),
+    xPairSoft = Color(0xFFE6F4F2),
 )
 
 val AmberDarkPalette = LintiPalette(
@@ -324,6 +343,8 @@ val AmberDarkPalette = LintiPalette(
     heroSuccess = Color(0xFF4ADE80),
     heroError = Color(0xFFFCA5A5),
     heroWarning = Color(0xFFFCD34D),
+    xPairAccent = Color(0xFF5EEAD4),
+    xPairSoft = Color(0xFF133330),
 )
 
 val LocalLintiPalette = staticCompositionLocalOf { DefaultLightPalette }
@@ -410,6 +431,8 @@ private fun LintiPalette.grayscale(): LintiPalette = copy(
     heroSuccess = heroSuccess.grayscale(),
     heroError = heroError.grayscale(),
     heroWarning = heroWarning.grayscale(),
+    xPairAccent = xPairAccent.grayscale(),
+    xPairSoft = xPairSoft.grayscale(),
 )
 
 /**

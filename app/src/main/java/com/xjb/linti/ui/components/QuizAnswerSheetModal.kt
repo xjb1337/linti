@@ -465,7 +465,7 @@ internal fun AnswerSheetSectionHeader(
 ) {
     val palette = LocalLintiPalette.current
     val accent = if (section.displayType == QuestionDisplayType.X_PAIR) {
-        if (palette.background.luminance() < 0.25f) Color(0xFF5EEAD4) else Color(0xFF0F766E)
+        palette.xPairAccent
     } else {
         palette.primary
     }

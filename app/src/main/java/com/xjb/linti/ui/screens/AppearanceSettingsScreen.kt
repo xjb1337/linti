@@ -974,7 +974,7 @@ private fun LiquidGlassGlyph(level: LiquidGlassLevel) {
                     cornerRadius = corner,
                 )
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.85f),
+                    color = Color.White.copy(alpha = if (palette.background.luminance() < 0.25f) 0.30f else 0.85f),
                     topLeft = Offset(1.dp.toPx(), 1.dp.toPx()),
                     size = Size(w - 2.dp.toPx(), h - 2.dp.toPx()),
                     cornerRadius = corner,

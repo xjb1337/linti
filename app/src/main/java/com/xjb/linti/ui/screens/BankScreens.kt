@@ -1255,7 +1255,7 @@ fun BankHomeScreen(
                         SimpleProgressBar(
                             progress = progress,
                             trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
-                            progressColor = if (roundComplete) palette.success else palette.heroAccent,
+                            progressColor = if (roundComplete) palette.heroSuccess else palette.heroAccent,
                         )
                     }
                 }

@@ -193,21 +193,35 @@ export function formatNextDueHint(nextDueAt, nowMs = Date.now()) {
 
 /* ── View Controller State ────────────────────────────────────── */
 
+const SELF_ECHO_SUPPRESS_MS = 4000;
 let fcState = createFlashcardState();
 let reqSeq = 0;
+let lastLocalReviewAt = 0;
 
 export function getFlashcardState() {
   return fcState;
 }
 
-export function resetFlashcardViewCache({ clearData = false } = {}) {
+export function markFlashcardLocalReview(now = Date.now()) {
+  lastLocalReviewAt = Number(now) || Date.now();
+}
+
+export function shouldSuppressFlashcardSyncEvent(now = Date.now()) {
+  if (!lastLocalReviewAt) return false;
+  return (Number(now) || Date.now()) - lastLocalReviewAt < SELF_ECHO_SUPPRESS_MS;
+}
+
+export function resetFlashcardViewCache({ clearData = false, resetScope = false } = {}) {
   if (clearData) {
     reqSeq += 1;
+    lastLocalReviewAt = 0;
     fcState = createFlashcardState();
     return;
   }
   fcState.loaded = false;
-  fcState.loadedKey = null;
+  if (resetScope) {
+    fcState.loadedKey = null;
+  }
 }
 
 function getScopeBankId(ctx) {
@@ -284,16 +298,19 @@ export async function triggerFlashcardRating(ctx, rating) {
   fcState = { ...fcState, submitting: true, error: '' };
   paintFlashcards(ctx);
 
+  markFlashcardLocalReview();
   try {
     const res = await ctx.api.reviewFlashcard(card.id, rating, {
       bankId,
       tailIds: fcState.forgottenTailIds,
     });
+    markFlashcardLocalReview();
     fcState = applyFlashcardReviewResult(fcState, card.id, rating, res);
     if (rating === 'AGAIN' || rating === 'FORGOT') {
       ctx.toast?.('已放回本轮队尾，稍后再巩固', 'info');
     }
   } catch (err) {
+    lastLocalReviewAt = 0;
     fcState = { ...fcState, submitting: false };
     if (err?.status !== 401) {
       ctx.toast?.(err?.message || '提交评分失败，请重试', 'error');

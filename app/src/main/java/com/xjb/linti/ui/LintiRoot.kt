@@ -51,11 +51,10 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.xjb.linti.ui.components.LintiSnackbarHost
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -247,16 +246,10 @@ fun LintiRoot(viewModel: LintiViewModel) {
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
         contentWindowInsets = scaffoldWindowInsets,
         snackbarHost = {
-            SnackbarHost(snackbarHostState, modifier = Modifier.padding(bottom = floatingBottomBarPadding)) { data ->
-                Snackbar(
-                    snackbarData = data,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = palette.heroContainer,
-                    contentColor = palette.onHeroContainer,
-                    actionColor = palette.heroAccent,
-                )
-            }
+            LintiSnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier.padding(bottom = floatingBottomBarPadding),
+            )
         },
         bottomBar = {
             if (showBottomNav && appearanceConfig.bottomBarStyle == BottomBarStyle.FIXED) {
@@ -344,7 +337,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
             exitTransition = { tabExit(initialState.destination.route, targetState.destination.route, pop = false) },
             popEnterTransition = { tabEnter(initialState.destination.route, targetState.destination.route, pop = true) },
             popExitTransition = { tabExit(initialState.destination.route, targetState.destination.route, pop = true) },
-            modifier = if (showNavigationRail) {
+            modifier = if (useNavigationRail && currentRoute != Routes.Quiz) {
                 Modifier
                     .widthIn(max = TabletContentMaxWidth)
                     .fillMaxWidth()
@@ -654,7 +647,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 val bankId = entry.arguments?.getLong("bankId") ?: return@page
                 PastPapersScreen(viewModel, bankId, onBack = { navController.popBackStack() }, onQuiz = { navController.navigate(Routes.Quiz) })
             }
-            page(route = Routes.ChaptersPattern, arguments = listOf(navArgument("bankId") { type = NavType.LongType })) { entry ->
+            page(route = Routes.ChaptersPattern, arguments = listOf(navArgument("bankId") { type = NavType.LongType }), edgeToEdgeTop = true) { entry ->
                 val bankId = entry.arguments?.getLong("bankId") ?: return@page
                 ChapterScreen(viewModel, bankId, onBack = { navController.popBackStack() })
             }

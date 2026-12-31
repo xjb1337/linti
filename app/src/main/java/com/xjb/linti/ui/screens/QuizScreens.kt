@@ -116,11 +116,7 @@ internal fun shouldUseQuizWideLayout(width: androidx.compose.ui.unit.Dp): Boolea
     width >= QuizWideScreenBreakpoint
 
 internal fun xPairColors(palette: LintiPalette): Pair<Color, Color> =
-    if (palette.background.luminance() < 0.25f) {
-        Color(0xFF5EEAD4) to Color(0xFF133330)
-    } else {
-        Color(0xFF0F766E) to Color(0xFFE6F4F2)
-    }
+    palette.xPairAccent to palette.xPairSoft
 
 private class PagerScrollGuard {
     var target: Int? = null

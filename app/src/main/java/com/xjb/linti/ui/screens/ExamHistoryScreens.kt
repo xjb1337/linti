@@ -53,6 +53,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.xjb.linti.domain.ExamAccuracyPoint
 import com.xjb.linti.domain.ExamHistoryDetail
@@ -563,20 +564,34 @@ private fun ExamHistoryDetailScoreCard(detail: ExamHistoryDetail) {
                 color = palette.textSecondary,
             )
             Spacer(Modifier.height(5.dp))
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(
-                    text = detail.score?.let(::formatScore) ?: "—",
-                    style = MaterialTheme.typography.headlineLarge.copy(
-                        fontSize = MaterialTheme.typography.headlineLarge.fontSize * 2.2f,
-                    ),
-                    color = passColor,
-                )
-                Text(
-                    text = " / ${detail.maxScore?.let(::formatScore) ?: "—"} 分",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = palette.textSecondary,
-                    modifier = Modifier.padding(bottom = 9.dp),
-                )
+            val fontScale = LocalDensity.current.fontScale
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val scoreFontSize = when {
+                    maxWidth < 290.dp || fontScale >= 1.5f -> 38.sp
+                    maxWidth < 330.dp || fontScale >= 1.3f -> 44.sp
+                    else -> 54.sp
+                }
+                val scoreLineHeight = scoreFontSize * 1.05f
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(
+                        text = detail.score?.let(::formatScore) ?: "—",
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontSize = scoreFontSize,
+                            lineHeight = scoreLineHeight,
+                        ),
+                        color = passColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    Text(
+                        text = " / ${detail.maxScore?.let(::formatScore) ?: "—"} 分",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(bottom = 9.dp),
+                    )
+                }
             }
             detail.passed?.let { passed ->
                 Spacer(Modifier.height(4.dp))
