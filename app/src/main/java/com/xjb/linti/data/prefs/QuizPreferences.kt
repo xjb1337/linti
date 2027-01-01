@@ -9,6 +9,7 @@ import com.xjb.linti.domain.BottomBarStyle
 import com.xjb.linti.domain.ColorTheme
 import com.xjb.linti.domain.FontScale
 import com.xjb.linti.domain.LiquidGlassLevel
+import com.xjb.linti.domain.MultiSelectRule
 import com.xjb.linti.domain.PaletteStyle
 import com.xjb.linti.domain.TabTransitionStyle
 import com.xjb.linti.domain.TextScaleMode
@@ -18,6 +19,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
+
+data class ExamRules(
+    val shuffleOptions: Boolean = true,
+    val wrongFirst: Boolean = true,
+    val unansweredFirst: Boolean = false,
+    val showAnswerAfterAnswer: Boolean = false,
+    val multiSelectRule: MultiSelectRule = MultiSelectRule.LESS_NO_SCORE,
+)
 
 class QuizPreferences(
     context: Context,
@@ -70,6 +79,20 @@ class QuizPreferences(
 
     private val _volumeKeyNavigation = MutableStateFlow(prefs.getBoolean(KEY_VOLUME_KEY_NAVIGATION, false))
     val volumeKeyNavigation: StateFlow<Boolean> = _volumeKeyNavigation
+
+    private val _examRules = MutableStateFlow(readExamRules())
+    val examRules: StateFlow<ExamRules> = _examRules
+
+    fun setExamRules(value: ExamRules) {
+        prefs.edit()
+            .putBoolean(KEY_EXAM_SHUFFLE_OPTIONS, value.shuffleOptions)
+            .putBoolean(KEY_EXAM_WRONG_FIRST, value.wrongFirst)
+            .putBoolean(KEY_EXAM_UNANSWERED_FIRST, value.unansweredFirst)
+            .putBoolean(KEY_EXAM_SHOW_ANSWER_AFTER_ANSWER, value.showAnswerAfterAnswer)
+            .putString(KEY_EXAM_MULTI_SELECT_RULE, value.multiSelectRule.name)
+            .apply()
+        _examRules.value = value
+    }
 
     private val _fontScale = MutableStateFlow(readFontScale())
     val fontScale: StateFlow<FontScale> = _fontScale
@@ -402,6 +425,16 @@ class QuizPreferences(
     private fun readActiveBankId(): Long? =
         prefs.getLong(KEY_ACTIVE_BANK_ID, NO_ACTIVE_BANK_ID).takeIf { it > 0L }
 
+    private fun readExamRules(): ExamRules = ExamRules(
+        shuffleOptions = prefs.getBoolean(KEY_EXAM_SHUFFLE_OPTIONS, true),
+        wrongFirst = prefs.getBoolean(KEY_EXAM_WRONG_FIRST, true),
+        unansweredFirst = prefs.getBoolean(KEY_EXAM_UNANSWERED_FIRST, false),
+        showAnswerAfterAnswer = prefs.getBoolean(KEY_EXAM_SHOW_ANSWER_AFTER_ANSWER, false),
+        multiSelectRule = MultiSelectRule.entries.firstOrNull {
+            it.name == prefs.getString(KEY_EXAM_MULTI_SELECT_RULE, null)
+        } ?: MultiSelectRule.LESS_NO_SCORE,
+    )
+
     companion object {
         const val DEFAULT_AUTO_NEXT_DELAY_MS = 600L
         val AUTO_NEXT_DELAY_OPTIONS = listOf(600L, 1200L, 2000L)
@@ -439,6 +472,11 @@ class QuizPreferences(
         private const val KEY_CUSTOM_FONT_FILE_NAME = "custom_font_file_name"
         private const val KEY_TEXT_SCALE_MODE = "text_scale_mode"
         private const val KEY_CUSTOM_TEXT_SCALE = "custom_text_scale"
+        private const val KEY_EXAM_SHUFFLE_OPTIONS = "exam_shuffle_options"
+        private const val KEY_EXAM_WRONG_FIRST = "exam_wrong_first"
+        private const val KEY_EXAM_UNANSWERED_FIRST = "exam_unanswered_first"
+        private const val KEY_EXAM_SHOW_ANSWER_AFTER_ANSWER = "exam_show_answer_after_answer"
+        private const val KEY_EXAM_MULTI_SELECT_RULE = "exam_multi_select_rule"
         private val DEFAULT_CUSTOM_SEED_ARGB = 0xFF1D4ED8.toInt()
         private val OPAQUE_ALPHA = 0xFF000000.toInt()
         private val defaultBackgroundExecutor = Executors.newSingleThreadExecutor { task ->
