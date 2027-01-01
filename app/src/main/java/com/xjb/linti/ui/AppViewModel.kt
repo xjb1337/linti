@@ -17,6 +17,7 @@ import com.xjb.linti.data.import.ConfirmImportResult
 import com.xjb.linti.data.import.DocumentKind
 import com.xjb.linti.data.prefs.AiExplanationReasoningEffort
 import com.xjb.linti.data.prefs.AiProvider
+import com.xjb.linti.data.prefs.ExamRules
 import com.xjb.linti.data.prefs.PracticeSessionStore
 import com.xjb.linti.data.prefs.SettingsSnapshot
 import com.xjb.linti.data.repo.ExamDraftSummary
@@ -267,6 +268,7 @@ class LintiViewModel(
     val masteryThreshold: StateFlow<Int?> = container.quizPreferences.masteryThreshold
     val dailyNewCards: StateFlow<Int?> = container.quizPreferences.dailyNewCards
     val dailyStudyGoal: StateFlow<Int?> = container.quizPreferences.dailyStudyGoal
+    val examRules: StateFlow<ExamRules> = container.quizPreferences.examRules
 
     init {
         if (container.quizPreferences.autoCheckUpdates.value) {
@@ -279,6 +281,16 @@ class LintiViewModel(
     var hideReciteAnswers: Boolean
         get() = container.quizPreferences.hideReciteAnswers
         set(value) { container.quizPreferences.hideReciteAnswers = value }
+
+    fun saveExamRules(config: ExamConfig) = container.quizPreferences.setExamRules(
+        ExamRules(
+            shuffleOptions = config.shuffleOptions,
+            wrongFirst = config.wrongFirst,
+            unansweredFirst = config.unansweredFirst,
+            showAnswerAfterAnswer = config.showAnswerAfterAnswer,
+            multiSelectRule = config.multiSelectRule,
+        ),
+    )
 
     fun showEliminationHintOnce() {
         if (container.quizPreferences.consumeEliminationHint()) showMessage("长按选项可排除，点恢复图标即可撤销")

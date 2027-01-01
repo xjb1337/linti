@@ -62,6 +62,7 @@ import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatScore
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -81,15 +82,23 @@ fun ExamSetupScreen(
     var starting by remember(bankId) { mutableStateOf(false) }
     var showDiscardConfirm by remember(bankId) { mutableStateOf(false) }
     var skippedMasteredCount by remember(bankId) { mutableStateOf(0) }
+    var lastTotalPoints by remember(bankId) { mutableStateOf<Double?>(null) }
     val bankName = banks.firstOrNull { it.id == bankId }?.name ?: "题库"
 
     LaunchedEffect(bankId) {
         val setup = viewModel.examSetupData(bankId)
+        val rules = viewModel.examRules.value
         skippedMasteredCount = viewModel.skippedMasteredExamCount(bankId)
         available = QuestionDisplayType.entries.associateWith { setup.countAvailable(it) }
         countInputs = QuestionDisplayType.entries.associateWith { setup.config.countFor(it).toString() }
         pointsInputs = QuestionDisplayType.entries.associateWith { formatScore(setup.config.pointsFor(it)) }
-        config = setup.config
+        config = setup.config.copy(
+            shuffleOptions = rules.shuffleOptions,
+            wrongFirst = rules.wrongFirst,
+            unansweredFirst = rules.unansweredFirst,
+            showAnswerAfterAnswer = rules.showAnswerAfterAnswer,
+            multiSelectRule = rules.multiSelectRule,
+        )
         passScoreText = formatScore(setup.config.passScore)
     }
 
@@ -175,6 +184,15 @@ fun ExamSetupScreen(
     val invalidPassScore = enteredPassScore == null || !enteredPassScore.isFinite() ||
         enteredPassScore < 0.0 || (availableTotalPoints != null && enteredPassScore > availableTotalPoints)
 
+    LaunchedEffect(availableTotalPoints) {
+        val total = availableTotalPoints ?: return@LaunchedEffect
+        if (lastTotalPoints == total) return@LaunchedEffect
+        lastTotalPoints = total
+        val autoPassScore = (total * 0.6).roundToInt()
+        passScoreText = autoPassScore.toString()
+        config = config?.copy(passScore = autoPassScore.toDouble())
+    }
+
     Column(modifier = Modifier.fillMaxSize().imePadding()) {
         LintiPageHeader(
             modifier = Modifier.padding(horizontal = 16.dp),
@@ -210,37 +228,36 @@ fun ExamSetupScreen(
                 }
             }
             item(key = "exam-presets", contentType = "presets") {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(10 to 10, 30 to 30, 60 to 90).forEach { (size, minutes) ->
-                        LintiFilterChip(
-                            label = "$size 题 · $minutes 分",
-                            selected = availableQuestionCount == size && currentConfig.durationMinutes == minutes,
-                            enabled = available.values.sum() >= size,
-                            onClick = {
-                                val requested = available.mapValues { 0 }.toMutableMap()
-                                repeat(size) {
-                                    val type = available.keys.filter { requested.getValue(it) < available.getValue(it) }
-                                        .minBy { requested.getValue(it).toDouble() / available.getValue(it) }
-                                    requested[type] = requested.getValue(type) + 1
-                                }
-                                countInputs = requested.mapValues { it.value.toString() }
-                                val total = requested.entries.sumOf { (type, n) ->
-                                    n * (ExamInputValidation.points(pointsInputs[type].orEmpty()) ?: 0.0)
-                                }
-                                passScoreText = formatScore(total * 0.6)
-                                config = currentConfig.copy(durationMinutes = minutes)
-                            },
-                        )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(10 to 10, 30 to 30, 60 to 90).forEach { (size, minutes) ->
+                            LintiFilterChip(
+                                label = "$size 题 · $minutes 分",
+                                selected = availableQuestionCount == size && currentConfig.durationMinutes == minutes,
+                                enabled = available.values.sum() >= size,
+                                onClick = {
+                                    val requested = available.mapValues { 0 }.toMutableMap()
+                                    repeat(size) {
+                                        val type = available.keys.filter { requested.getValue(it) < available.getValue(it) }
+                                            .minBy { requested.getValue(it).toDouble() / available.getValue(it) }
+                                        requested[type] = requested.getValue(type) + 1
+                                    }
+                                    countInputs = requested.mapValues { it.value.toString() }
+                                    config = currentConfig.copy(durationMinutes = minutes)
+                                },
+                            )
+                        }
                     }
+                    Text(
+                        text = if (skippedMasteredCount > 0) {
+                            "按可用题量分配，预设及格线为总分的 60% · 已跳过 $skippedMasteredCount 道已斩题"
+                        } else {
+                            "按可用题量分配，预设及格线为总分的 60%"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LocalLintiPalette.current.textSecondary,
+                    )
                 }
-                Text(
-                    text = if (skippedMasteredCount > 0) {
-                        "按可用题量分配，预设及格线为总分的 60% · 已跳过 $skippedMasteredCount 道已斩题"
-                    } else {
-                        "按可用题量分配，预设及格线为总分的 60%"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                )
             }
             item {
                 SectionHeader(title = "题型与分值", trailing = "共 ${availableQuestionCount ?: "—"} 题")
@@ -268,7 +285,7 @@ fun ExamSetupScreen(
                                 modifier = Modifier.width(86.dp),
                             )
                         }
-                        QuestionDisplayType.entries.forEach { displayType ->
+                        QuestionDisplayType.entries.filter { (available[it] ?: 0) > 0 }.forEach { displayType ->
                             ExamTypeRow(
                                 displayType = displayType,
                                 countText = countInputs[displayType].orEmpty(),
@@ -384,7 +401,9 @@ fun ExamSetupScreen(
                             title = "选项乱序",
                             checked = currentConfig.shuffleOptions,
                             onCheckedChange = {
-                                config = currentConfig.copy(shuffleOptions = it)
+                                val updated = currentConfig.copy(shuffleOptions = it)
+                                config = updated
+                                viewModel.saveExamRules(updated)
                             },
                         )
                         ThinDivider()
@@ -392,7 +411,9 @@ fun ExamSetupScreen(
                             title = "错题优先",
                             checked = currentConfig.wrongFirst,
                             onCheckedChange = {
-                                config = currentConfig.copy(wrongFirst = it)
+                                val updated = currentConfig.copy(wrongFirst = it)
+                                config = updated
+                                viewModel.saveExamRules(updated)
                             },
                         )
                         ThinDivider()
@@ -400,7 +421,9 @@ fun ExamSetupScreen(
                             title = "未做优先",
                             checked = currentConfig.unansweredFirst,
                             onCheckedChange = {
-                                config = currentConfig.copy(unansweredFirst = it)
+                                val updated = currentConfig.copy(unansweredFirst = it)
+                                config = updated
+                                viewModel.saveExamRules(updated)
                             },
                         )
                         ThinDivider()
@@ -408,7 +431,9 @@ fun ExamSetupScreen(
                             title = "答后立即显示答案",
                             checked = currentConfig.showAnswerAfterAnswer,
                             onCheckedChange = {
-                                config = currentConfig.copy(showAnswerAfterAnswer = it)
+                                val updated = currentConfig.copy(showAnswerAfterAnswer = it)
+                                config = updated
+                                viewModel.saveExamRules(updated)
                             },
                         )
                         Text(
@@ -417,25 +442,29 @@ fun ExamSetupScreen(
                             style = MaterialTheme.typography.labelMedium,
                             color = LocalLintiPalette.current.textSecondary,
                         )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "多选计分",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LocalLintiPalette.current.textSecondary,
-                        )
-                        Spacer(Modifier.height(6.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            MultiSelectRule.entries.forEach { rule ->
-                                LintiFilterChip(
-                                    selected = currentConfig.multiSelectRule == rule,
-                                    onClick = {
-                                        config = currentConfig.copy(multiSelectRule = rule)
-                                    },
-                                    label = rule.label,
-                                )
+                        if ((available[QuestionDisplayType.MULTI] ?: 0) > 0) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "多选计分",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LocalLintiPalette.current.textSecondary,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                MultiSelectRule.entries.forEach { rule ->
+                                    LintiFilterChip(
+                                        selected = currentConfig.multiSelectRule == rule,
+                                        onClick = {
+                                            val updated = currentConfig.copy(multiSelectRule = rule)
+                                            config = updated
+                                            viewModel.saveExamRules(updated)
+                                        },
+                                        label = rule.label,
+                                    )
+                                }
                             }
                         }
                     }
@@ -457,23 +486,26 @@ fun ExamSetupScreen(
                         focusManager.clearFocus()
                         val configToStart = formConfig
                         val scoreToStart = enteredPassScore
-                        if (configToStart != null && scoreToStart != null && !invalidPassScore) viewModel.launchTask {
-                            starting = true
-                            try {
-                                val result = viewModel.startExam(bankId, configToStart.copy(passScore = scoreToStart))
-                                if (result.started) {
-                                    if (result.warnings.isNotEmpty()) {
-                                        viewModel.showMessage(result.warnings.joinToString("；"))
+                        if (configToStart != null && scoreToStart != null && !invalidPassScore) {
+                            viewModel.saveExamRules(configToStart)
+                            viewModel.launchTask {
+                                starting = true
+                                try {
+                                    val result = viewModel.startExam(bankId, configToStart.copy(passScore = scoreToStart))
+                                    if (result.started) {
+                                        if (result.warnings.isNotEmpty()) {
+                                            viewModel.showMessage(result.warnings.joinToString("；"))
+                                        }
+                                        onQuiz()
+                                    } else {
+                                        val refreshed = viewModel.examSetupData(bankId)
+                                        skippedMasteredCount = viewModel.skippedMasteredExamCount(bankId)
+                                        available = QuestionDisplayType.entries.associateWith { refreshed.countAvailable(it) }
+                                        viewModel.showMessage(result.message ?: "无法开始考试")
                                     }
-                                    onQuiz()
-                                } else {
-                                    val refreshed = viewModel.examSetupData(bankId)
-                                    skippedMasteredCount = viewModel.skippedMasteredExamCount(bankId)
-                                    available = QuestionDisplayType.entries.associateWith { refreshed.countAvailable(it) }
-                                    viewModel.showMessage(result.message ?: "无法开始考试")
+                                } finally {
+                                    starting = false
                                 }
-                            } finally {
-                                starting = false
                             }
                         }
                     },
