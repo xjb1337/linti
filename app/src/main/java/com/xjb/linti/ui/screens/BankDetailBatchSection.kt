@@ -105,6 +105,7 @@ fun BankDetailBatchSection(
     masteredIds: Set<Long> = emptySet(),
     onRestoreMastered: (Set<Long>) -> Unit = {},
     onMarkReviewed: (Set<Long>) -> Unit = {},
+    headerTitle: String = "题目管理",
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalLintiPalette.current
@@ -155,7 +156,7 @@ fun BankDetailBatchSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             SectionHeader(
-                title = "题目管理",
+                title = headerTitle,
                 modifier = Modifier.weight(1f),
             )
             if (questions.isNotEmpty()) {

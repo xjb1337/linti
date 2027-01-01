@@ -95,7 +95,7 @@ import com.xjb.linti.ui.screens.AboutSettingsScreen
 import com.xjb.linti.ui.screens.AiQuestionScreen
 import com.xjb.linti.ui.screens.AiServiceSettingsScreen
 import com.xjb.linti.ui.screens.AppearanceSettingsScreen
-import com.xjb.linti.ui.screens.BankDetailBatchSection
+import com.xjb.linti.ui.screens.BankQuestionsScreen
 import com.xjb.linti.ui.screens.ChapterScreen
 import com.xjb.linti.ui.screens.DataSettingsScreen
 import com.xjb.linti.ui.screens.LanWebScreen
@@ -134,6 +134,7 @@ fun LintiRoot(viewModel: LintiViewModel) {
     val pendingExamNavigation by viewModel.pendingExamNavigation.collectAsStateWithLifecycle()
     val activeBankId by viewModel.activeBankId.collectAsStateWithLifecycle()
     val appearanceConfig by viewModel.appearanceConfig.collectAsStateWithLifecycle()
+    var activeBatchFilter by remember { mutableStateOf<Pair<Long, List<Long>>?>(null) }
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val showBottomBar = currentRoute in Routes.topLevel
@@ -485,22 +486,14 @@ fun LintiRoot(viewModel: LintiViewModel) {
                 edgeToEdgeTop = true,
             ) { entry ->
                 val bankId = entry.arguments?.getLong("bankId") ?: return@page
-                val summariesFlow = remember(viewModel, bankId) { viewModel.observeBankQuestionSummaries(bankId) }
-                val chaptersFlow = remember(viewModel, bankId) { viewModel.chaptersForBank(bankId) }
-                val questionSummaries by summariesFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-                val chapters by chaptersFlow.collectAsStateWithLifecycle(initialValue = emptyList())
-                val allBanks by viewModel.banks.collectAsStateWithLifecycle()
-                val masteredIds by viewModel.masteredQuestionIds.collectAsStateWithLifecycle()
                 val pendingImportNotice by viewModel.importBatchNotice.collectAsStateWithLifecycle()
                 val lastPractice by viewModel.lastPracticeSession.collectAsStateWithLifecycle()
                 var importNotice by remember(bankId) { mutableStateOf<ImportBatchNotice?>(null) }
-                var importBatchOnly by rememberSaveable(bankId) { mutableStateOf(false) }
                 var pendingImportPractice by remember { mutableStateOf<ImportBatchNotice?>(null) }
                 LaunchedEffect(pendingImportNotice?.id, bankId) {
                     val notice = pendingImportNotice
                     if (notice != null && notice.bankId == bankId) {
                         importNotice = notice
-                        importBatchOnly = false
                         viewModel.consumeImportBatchNotice(notice.id)
                     }
                 }
@@ -509,7 +502,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                         val result = viewModel.startFilteredBankQuiz(bankId, notice.questionIds)
                         if (result.started) {
                             importNotice = null
-                            importBatchOnly = false
                             navController.navigate(Routes.Quiz)
                         } else {
                             viewModel.showMessage(result.message ?: "本批题目无法开始练习")
@@ -517,12 +509,6 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     }
                 }
                 val importNoticeValue = importNotice
-                val visibleQuestionSummaries = if (importBatchOnly && importNoticeValue != null) {
-                    val batchIds = importNoticeValue.questionIds.toSet()
-                    questionSummaries.filter { it.id in batchIds }
-                } else {
-                    questionSummaries
-                }
                 BankHomeScreen(
                     viewModel = viewModel,
                     bankId = bankId,
@@ -541,6 +527,10 @@ fun LintiRoot(viewModel: LintiViewModel) {
                     onSearch = { navController.navigate(Routes.search(bankId)) },
                     onFlashcards = { navController.navigate(Routes.flashcards(bankId)) },
                     onRecite = { navController.navigate(Routes.recite(bankId)) },
+                    onBrowseQuestions = {
+                        activeBatchFilter = null
+                        navController.navigate(Routes.bankQuestions(bankId))
+                    },
                     importSuccessSlot = if (importNoticeValue != null) {
                         {
                             BankImportSuccessCard(
@@ -552,70 +542,20 @@ fun LintiRoot(viewModel: LintiViewModel) {
                                         startImportBatchPractice(importNoticeValue)
                                     }
                                 },
-                                onViewBatch = { importBatchOnly = true },
+                                onViewBatch = {
+                                    activeBatchFilter = bankId to importNoticeValue.questionIds
+                                    navController.navigate(Routes.bankQuestions(bankId))
+                                },
                                 onDismiss = {
                                     importNotice = null
-                                    importBatchOnly = false
+                                    if (activeBatchFilter?.first == bankId) {
+                                        activeBatchFilter = null
+                                    }
                                 },
                             )
                         }
                     } else {
                         null
-                    },
-                    batchSectionSlot = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (importBatchOnly && importNoticeValue != null) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = "仅查看本批 ${importNoticeValue.questionIds.size} 题",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = LocalLintiPalette.current.primary,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(onClick = { importBatchOnly = false }) {
-                                        Text("显示全部")
-                                    }
-                                }
-                            }
-                            BankDetailBatchSection(
-                                questions = visibleQuestionSummaries,
-                                chapters = chapters,
-                                onPracticeFiltered = { ids ->
-                                    viewModel.launchTask {
-                                        val result = viewModel.startFilteredBankQuiz(bankId, ids)
-                                        if (result.started) {
-                                            navController.navigate(Routes.Quiz)
-                                        } else {
-                                            viewModel.showMessage(result.message ?: "当前筛选没有可练题")
-                                        }
-                                    }
-                                },
-                                onMoveToChapter = { ids, chapterId ->
-                                    viewModel.moveQuestionsToChapterBatch(ids, chapterId)
-                                },
-                                onDeleteQuestions = { ids ->
-                                    viewModel.deleteQuestionsBatch(ids)
-                                },
-                                onMoveToBank = { ids, targetBankId ->
-                                    viewModel.moveQuestionsToBankBatch(ids, targetBankId)
-                                },
-                                availableBanks = allBanks.map { it.id to it.name },
-                                currentBankId = bankId,
-                                masteredIds = masteredIds,
-                                onRestoreMastered = { ids ->
-                                    viewModel.restoreMasteredQuestionsBatch(ids)
-                                },
-                                onMarkReviewed = { ids ->
-                                    viewModel.markQuestionsReviewedBatch(ids)
-                                },
-                                onQuestionClick = { questionId ->
-                                    navController.navigate(Routes.questionEdit(questionId))
-                                },
-                            )
-                        }
                     },
                 )
                 pendingImportPractice?.let { notice ->
@@ -631,6 +571,24 @@ fun LintiRoot(viewModel: LintiViewModel) {
                         onDismiss = { pendingImportPractice = null },
                     )
                 }
+            }
+            page(
+                route = Routes.BankQuestionsPattern,
+                arguments = listOf(navArgument("bankId") { type = NavType.LongType }),
+                edgeToEdgeTop = true,
+            ) { entry ->
+                val bankId = entry.arguments?.getLong("bankId") ?: return@page
+                BankQuestionsScreen(
+                    viewModel = viewModel,
+                    bankId = bankId,
+                    onBack = { navController.popBackStack() },
+                    onQuiz = { navController.navigate(Routes.Quiz) },
+                    onQuestionClick = { questionId ->
+                        navController.navigate(Routes.questionEdit(questionId))
+                    },
+                    batchOnlyQuestionIds = activeBatchFilter?.takeIf { it.first == bankId }?.second,
+                    onClearBatchFilter = { activeBatchFilter = null },
+                )
             }
             page(route = Routes.QuestionAddPattern, arguments = listOf(navArgument("bankId") { type = NavType.LongType })) { entry ->
                 val bankId = entry.arguments?.getLong("bankId") ?: return@page

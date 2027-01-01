@@ -35,9 +35,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.FormatListBulleted
 import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.DeleteSweep
@@ -45,8 +47,10 @@ import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.FileDownload
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Share
@@ -103,8 +107,6 @@ import com.xjb.linti.ui.components.LintiPageHeader
 import com.xjb.linti.ui.components.LintiPulseSkeleton
 import com.xjb.linti.ui.components.LintiSearchField
 import com.xjb.linti.ui.components.LintiSheet
-import com.xjb.linti.ui.components.MetricItem
-import com.xjb.linti.ui.components.MetricStrip
 import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SectionHeader
@@ -300,20 +302,43 @@ fun BanksScreen(
         }.sortedWith(compareByDescending<BankSummary> { it.id in pinned }.thenByDescending { it.lastOpenedAt })
     }
     banks.firstOrNull { it.id == bankMenuId }?.let { bank ->
+        val isPinned = bank.id in pinned
+        val isActive = bank.id == resolvedActiveId
         LintiSheet(title = bank.name, onDismiss = { bankMenuId = null }) {
-            OutlinedActionButton(if (bank.id in pinned) "取消置顶" else "置顶题库", onClick = {
-                viewModel.togglePinnedBank(bank.id)
-                bankMenuId = null
-            }, modifier = Modifier.fillMaxWidth())
-            OutlinedActionButton("设为当前题库", onClick = {
-                localActiveBankId = bank.id
-                onSelectActiveBank(bank.id)
-                bankMenuId = null
-            }, modifier = Modifier.fillMaxWidth())
-            OutlinedActionButton("管理题库", onClick = {
-                bankMenuId = null
-                onOpenBank(bank.id)
-            }, modifier = Modifier.fillMaxWidth())
+            LintiCard(shapeRadius = 16.dp, containerColor = palette.background) {
+                Column {
+                    LintiMenuRow(
+                        icon = Icons.Outlined.PushPin,
+                        title = if (isPinned) "取消置顶" else "置顶题库",
+                        subtitle = if (isPinned) "取消顶部固定" else "固定在列表顶部",
+                        onClick = {
+                            viewModel.togglePinnedBank(bank.id)
+                            bankMenuId = null
+                        },
+                    )
+                    ThinDivider()
+                    LintiMenuRow(
+                        icon = Icons.Outlined.CheckCircle,
+                        title = "设为当前题库",
+                        subtitle = if (isActive) "已是当前学习题库" else "首页优先显示该题库",
+                        onClick = {
+                            localActiveBankId = bank.id
+                            onSelectActiveBank(bank.id)
+                            bankMenuId = null
+                        },
+                    )
+                    ThinDivider()
+                    LintiMenuRow(
+                        icon = Icons.Outlined.FolderOpen,
+                        title = "管理题库",
+                        subtitle = "查看概览与管理试题",
+                        onClick = {
+                            bankMenuId = null
+                            onOpenBank(bank.id)
+                        },
+                    )
+                }
+            }
         }
     }
 
@@ -956,11 +981,13 @@ fun BankHomeScreen(
     onSearch: () -> Unit,
     onFlashcards: () -> Unit,
     onRecite: () -> Unit,
-    batchSectionSlot: (@Composable () -> Unit)? = null,
+    onBrowseQuestions: () -> Unit = {},
     importSuccessSlot: (@Composable () -> Unit)? = null,
 ) {
     val banks by viewModel.banks.collectAsStateWithLifecycle()
     val shareBusy by viewModel.bankShareBusy.collectAsStateWithLifecycle()
+    val summariesFlow = remember(viewModel, bankId) { viewModel.observeBankQuestionSummaries(bankId) }
+    val questionSummaries by summariesFlow.collectAsStateWithLifecycle(initialValue = null)
     val context = LocalContext.current
     val currentContext by rememberUpdatedState(context)
     val palette = LocalLintiPalette.current
@@ -1140,45 +1167,35 @@ fun BankHomeScreen(
                 }
             }
             item {
-                SearchEntry(onClick = onSearch)
-            }
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedActionButton(text = "AI 出题", onClick = onAiQuestions, modifier = Modifier.weight(1f))
-                    OutlinedActionButton(text = "新增题目", onClick = onAddQuestion, modifier = Modifier.weight(1f))
-                }
-            }
-            if (bank.questionCount == 0) {
-                item {
-                    EmptyState(
-                        title = "题库暂无题目",
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 24.dp),
-                        action = {
-                            OutlinedActionButton(
-                                text = "返回导入",
-                                compact = true,
-                                onClick = onOpenHome,
-                            )
-                        },
-                    )
-                }
-            }
-            item {
                 val progress = if (bank.questionCount == 0) {
                     0f
                 } else {
-                    bank.sequenceAnsweredCount.toFloat() / bank.questionCount
+                    (bank.sequenceAnsweredCount.toFloat() / bank.questionCount).coerceIn(0f, 1f)
                 }
                 val roundComplete = bank.questionCount > 0 && bank.sequenceAnsweredCount >= bank.questionCount
+                val percentText = if (bank.questionCount == 0) "0%" else "${(progress * 100).toInt()}%"
+                val isDark = palette.background.luminance() < 0.25f
+                val ctaContainer = if (isDark) palette.primary else palette.onHeroContainer
+                val ctaContent = if (isDark) palette.onPrimary else palette.heroContainer
+                val heroCtaInteraction = remember { MutableInteractionSource() }
+                val heroCtaPressed by heroCtaInteraction.collectIsPressedAsState()
+                val heroCtaScale by animateFloatAsState(
+                    if (heroCtaPressed) LintiMotion.ButtonPressScale else 1f,
+                    tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+                    label = "bank-hero-cta-scale",
+                )
                 LintiCard(
                     shapeRadius = 22.dp,
                     containerColor = palette.heroContainer,
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.Bottom,
+                        ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "顺序练习",
+                                    text = "顺序进度",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = palette.heroSecondary,
                                 )
@@ -1196,16 +1213,23 @@ fun BankHomeScreen(
                                     )
                                 }
                             }
-                            val isDark = palette.background.luminance() < 0.25f
-                            val ctaContainer = if (isDark) palette.primary else palette.onHeroContainer
-                            val ctaContent = if (isDark) palette.onPrimary else palette.heroContainer
-                            val heroCtaInteraction = remember { MutableInteractionSource() }
-                            val heroCtaPressed by heroCtaInteraction.collectIsPressedAsState()
-                            val heroCtaScale by animateFloatAsState(
-                                if (heroCtaPressed) LintiMotion.ButtonPressScale else 1f,
-                                tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
-                                label = "bank-hero-cta-scale",
+                            Text(
+                                text = percentText,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = if (roundComplete) palette.heroSuccess else palette.heroAccent,
+                                modifier = Modifier.padding(bottom = 4.dp),
                             )
+                        }
+                        SimpleProgressBar(
+                            progress = progress,
+                            trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
+                            progressColor = if (roundComplete) palette.heroSuccess else palette.heroAccent,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
                             Button(
                                 onClick = {
                                     if (roundComplete) {
@@ -1222,7 +1246,7 @@ fun BankHomeScreen(
                                 enabled = bank.questionCount > 0,
                                 shape = CircleShape,
                                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
-                                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = ctaContainer,
                                     contentColor = ctaContent,
@@ -1230,20 +1254,22 @@ fun BankHomeScreen(
                                     disabledContentColor = palette.heroSecondary,
                                 ),
                                 modifier = Modifier
+                                    .weight(1f)
                                     .graphicsLayer {
                                         scaleX = heroCtaScale
                                         scaleY = heroCtaScale
                                     }
-                                    .heightIn(min = 50.dp),
+                                    .heightIn(min = 48.dp)
+                                    .testTag("bank-primary-quiz-cta"),
                             ) {
                                 Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(19.dp))
-                                Spacer(Modifier.width(6.dp))
+                                Spacer(Modifier.width(4.dp))
                                 Text(
                                     text = when {
                                         bank.questionCount == 0 -> "暂无题目"
                                         roundComplete -> "重新开始"
-                                        bank.sequenceAnsweredCount > 0 -> "继续练习"
-                                        else -> "开始练习"
+                                        bank.sequenceAnsweredCount > 0 -> "继续刷题"
+                                        else -> "开始刷题"
                                     },
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold,
@@ -1251,65 +1277,231 @@ fun BankHomeScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            Button(
+                                onClick = onExamSetup,
+                                enabled = bank.questionCount > 0,
+                                shape = CircleShape,
+                                elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.onHeroContainer.copy(alpha = if (isDark) 0.12f else 0.16f),
+                                    contentColor = palette.onHeroContainer,
+                                    disabledContainerColor = palette.onHeroContainer.copy(alpha = 0.08f),
+                                    disabledContentColor = palette.heroSecondary,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("bank-exam-setup-cta"),
+                            ) {
+                                Icon(StudyFeature.EXAM.icon, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = "模拟考试",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
-                        SimpleProgressBar(
-                            progress = progress,
-                            trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
-                            progressColor = if (roundComplete) palette.heroSuccess else palette.heroAccent,
+                    }
+                }
+            }
+            if (bank.questionCount == 0) {
+                item {
+                    EmptyState(
+                        title = "题库暂无题目",
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 20.dp),
+                        action = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedActionButton(
+                                    text = "新增题目",
+                                    compact = true,
+                                    onClick = onAddQuestion,
+                                )
+                                OutlinedActionButton(
+                                    text = "返回导入",
+                                    compact = true,
+                                    onClick = onOpenHome,
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+            item {
+                val unansweredIds = remember(questionSummaries) {
+                    questionSummaries?.filter { !it.isAnswered }?.map { it.id }
+                }
+                val unansweredCount = unansweredIds?.size
+                    ?: (bank.questionCount - bank.sequenceAnsweredCount).coerceAtLeast(0)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BankStatActionCard(
+                            icon = StudyFeature.SEQUENCE.icon,
+                            label = "未做",
+                            count = unansweredCount,
+                            accentColor = palette.primary,
+                            accentSoft = palette.primaryPale,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("bank-stat-unanswered"),
+                            onClick = {
+                                val ids = unansweredIds
+                                when {
+                                    bank.questionCount == 0 || (ids != null && ids.isEmpty()) ->
+                                        viewModel.showMessage("暂无未做题目")
+                                    ids == null -> viewModel.showMessage("正在加载题目，请稍候")
+                                    else -> viewModel.launchTask {
+                                        val result = viewModel.startFilteredBankQuiz(bank.id, ids)
+                                        if (result.started) onQuiz()
+                                        else viewModel.showMessage(result.message ?: "暂无可练的未做题目")
+                                    }
+                                }
+                            },
+                        )
+                        BankStatActionCard(
+                            icon = StudyFeature.WRONG_BOOK.icon,
+                            label = "错题",
+                            count = bank.pendingWrongCount,
+                            accentColor = palette.error,
+                            accentSoft = palette.errorSoft,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("bank-stat-wrong"),
+                            onClick = {
+                                if (bank.pendingWrongCount == 0) {
+                                    viewModel.showMessage("暂无待复习错题")
+                                } else {
+                                    viewModel.launchTask {
+                                        val result = viewModel.startWrongQuiz(bank.id)
+                                        if (result.started) onQuiz()
+                                        else viewModel.showMessage(result.message ?: "暂无可练错题")
+                                    }
+                                }
+                            },
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BankStatActionCard(
+                            icon = StudyFeature.FAVORITES.icon,
+                            label = "收藏",
+                            count = bank.favoriteCount,
+                            accentColor = palette.warning,
+                            accentSoft = palette.warningSoft,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("bank-stat-favorite"),
+                            onClick = {
+                                if (bank.favoriteCount == 0) {
+                                    viewModel.showMessage("暂无收藏题目")
+                                } else {
+                                    viewModel.launchTask {
+                                        val result = viewModel.startFavoriteQuiz(bank.id)
+                                        if (result.started) onQuiz()
+                                        else viewModel.showMessage(result.message ?: "暂无可练收藏题")
+                                    }
+                                }
+                            },
+                        )
+                        BankStatActionCard(
+                            icon = Icons.Outlined.EditNote,
+                            label = "笔记",
+                            count = bank.noteCount,
+                            accentColor = palette.aiAccent,
+                            accentSoft = palette.aiSoft,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("bank-stat-notes"),
+                            onClick = {
+                                if (bank.noteCount == 0) {
+                                    viewModel.showMessage("暂无笔记题目")
+                                } else {
+                                    onNotes()
+                                }
+                            },
                         )
                     }
                 }
             }
             item {
-                MetricStrip(
-                    items = listOf(
-                        MetricItem("${bank.questionCount}", "题量"),
-                        MetricItem("${bank.pendingWrongCount}", "待复习", valueColor = if (bank.pendingWrongCount > 0) palette.error else palette.textPrimary),
-                        MetricItem("${bank.favoriteCount}", "收藏"),
-                        MetricItem("${bank.noteCount}", "笔记"),
-                    ),
-                )
-            }
-            if (batchSectionSlot != null) {
-                item(key = "bank-batch-section") {
-                    batchSectionSlot()
+                LintiCard(
+                    shapeRadius = 18.dp,
+                    onClick = onBrowseQuestions,
+                    modifier = Modifier.testTag("bank-browse-questions-entry"),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.primaryPale),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.FormatListBulleted,
+                                contentDescription = null,
+                                tint = palette.primary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "浏览 / 管理试题",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.textPrimary,
+                            )
+                            Text(
+                                text = "共 ${bank.questionCount} 题",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Outlined.ChevronRight,
+                            contentDescription = null,
+                            tint = palette.textTertiary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
             item {
-                SectionHeader(title = "刷题与考试")
+                SearchEntry(onClick = onSearch)
+            }
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedActionButton(text = "AI 出题", onClick = onAiQuestions, compact = true, modifier = Modifier.weight(1f))
+                    OutlinedActionButton(text = "新增题目", onClick = onAddQuestion, compact = true, modifier = Modifier.weight(1f))
+                }
+            }
+            item {
+                SectionHeader(title = "更多练习")
             }
             item {
                 LintiCard(shapeRadius = 20.dp) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             FeatureTile(
-                                icon = StudyFeature.EXAM.icon,
-                                label = "模拟考试",
-                                onClick = onExamSetup,
-                                modifier = Modifier.weight(1f),
-                                iconColor = StudyFeature.EXAM.iconColor(palette),
-                                iconBackground = StudyFeature.EXAM.iconBackground(palette),
-                            )
-                            FeatureTile(
-                                icon = StudyFeature.WRONG_BOOK.icon,
-                                label = "错题重练",
-                                onClick = onWrongBook,
-                                modifier = Modifier.weight(1f),
-                                iconColor = StudyFeature.WRONG_BOOK.iconColor(palette),
-                                iconBackground = StudyFeature.WRONG_BOOK.iconBackground(palette),
-                                badge = bank.pendingWrongCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
-                                contentDesc = bank.pendingWrongCount.takeIf { it > 0 }?.let { "错题重练，待复习 $it 题" },
-                            )
-                            FeatureTile(
                                 icon = StudyFeature.TOPIC.icon,
-                                label = "专项练习",
+                                label = "专项",
                                 onClick = onTopicPractice,
                                 modifier = Modifier.weight(1f),
                                 iconColor = StudyFeature.TOPIC.iconColor(palette),
                                 iconBackground = StudyFeature.TOPIC.iconBackground(palette),
                             )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             FeatureTile(
                                 icon = Icons.AutoMirrored.Outlined.LibraryBooks,
                                 label = "章节",
@@ -1327,59 +1519,54 @@ fun BankHomeScreen(
                                 iconBackground = palette.warningSoft,
                             )
                             FeatureTile(
-                                icon = Icons.Outlined.Search,
-                                label = "搜索",
-                                onClick = onSearch,
+                                icon = StudyFeature.FLASHCARDS.icon,
+                                label = "闪卡",
+                                onClick = onFlashcards,
                                 modifier = Modifier.weight(1f),
-                                iconColor = palette.primary,
-                                iconBackground = palette.primaryPale,
+                                iconColor = StudyFeature.FLASHCARDS.iconColor(palette),
+                                iconBackground = StudyFeature.FLASHCARDS.iconBackground(palette),
                             )
                         }
-                    }
-                }
-            }
-            item {
-                SectionHeader(title = "记忆与整理")
-            }
-            item {
-                LintiCard(shapeRadius = 20.dp) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        FeatureTile(
-                            icon = StudyFeature.FLASHCARDS.icon,
-                            label = "闪卡",
-                            onClick = onFlashcards,
-                            modifier = Modifier.weight(1f),
-                            iconColor = StudyFeature.FLASHCARDS.iconColor(palette),
-                            iconBackground = StudyFeature.FLASHCARDS.iconBackground(palette),
-                        )
-                        FeatureTile(
-                            icon = StudyFeature.RECITE.icon,
-                            label = "背题",
-                            onClick = onRecite,
-                            modifier = Modifier.weight(1f),
-                            iconColor = StudyFeature.RECITE.iconColor(palette),
-                            iconBackground = StudyFeature.RECITE.iconBackground(palette),
-                        )
-                        FeatureTile(
-                            icon = StudyFeature.FAVORITES.icon,
-                            label = "收藏",
-                            onClick = onFavorites,
-                            modifier = Modifier.weight(1f),
-                            iconColor = StudyFeature.FAVORITES.iconColor(palette),
-                            iconBackground = StudyFeature.FAVORITES.iconBackground(palette),
-                            badge = bank.favoriteCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
-                            badgeColor = palette.warning,
-                            badgeBackground = palette.warningSoft,
-                            contentDesc = bank.favoriteCount.takeIf { it > 0 }?.let { "收藏，共 $it 题" },
-                        )
-                        FeatureTile(
-                            icon = Icons.Outlined.EditNote,
-                            label = "笔记",
-                            onClick = onNotes,
-                            modifier = Modifier.weight(1f),
-                            iconColor = palette.aiAccent,
-                            iconBackground = palette.aiSoft,
-                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            FeatureTile(
+                                icon = StudyFeature.RECITE.icon,
+                                label = "背题",
+                                onClick = onRecite,
+                                modifier = Modifier.weight(1f),
+                                iconColor = StudyFeature.RECITE.iconColor(palette),
+                                iconBackground = StudyFeature.RECITE.iconBackground(palette),
+                            )
+                            FeatureTile(
+                                icon = StudyFeature.WRONG_BOOK.icon,
+                                label = "错题本",
+                                onClick = onWrongBook,
+                                modifier = Modifier.weight(1f),
+                                iconColor = StudyFeature.WRONG_BOOK.iconColor(palette),
+                                iconBackground = StudyFeature.WRONG_BOOK.iconBackground(palette),
+                                badge = bank.pendingWrongCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
+                                contentDesc = bank.pendingWrongCount.takeIf { it > 0 }?.let { "错题本，待复习 $it 题" },
+                            )
+                            FeatureTile(
+                                icon = StudyFeature.FAVORITES.icon,
+                                label = "收藏夹",
+                                onClick = onFavorites,
+                                modifier = Modifier.weight(1f),
+                                iconColor = StudyFeature.FAVORITES.iconColor(palette),
+                                iconBackground = StudyFeature.FAVORITES.iconBackground(palette),
+                                badge = bank.favoriteCount.takeIf { it > 0 }?.let { if (it > 99) "99+" else it.toString() },
+                                badgeColor = palette.warning,
+                                badgeBackground = palette.warningSoft,
+                                contentDesc = bank.favoriteCount.takeIf { it > 0 }?.let { "收藏夹，共 $it 题" },
+                            )
+                            FeatureTile(
+                                icon = Icons.Outlined.EditNote,
+                                label = "笔记",
+                                onClick = onNotes,
+                                modifier = Modifier.weight(1f),
+                                iconColor = palette.aiAccent,
+                                iconBackground = palette.aiSoft,
+                            )
+                        }
                     }
                 }
             }
@@ -1587,6 +1774,71 @@ internal fun BankEditDialog(
                     enabled = name.isNotBlank(),
                     onClick = { onConfirm(name.trim(), note.trim().ifEmpty { null }) },
                     modifier = Modifier.weight(1f),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BankStatActionCard(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    count: Int,
+    accentColor: Color,
+    accentSoft: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalLintiPalette.current
+    val hasItems = count > 0
+    LintiCard(
+        shapeRadius = 16.dp,
+        containerColor = if (hasItems) palette.surface else palette.background,
+        borderColor = if (hasItems) accentColor.copy(alpha = 0.22f) else palette.line.copy(alpha = 0.55f),
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 68.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (hasItems) accentSoft else palette.surfaceContainer),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (hasItems) accentColor else palette.textTertiary,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = count.toString(),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = if (hasItems) palette.textPrimary else palette.textTertiary,
+                    maxLines = 1,
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (hasItems) palette.textSecondary else palette.textTertiary,
+                    maxLines = 1,
+                )
+            }
+            if (hasItems) {
+                Icon(
+                    imageVector = Icons.Outlined.ChevronRight,
+                    contentDescription = null,
+                    tint = palette.textTertiary,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }
