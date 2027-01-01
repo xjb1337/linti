@@ -69,8 +69,19 @@ interface QuestionBankDao {
             (SELECT COUNT(*) FROM notes n INNER JOIN questions q ON q.id = n.question_id WHERE q.bank_id = b.id) AS noteCount,
             COALESCE((SELECT p.current_index FROM practice_progress p WHERE p.bank_id = b.id AND p.mode = 'SEQUENCE'), 0) AS sequenceIndex,
             COALESCE((SELECT p.answered_count FROM practice_progress p WHERE p.bank_id = b.id AND p.mode = 'SEQUENCE'), 0) AS sequenceAnsweredCount,
-            (SELECT p.last_opened_at FROM practice_progress p WHERE p.bank_id = b.id AND p.mode = 'SEQUENCE') AS lastOpenedAt
+            (SELECT p.last_opened_at FROM practice_progress p WHERE p.bank_id = b.id AND p.mode = 'SEQUENCE') AS lastOpenedAt,
+            COALESCE(attempts.answeredCount, 0) AS answeredCount,
+            COALESCE(MAX(progress.lastOpened, attempts.lastAnswered), progress.lastOpened, attempts.lastAnswered) AS lastPracticedAt
         FROM question_banks b
+        LEFT JOIN (
+            SELECT bank_id, MAX(last_opened_at) AS lastOpened FROM practice_progress GROUP BY bank_id
+        ) progress ON progress.bank_id = b.id
+        LEFT JOIN (
+            SELECT q.bank_id, COUNT(DISTINCT a.question_id) AS answeredCount, MAX(a.answered_at) AS lastAnswered
+            FROM question_attempts a JOIN questions q ON q.id = a.question_id AND q.bank_id = a.bank_id
+            WHERE TRIM(a.answer) <> ''
+            GROUP BY q.bank_id
+        ) attempts ON attempts.bank_id = b.id
         ORDER BY b.updated_at DESC, b.id DESC
         """,
     )
@@ -1096,6 +1107,9 @@ interface QuestionAttemptDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIfNew(attempt: QuestionAttemptEntity): Long
+
+    @Query("UPDATE question_attempts SET session_id = :sessionId WHERE submission_id = :submissionId")
+    suspend fun attachExamSession(submissionId: String, sessionId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(attempts: List<QuestionAttemptEntity>)

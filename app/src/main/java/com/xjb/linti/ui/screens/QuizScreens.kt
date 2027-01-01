@@ -457,14 +457,48 @@ fun QuizScreen(
     var consecutiveCorrect by rememberSaveable(quiz.sessionToken) {
         mutableIntStateOf(0)
     }
+    suspend fun advanceAfterDelay(indexAtCommit: Int) {
+        if (indexAtCommit >= questions.lastIndex) return
+        val cancelBefore = autoNextCancelToken
+        pendingJump = cancelBefore
+        try {
+            delay(autoNextDelayMs)
+        } finally {
+            pendingJump = null
+        }
+        if (autoNextCancelToken == cancelBefore &&
+            pagerState.settledPage == indexAtCommit &&
+            !pagerState.isScrollInProgress &&
+            !latestReciting &&
+            !latestHasOverlay
+        ) {
+            viewModel.goToQuestion(indexAtCommit + 1)
+        }
+    }
+    if (quiz.strictExam) {
+        val current = quiz.currentQuestion
+        val answer = quiz.answers[current?.questionId]
+        var previous by remember(quiz.sessionToken, quiz.currentIndex) { mutableStateOf(answer) }
+        LaunchedEffect(quiz.sessionToken, quiz.currentIndex, answer) {
+            val changed = answer != previous
+            previous = answer
+            if (changed && !answer.isNullOrBlank() &&
+                (current?.type == QuestionType.SINGLE || current?.type == QuestionType.JUDGE)
+            ) {
+                advanceAfterDelay(quiz.currentIndex)
+            }
+        }
+    }
     LaunchedEffect(quiz.sessionToken, quiz.committedIds.size) {
         val count = quiz.committedIds.size
         val indexAtCommit = quiz.currentIndex
-        if (count > lastCommittedCount && quiz.mode != PracticeMode.EXAM) {
+        val newlyCommitted = count > lastCommittedCount
+        lastCommittedCount = count
+        if (newlyCommitted && !quiz.strictExam && quiz.lockedAt == null) {
             val current = quiz.currentQuestion
             if (current != null && current.questionId in quiz.committedIds) {
                 val outcome = viewModel.outcomeFor(current.questionId)
-                when (outcome) {
+                if (quiz.mode != PracticeMode.EXAM) when (outcome) {
                     QuestionOutcome.CORRECT -> {
                         consecutiveCorrect = if (current.questionId !in quiz.answerViewedIds) {
                             consecutiveCorrect + 1
@@ -482,29 +516,11 @@ fun QuizScreen(
                     }
                     else -> Unit
                 }
-                if (autoNext &&
-                    outcome == QuestionOutcome.CORRECT &&
-                    indexAtCommit < questions.lastIndex
-                ) {
-                    val cancelBefore = autoNextCancelToken
-                    pendingJump = cancelBefore
-                    try {
-                        delay(autoNextDelayMs)
-                    } finally {
-                        pendingJump = null
-                    }
-                    if (autoNextCancelToken == cancelBefore &&
-                        pagerState.settledPage == indexAtCommit &&
-                        !pagerState.isScrollInProgress &&
-                        !latestReciting &&
-                        !latestHasOverlay
-                    ) {
-                        viewModel.goToQuestion(indexAtCommit + 1)
-                    }
+                if ((quiz.mode == PracticeMode.EXAM || autoNext) && outcome == QuestionOutcome.CORRECT) {
+                    advanceAfterDelay(indexAtCommit)
                 }
             }
         }
-        lastCommittedCount = count
     }
 
     var currentHasNote by remember(quiz.currentQuestion?.questionId) { mutableStateOf(false) }

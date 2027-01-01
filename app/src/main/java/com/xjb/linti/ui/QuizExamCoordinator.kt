@@ -991,6 +991,17 @@ internal class QuizExamCoordinator(
         return true
     }
 
+    private fun QuizUiState.examRecord(question: QuizQuestion, outcome: QuestionOutcome?): ExamRecord? {
+        val answer = answers[question.questionId] ?: return null
+        if (!hasResponse(question) || (question.type == QuestionType.ESSAY && !EssayAnswer.isAssessed(answer))) return null
+        return ExamRecord(
+            questionId = question.questionId,
+            bankId = question.bankId,
+            answer = QuizSession.mapAnswerToOriginal(answer, question.labelMap),
+            isCorrect = outcome == QuestionOutcome.CORRECT,
+        )
+    }
+
     suspend fun leaveExam(): Boolean {
         val state = _quizState.value
         if (!state.active || state.mode != PracticeMode.EXAM || examIsBusy(state)) return false
@@ -1003,7 +1014,11 @@ internal class QuizExamCoordinator(
         autoSubmitRetryJob = null
         var left = false
         try {
-            if (!repository.saveExamDraft(snapshot)) error("考试进度已不存在")
+            val lockedRecords = if (state.strictExam) emptyList() else state.questions.mapNotNull { question ->
+                if (question.questionId !in state.committedIds) return@mapNotNull null
+                state.examRecord(question, outcomeFor(question.questionId))
+            }
+            if (!repository.saveExamDraft(snapshot, lockedRecords, clock.nowMillis())) error("考试进度已不存在")
             if (_quizState.value.sessionToken != token) return false
             _quizState.update { it.copy(active = false) }
             left = true
@@ -1790,15 +1805,7 @@ internal class QuizExamCoordinator(
                 } else elapsedMillis
                 val grading = Grader.grade(current.questions, current.answers, current.config)
                 val records = current.questions.mapNotNull { question ->
-                    val answer = current.answers[question.questionId]?.takeIf {
-                        it.isNotBlank() && (question.type != QuestionType.ESSAY || EssayAnswer.isAssessed(it))
-                    } ?: return@mapNotNull null
-                    ExamRecord(
-                        questionId = question.questionId,
-                        bankId = question.bankId,
-                        answer = QuizSession.mapAnswerToOriginal(answer, question.labelMap),
-                        isCorrect = grading.outcomes[question.questionId]?.outcome == QuestionOutcome.CORRECT,
-                    )
+                    current.examRecord(question, grading.outcomes[question.questionId]?.outcome)
                 }
                 withContext(NonCancellable) {
                     val sessionId = repository.submitExamSession(

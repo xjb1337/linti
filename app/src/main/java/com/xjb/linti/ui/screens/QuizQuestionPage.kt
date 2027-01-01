@@ -514,18 +514,16 @@ internal fun QuizQuestionPage(
                     showRelatedQuizButton = pageState.mode != PracticeMode.EXAM && isCurrentPage,
                     onOpenNote = onOpenNote,
                 )
-                if (pageState.mode != PracticeMode.EXAM) {
-                    Box(
-                        modifier = Modifier.onFocusChanged { focusState ->
-                            if (isCurrentPage) onFollowUpFocusChanged(focusState.hasFocus)
-                        },
-                    ) {
-                        AiExplanationSection(
-                            questionId = question.questionId,
-                            viewModel = viewModel,
-                            onSavedToNote = onNoteSaved,
-                        )
-                    }
+                Box(
+                    modifier = Modifier.onFocusChanged { focusState ->
+                        if (isCurrentPage) onFollowUpFocusChanged(focusState.hasFocus)
+                    },
+                ) {
+                    AiExplanationSection(
+                        questionId = question.questionId,
+                        viewModel = viewModel,
+                        onSavedToNote = onNoteSaved,
+                    )
                 }
             }
         }

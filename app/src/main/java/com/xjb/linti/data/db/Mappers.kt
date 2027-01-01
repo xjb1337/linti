@@ -162,6 +162,8 @@ fun BankStatsRow.toDomain(): BankSummary = BankSummary(
     sequenceIndex = sequenceIndex,
     sequenceAnsweredCount = sequenceAnsweredCount,
     lastOpenedAt = lastOpenedAt,
+    answeredCount = answeredCount,
+    lastPracticedAt = lastPracticedAt,
 )
 
 fun WrongQuestionRow.toDomain(): WrongQuestionItem = WrongQuestionItem(
