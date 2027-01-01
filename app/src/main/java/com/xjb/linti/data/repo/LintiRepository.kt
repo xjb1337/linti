@@ -1819,12 +1819,46 @@ class LintiRepository(
         return withContext(Dispatchers.Default) { ExamDraftCodec.decode(stored.first, stored.second) }
     }
 
-    suspend fun saveExamDraft(snapshot: ExamDraftSnapshot): Boolean {
+    private suspend fun validExamRecords(records: List<ExamRecord>): List<ExamRecord> {
+        if (records.isEmpty()) return emptyList()
+        val existingQuestions = records.map { it.questionId }.distinct().chunked(SQL_IN_CHUNK_SIZE)
+            .flatMap { questionDao.getByIds(it) }.associateBy { it.id }
+        return records
+            .filter { it.answer.isNotBlank() && existingQuestions[it.questionId]?.bankId == it.bankId }
+            .distinctBy { it.questionId }
+    }
+
+    private suspend fun saveExamAttempt(record: ExamRecord, draftId: String, now: Long, sessionId: Long? = null) {
+        val submissionId = "exam:$draftId:${record.questionId}"
+        val inserted = attemptDao.insertIfNew(
+            QuestionAttemptEntity(
+                questionId = record.questionId,
+                bankId = record.bankId,
+                mode = PracticeMode.EXAM.name,
+                answer = record.answer,
+                isCorrect = record.isCorrect,
+                answeredAt = now,
+                sessionId = sessionId,
+                submissionId = submissionId,
+            ),
+        )
+        if (inserted == -1L && sessionId != null) {
+            attemptDao.attachExamSession(submissionId, sessionId)
+        }
+    }
+
+    suspend fun saveExamDraft(
+        snapshot: ExamDraftSnapshot,
+        lockedRecords: List<ExamRecord> = emptyList(),
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
         val progress = withContext(Dispatchers.Default) { ExamDraftCodec.encodeProgress(snapshot) }
         val updated = database.withTransaction {
             if (examDraftDao.updateIfNewer(snapshot.draftId, snapshot.revision) == 1) {
                 examDraftDao.deleteProgress(snapshot.draftId)
                 examDraftDao.insertChunks(progress)
+                // Only final submission updates mistakes and review schedules.
+                validExamRecords(lockedRecords).forEach { saveExamAttempt(it, snapshot.draftId, now) }
                 true
             } else {
                 val current = examDraftDao.getByBank(snapshot.bankId)
@@ -1858,13 +1892,7 @@ class LintiRepository(
                 examPaperDao.insert(paper.first)
                 examPaperDao.insertChunks(paper.second)
             }
-            val existingQuestions = if (records.isEmpty()) emptyMap() else {
-                records.map { it.questionId }.distinct().chunked(SQL_IN_CHUNK_SIZE)
-                    .flatMap { questionDao.getByIds(it) }.associateBy { it.id }
-            }
-            val validRecords = records
-                .filter { existingQuestions[it.questionId]?.bankId == it.bankId }
-                .distinctBy { it.questionId }
+            val validRecords = validExamRecords(records)
             val validIds = validRecords.map { it.questionId }
             val existingWrongById = if (validIds.isEmpty()) emptyMap() else {
                 validIds.chunked(SQL_IN_CHUNK_SIZE)
@@ -1879,17 +1907,7 @@ class LintiRepository(
             val questionTypeById = snapshot.questions.associate { it.questionId to it.type }
             var scheduledFlashcard = false
             validRecords.forEach { record ->
-                attemptDao.insert(
-                    QuestionAttemptEntity(
-                        questionId = record.questionId,
-                        bankId = record.bankId,
-                        mode = snapshot.mode.name,
-                        answer = record.answer,
-                        isCorrect = record.isCorrect,
-                        answeredAt = snapshot.endedAt,
-                        sessionId = createdId,
-                    ),
-                )
+                saveExamAttempt(record, draftId, snapshot.endedAt, createdId)
                 if (applyOutcome(
                         questionId = record.questionId,
                         bankId = record.bankId,

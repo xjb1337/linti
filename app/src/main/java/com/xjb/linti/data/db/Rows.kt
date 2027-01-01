@@ -15,6 +15,8 @@ data class BankStatsRow(
     val sequenceIndex: Int,
     val sequenceAnsweredCount: Int,
     val lastOpenedAt: Long?,
+    val answeredCount: Int = sequenceAnsweredCount,
+    val lastPracticedAt: Long? = lastOpenedAt,
 )
 
 data class WrongQuestionRow(
