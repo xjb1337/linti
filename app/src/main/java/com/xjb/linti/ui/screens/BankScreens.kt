@@ -804,9 +804,10 @@ private fun BankCard(
     val progress = if (bank.questionCount == 0) {
         0f
     } else {
-        (bank.sequenceAnsweredCount.toFloat() / bank.questionCount).coerceIn(0f, 1f)
+        (bank.answeredCount.toFloat() / bank.questionCount).coerceIn(0f, 1f)
     }
-    val completed = bank.questionCount > 0 && bank.sequenceAnsweredCount >= bank.questionCount
+    val completed = bank.questionCount > 0 && bank.answeredCount >= bank.questionCount
+    val roundComplete = bank.questionCount > 0 && bank.sequenceAnsweredCount >= bank.questionCount
     val (accent, accentSoft) = when ((bank.id % 4L).toInt()) {
         1 -> palette.aiAccent to palette.aiSoft
         2 -> palette.success to palette.successSoft
@@ -866,7 +867,7 @@ private fun BankCard(
                     }
                     Spacer(Modifier.height(2.dp))
                     Text(
-                        text = "${bank.questionCount} 题 · " + if (bank.lastOpenedAt == null) "尚未开始" else "最近 ${formatRelativeDay(bank.lastOpenedAt)}",
+                        text = "${bank.questionCount} 题 · " + if (bank.lastPracticedAt == null) "尚未开始" else "最近 ${formatRelativeDay(bank.lastPracticedAt)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary,
                         maxLines = 1,
@@ -877,7 +878,7 @@ private fun BankCard(
                 Text(
                     text = when {
                         completed -> "100%"
-                        bank.sequenceAnsweredCount > 0 -> "${(progress * 100).toInt()}%"
+                        bank.answeredCount > 0 -> "${(progress * 100).toInt()}%"
                         else -> "0%"
                     },
                     style = MaterialTheme.typography.labelLarge,
@@ -945,7 +946,7 @@ private fun BankCard(
                 }
                 OutlinedActionButton(
                     text = when {
-                        completed -> "重刷"
+                        roundComplete -> "重刷"
                         bank.sequenceAnsweredCount > 0 -> "继续刷题"
                         else -> "刷题"
                     },
@@ -1156,7 +1157,7 @@ fun BankHomeScreen(
             item {
                 LintiPageHeader(
                     title = bank.name,
-                    subtitle = "${bank.questionCount} 题 · 已练 ${bank.sequenceAnsweredCount} · ${formatRelativeDay(bank.lastOpenedAt)}",
+                    subtitle = "${bank.questionCount} 题 · 已练 ${bank.answeredCount} · ${formatRelativeDay(bank.lastPracticedAt)}",
                     onBack = onBack,
                     actions = deleteActions,
                 )
@@ -1170,8 +1171,9 @@ fun BankHomeScreen(
                 val progress = if (bank.questionCount == 0) {
                     0f
                 } else {
-                    (bank.sequenceAnsweredCount.toFloat() / bank.questionCount).coerceIn(0f, 1f)
+                    (bank.answeredCount.toFloat() / bank.questionCount).coerceIn(0f, 1f)
                 }
+                val progressComplete = bank.questionCount > 0 && bank.answeredCount >= bank.questionCount
                 val roundComplete = bank.questionCount > 0 && bank.sequenceAnsweredCount >= bank.questionCount
                 val percentText = if (bank.questionCount == 0) "0%" else "${(progress * 100).toInt()}%"
                 val isDark = palette.background.luminance() < 0.25f
@@ -1195,13 +1197,13 @@ fun BankHomeScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "顺序进度",
+                                    text = "练习进度",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = palette.heroSecondary,
                                 )
                                 Row(verticalAlignment = Alignment.Bottom) {
                                     Text(
-                                        text = bank.sequenceAnsweredCount.toString(),
+                                        text = bank.answeredCount.toString(),
                                         style = MaterialTheme.typography.displaySmall,
                                         color = palette.onHeroContainer,
                                     )
@@ -1217,14 +1219,14 @@ fun BankHomeScreen(
                                 text = percentText,
                                 style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
-                                color = if (roundComplete) palette.heroSuccess else palette.heroAccent,
+                                color = if (progressComplete) palette.heroSuccess else palette.heroAccent,
                                 modifier = Modifier.padding(bottom = 4.dp),
                             )
                         }
                         SimpleProgressBar(
                             progress = progress,
                             trackColor = palette.onHeroContainer.copy(alpha = 0.14f),
-                            progressColor = if (roundComplete) palette.heroSuccess else palette.heroAccent,
+                            progressColor = if (progressComplete) palette.heroSuccess else palette.heroAccent,
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1335,7 +1337,7 @@ fun BankHomeScreen(
                     questionSummaries?.filter { !it.isAnswered }?.map { it.id }
                 }
                 val unansweredCount = unansweredIds?.size
-                    ?: (bank.questionCount - bank.sequenceAnsweredCount).coerceAtLeast(0)
+                    ?: (bank.questionCount - bank.answeredCount).coerceAtLeast(0)
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
