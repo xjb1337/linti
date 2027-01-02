@@ -1,12 +1,9 @@
 package com.xjb.linti.ui.components
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -24,7 +21,6 @@ import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -38,7 +34,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -55,7 +50,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 /**
@@ -304,12 +299,6 @@ private fun StepperIconButton(
     val palette = LocalLintiPalette.current
     val haptic = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) LintiMotion.ButtonPressScale else 1f,
-        animationSpec = tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
-        label = "stepper press",
-    )
     val touchSize = maxOf(size, 48.dp)
     val shape = RoundedCornerShape(8.dp)
     Box(
@@ -319,7 +308,7 @@ private fun StepperIconButton(
                 enabled = enabled,
                 role = Role.Button,
                 interactionSource = interaction,
-                indication = ripple(bounded = false, radius = 20.dp),
+                indication = LintiPressIndication.Button,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onClick()
@@ -332,10 +321,6 @@ private fun StepperIconButton(
         Box(
             modifier = Modifier
                 .size(size)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
                 .clip(shape)
                 .background(if (enabled) palette.background else palette.background.copy(alpha = 0.55f))
                 .border(

@@ -940,7 +940,7 @@ export function createApiClient(callbacks = {}) {
         });
         es.onerror = () => {
           if (es) {
-            try { es.close(); } catch { /* ignore */ }
+            es.close();
             es = null;
           }
           handleFailure();
@@ -957,7 +957,7 @@ export function createApiClient(callbacks = {}) {
           clearRetry();
           cleanupVisibility();
           if (es) {
-            try { es.close(); } catch { /* ignore */ }
+            es.close();
             es = null;
           }
         },

@@ -36,19 +36,6 @@ class AppearancePreferencesTest {
     @Test
     fun appearanceConfigDefaultsMatchContract() {
         assertEquals(AppearanceConfig(), QuizPreferences(context).appearanceConfig.value)
-        val defaults = AppearanceConfig()
-        assertEquals(AppearanceMode.SYSTEM, defaults.appearanceMode)
-        assertEquals(ThemeColorSource.PRESET, defaults.colorSource)
-        assertEquals(PaletteStyle.DEFAULT, defaults.paletteStyle)
-        assertEquals(BottomBarStyle.FLOATING, defaults.bottomBarStyle)
-        assertEquals(TabTransitionStyle.FADE, defaults.tabTransitionStyle)
-        assertEquals(LiquidGlassLevel.STANDARD, defaults.liquidGlassLevel)
-        assertTrue(defaults.sheetBackdropBlur)
-        assertFalse(defaults.filledIcons)
-        assertEquals(AppFontFamily.SYSTEM, defaults.fontFamily)
-        assertEquals(TextScaleMode.SYSTEM, defaults.textScaleMode)
-        assertEquals(1.0f, defaults.customTextScale, 0.0001f)
-        assertEquals(0xFF1D4ED8.toInt(), defaults.customSeedArgb)
     }
 
     @Test

@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
@@ -69,6 +69,7 @@ import com.xjb.linti.domain.QuestionOutcome
 import com.xjb.linti.domain.QuestionType
 import com.xjb.linti.domain.displayType
 import com.xjb.linti.ui.QuizUiState
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 enum class AnswerSheetFilter(val label: String) {
@@ -431,7 +432,11 @@ internal fun AnswerSheetFilterRow(
                 modifier = Modifier
                     .heightIn(min = 48.dp)
                     .clip(CircleShape)
-                    .clickable { onSelectFilter(filter) }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = LintiPressIndication.Button,
+                        onClick = { onSelectFilter(filter) },
+                    )
                     .semantics {
                         role = Role.Tab
                         selected = active
@@ -521,13 +526,22 @@ private fun ModalAnswerCell(
         AnswerSheetCellState.ANSWERED -> palette.primary
         AnswerSheetCellState.UNANSWERED -> palette.textSecondary
     }
-    val borderColor = if (entry.current) palette.primary else Color.Transparent
+    val borderColor = when {
+        entry.current -> palette.primary
+        entry.state == AnswerSheetCellState.CORRECT -> palette.success.copy(alpha = 0.45f)
+        entry.state == AnswerSheetCellState.WRONG -> palette.error.copy(alpha = 0.45f)
+        else -> palette.line.copy(alpha = 0.5f)
+    }
     val number = entry.index + 1
     Box(
         modifier = Modifier
             .aspectRatio(1f)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = LintiPressIndication.Button,
+                onClick = onClick,
+            )
             .testTag("answer-sheet-cell-$number")
             .semantics(mergeDescendants = true) {
                 role = Role.Button
@@ -553,29 +567,27 @@ private fun ModalAnswerCell(
                 .matchParentSize()
                 .clip(CircleShape)
                 .background(background)
-                .then(
-                    if (entry.current) {
-                        Modifier.border(2.dp, borderColor, CircleShape)
-                    } else {
-                        Modifier.border(1.dp, palette.line.copy(alpha = 0.5f), CircleShape)
-                    },
+                .border(
+                    width = if (entry.current) 2.dp else 1.dp,
+                    color = borderColor,
+                    shape = CircleShape,
                 ),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = number.toString(),
                 style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (entry.current) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = when {
+                    entry.current -> FontWeight.Bold
+                    entry.state == AnswerSheetCellState.CORRECT || entry.state == AnswerSheetCellState.WRONG -> FontWeight.SemiBold
+                    else -> FontWeight.Medium
+                },
                 color = textColor,
             )
         }
-        val mark = when (entry.state) {
-            AnswerSheetCellState.PENDING -> "…"
-            AnswerSheetCellState.CORRECT -> "✓"
-            AnswerSheetCellState.WRONG -> "×"
-            else -> ""
+        if (entry.state == AnswerSheetCellState.PENDING) {
+            Text("…", Modifier.align(Alignment.BottomCenter), color = textColor, style = MaterialTheme.typography.labelSmall)
         }
-        if (mark.isNotEmpty()) Text(mark, Modifier.align(Alignment.BottomCenter), color = textColor, style = MaterialTheme.typography.labelSmall)
         if (showDot) {
             Box(
                 modifier = Modifier

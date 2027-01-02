@@ -18,7 +18,6 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  ANDROID_COMPILE_SDK: '35'
   ANDROID_BUILD_TOOLS: '35.0.0'
 
 jobs:
@@ -72,69 +71,7 @@ jobs:
         run: |
           set -euo pipefail
           for f in app/src/main/assets/web/*.js; do node --check "$f"; done
-          node -e '
-          const fs = require("node:fs");
-          const path = require("node:path");
-          const dir = "app/src/main/assets/web";
-          const forbidden = /\b(innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval|new\s+Function)\b/;
-          function stripComments(src) {
-            let out = "", i = 0, n = src.length, state = "code", prevSig = "";
-            const regexPrev = new Set(["", "(", "[", "{", ",", ";", ":", "=", "!", "&", "|", "?", "+", "-", "*", "/", "%", "~", "^", "<", ">"]);
-            while (i < n) {
-              const ch = src[i], next = src[i + 1];
-              if (state === "code") {
-                if (ch === "/" && next === "/") { state = "line"; i += 2; continue; }
-                if (ch === "/" && next === "*") { state = "block"; i += 2; continue; }
-                if (ch === "\x27") { state = "single"; out += ch; i++; continue; }
-                if (ch === "\"") { state = "double"; out += ch; i++; continue; }
-                if (ch === "`") { state = "template"; out += ch; i++; continue; }
-                if (ch === "/" && regexPrev.has(prevSig)) { state = "regex"; out += ch; i++; continue; }
-                out += ch;
-                if (!/\s/.test(ch)) prevSig = ch;
-                i++;
-              } else if (state === "line") {
-                if (ch === "\n") { state = "code"; out += "\n"; }
-                i++;
-              } else if (state === "block") {
-                if (ch === "*" && next === "/") { state = "code"; i += 2; continue; }
-                if (ch === "\n") out += "\n";
-                i++;
-              } else if (state === "regex") {
-                out += ch;
-                if (ch === "\\") { out += src[i + 1] ?? ""; i += 2; continue; }
-                if (ch === "[") { state = "regexClass"; i++; continue; }
-                if (ch === "/") { state = "code"; prevSig = "/"; i++; continue; }
-                i++;
-              } else if (state === "regexClass") {
-                out += ch;
-                if (ch === "\\") { out += src[i + 1] ?? ""; i += 2; continue; }
-                if (ch === "]") { state = "regex"; }
-                i++;
-              } else {
-                out += ch;
-                if (ch === "\\") { out += src[i + 1] ?? ""; i += 2; continue; }
-                if ((state === "single" && ch === "\x27") || (state === "double" && ch === "\"") || (state === "template" && ch === "`")) {
-                  state = "code";
-                  prevSig = ch;
-                }
-                i++;
-              }
-            }
-            return out;
-          }
-          let failed = false;
-          for (const name of fs.readdirSync(dir).filter(f => f.endsWith(".js")).sort()) {
-            const file = path.join(dir, name);
-            const cleaned = stripComments(fs.readFileSync(file, "utf8"));
-            cleaned.split("\n").forEach((line, idx) => {
-              if (forbidden.test(line)) {
-                console.error(`${file}:${idx + 1}: forbidden API: ${line.trim()}`);
-                failed = true;
-              }
-            });
-          }
-          if (failed) process.exit(1);
-          '
+          node scripts/check-web-apis.mjs
           node --test tests/web/*.test.mjs
 
   release:
@@ -160,42 +97,20 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
+      - name: Ensure Android build-tools
         run: |
           set -euo pipefail
           ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          ANDROID_SDK_ROOT="$ANDROID_HOME"
           test -d "$ANDROID_HOME"
-          export ANDROID_HOME ANDROID_SDK_ROOT
-          {
-            echo "ANDROID_HOME=$ANDROID_HOME"
-            echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
-          } >> "$GITHUB_ENV"
-
-          SDKMANAGER="$(command -v sdkmanager || true)"
-          if [[ -z "$SDKMANAGER" ]]; then
-            SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -print -quit 2>/dev/null || true)"
+          echo "ANDROID_HOME=$ANDROID_HOME" >> "$GITHUB_ENV"
+          if [[ ! -d "$ANDROID_HOME/build-tools/$ANDROID_BUILD_TOOLS" ]]; then
+            SDKMANAGER="$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -print -quit 2>/dev/null || true)"
+            test -n "$SDKMANAGER" || { echo "::error::未找到 sdkmanager，无法安装 build-tools;${ANDROID_BUILD_TOOLS}"; exit 1; }
+            "$SDKMANAGER" --install "build-tools;${ANDROID_BUILD_TOOLS}"
           fi
-          if [[ -z "$SDKMANAGER" ]]; then
-            echo "::error::未找到 sdkmanager；请确认 runner 的 Android SDK 包含 cmdline-tools"
-            exit 1
-          fi
-          SDKMANAGER_DIR="$(dirname "$SDKMANAGER")"
-          echo "$SDKMANAGER_DIR" >> "$GITHUB_PATH"
-          export PATH="$SDKMANAGER_DIR:$PATH"
-
-          set +o pipefail
-          yes | "$SDKMANAGER" --licenses
-          set -o pipefail
-
-      - name: Install Android SDK packages
-        run: sdkmanager --install "platforms;android-${ANDROID_COMPILE_SDK}" "build-tools;${ANDROID_BUILD_TOOLS}"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
-
-      - name: Make Gradle wrapper executable
-        run: chmod +x gradlew
 
       - name: Run Android unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
@@ -227,7 +142,10 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
           test -s "$RUNNER_TEMP/release.keystore"
-          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          {
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore"
+            echo "EXPECTED_CERT_NORMALIZED=$EXPECTED_CERT_NORMALIZED"
+          } >> "$GITHUB_ENV"
 
       - name: Build signed release APK
         env:
@@ -248,8 +166,6 @@ jobs:
         run: rm -f "$RUNNER_TEMP/release.keystore"
 
       - name: Verify APK signature, metadata, and checksum
-        env:
-          EXPECTED_CERT_SHA256: ${{ secrets.EXPECTED_CERT_SHA256 }}
         run: |
           set -euo pipefail
           APK="app/build/outputs/apk/release/app-release.apk"
@@ -275,15 +191,6 @@ jobs:
               | tr -d '[:space:]:' \
               | tr '[:upper:]' '[:lower:]'
           )"
-          EXPECTED_CERT_NORMALIZED="$(
-            printf '%s' "$EXPECTED_CERT_SHA256" \
-              | tr -d '[:space:]:' \
-              | tr '[:upper:]' '[:lower:]'
-          )"
-          if [[ ! "$EXPECTED_CERT_NORMALIZED" =~ ^[0-9a-f]{64}$ ]]; then
-            echo "::error::EXPECTED_CERT_SHA256 不是有效的 SHA-256 十六进制指纹"
-            exit 1
-          fi
           if [[ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_NORMALIZED" ]]; then
             echo "::error::APK 签名证书 SHA-256 与 EXPECTED_CERT_SHA256 不一致"
             exit 1
@@ -314,7 +221,6 @@ jobs:
           (
             cd dist
             sha256sum "linti-${VERSION_NAME}.apk" > "linti-${VERSION_NAME}.apk.sha256"
-            sha256sum --check "linti-${VERSION_NAME}.apk.sha256"
           )
 
       - name: Publish GitHub Release

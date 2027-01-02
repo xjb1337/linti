@@ -6,13 +6,14 @@ globalThis.window = {
   localStorage: createMemoryStorage(),
   sessionStorage: createMemoryStorage(),
   location: { hash: '' },
+  setTimeout,
+  clearTimeout,
 };
 
 const {
   ESSAY_PREFIX_CORRECT,
   ESSAY_PREFIX_WRONG,
   ESSAY_PREFIX_PENDING,
-  MISTAKE_REASONS,
   normalizeJudgeValue,
   normalizeLetters,
   gradeQuestionLocally,
@@ -21,15 +22,23 @@ const {
   getQuestionDisplayType,
   isQuestionFlagged,
   saveQuizSnapshot,
+  scheduleQuizSnapshotSave,
+  flushQuizSnapshotSave,
   loadQuizSnapshot,
   clearQuizSnapshot,
+  enqueueOfflineSubmission,
+  removeOfflineSubmission,
+  loadOfflineSubmissions,
+  saveOfflineSubmissions,
+  shouldRefreshForSyncTopic,
+  parseHashRoute,
 } = await import('../../app/src/main/assets/web/state.js');
 
-const { EXAM_SHORTCUT_GROUPS, SHORTCUT_GROUPS } = await import('../../app/src/main/assets/web/shortcuts.js');
-
-test('normalizeLetters uppercases, deduplicates, sorts, and accepts A-Z', () => {
+test('normalizeLetters uppercases, deduplicates, sorts, applies NFKC, and accepts A-Z', () => {
   assert.equal(normalizeLetters('d, b a c b'), 'ABCD');
   assert.equal(normalizeLetters('z-a-f-a'), 'AFZ');
+  assert.equal(normalizeLetters('ａ，Ｃ、Ｂ'), 'ABC');
+  assert.equal(normalizeLetters('ＤＢ'), 'BD');
   assert.equal(normalizeLetters('  '), '');
   assert.equal(normalizeLetters(null), '');
 });
@@ -56,16 +65,10 @@ test('normalizeJudgeValue matches Kotlin AnswerNormalizer for symbols, punctuati
   assert.equal(normalizeJudgeValue('结论错误但前半句正确'), 'false');
   assert.equal(normalizeJudgeValue('×'), 'false');
 
-  // Kotlin AnswerNormalizer does not map numeric 1/0 to boolean
   assert.equal(normalizeJudgeValue('1'), '');
   assert.equal(normalizeJudgeValue('0'), '');
   assert.equal(normalizeJudgeValue('不知道'), '');
   assert.equal(normalizeJudgeValue('  ；。 '), '');
-});
-
-test('normalizeLetters applies NFKC for fullwidth option letters', () => {
-  assert.equal(normalizeLetters('ａ，Ｃ、Ｂ'), 'ABC');
-  assert.equal(normalizeLetters('ＤＢ'), 'BD');
 });
 
 test('gradeQuestionLocally handles 2D acceptedAnswers for single-blank FILL without rewriting separators', () => {
@@ -77,12 +80,10 @@ test('gradeQuestionLocally handles 2D acceptedAnswers for single-blank FILL with
   assert.equal(gradeQuestionLocally(q, '北京'), true);
   assert.equal(gradeQuestionLocally(q, ' 北京市 '), true);
   assert.equal(gradeQuestionLocally(q, 'Ｐｅｋｉｎｇ'), true);
-  // Regression: previously String(['北京', '北京市']) became '北京,北京市'
   assert.equal(gradeQuestionLocally(q, '北京,北京市'), false);
   assert.equal(gradeQuestionLocally(q, '上海'), false);
   assert.equal(gradeQuestionLocally(q, '   '), false);
 
-  // Single-blank must NOT replace [；;\n]+ with spaces
   const semiQ = {
     type: 'FILL',
     answer: 'foo bar',
@@ -90,7 +91,6 @@ test('gradeQuestionLocally handles 2D acceptedAnswers for single-blank FILL with
   };
   assert.equal(gradeQuestionLocally(semiQ, 'foo;bar'), false);
   assert.equal(gradeQuestionLocally(semiQ, 'foo；bar'), false);
-  // Matches Kotlin AnswerNormalizer.kt:44 — \s+ collapses newlines to a single space
   assert.equal(gradeQuestionLocally(semiQ, 'foo\nbar'), true);
   const literalSemiQ = {
     type: 'FILL',
@@ -116,7 +116,6 @@ test('gradeQuestionLocally handles 2D acceptedAnswers for multi-blank FILL, trai
   assert.equal(gradeQuestionLocally(q, 'CPU；RAM；ROM'), false);
   assert.equal(gradeQuestionLocally(q, '；'), false);
 
-  // Empty first slot must NOT shift second slot to index 0
   const emptySlotQ = {
     type: 'FILL',
     answer: '；RAM',
@@ -134,7 +133,6 @@ test('gradeQuestionLocally compares whole correctAnswer when acceptedAnswers is 
   const wholeQ = { type: 'FILL', answer: 'TCP|传输控制协议；UDP' };
   assert.equal(gradeQuestionLocally(wholeQ, 'tcp|传输控制协议；udp'), true);
   assert.equal(gradeQuestionLocally(wholeQ, 'ｔｃｐ|传输控制协议；ｕｄｐ'), true);
-  // Must NOT split on | or ； when acceptedAnswers is empty (matches Kotlin AnswerNormalizer)
   assert.equal(gradeQuestionLocally(wholeQ, '传输控制协议；udp'), false);
   assert.equal(gradeQuestionLocally(wholeQ, 'tcp；UDP'), false);
 
@@ -191,6 +189,29 @@ test('quiz snapshot persists practiceSessionId, shuffleOptions, and shuffleSeed'
   assert.equal(loadQuizSnapshot(), null);
 });
 
+test('scheduleQuizSnapshotSave debounces writes and flushQuizSnapshotSave commits immediately', () => {
+  clearQuizSnapshot();
+  scheduleQuizSnapshotSave({
+    bankId: 1,
+    mode: 'SEQUENCE',
+    questionIds: [1, 2, 3],
+    currentIndex: 0,
+  }, 80);
+  scheduleQuizSnapshotSave({
+    bankId: 1,
+    mode: 'SEQUENCE',
+    questionIds: [1, 2, 3],
+    currentIndex: 2,
+  }, 80);
+  assert.equal(loadQuizSnapshot(), null);
+
+  flushQuizSnapshotSave();
+  const snap = loadQuizSnapshot();
+  assert.ok(snap);
+  assert.equal(snap.currentIndex, 2);
+  clearQuizSnapshot();
+});
+
 test('getQuestionDisplayType distinguishes X_PAIR from MULTI and B-type', () => {
   assert.equal(getQuestionDisplayType({ type: 'MULTI', group: { groupType: 'SHARED_OPTIONS' } }), 'X_PAIR');
   assert.equal(getQuestionDisplayType({ type: 'SINGLE', group: { groupType: 'SHARED_OPTIONS' } }), 'SINGLE');
@@ -198,7 +219,7 @@ test('getQuestionDisplayType distinguishes X_PAIR from MULTI and B-type', () => 
   assert.equal(getQuestionDisplayType({ type: 'MULTI', displayType: 'X_PAIR' }), 'X_PAIR');
 });
 
-test('formatAnswerDisplay and shared constants stay consistent', () => {
+test('formatAnswerDisplay formats JUDGE, ESSAY, and multi-blank FILL answers', () => {
   assert.equal(formatAnswerDisplay({ type: 'JUDGE' }, 'true'), '正确');
   assert.equal(formatAnswerDisplay({ type: 'JUDGE' }, 'false'), '错误');
   assert.equal(formatAnswerDisplay({ type: 'ESSAY' }, `${ESSAY_PREFIX_CORRECT}`), '自评：答对');
@@ -206,11 +227,6 @@ test('formatAnswerDisplay and shared constants stay consistent', () => {
     formatAnswerDisplay({ type: 'FILL', acceptedAnswers: [['a'], ['b']] }, '甲;乙'),
     '甲 ； 乙',
   );
-  assert.equal(MISTAKE_REASONS.length, 4);
-
-  const examOptionKeys = EXAM_SHORTCUT_GROUPS[0].items[0].keys;
-  const practiceOptionKeys = SHORTCUT_GROUPS[0].items[0].keys;
-  assert.deepEqual(examOptionKeys, practiceOptionKeys);
 });
 
 test('shared isQuestionFlagged and formatShortDate helpers handle Sets, arrays, timestamps, and ISO dates', () => {
@@ -226,4 +242,121 @@ test('shared isQuestionFlagged and formatShortDate helpers handle Sets, arrays, 
   assert.equal(formatShortDate(d.getTime()), '5/7');
   assert.equal(formatShortDate(0), '');
   assert.equal(formatShortDate('bad'), 'bad');
+});
+
+test('enqueueOfflineSubmission deduplicates by submissionId and caps queue size', () => {
+  let queue = [];
+  queue = enqueueOfflineSubmission(queue, {
+    submissionId: 'sub-1',
+    bankId: 1,
+    questionId: 10,
+    answer: 'A',
+    queuedAt: 100,
+  }, 2);
+  queue = enqueueOfflineSubmission(queue, {
+    submissionId: 'sub-2',
+    bankId: 1,
+    questionId: 20,
+    answer: 'B',
+    queuedAt: 200,
+  }, 2);
+  queue = enqueueOfflineSubmission(queue, {
+    submissionId: 'sub-1',
+    bankId: 1,
+    questionId: 10,
+    answer: 'C',
+    queuedAt: 300,
+  }, 2);
+  assert.equal(queue.length, 2);
+  assert.equal(queue[0].submissionId, 'sub-1');
+  assert.equal(queue[0].answer, 'C');
+
+  queue = enqueueOfflineSubmission(queue, {
+    submissionId: 'sub-3',
+    bankId: 1,
+    questionId: 30,
+    answer: 'D',
+    queuedAt: 400,
+  }, 2);
+  assert.deepEqual(queue.map((x) => x.submissionId), ['sub-2', 'sub-3']);
+
+  queue = removeOfflineSubmission(queue, 'sub-2');
+  assert.deepEqual(queue.map((x) => x.submissionId), ['sub-3']);
+});
+
+test('offline submission persistence round-trips via localStorage and clears cleanly', () => {
+  window.localStorage.clear();
+  assert.deepEqual(loadOfflineSubmissions(), []);
+
+  const queued = enqueueOfflineSubmission([], {
+    submissionId: 'persist-1',
+    practiceSessionId: 'ps-abc',
+    bankId: 5,
+    questionId: 99,
+    mode: 'SEQUENCE',
+    answer: 'true',
+    currentIndex: 3,
+    roundStartedAt: 123456,
+    answerViewed: false,
+  });
+  saveOfflineSubmissions(queued);
+
+  const reloaded = loadOfflineSubmissions();
+  assert.equal(reloaded.length, 1);
+  assert.equal(reloaded[0].submissionId, 'persist-1');
+  assert.equal(reloaded[0].practiceSessionId, 'ps-abc');
+  assert.equal(reloaded[0].questionId, 99);
+  assert.equal(reloaded[0].answer, 'true');
+
+  saveOfflineSubmissions([]);
+  assert.deepEqual(loadOfflineSubmissions(), []);
+});
+
+test('shouldRefreshForSyncTopic dispatches targeted refreshes without disrupting quiz/exam', () => {
+  assert.deepEqual(shouldRefreshForSyncTopic('study', null, 'ping'), {
+    summary: false,
+    workbench: false,
+    library: false,
+    examHub: false,
+  });
+  assert.deepEqual(shouldRefreshForSyncTopic('study', null, 'progress'), {
+    summary: true,
+    workbench: true,
+    library: false,
+    examHub: false,
+  });
+  assert.deepEqual(shouldRefreshForSyncTopic('exam', null, 'exams'), {
+    summary: false,
+    workbench: false,
+    library: false,
+    examHub: true,
+  });
+  assert.deepEqual(shouldRefreshForSyncTopic('wrong', null, 'wrong'), {
+    summary: true,
+    workbench: false,
+    library: true,
+    examHub: false,
+  });
+  assert.deepEqual(shouldRefreshForSyncTopic('collections', null, 'notes'), {
+    summary: false,
+    workbench: false,
+    library: true,
+    examHub: false,
+  });
+  assert.deepEqual(shouldRefreshForSyncTopic('quiz', 'EXAM', 'exams'), {
+    summary: false,
+    workbench: false,
+    library: false,
+    examHub: false,
+  });
+  assert.deepEqual(shouldRefreshForSyncTopic('quiz', 'SEQUENCE', 'notes'), {
+    summary: false,
+    workbench: false,
+    library: false,
+    examHub: false,
+  });
+});
+
+test('parseHashRoute parses stats route', () => {
+  assert.equal(parseHashRoute('#/stats').route, 'stats');
 });

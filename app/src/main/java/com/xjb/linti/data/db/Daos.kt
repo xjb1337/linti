@@ -1126,7 +1126,7 @@ interface QuestionAttemptDao {
     @Query(
         """
         SELECT * FROM question_attempts
-        WHERE bank_id = :bankId AND mode = 'SEQUENCE' AND answered_at >= :since
+        WHERE bank_id = :bankId AND mode IN ('SEQUENCE', 'EXAM') AND answered_at >= :since AND TRIM(answer) <> ''
         ORDER BY answered_at DESC, id DESC
         """,
     )
@@ -1141,8 +1141,8 @@ interface QuestionAttemptDao {
     @Query(
         """
         SELECT COUNT(DISTINCT a.question_id) FROM question_attempts a
-        INNER JOIN questions q ON q.id = a.question_id
-        WHERE a.bank_id = :bankId AND a.mode = 'SEQUENCE' AND a.answered_at >= :since
+        INNER JOIN questions q ON q.id = a.question_id AND q.bank_id = a.bank_id
+        WHERE a.bank_id = :bankId AND a.mode IN ('SEQUENCE', 'EXAM') AND a.answered_at >= :since AND TRIM(a.answer) <> ''
         """,
     )
     suspend fun countSequenceAnswered(bankId: Long, since: Long): Int

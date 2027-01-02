@@ -28,6 +28,7 @@ import com.xjb.linti.domain.displayType
 import java.time.ZoneId
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -132,7 +133,14 @@ internal class LanExamHandlers(
         val summaries = repository.examDrafts.first()
         val array = JSONArray()
         summaries.forEach { summary ->
-            val draft = runCatching { repository.getExamDraft(summary.bankId) }.getOrNull()
+            val draft = try {
+                repository.getExamDraft(summary.bankId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                LanWebDiagnostics.record("读取模考草稿 #${summary.bankId} 失败（${e.javaClass.simpleName}）")
+                null
+            }
             if (draft != null) {
                 array.put(encodeDraftSummary(draft, now))
             }
@@ -756,6 +764,8 @@ internal class LanExamHandlers(
     suspend fun handleGetExamPaperReview(sessionId: Long): HttpResponse {
         val review = try {
             repository.getExamPaperReview(sessionId)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             return HttpResponse.error(500, "Internal Server Error", "PAPER_CORRUPTED", "原卷快照读取失败")
         } ?: return HttpResponse.error(404, "Not Found", "PAPER_NOT_FOUND", "原卷快照不存在")

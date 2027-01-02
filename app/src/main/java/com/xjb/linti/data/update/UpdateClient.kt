@@ -249,9 +249,7 @@ class UpdateClient(
             val pm = context.packageManager
             val info = readArchivePackageInfo(pm, apkFile.absolutePath) ?: return emptySet()
             val signatures = extractSignatures(info) ?: return emptySet()
-            return signatures.mapNotNull { signature ->
-                runCatching { sha256Hex(signature.toByteArray()) }.getOrNull()
-            }.toSet()
+            return signatures.map { sha256Hex(it.toByteArray()) }.toSet()
         }
 
         private fun readArchivePackageInfo(pm: PackageManager, apkPath: String): PackageInfo? =

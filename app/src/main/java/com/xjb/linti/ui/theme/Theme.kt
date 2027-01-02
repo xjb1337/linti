@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import com.xjb.linti.ui.findActivity
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -12,7 +13,9 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -414,6 +417,7 @@ private val LintiShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LintiTheme(
     appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
@@ -485,8 +489,14 @@ fun LintiTheme(
             colorScheme = scheme,
             typography = typography,
             shapes = LintiShapes,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(
+                LocalRippleConfiguration provides null,
+                LocalIndication provides LintiPressIndication.Card,
+            ) {
+                content()
+            }
+        }
     }
 }
 

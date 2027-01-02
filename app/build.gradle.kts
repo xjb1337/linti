@@ -9,8 +9,8 @@ ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
 }
 
-val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 40
-val appVersionName = (project.findProperty("versionName") as String?) ?: "2.4.3"
+val appVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 41
+val appVersionName = (project.findProperty("versionName") as String?) ?: "2.4.4"
 val releaseStoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
 val releaseCertSha256 = (project.findProperty("releaseCertSha256") as String?)
     ?: System.getenv("RELEASE_CERT_SHA256")
@@ -60,8 +60,6 @@ android {
 
         val escapedCertWhitelist = releaseCertSha256.replace("\\", "\\\\").replace("\"", "\\\"")
         buildConfigField("String", "RELEASE_CERT_SHA256", "\"$escapedCertWhitelist\"")
-
-        vectorDrawables.useSupportLibrary = true
     }
 
     signingConfigs {

@@ -566,7 +566,7 @@ async function fetchExamSetup(ctx, bankId, force = false) {
     const avail = res?.available || {};
     exam.formConfig = buildDefaultExamConfig(avail, res?.defaultConfig);
     exam.activePreset = null;
-    if (typeof ctx.refreshShellChrome === 'function') ctx.refreshShellChrome();
+    ctx.refreshShellChrome();
   } catch (err) {
     if (String(state.activeBankId) === key) {
       exam.error = err?.message || '加载模拟考试配置失败';
@@ -615,9 +615,7 @@ async function fetchExamHistoryDetail(ctx, sessionId) {
     exam.currentResult = detail;
     lastResultSourceSessionId = detail?.sessionId ?? sessionId;
   } catch (err) {
-    if (typeof ctx.toast === 'function') {
-      ctx.toast(err?.message || '读取模考详情失败', 'error');
-    }
+    ctx.toast(err?.message || '读取模考详情失败', 'error');
   } finally {
     if (pendingDetailKey === key) pendingDetailKey = null;
     exam.historyDetailLoading = false;
@@ -679,11 +677,7 @@ function renderDraftBanner(draft, ctx) {
         await fetchExamSetup(ctx, state.activeBankId, true);
         return;
       }
-      if (typeof ctx.enterExamQuiz === 'function') {
-        ctx.enterExamQuiz(payload, []);
-      } else {
-        ctx.toast('答题视图未就绪', 'error');
-      }
+      ctx.enterExamQuiz(payload, []);
     } catch (err) {
       ctx.toast(err?.message || '无法恢复考试', 'error');
     } finally {
@@ -704,19 +698,17 @@ function renderDraftBanner(draft, ctx) {
           await api.discardExamDraft(draft.draftId, draft.revision);
           exam.draftSummary = null;
           if (exam.setup) exam.setup.activeDraft = null;
-          if (typeof ctx.toast === 'function') ctx.toast('已放弃未完成的考试', 'success');
-          if (typeof ctx.refreshShellChrome === 'function') ctx.refreshShellChrome();
+          ctx.toast('已放弃未完成的考试', 'success');
+          ctx.refreshShellChrome();
           await fetchExamSetup(ctx, state.activeBankId, true);
         } catch (err) {
           if (err?.status === 409) {
-            if (typeof ctx.toast === 'function') {
-              ctx.toast('手机端已有更新的考试进度，正在刷新', 'warning');
-            }
-            if (typeof ctx.refreshShellChrome === 'function') ctx.refreshShellChrome();
+            ctx.toast('手机端已有更新的考试进度，正在刷新', 'warning');
+            ctx.refreshShellChrome();
             await fetchExamSetup(ctx, state.activeBankId, true);
             return;
           }
-          if (typeof ctx.toast === 'function') ctx.toast(err?.message || '放弃失败，请重试', 'error');
+          ctx.toast(err?.message || '放弃失败，请重试', 'error');
           throw err;
         } finally {
           exam.discarding = false;
@@ -990,10 +982,10 @@ function renderSetupSection(ctx) {
       const apiCfg = buildApiExamConfig(config);
       const res = await api.startExam(state.activeBankId, apiCfg);
       const warnings = Array.isArray(res?.warnings) ? res.warnings : [];
-      if (warnings.length > 0 && typeof ctx.toast === 'function') {
+      if (warnings.length > 0) {
         ctx.toast(warnings.join('；'), 'info');
       }
-      if (res?.draft && typeof ctx.enterExamQuiz === 'function') {
+      if (res?.draft) {
         exam.draftSummary = {
           draftId: res.draft.draftId,
           bankId: res.draft.bankId,
@@ -1006,7 +998,7 @@ function renderSetupSection(ctx) {
           durationMinutes: apiCfg.durationMinutes,
           revision: res.draft.revision,
         };
-        if (typeof ctx.refreshShellChrome === 'function') ctx.refreshShellChrome();
+        ctx.refreshShellChrome();
         ctx.enterExamQuiz(res.draft, warnings);
       } else {
         throw new Error('服务端未返回有效试卷');
@@ -1135,10 +1127,10 @@ function renderHistorySection(ctx) {
           await api.clearExamHistory();
           exam.history = [];
           exam.accuracyPoints = [];
-          if (typeof ctx.toast === 'function') ctx.toast('已清空模考历史', 'success');
+          ctx.toast('已清空模考历史', 'success');
           if (state.route === 'exam') ctx.rerender();
         } catch (err) {
-          if (typeof ctx.toast === 'function') ctx.toast(err?.message || '清空失败', 'error');
+          ctx.toast(err?.message || '清空失败', 'error');
           throw err;
         }
       },
@@ -1158,10 +1150,10 @@ function renderHistorySection(ctx) {
           if (Array.isArray(exam.accuracyPoints)) {
             exam.accuracyPoints = exam.accuracyPoints.filter((p) => String(p.sessionId) !== String(entry.sessionId));
           }
-          if (typeof ctx.toast === 'function') ctx.toast('已删除记录', 'success');
+          ctx.toast('已删除记录', 'success');
           if (state.route === 'exam') ctx.rerender();
         } catch (err) {
-          if (typeof ctx.toast === 'function') ctx.toast(err?.message || '删除失败', 'error');
+          ctx.toast(err?.message || '删除失败', 'error');
           throw err;
         }
       },
@@ -1653,9 +1645,7 @@ function renderReviewQuestionCard(q, ctx) {
           alt: '题目配图',
           loading: 'lazy',
           onClick: () => {
-            if (typeof ctx.openLightbox === 'function') {
-              ctx.openLightbox({ url, fileName: img?.fileName || '' });
-            }
+            ctx.openLightbox({ url, fileName: img?.fileName || '' });
           },
         });
       }).filter(Boolean),

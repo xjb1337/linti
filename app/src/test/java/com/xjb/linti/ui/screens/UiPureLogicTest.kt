@@ -1,10 +1,12 @@
 package com.xjb.linti.ui.screens
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import com.xjb.linti.data.prefs.AiProvider
 import com.xjb.linti.data.prefs.SettingsSnapshot
 import com.xjb.linti.data.repo.BankQuestionSummary
+import com.xjb.linti.ui.components.parseInlineMarkdown
 import com.xjb.linti.domain.BankSummary
 import com.xjb.linti.domain.Question
 import com.xjb.linti.domain.QuestionType
@@ -144,5 +146,14 @@ class UiPureLogicTest {
             "单选 1 · 多选 1 · 判断 1 · 填空 1 · 问答 1",
             formatQuestionCountsSummary(QuestionType.entries.associateWith { 1 }),
         )
+    }
+
+    @Test
+    fun `parseInlineMarkdown formats bold italic code and keeps unclosed markers`() {
+        val parsed = parseInlineMarkdown("重点**记忆**与*斜体*以及`code`，保留*未闭合")
+        assertEquals("重点记忆与斜体以及code，保留*未闭合", parsed.text)
+        assertTrue(parsed.spanStyles.any { it.item.fontWeight == FontWeight.SemiBold && parsed.text.substring(it.start, it.end) == "记忆" })
+        assertTrue(parsed.spanStyles.any { it.item.fontStyle == FontStyle.Italic && parsed.text.substring(it.start, it.end) == "斜体" })
+        assertTrue(parsed.spanStyles.any { parsed.text.substring(it.start, it.end) == "code" })
     }
 }

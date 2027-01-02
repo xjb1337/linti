@@ -2,6 +2,7 @@ package com.xjb.linti.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -71,6 +72,7 @@ import com.xjb.linti.ui.components.LintiSheet
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -753,7 +755,12 @@ private fun HeaderActionPill(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = LintiPressIndication.Button,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Row(

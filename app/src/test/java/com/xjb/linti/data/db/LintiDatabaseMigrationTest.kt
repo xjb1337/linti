@@ -19,8 +19,7 @@ import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 
 /**
- * 统一覆盖 LintiDatabase 全部 schema 迁移路径（1→2 … 18→19 及 1→19 全链 Room 打开；
- * 13→14 另由 ImportReviewDraftPersistenceTest 覆盖）。
+ * 统一覆盖 LintiDatabase 全部 schema 迁移路径（1→2 … 18→19 及 1→19 全链 Room 打开）。
  */
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = android.app.Application::class)
@@ -354,6 +353,46 @@ class LintiDatabaseMigrationTest {
             db.execSQL("INSERT INTO question_images (question_id, position, file_name, width, height) VALUES (1, 0, 'example.png', 4, 3)")
             db.execSQL("DELETE FROM questions WHERE id = 1")
             db.query("SELECT * FROM question_images").use { assertEquals(0, it.count) }
+            db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
+        }
+    }
+
+    @Test
+    fun migrate13To14CreatesImportReviewDraftsAndCascadesOnDelete() {
+        val name = "import-review-13-14.db"
+        helper.createDatabase(name, 13).use { db ->
+            db.execSQL(
+                "INSERT INTO import_jobs (id, file_name, kind, method, status, recognized_count, confirmed_count, pending_count, failed_count, created_at, warnings_json) " +
+                    "VALUES (1, 'a.docx', 'docx', 'AI', 'REVIEW', 2, 1, 1, 0, 100, '[]')",
+            )
+        }
+        helper.runMigrationsAndValidate(name, 14, true, MIGRATION_13_14).use { db ->
+            db.execSQL("PRAGMA foreign_keys=ON")
+            db.execSQL("INSERT INTO import_review_drafts (job_id, payload_json, updated_at) VALUES (1, '{}', 200)")
+            db.execSQL("DELETE FROM import_jobs WHERE id = 1")
+            db.query("SELECT * FROM import_review_drafts").use { assertEquals(0, it.count) }
+            db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
+        }
+    }
+
+    @Test
+    fun migrate13Through16PreservesImportReviewDrafts() {
+        val name = "import-review-13-16.db"
+        helper.createDatabase(name, 13).use { db ->
+            db.execSQL(
+                "INSERT INTO import_jobs (id, file_name, kind, method, status, recognized_count, confirmed_count, pending_count, failed_count, created_at, warnings_json) " +
+                    "VALUES (1, 'a.docx', 'docx', 'AI', 'REVIEW', 2, 1, 1, 0, 100, '[]')",
+            )
+        }
+        helper.runMigrationsAndValidate(name, 14, true, MIGRATION_13_14).use { db ->
+            db.execSQL("INSERT INTO import_review_drafts (job_id, payload_json, updated_at) VALUES (1, '{}', 200)")
+        }
+        helper.runMigrationsAndValidate(name, 16, true, MIGRATION_14_15, MIGRATION_15_16).use { db ->
+            db.query("SELECT job_id, updated_at FROM import_review_drafts WHERE job_id = 1").use { c ->
+                assertTrue(c.moveToFirst())
+                assertEquals(1L, c.getLong(0))
+                assertEquals(200L, c.getLong(1))
+            }
             db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
         }
     }

@@ -14,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -93,6 +95,7 @@ import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.formatDateTime
 import com.xjb.linti.ui.theme.LintiBorders
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 internal val ALL_UPLOAD_MIME_TYPES = arrayOf(
@@ -981,7 +984,13 @@ private fun FormatQuickPill(
         modifier = Modifier
             .heightIn(min = 48.dp)
             .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = LintiPressIndication.Button,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -1035,6 +1044,7 @@ internal fun RecentImportCard(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .clickable(enabled = !unrecoverable, role = Role.Button, onClick = onClick),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

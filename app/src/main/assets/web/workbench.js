@@ -765,12 +765,12 @@ export function renderWorkbench(root, ctx) {
       tabindex: '0',
       'aria-label': hasDraft ? '继续未完成的模拟考试' : '进入模拟考试',
       onClick: () => {
-        if (typeof ctx.navigate === 'function') ctx.navigate('exam');
+        ctx.navigate('exam');
       },
       onKeydown: (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          if (typeof ctx.navigate === 'function') ctx.navigate('exam');
+          ctx.navigate('exam');
         }
       },
     },
@@ -820,12 +820,12 @@ export function renderWorkbench(root, ctx) {
         role: 'button',
         tabindex: '0',
         onClick: () => {
-          if (typeof ctx.navigate === 'function') ctx.navigate('flashcards');
+          ctx.navigate('flashcards');
         },
         onKeydown: (e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            if (typeof ctx.navigate === 'function') ctx.navigate('flashcards');
+            ctx.navigate('flashcards');
           }
         },
       },
@@ -845,12 +845,12 @@ export function renderWorkbench(root, ctx) {
         role: 'button',
         tabindex: '0',
         onClick: () => {
-          if (typeof ctx.navigate === 'function') ctx.navigate('papers');
+          ctx.navigate('papers');
         },
         onKeydown: (e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            if (typeof ctx.navigate === 'function') ctx.navigate('papers');
+            ctx.navigate('papers');
           }
         },
       },

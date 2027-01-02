@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -90,6 +91,7 @@ import com.xjb.linti.ui.components.OutlinedActionButton
 import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -240,7 +242,7 @@ fun AiQuestionScreen(viewModel: LintiViewModel, bankId: Long?, onBack: () -> Uni
 
     if (confirmLargeBatch) {
         val plannedBatches = remember(counts, xPairGroups) {
-            runCatching { AiQuestionBatchPlanner.plan(counts, xPairGroups).size }.getOrDefault(0)
+            AiQuestionBatchPlanner.estimateBatchCount(counts, xPairGroups)
         }
         val summary = remember(counts, xPairGroups) { formatQuestionCountsSummary(counts, xPairGroups) }
         LintiConfirmationSheet(
@@ -620,7 +622,13 @@ internal fun AiPresetPill(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(shape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = LintiPressIndication.Button,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -734,7 +742,7 @@ internal fun AiQuestionFormContent(
     val hasSelection = normalCount > 0 || xPairGroups > 0
     val withinLimit = normalCount <= AI_QUESTION_MAX_TOTAL && xPairGroups <= AI_QUESTION_MAX_XPAIR_GROUPS
     val batchCount = remember(counts, xPairGroups) {
-        if (hasSelection && withinLimit) runCatching { AiQuestionBatchPlanner.plan(counts, xPairGroups).size }.getOrDefault(0) else 0
+        if (hasSelection && withinLimit) AiQuestionBatchPlanner.estimateBatchCount(counts, xPairGroups) else 0
     }
     val countsSummary = remember(counts, xPairGroups) { formatQuestionCountsSummary(counts, xPairGroups) }
 

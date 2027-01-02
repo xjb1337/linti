@@ -191,4 +191,57 @@ class WrongMasteryRepositoryTest {
         assertEquals(1, restored.correctStreak)
         assertNull(restored.masteredAt)
     }
+
+    @Test
+    fun exportAndRestoreRoundTripMasteredQuestionsAndMistakeReason() = runBlocking {
+        db.masteredQuestionDao().upsert(MasteredQuestionEntity(questionId = 1, masteredAt = 123))
+        db.wrongItemDao().upsert(
+            WrongItemEntity(
+                questionId = 1, bankId = 1, wrongCount = 1, lastWrongAt = 10,
+                corrected = false, pendingReview = true, mistakeReason = "CARELESS",
+            ),
+        )
+
+        val backup = repository.exportBackupJson(999)
+        val json = JSONObject(backup)
+        assertEquals(BackupCodec.CURRENT_VERSION, json.getInt("version"))
+        assertEquals(1, json.getJSONArray("masteredQuestions").length())
+
+        repository.restoreBackupJson(backup)
+
+        val restoredQuestion = db.questionDao().getAll().first { it.sourceNumber == "1" }
+        assertEquals(restoredQuestion.id, db.masteredQuestionDao().getAllIds().single())
+        assertEquals(123L, db.masteredQuestionDao().getAll().single().masteredAt)
+        assertEquals("CARELESS", db.wrongItemDao().getByQuestion(restoredQuestion.id)?.mistakeReason)
+    }
+
+    @Test
+    fun restoreRejectsMasteredQuestionWithUnknownQuestionId() = runBlocking {
+        db.masteredQuestionDao().upsert(MasteredQuestionEntity(questionId = 1, masteredAt = 123))
+        val broken = JSONObject(repository.exportBackupJson(999)).apply {
+            getJSONArray("masteredQuestions").getJSONObject(0).put("questionId", 999)
+        }
+
+        assertTrue(runCatching { repository.restoreBackupJson(broken.toString()) }.isFailure)
+
+        assertEquals(listOf(1L), db.masteredQuestionDao().getAllIds())
+    }
+
+    @Test
+    fun versionFourteenBackupWithoutMasteredFieldsStillRestores() = runBlocking {
+        db.masteredQuestionDao().upsert(MasteredQuestionEntity(questionId = 1, masteredAt = 123))
+        db.wrongItemDao().upsert(
+            WrongItemEntity(questionId = 1, bankId = 1, wrongCount = 1, lastWrongAt = 10, corrected = false, pendingReview = true),
+        )
+        val legacy = JSONObject(repository.exportBackupJson(999)).apply {
+            put("version", 14)
+            remove("masteredQuestions")
+            getJSONArray("wrongItems").getJSONObject(0).remove("mistakeReason")
+        }
+
+        repository.restoreBackupJson(legacy.toString())
+
+        assertTrue(db.masteredQuestionDao().getAllIds().isEmpty())
+        assertNull(db.wrongItemDao().getByQuestion(db.questionDao().getAll().first { it.sourceNumber == "1" }.id)?.mistakeReason)
+    }
 }

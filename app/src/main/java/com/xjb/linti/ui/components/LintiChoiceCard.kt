@@ -38,7 +38,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -123,6 +122,11 @@ fun LintiChoiceCard(
         if (pressed) LintiMotion.PressScale else 1f,
         tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
         label = "choice press",
+    )
+    val pressAlpha by animateFloatAsState(
+        if (pressed) LintiMotion.PressAlpha else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "choice press alpha",
     )
     val isEliminatedVisual = eliminated && !reveal
     val contentAlpha by animateFloatAsState(
@@ -244,7 +248,7 @@ fun LintiChoiceCard(
         Modifier
             .combinedClickable(
                 interactionSource = interaction,
-                indication = ripple(),
+                indication = null,
                 onClick = handleTap,
                 onLongClickLabel = if (eliminated) "恢复选项" else "排除选项",
                 onLongClick = {
@@ -274,7 +278,7 @@ fun LintiChoiceCard(
             .toggleable(
                 value = selected,
                 interactionSource = interaction,
-                indication = ripple(),
+                indication = null,
                 role = Role.Checkbox,
                 onValueChange = { handleTap() },
             )
@@ -284,7 +288,7 @@ fun LintiChoiceCard(
             .selectable(
                 selected = selected,
                 interactionSource = interaction,
-                indication = ripple(),
+                indication = null,
                 role = Role.RadioButton,
                 onClick = handleTap,
             )
@@ -298,6 +302,7 @@ fun LintiChoiceCard(
                 translationX = shakeOffset.value
                 scaleX = scale
                 scaleY = scale
+                alpha = pressAlpha
             }
             .heightIn(min = if (isQuizStyle) 56.dp else 60.dp)
             .clip(shape)

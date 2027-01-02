@@ -72,7 +72,7 @@ function formatTimeElapsed(sec) {
 export function createCompanionController(ctx = {}) {
   const state = ctx.state || null;
   const api = ctx.api;
-  const toast = typeof ctx.toast === 'function' ? ctx.toast : () => {};
+  const toast = ctx.toast;
 
   let callbacks = {
     onSelectIndex: ctx.onSelectIndex || ctx.onJumpQuestion || null,

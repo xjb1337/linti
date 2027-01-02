@@ -2063,8 +2063,6 @@ class LanApiRouter(
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: AiExplanationException) {
-            return aiErrorResponse(e.reason)
         } catch (_: Exception) {
             return aiErrorResponse(AiExplanationError.SERVER)
         }

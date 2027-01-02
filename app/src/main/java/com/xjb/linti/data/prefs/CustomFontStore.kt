@@ -89,7 +89,7 @@ class CustomFontStore(context: Context) {
             dir.listFiles().orEmpty().filter { it.isFile && it.name != target.name }.forEach { it.delete() }
             clearMemoryCache()
             fontFamilyCache.put(cacheKey(target), FontFamily(typeface))
-            val rawName = runCatching { displayName(uri) }.getOrNull().orEmpty().ifBlank { target.name }
+            val rawName = displayName(uri).ifBlank { target.name }
             val friendlyName = rawName.substringBeforeLast('.').ifBlank { "自定义字体" }
             Result.success(ImportedFont(friendlyName, target.name))
         } catch (e: Exception) {

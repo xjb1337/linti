@@ -1,11 +1,16 @@
 # Linti 项目开发约束
 
+## 0. 最小改动与克制原则
+- 每次只做解决当前问题所需的最小改动，不顺手重构无关代码或新增多余抽象。
+- 不增加不必要的 CI 门禁、重复校验脚本、静态扫源码元测试或纯常量/字面量断言测试；测试仅覆盖真实行为与关键回归。
+- 不添加无依据的防御性代码（如空 `catch`、用 `runCatching` 吞 `CancellationException`/`Error`、对已知非空或静态导入内部符号的重复判空/`typeof` 守卫）；仅在外部边界、安全鉴权、数据库迁移、图片清理等必要处保留防护。
+
 ## 1. Room 数据库与迁移（当前 schema `v19`）
 - 每次修改 `LintiDatabase` 表结构、索引或递增 `version` 时，必须：
   1. 在 `Migrations.kt` 新增对应 `MIGRATION_X_Y` 并在 `LintiDatabase.create()` 中注册；创建索引时必须与 Room `@Entity(indices = [...])` 默认命名（`index_<table>_<col1>_<col2>...`）一字不差。
   2. 同步更新所有直接打开最新版本号 `LintiDatabase` 的迁移测试（如 `app/src/test/java/com/xjb/linti/data/db/LintiDatabaseMigrationTest.kt` 中的 `.addMigrations(...)`），并补齐对应版本的迁移回归测试。
   3. 提交由 KSP 自动导出的最新 `app/schemas/com.xjb.linti.data.db.LintiDatabase/<version>.json`（禁止手写）。
-- 数据库迁移测试统一维护在 `app/src/test/`（当前 CI 仅执行 Web 检查，涉及数据库或核心逻辑改动时需在本地运行对应 `./gradlew testDebugUnitTest`）。
+- 数据库迁移测试统一维护在 `app/src/test/`（CI 的 `android.yml` 运行 Web 检查与 `testDebugUnitTest lintDebug`，`release.yml` 运行 Web 检查与 `testDebugUnitTest`；涉及数据库或核心逻辑改动时仍建议在本地先运行对应 `./gradlew testDebugUnitTest`）。
 - `app/build.gradle.kts` 中 `roomSchemasTestApk` 应保证在 `kspDebugKotlin` 导出最新 schema 后再打包，避免升版时首轮测试缺 schema。
 
 ## 2. 图片存储与清理（`QuestionImageStore` / `cleanImages`）
@@ -34,7 +39,7 @@
 - AI 解析/追问需注入所属题组的 `groupType` / `sharedStem` / `sharedOptions` 上下文，并兼容 SSE 流式与普通 JSON 降级响应。
 
 ## 6. 发版与 CI 门禁（`.github/workflows/{android,release}.yml`）
-- 当前 CI（`android.yml` 的 `Web checks` 与 `release.yml` 的 `verify`）仅执行 Web 检查：`node --check`、禁用 DOM/eval API 静态扫描与 `node --test tests/web/*.test.mjs`；`app/build.gradle.kts` 已在 `v2.2.2` 移除 `allWarningsAsErrors = true`。
+- `android.yml` 运行 `Web checks`（`node --check`、`node scripts/check-web-apis.mjs`、`node --test tests/web/*.test.mjs`）与 `android-checks`（`testDebugUnitTest lintDebug`）；`release.yml` 的 `verify` 运行 Web 检查，`release` 运行 `testDebugUnitTest` 后构建签名 APK；`app/build.gradle.kts` 已在 `v2.2.2` 移除 `allWarningsAsErrors = true`。
 - 合并/推送前本地涉及 Web 改动时需通过 `node --check` 与 `node --test tests/web/*.test.mjs`；涉及 Android 核心/数据库逻辑改动时按需运行 `./gradlew testDebugUnitTest --no-daemon --stacktrace`（及必要时的 `testReleaseUnitTest` / `lintDebug`）。
 - 推送 `vX.Y.Z` tag 触发自动发版前，必须确保 `app/build.gradle.kts` 中的 `appVersionName` 与 `X.Y.Z` 完全一致，且 `appVersionCode` 已递增为正整数，并维护对应的 `docs/releases/vX.Y.Z.md`。
 - Release 构建通过 `RELEASE_CERT_SHA256`（由 `release.yml` 从 `secrets.EXPECTED_CERT_SHA256` 注入）启用 `BuildConfig.RELEASE_CERT_SHA256` 本地签名证书指纹白名单校验。

@@ -2161,8 +2161,12 @@ internal class ImportOcrCoordinator(
                     if (splitMatchGeneration.get() != generation) return false
                     val jobId = repository.insertImportReview(job, review.toReviewSnapshot())
                     if (splitMatchGeneration.get() != generation) {
-                        runCatching {
-                            draftPersistMutex.withLock { repository.deletePendingImportReview(jobId) }
+                        withContext(NonCancellable) {
+                            try {
+                                draftPersistMutex.withLock { repository.deletePendingImportReview(jobId) }
+                            } catch (error: Exception) {
+                                Log.w(TAG, "Failed to discard superseded split import review job $jobId", error)
+                            }
                         }
                         return false
                     }
@@ -2463,13 +2467,17 @@ internal class ImportOcrCoordinator(
     }
 
     private suspend fun extractPdfAllText(file: File): String = container.pdfBoxMutex.withLock {
-        runCatching {
+        try {
             PdfBoxLock.withLock {
                 PDDocument.load(file, MemoryUsageSetting.setupTempFileOnly()).use { doc ->
                     PDFTextStripper().getText(doc)
                 }
             }
-        }.getOrDefault("")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     private fun scheduleStaleAiImportCleanup() {

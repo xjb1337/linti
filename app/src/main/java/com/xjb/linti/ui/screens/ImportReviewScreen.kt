@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -135,6 +136,7 @@ import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.components.WarningNote
 import com.xjb.linti.ui.findActivity
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.data.import.PdfPageRenderer
 import com.xjb.linti.data.import.PdfPageSubsetExtractor
@@ -494,7 +496,11 @@ fun ImportReviewScreen(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .clip(CircleShape)
-                            .clickable(role = Role.Button) {
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = LintiPressIndication.Button,
+                                role = Role.Button,
+                            ) {
                                 batchMode = !batchMode
                                 if (batchMode) {
                                     reviewFilter = ReviewFilter.ALL
@@ -1761,14 +1767,8 @@ private fun OcrSourceViewer(
     val pdfPath = state.pdfPreviewPath
     val pdfPageCount by produceState<Int?>(null, pdfPath) {
         value = if (pdfPath != null) {
-            try {
-                withContext(Dispatchers.IO) {
-                    PdfPageSubsetExtractor.pageCount(java.io.File(pdfPath))
-                }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
+            withContext(Dispatchers.IO) {
+                PdfPageSubsetExtractor.pageCount(java.io.File(pdfPath))
             }
         } else {
             null

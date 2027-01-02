@@ -75,12 +75,18 @@ object AiQuestionBatchPlanner {
     fun estimatedTotal(counts: Map<QuestionType, Int>, xPairGroups: Int): Int =
         counts.values.sum() + xPairGroups * 3
 
+    fun estimateBatchCount(counts: Map<QuestionType, Int>, xPairGroups: Int): Int {
+        if (xPairGroups !in 0..MAX_TOTAL_XPAIR_GROUPS) return 0
+        if (counts.values.any { it < 0 }) return 0
+        val totalNormal = counts.values.sum()
+        if (totalNormal > MAX_TOTAL_NORMAL) return 0
+        val normalBatches = if (totalNormal > 0) (totalNormal + MAX_NORMAL_PER_BATCH - 1) / MAX_NORMAL_PER_BATCH else 0
+        val xPairBatches = if (xPairGroups > 0) (xPairGroups + MAX_XPAIR_GROUPS_PER_BATCH - 1) / MAX_XPAIR_GROUPS_PER_BATCH else 0
+        return normalBatches + xPairBatches
+    }
+
     fun requiresConfirmation(counts: Map<QuestionType, Int>, xPairGroups: Int): Boolean {
-        val batchCount = if (counts.values.sum() > 0 || xPairGroups > 0) {
-            runCatching { plan(counts, xPairGroups).size }.getOrDefault(0)
-        } else {
-            0
-        }
+        val batchCount = estimateBatchCount(counts, xPairGroups)
         return batchCount > 1 && estimatedTotal(counts, xPairGroups) > CONFIRM_THRESHOLD
     }
 

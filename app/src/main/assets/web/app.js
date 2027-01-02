@@ -1393,7 +1393,7 @@ function persistQuizSnapshot() {
 }
 
 function getCurrentQuestion() {
-  const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
+  const act = activeQuizHandlers || getQuizActions();
   if (act && typeof act.getCurrentQuestion === 'function') {
     const q = act.getCurrentQuestion();
     if (q) return q;
@@ -1411,7 +1411,7 @@ function teardownQuizSession() {
   examLeaveModalOpen = false;
   examSubmitModalOpen = false;
   try {
-    const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
+    const act = activeQuizHandlers || getQuizActions();
     if (act) {
       if (typeof act.flushSequenceSync === 'function') act.flushSequenceSync();
       if (typeof act.cancelAutoAdvance === 'function') act.cancelAutoAdvance(false);
@@ -1420,19 +1420,9 @@ function teardownQuizSession() {
   } catch {
     // ignore cleanup error
   }
-  if (companionCtrl && typeof companionCtrl.destroy === 'function') {
-    try {
-      companionCtrl.destroy();
-    } catch {
-      // ignore destroy error
-    }
-  }
+  companionCtrl?.destroy();
   if (scratchpadCtrl) {
-    try {
-      scratchpadCtrl.destroy();
-    } catch {
-      // ignore destroy error
-    }
+    scratchpadCtrl.destroy();
     scratchpadCtrl = null;
   }
   companionCtrl = null;
@@ -1704,7 +1694,7 @@ function mountQuizWorkspace() {
     toast,
     onSelectIndex: (idx) => {
       if (idx < 0 || idx >= state.quiz.questions.length) return;
-      const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
+      const act = activeQuizHandlers || getQuizActions();
       if (act && typeof act.goToIndex === 'function') {
         act.goToIndex(idx);
       } else {
@@ -3052,7 +3042,7 @@ window.addEventListener('beforeunload', () => {
 
 window.addEventListener('pagehide', () => {
   flushQuizSnapshotSave();
-  const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
+  const act = activeQuizHandlers || getQuizActions();
   if (act && typeof act.flushSequenceSync === 'function') {
     act.flushSequenceSync();
   }
@@ -3065,7 +3055,7 @@ window.addEventListener('pagehide', () => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
     flushQuizSnapshotSave();
-    const act = activeQuizHandlers || (typeof getQuizActions === 'function' ? getQuizActions() : null);
+    const act = activeQuizHandlers || getQuizActions();
     if (act && typeof act.flushSequenceSync === 'function') {
       act.flushSequenceSync();
     }

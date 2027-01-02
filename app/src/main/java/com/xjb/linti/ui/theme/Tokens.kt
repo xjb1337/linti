@@ -25,6 +25,7 @@ object LintiElevation {
 object LintiMotion {
     const val PressScale = 0.975f
     const val ButtonPressScale = 0.965f
+    const val PressAlpha = 0.85f
     const val PressMillis = 120
     const val QuickMillis = 150
     const val TransitionMillis = 220

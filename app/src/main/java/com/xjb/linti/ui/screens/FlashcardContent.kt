@@ -8,7 +8,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -20,7 +19,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,6 +86,7 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.QuestionImages
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import java.text.Normalizer
 import java.util.Locale
@@ -501,23 +500,13 @@ private fun FlashcardRatingButton(
     val resolvedContainer = if (enabled) containerColor else palette.surfaceContainer
     val resolvedContent = if (enabled) contentColor else palette.textTertiary
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) LintiMotion.ButtonPressScale else 1f,
-        animationSpec = tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
-        label = "flashcard-rating-press",
-    )
     Surface(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(14.dp))
             .clickable(
                 interactionSource = interaction,
-                indication = androidx.compose.material3.ripple(),
+                indication = LintiPressIndication.Button,
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick,

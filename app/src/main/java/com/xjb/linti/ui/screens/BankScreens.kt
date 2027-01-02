@@ -5,13 +5,11 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -77,7 +75,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -115,7 +112,7 @@ import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.StudyFeature
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.formatRelativeDay
-import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
 import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
@@ -1180,12 +1177,6 @@ fun BankHomeScreen(
                 val ctaContainer = if (isDark) palette.primary else palette.onHeroContainer
                 val ctaContent = if (isDark) palette.onPrimary else palette.heroContainer
                 val heroCtaInteraction = remember { MutableInteractionSource() }
-                val heroCtaPressed by heroCtaInteraction.collectIsPressedAsState()
-                val heroCtaScale by animateFloatAsState(
-                    if (heroCtaPressed) LintiMotion.ButtonPressScale else 1f,
-                    tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
-                    label = "bank-hero-cta-scale",
-                )
                 LintiCard(
                     shapeRadius = 22.dp,
                     containerColor = palette.heroContainer,
@@ -1257,10 +1248,7 @@ fun BankHomeScreen(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .graphicsLayer {
-                                        scaleX = heroCtaScale
-                                        scaleY = heroCtaScale
-                                    }
+                                    .indication(heroCtaInteraction, LintiPressIndication.Button)
                                     .heightIn(min = 48.dp)
                                     .testTag("bank-primary-quiz-cta"),
                             ) {

@@ -64,7 +64,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -98,6 +97,7 @@ import com.xjb.linti.ui.theme.LintiBorders
 import com.xjb.linti.ui.theme.LintiCorners
 import com.xjb.linti.ui.theme.LintiElevation
 import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiHeaderScroll
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalUnconsumedTopInset
@@ -196,7 +196,11 @@ fun SectionHeader(
                     Modifier
                         .heightIn(min = 48.dp)
                         .clip(CircleShape)
-                        .clickable(onClick = onTrailingClick)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = LintiPressIndication.Button,
+                            onClick = onTrailingClick,
+                        )
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 } else {
                     Modifier
@@ -233,19 +237,13 @@ fun LintiCard(
 ) {
     val palette = LocalLintiPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        if (pressed) LintiMotion.PressScale else 1f,
-        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
-        label = "card press",
-    )
     val clickModifier = if (onClick != null && onLongClick != null) {
         Modifier.combinedClickable(
-            interactionSource = interaction, indication = ripple(), onClick = onClick,
+            interactionSource = interaction, indication = LintiPressIndication.Card, onClick = onClick,
             onLongClick = onLongClick, onLongClickLabel = "更多操作",
         )
     } else if (onClick != null) {
-        Modifier.clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
+        Modifier.clickable(interactionSource = interaction, indication = LintiPressIndication.Card, onClick = onClick)
     } else {
         Modifier
     }
@@ -273,10 +271,6 @@ fun LintiCard(
     }
     Surface(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .clip(shape)
             .then(clickModifier),
         color = containerColor,
@@ -375,9 +369,14 @@ fun PrimaryActionButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        if (pressed) LintiMotion.ButtonPressScale else 1f,
+        if (pressed && enabled) LintiMotion.ButtonPressScale else 1f,
         tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
         label = "button press",
+    )
+    val alpha by animateFloatAsState(
+        if (pressed && enabled) LintiMotion.PressAlpha else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "button alpha",
     )
     Button(
         onClick = onClick,
@@ -386,6 +385,7 @@ fun PrimaryActionButton(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                this.alpha = alpha
             }
             .heightIn(min = 50.dp),
         enabled = enabled,
@@ -435,9 +435,14 @@ fun OutlinedActionButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        if (pressed) LintiMotion.ButtonPressScale else 1f,
+        if (pressed && enabled) LintiMotion.ButtonPressScale else 1f,
         tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
         label = "button press",
+    )
+    val alpha by animateFloatAsState(
+        if (pressed && enabled) LintiMotion.PressAlpha else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "button alpha",
     )
     val resolvedPadding = if (compact && contentPadding === DefaultOutlinedActionPadding) {
         CompactOutlinedActionPadding
@@ -451,6 +456,7 @@ fun OutlinedActionButton(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                this.alpha = alpha
             }
             .heightIn(min = if (compact) 48.dp else 50.dp),
         enabled = enabled,
@@ -498,9 +504,14 @@ fun DangerActionButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        if (pressed) LintiMotion.ButtonPressScale else 1f,
+        if (pressed && enabled) LintiMotion.ButtonPressScale else 1f,
         tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
         label = "danger button press",
+    )
+    val alpha by animateFloatAsState(
+        if (pressed && enabled) LintiMotion.PressAlpha else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "danger button alpha",
     )
     Button(
         onClick = onClick,
@@ -509,6 +520,7 @@ fun DangerActionButton(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                this.alpha = alpha
             }
             .heightIn(min = 50.dp),
         enabled = enabled,
@@ -557,20 +569,10 @@ fun FeatureTile(
 ) {
     val palette = LocalLintiPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        if (pressed) LintiMotion.PressScale else 1f,
-        tween(LintiMotion.PressMillis),
-        label = "tile press",
-    )
     Column(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .clip(RoundedCornerShape(14.dp))
-            .clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
+            .clickable(interactionSource = interaction, indication = LintiPressIndication.Card, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = contentDesc ?: label
                 role = Role.Button
@@ -884,21 +886,11 @@ fun LintiMenuRow(
 ) {
     val palette = LocalLintiPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        if (pressed) LintiMotion.PressScale else 1f,
-        tween(LintiMotion.PressMillis),
-        label = "menu row press",
-    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .clip(RoundedCornerShape(12.dp))
-            .clickable(interactionSource = interaction, indication = ripple(), onClick = onClick)
+            .clickable(interactionSource = interaction, indication = LintiPressIndication.Card, onClick = onClick)
             .padding(vertical = 11.dp, horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -984,7 +976,13 @@ internal fun LintiSegmentPair(
                 Box(
                     Modifier.weight(1f).heightIn(min = maxOf(48.dp, trackHeight))
                         .clip(CircleShape)
-                        .selectable(selected, role = Role.Tab, onClick = { onSelect(right) })
+                        .selectable(
+                            selected = selected,
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = LintiPressIndication.Button,
+                            role = Role.Tab,
+                            onClick = { onSelect(right) },
+                        )
                         .then(if (tag == null) Modifier else Modifier.testTag(tag)),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1013,11 +1011,30 @@ fun LintiFilterChip(
     val selectedBg = if (isDark) palette.primarySoft else palette.heroContainer
     val selectedFg = if (isDark) palette.primary else palette.onHeroContainer
     val resolvedIcon = leadingIcon ?: if (selected) Icons.Outlined.Check else null
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed && enabled) LintiMotion.ButtonPressScale else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "chip press",
+    )
+    val alpha by animateFloatAsState(
+        if (pressed && enabled) LintiMotion.PressAlpha else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "chip alpha",
+    )
     FilterChip(
         selected = selected,
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.heightIn(min = 48.dp),
+        interactionSource = interaction,
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                this.alpha = alpha
+            }
+            .heightIn(min = 48.dp),
         shape = CircleShape,
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelLarge) },
         leadingIcon = if (resolvedIcon != null) {

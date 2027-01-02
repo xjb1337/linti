@@ -205,9 +205,9 @@ object JsonCodec {
                 shuffleOptions = value.optBoolean("shuffleOptions", false),
                 wrongFirst = value.optBoolean("wrongFirst", false),
                 unansweredFirst = value.optBoolean("unansweredFirst", false),
-                multiSelectRule = runCatching {
-                    MultiSelectRule.valueOf(value.optString("multiSelectRule"))
-                }.getOrDefault(MultiSelectRule.LESS_NO_SCORE),
+                multiSelectRule = value.optString("multiSelectRule").let { name ->
+                    MultiSelectRule.entries.firstOrNull { it.name == name }
+                } ?: MultiSelectRule.LESS_NO_SCORE,
                 showAnswerAfterAnswer = value.optBoolean("showAnswerAfterAnswer", false),
             )
         }.getOrDefault(ExamConfig())

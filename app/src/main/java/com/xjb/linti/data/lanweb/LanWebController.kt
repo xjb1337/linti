@@ -129,7 +129,7 @@ class LanWebController(
                 } catch (error: Exception) {
                     synchronized(lifecycleLock) {
                         if (lifecycleGeneration.get() != gen) return@launch
-                        runCatching { server.stop() }
+                        server.stop()
                         authManager.clearAll()
                         router.closeAllSseStreams()
                         router.clearAllSessionLabelMaps()
@@ -160,7 +160,7 @@ class LanWebController(
             startJob = null
             idleWatchJob?.cancel()
             idleWatchJob = null
-            runCatching { server.stop() }
+            server.stop()
             authManager.clearAll()
             router.closeAllSseStreams()
             router.clearAllSessionLabelMaps()

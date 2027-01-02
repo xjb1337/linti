@@ -825,7 +825,7 @@ class LintiRepository(
         chapterId = chapterId,
         groupId = groupId,
         groupOrder = groupOrder,
-        groupType = groupType?.let { runCatching { QuestionGroupType.valueOf(it) }.getOrNull() },
+        groupType = groupType?.let { name -> QuestionGroupType.entries.firstOrNull { it.name == name } },
         sharedOptions = sharedOptionsJson?.let(JsonCodec::decodeOptions).orEmpty(),
     )
 
@@ -1847,25 +1847,58 @@ class LintiRepository(
         }
     }
 
+    private suspend fun refreshSequenceAnsweredCount(
+        bankIds: Collection<Long>,
+        fallbackTimestamp: Long,
+    ): Boolean {
+        var changed = false
+        bankIds.distinct().forEach { bankId ->
+            val existing = progressDao.get(bankId, PracticeMode.SEQUENCE.name)
+            val roundStartedAt = existing?.roundStartedAt ?: 0L
+            val answeredCount = attemptDao.countSequenceAnswered(bankId, roundStartedAt)
+            if (existing == null && answeredCount == 0) return@forEach
+            if (existing != null && existing.answeredCount == answeredCount) return@forEach
+            progressDao.upsert(
+                PracticeProgressEntity(
+                    bankId = bankId,
+                    mode = PracticeMode.SEQUENCE.name,
+                    currentIndex = existing?.currentIndex ?: 0,
+                    answeredCount = answeredCount,
+                    lastOpenedAt = existing?.lastOpenedAt ?: fallbackTimestamp,
+                    roundStartedAt = roundStartedAt,
+                ),
+            )
+            changed = true
+        }
+        return changed
+    }
+
     suspend fun saveExamDraft(
         snapshot: ExamDraftSnapshot,
         lockedRecords: List<ExamRecord> = emptyList(),
         now: Long = System.currentTimeMillis(),
     ): Boolean {
         val progress = withContext(Dispatchers.Default) { ExamDraftCodec.encodeProgress(snapshot) }
-        val updated = database.withTransaction {
+        val (updated, progressUpdated) = database.withTransaction {
             if (examDraftDao.updateIfNewer(snapshot.draftId, snapshot.revision) == 1) {
                 examDraftDao.deleteProgress(snapshot.draftId)
                 examDraftDao.insertChunks(progress)
                 // Only final submission updates mistakes and review schedules.
-                validExamRecords(lockedRecords).forEach { saveExamAttempt(it, snapshot.draftId, now) }
-                true
+                val validLocked = validExamRecords(lockedRecords)
+                validLocked.forEach { saveExamAttempt(it, snapshot.draftId, now) }
+                val refreshed = if (validLocked.isNotEmpty()) {
+                    refreshSequenceAnsweredCount(validLocked.map { it.bankId }, now)
+                } else {
+                    false
+                }
+                true to refreshed
             } else {
                 val current = examDraftDao.getByBank(snapshot.bankId)
-                current?.draftId == snapshot.draftId && current.revision >= snapshot.revision
+                (current?.draftId == snapshot.draftId && current.revision >= snapshot.revision) to false
             }
         }
         if (updated) emitSync("exams")
+        if (progressUpdated) emitSync("progress")
         return updated
     }
 
@@ -1882,7 +1915,7 @@ class LintiRepository(
         draftId: String,
         reviewZone: ZoneId = ZoneId.systemDefault(),
     ): Long {
-        val (sessionId, flashcardUpdated) = database.withTransaction {
+        val (sessionId, flashcardUpdated, progressUpdated) = database.withTransaction {
             check(examDraftDao.deleteById(draftId) == 1) { "考试进度已不存在" }
             val createdId = sessionDao.insert(buildSessionEntity(snapshot))
             // 原卷快照与成绩同事务写入：任一步失败整笔回滚，
@@ -1923,10 +1956,16 @@ class LintiRepository(
                     scheduledFlashcard = true
                 }
             }
-            createdId to scheduledFlashcard
+            val refreshed = if (validRecords.isNotEmpty()) {
+                refreshSequenceAnsweredCount(validRecords.map { it.bankId }, snapshot.endedAt)
+            } else {
+                false
+            }
+            Triple(createdId, scheduledFlashcard, refreshed)
         }
         emitSync("exams")
         emitSync("wrong")
+        if (progressUpdated) emitSync("progress")
         if (flashcardUpdated) emitSync("flashcards")
         return sessionId
     }
@@ -2236,7 +2275,7 @@ class LintiRepository(
                     SharedPastPaper(
                         year = paper.year,
                         name = paper.name,
-                        sourceCategory = runCatching { PastPaperSource.valueOf(paper.sourceCategory) }.getOrDefault(PastPaperSource.UNVERIFIED),
+                        sourceCategory = PastPaperSource.entries.firstOrNull { it.name == paper.sourceCategory } ?: PastPaperSource.UNVERIFIED,
                         note = paper.sourceNote,
                         items = items,
                     )
@@ -2251,7 +2290,7 @@ class LintiRepository(
                     questionGroups = groupEntities.mapIndexed { idx, g ->
                         SharedQuestionGroup(
                             refId = idx + 1,
-                            groupType = runCatching { QuestionGroupType.valueOf(g.groupType) }.getOrDefault(QuestionGroupType.SHARED_STEM),
+                            groupType = QuestionGroupType.entries.firstOrNull { it.name == g.groupType } ?: QuestionGroupType.SHARED_STEM,
                             sharedStem = g.sharedStem,
                             sharedOptions = JsonCodec.decodeOptions(g.sharedOptionsJson),
                         )

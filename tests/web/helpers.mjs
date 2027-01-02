@@ -78,3 +78,102 @@ export function createStrictFakeDocument() {
     }),
   };
 }
+
+export function createFakeJsonResponse(status, body) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    headers: { get: () => 'application/json' },
+    async text() {
+      return JSON.stringify(body);
+    },
+    async json() {
+      return body;
+    },
+  };
+}
+
+export function installWebTestGlobals({ useFakeTimers = false } = {}) {
+  class FakeNode {}
+  globalThis.Node = FakeNode;
+
+  const base = createStrictFakeDocument();
+  const listeners = new Map();
+  const wrap = (node) => {
+    if (!node || typeof node !== 'object') return node;
+    Object.setPrototypeOf(node, FakeNode.prototype);
+    if (!('firstChild' in node)) {
+      Object.defineProperty(node, 'firstChild', {
+        get() { return node.children[0] ?? null; },
+      });
+    }
+    if (!node.removeChild) {
+      node.removeChild = (child) => {
+        const idx = node.children.indexOf(child);
+        if (idx >= 0) node.children.splice(idx, 1);
+        return child;
+      };
+    }
+    if (!node.remove) {
+      node.remove = () => {};
+    }
+    const origAppend = node.appendChild;
+    node.appendChild = (child) => origAppend.call(node, wrap(child));
+    return node;
+  };
+
+  const doc = {
+    ...base,
+    visibilityState: 'visible',
+    activeElement: null,
+    getElementById: () => null,
+    createElement: (tag) => wrap(base.createElement(tag)),
+    createElementNS: (ns, tag) => wrap(base.createElementNS(ns, tag)),
+    createDocumentFragment: () => wrap(base.createDocumentFragment()),
+    createTextNode: (text) => wrap(base.createTextNode(text)),
+    addEventListener(name, fn) {
+      if (!listeners.has(name)) listeners.set(name, new Set());
+      listeners.get(name).add(fn);
+    },
+    removeEventListener(name, fn) {
+      listeners.get(name)?.delete(fn);
+    },
+    dispatchEvent(name) {
+      for (const fn of Array.from(listeners.get(name) || [])) fn();
+    },
+    listenerCount(name) {
+      return listeners.get(name)?.size || 0;
+    },
+  };
+
+  const timers = [];
+  let nextTimerId = 1;
+  const fakeSetTimeout = (fn, delay) => {
+    const id = nextTimerId++;
+    timers.push({ id, fn, delay, cleared: false });
+    return id;
+  };
+  const fakeClearTimeout = (id) => {
+    const item = timers.find((t) => t.id === id);
+    if (item) item.cleared = true;
+  };
+
+  globalThis.document = doc;
+  globalThis.window = {
+    localStorage: createMemoryStorage(),
+    sessionStorage: createMemoryStorage(),
+    location: { hash: '' },
+    setTimeout: useFakeTimers ? fakeSetTimeout : setTimeout,
+    clearTimeout: useFakeTimers ? fakeClearTimeout : clearTimeout,
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  return {
+    doc,
+    timers,
+    resetTimers() {
+      timers.length = 0;
+    },
+  };
+}

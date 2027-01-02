@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
@@ -61,6 +63,7 @@ import com.xjb.linti.ui.components.PrimaryActionButton
 import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 
 enum class BankQuestionFilter(val label: String) {
@@ -164,7 +167,11 @@ fun BankDetailBatchSection(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clip(CircleShape)
-                        .clickable(role = Role.Button) {
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = LintiPressIndication.Button,
+                            role = Role.Button,
+                        ) {
                             batchMode = !batchMode
                             if (!batchMode) selectedIds = emptySet()
                         }
@@ -511,6 +518,7 @@ private fun ChapterOptionRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 50.dp)
+            .clip(RoundedCornerShape(10.dp))
             .selectable(selected = false, role = Role.Button, onClick = onClick)
             .padding(horizontal = 6.dp)
             .testTag(tag),

@@ -1,6 +1,8 @@
 package com.xjb.linti.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -8,6 +10,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,6 +55,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -69,6 +74,8 @@ import com.xjb.linti.ui.AiFollowUpPreset
 import com.xjb.linti.ui.AiFollowUpThreadState
 import com.xjb.linti.ui.LintiViewModel
 import com.xjb.linti.ui.screens.scaledTextStyle
+import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -190,15 +197,19 @@ fun AiExplanationContent(
     val haptic = LocalHapticFeedback.current
     var confirmDelete by remember(questionId) { mutableStateOf(false) }
     if (record == null && !request.loading && request.error == null) {
+        val generateInteraction = remember { MutableInteractionSource() }
+        val generatePressModifier = rememberAiPillPressModifier(generateInteraction)
         Surface(
             onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onGenerate()
             },
+            interactionSource = generateInteraction,
             shape = CircleShape,
             color = palette.aiSoft,
             modifier = Modifier
                 .fillMaxWidth()
+                .then(generatePressModifier)
                 .heightIn(min = 48.dp)
                 .testTag("ai-explanation-generate"),
         ) {
@@ -321,16 +332,20 @@ fun AiExplanationContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                val regenInteraction = remember { MutableInteractionSource() }
+                val regenPressModifier = rememberAiPillPressModifier(regenInteraction, enabled = !request.loading)
                 Surface(
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onGenerate()
                     },
+                    interactionSource = regenInteraction,
                     enabled = !request.loading,
                     shape = CircleShape,
                     color = palette.surfaceContainer,
                     modifier = Modifier
                         .align(Alignment.CenterVertically)
+                        .then(regenPressModifier)
                         .heightIn(min = 48.dp)
                         .testTag("ai-explanation-generate"),
                 ) {
@@ -347,16 +362,20 @@ fun AiExplanationContent(
                     }
                 }
                 if (record != null && onAppendToNote != null) {
+                    val saveNoteInteraction = remember { MutableInteractionSource() }
+                    val saveNotePressModifier = rememberAiPillPressModifier(saveNoteInteraction, enabled = !request.loading)
                     Surface(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             onAppendToNote()
                         },
+                        interactionSource = saveNoteInteraction,
                         enabled = !request.loading,
                         shape = CircleShape,
                         color = palette.primarySoft,
                         modifier = Modifier
                             .align(Alignment.CenterVertically)
+                            .then(saveNotePressModifier)
                             .heightIn(min = 48.dp)
                             .testTag("ai-explanation-save-note"),
                     ) {
@@ -477,7 +496,12 @@ private fun AiFollowUpPanel(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .clip(CircleShape)
-                            .clickable(enabled = !disabled, role = Role.Button) { onPreset(preset) }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = LintiPressIndication.Button,
+                                enabled = !disabled,
+                                role = Role.Button,
+                            ) { onPreset(preset) }
                             .testTag("ai-followup-preset-${preset.name}"),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -694,7 +718,10 @@ private fun AiFollowUpBubble(
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .clip(CircleShape)
-                                .clickable { onSaveToNote(message.content) }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = LintiPressIndication.Button,
+                                ) { onSaveToNote(message.content) }
                                 .padding(horizontal = 4.dp)
                                 .testTag("ai-followup-save-note-${message.id}"),
                             verticalAlignment = Alignment.CenterVertically,
@@ -725,5 +752,28 @@ private fun AiFollowUpBubble(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun rememberAiPillPressModifier(
+    interaction: MutableInteractionSource,
+    enabled: Boolean = true,
+): Modifier {
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed && enabled) LintiMotion.ButtonPressScale else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "ai pill press scale",
+    )
+    val alpha by animateFloatAsState(
+        if (pressed && enabled) LintiMotion.PressAlpha else 1f,
+        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "ai pill press alpha",
+    )
+    return Modifier.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+        this.alpha = alpha
     }
 }

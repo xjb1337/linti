@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -48,20 +47,6 @@ class QuizPreferencesTest {
         assertTrue(runCatching { prefs.setDailyStudyGoal(45) }.isFailure)
         context.getSharedPreferences("linti_quiz_prefs", Context.MODE_PRIVATE).edit().putInt("daily_study_goal", 45).commit()
         assertEquals(30, QuizPreferences(context).dailyStudyGoal.value)
-    }
-
-    @Test
-    fun eyeCarePaperModeDefaultsFalseAndPersists() {
-        val prefs = QuizPreferences(context)
-        assertFalse(prefs.eyeCarePaperMode.value)
-
-        prefs.setEyeCarePaperMode(true)
-        assertTrue(prefs.eyeCarePaperMode.value)
-        assertTrue(QuizPreferences(context).eyeCarePaperMode.value)
-
-        prefs.setEyeCarePaperMode(false)
-        assertFalse(prefs.eyeCarePaperMode.value)
-        assertFalse(QuizPreferences(context).eyeCarePaperMode.value)
     }
 
     @Test

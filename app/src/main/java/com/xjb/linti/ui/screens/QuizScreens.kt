@@ -19,6 +19,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -107,6 +108,7 @@ import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.ThinDivider
 import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiPressIndication
 import kotlinx.coroutines.delay
 
 internal val QuizWideScreenBreakpoint = 840.dp
@@ -1040,7 +1042,11 @@ fun QuizScreen(
                                     .heightIn(min = 48.dp)
                                     .widthIn(min = 48.dp)
                                     .clip(CircleShape)
-                                    .clickable(enabled = hasPrev) {
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = LintiPressIndication.Button,
+                                        enabled = hasPrev,
+                                    ) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         viewModel.goToQuestion(quiz.currentIndex - 1)
                                     }
@@ -1076,7 +1082,10 @@ fun QuizScreen(
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
                                         .clip(CircleShape)
-                                        .clickable {
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = LintiPressIndication.Button,
+                                        ) {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             autoNextCancelToken++
                                             showAnswerSheet = true
@@ -1164,7 +1173,11 @@ fun QuizScreen(
                                     .heightIn(min = 48.dp)
                                     .widthIn(min = 48.dp, max = if (compactNavLabels) 128.dp else 180.dp)
                                     .clip(CircleShape)
-                                    .clickable(enabled = primaryEnabled) {
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = LintiPressIndication.Button,
+                                        enabled = primaryEnabled,
+                                    ) {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         when (primaryAction) {
                                             is QuizPrimaryNavigationAction.CatchUp ->

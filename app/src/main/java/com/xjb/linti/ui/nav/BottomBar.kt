@@ -473,6 +473,11 @@ private fun BottomBarTab(
         animationSpec = spring(dampingRatio = 0.72f, stiffness = 550f),
         label = "nav-tab-press-scale",
     )
+    val pressAlpha by animateFloatAsState(
+        targetValue = if (pressed) LintiMotion.PressAlpha else 1f,
+        animationSpec = tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
+        label = "nav-tab-press-alpha",
+    )
     val overlap by remember(index, count) {
         derivedStateOf {
             val left = leftEdgeProvider().coerceIn(0f, count)
@@ -518,6 +523,7 @@ private fun BottomBarTab(
             .graphicsLayer {
                 scaleX = pressScale
                 scaleY = pressScale
+                alpha = pressAlpha
             }
             .clip(shape)
             .clickable(

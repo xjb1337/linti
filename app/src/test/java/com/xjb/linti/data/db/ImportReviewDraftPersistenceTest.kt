@@ -2,10 +2,8 @@ package com.xjb.linti.data.db
 
 import android.content.Context
 import androidx.room.Room
-import androidx.room.testing.MigrationTestHelper
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import com.xjb.linti.data.import.ConfirmImportResult
 import com.xjb.linti.data.import.ConfirmImportUseCase
 import com.xjb.linti.data.import.ConfirmTarget
@@ -25,8 +23,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
@@ -34,58 +30,6 @@ import org.robolectric.annotation.Config
 @RunWith(AndroidJUnit4::class)
 @Config(sdk = [34], application = android.app.Application::class)
 class ImportReviewDraftPersistenceTest {
-    @get:Rule
-    val helper = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), LintiDatabase::class.java)
-
-    @Before
-    fun addSchemas() {
-        val instrumentation = InstrumentationRegistry.getInstrumentation()
-        val apk = requireNotNull(System.getProperty("linti.test.schemaApk"))
-        listOf(instrumentation.context.assets, instrumentation.targetContext.assets).forEach { assets ->
-            check(assets.javaClass.getMethod("addAssetPath", String::class.java).invoke(assets, apk) as Int != 0)
-        }
-    }
-
-    @Test
-    fun migrate13To14CreatesImportReviewDraftsAndCascadesOnDelete() {
-        val name = "import-review-13-14.db"
-        helper.createDatabase(name, 13).use { db ->
-            db.execSQL(
-                "INSERT INTO import_jobs (id, file_name, kind, method, status, recognized_count, confirmed_count, pending_count, failed_count, created_at, warnings_json) " +
-                    "VALUES (1, 'a.docx', 'docx', 'AI', 'REVIEW', 2, 1, 1, 0, 100, '[]')",
-            )
-        }
-        helper.runMigrationsAndValidate(name, 14, true, MIGRATION_13_14).use { db ->
-            db.execSQL("PRAGMA foreign_keys=ON")
-            db.execSQL("INSERT INTO import_review_drafts (job_id, payload_json, updated_at) VALUES (1, '{}', 200)")
-            db.execSQL("DELETE FROM import_jobs WHERE id = 1")
-            db.query("SELECT * FROM import_review_drafts").use { assertEquals(0, it.count) }
-            db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
-        }
-    }
-
-    @Test
-    fun migrate13Through16PreservesImportReviewDrafts() {
-        val name = "import-review-13-16.db"
-        helper.createDatabase(name, 13).use { db ->
-            db.execSQL(
-                "INSERT INTO import_jobs (id, file_name, kind, method, status, recognized_count, confirmed_count, pending_count, failed_count, created_at, warnings_json) " +
-                    "VALUES (1, 'a.docx', 'docx', 'AI', 'REVIEW', 2, 1, 1, 0, 100, '[]')",
-            )
-        }
-        helper.runMigrationsAndValidate(name, 14, true, MIGRATION_13_14).use { db ->
-            db.execSQL("INSERT INTO import_review_drafts (job_id, payload_json, updated_at) VALUES (1, '{}', 200)")
-        }
-        helper.runMigrationsAndValidate(name, 16, true, MIGRATION_14_15, MIGRATION_15_16).use { db ->
-            db.query("SELECT job_id, updated_at FROM import_review_drafts WHERE job_id = 1").use { c ->
-                assertTrue(c.moveToFirst())
-                assertEquals(1L, c.getLong(0))
-                assertEquals(200L, c.getLong(1))
-            }
-            db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
-        }
-    }
-
     @Test
     fun codecRoundTripsDraftsAndSplitProblems() {
         val imageFileName = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.png"

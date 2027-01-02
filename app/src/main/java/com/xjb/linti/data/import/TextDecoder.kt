@@ -24,43 +24,41 @@ object TextDecoder {
 
     fun decode(bytes: ByteArray): DecodedText {
         if (bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
-            val text = decodeStrict(bytes.copyOfRange(2, bytes.size), utf16le)
+            val text = decodeStrict(bytes, 2, utf16le)
                 ?: String(bytes, 2, bytes.size - 2, utf16le)
             return DecodedText(text, utf16le.name(), usedFallbackEncoding = false)
         }
         if (bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
-            val text = decodeStrict(bytes.copyOfRange(2, bytes.size), utf16be)
+            val text = decodeStrict(bytes, 2, utf16be)
                 ?: String(bytes, 2, bytes.size - 2, utf16be)
             return DecodedText(text, utf16be.name(), usedFallbackEncoding = false)
         }
-        val withoutBom = if (bytes.size >= 3 &&
+        val offset = if (bytes.size >= 3 &&
             bytes[0] == 0xEF.toByte() &&
             bytes[1] == 0xBB.toByte() &&
             bytes[2] == 0xBF.toByte()
         ) {
-            bytes.copyOfRange(3, bytes.size)
+            3
         } else {
-            bytes
+            0
         }
 
-        decodeStrict(withoutBom, utf8)?.let { text ->
+        decodeStrict(bytes, offset, utf8)?.let { text ->
             return DecodedText(text, utf8.name(), usedFallbackEncoding = false)
         }
-        val fallback = decodeStrict(withoutBom, gb18030)
-            ?: String(withoutBom, gb18030)
         return DecodedText(
-            text = fallback,
+            text = String(bytes, offset, bytes.size - offset, gb18030),
             charsetName = gb18030.name(),
             usedFallbackEncoding = true,
         )
     }
 
-    private fun decodeStrict(bytes: ByteArray, charset: Charset): String? {
+    private fun decodeStrict(bytes: ByteArray, offset: Int, charset: Charset): String? {
         return try {
             charset.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
+                .decode(ByteBuffer.wrap(bytes, offset, bytes.size - offset))
                 .toString()
         } catch (_: CharacterCodingException) {
             null

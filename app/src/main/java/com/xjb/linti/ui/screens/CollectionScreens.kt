@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -78,6 +79,7 @@ import com.xjb.linti.ui.components.SectionHeader
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.formatDateTime
 import com.xjb.linti.ui.theme.LocalEdgeToEdgeTopPadding
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import kotlinx.coroutines.delay
 
@@ -654,7 +656,11 @@ fun SearchScreen(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable(role = Role.Button) { SearchHistoryStore.clear() }
+                                    .clickable(
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        indication = LintiPressIndication.Button,
+                                        role = Role.Button,
+                                    ) { SearchHistoryStore.clear() }
                                     .padding(horizontal = 10.dp)
                                     .testTag("search-recent-clear"),
                                 contentAlignment = Alignment.Center,
@@ -675,7 +681,11 @@ fun SearchScreen(
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .clip(CircleShape)
-                                        .clickable(role = Role.Button) { query = term }
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = LintiPressIndication.Button,
+                                            role = Role.Button,
+                                        ) { query = term }
                                         .testTag("search-recent-pill-$term"),
                                     contentAlignment = Alignment.Center,
                                 ) {

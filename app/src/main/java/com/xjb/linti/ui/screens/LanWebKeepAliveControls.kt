@@ -4,6 +4,7 @@ import android.view.WindowManager
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -203,7 +204,12 @@ private fun BlackScreenDialog(onDismiss: () -> Unit) {
             Modifier.fillMaxSize()
                 .background(Color.Black)
                 .testTag("lanweb-black-screen")
-                .clickable(onClickLabel = "退出黑屏保活", onClick = onDismiss),
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClickLabel = "退出黑屏保活",
+                    onClick = onDismiss,
+                ),
         )
     }
 }

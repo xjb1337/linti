@@ -124,13 +124,6 @@ const collectionsState = {
   debounceTimer: null,
 };
 
-function safeRenderHighlighted(text, highlights, keyword) {
-  if (typeof renderHighlightedText === 'function') {
-    return renderHighlightedText(text || '', highlights || [], keyword || '');
-  }
-  return document.createTextNode(String(text ?? ''));
-}
-
 function formatShortTime(ts) {
   const num = Number(ts);
   if (!num || !Number.isFinite(num)) return '';
@@ -214,7 +207,7 @@ function renderOptionList(item, keyword) {
         'li',
         { className: `lib-option-item${correct ? ' is-correct' : ''}` },
         h('span', { className: 'lib-option-key' }, label),
-        h('span', { className: 'lib-option-text' }, safeRenderHighlighted(text, [], keyword)),
+        h('span', { className: 'lib-option-text' }, renderHighlightedText(text, [], keyword)),
       );
     }),
   );
@@ -353,7 +346,7 @@ function renderDetailBody(item, keyword, store, ctx, rerender, onNoteSaved) {
           'div',
           { className: 'lib-exp-box' },
           h('div', { className: 'lib-detail-label' }, '解析'),
-          h('div', { className: 'lib-exp-text' }, safeRenderHighlighted(item.explanation, [], keyword)),
+          h('div', { className: 'lib-exp-text' }, renderHighlightedText(item.explanation, [], keyword)),
         )
       : null,
     renderInlineNoteEditor(item, store, ctx, rerender, onNoteSaved),
@@ -802,7 +795,7 @@ function paintBankBrowse(root, ctx) {
               rerender();
             },
           },
-          h('div', { className: 'lib-stem-text' }, safeRenderHighlighted(item.stem, item.highlights, keyword)),
+          h('div', { className: 'lib-stem-text' }, renderHighlightedText(item.stem, item.highlights, keyword)),
         ),
         item.note && !expanded
           ? h('div', { className: 'lib-note-preview' }, icon('note', { size: 13 }), h('span', null, item.note))
@@ -1286,7 +1279,7 @@ function paintWrongBook(root, ctx) {
                 rerender();
               },
             },
-            h('div', { className: 'lib-stem-text' }, safeRenderHighlighted(item.stem, item.highlights, keyword)),
+            h('div', { className: 'lib-stem-text' }, renderHighlightedText(item.stem, item.highlights, keyword)),
           ),
           reasonRow,
           h(
@@ -1741,7 +1734,7 @@ function paintCollections(root, ctx) {
                 rerender();
               },
             },
-            h('div', { className: 'lib-stem-text' }, safeRenderHighlighted(item.stem, item.highlights, keyword)),
+            h('div', { className: 'lib-stem-text' }, renderHighlightedText(item.stem, item.highlights, keyword)),
           ),
           inlineNoteForNoteTab,
           h(

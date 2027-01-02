@@ -64,7 +64,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -100,17 +99,15 @@ import com.xjb.linti.ui.components.SimpleProgressBar
 import com.xjb.linti.ui.components.StatusPill
 import com.xjb.linti.ui.components.StudyFeature
 import com.xjb.linti.ui.components.ThinDivider
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import com.xjb.linti.ui.theme.LintiBorders
-import com.xjb.linti.ui.theme.LintiMotion
+import com.xjb.linti.ui.theme.LintiPressIndication
 import com.xjb.linti.ui.theme.LocalLintiPalette
 import com.xjb.linti.ui.theme.LocalLintiFilledIcons
 import com.xjb.linti.ui.theme.LocalFloatingBottomBarPadding
@@ -861,7 +858,12 @@ private fun HomeTopBar(
                     modifier = Modifier
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable(role = Role.Button, onClick = onSwitchBank)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = LintiPressIndication.Button,
+                            role = Role.Button,
+                            onClick = onSwitchBank,
+                        )
                         .padding(end = 8.dp, top = 6.dp, bottom = 6.dp)
                         .testTag("home-bank-switcher"),
                     verticalAlignment = Alignment.CenterVertically,
@@ -901,10 +903,13 @@ private fun HomeTopBar(
             )
         }
 
+        val searchInteraction = remember { MutableInteractionSource() }
         IconButton(
             onClick = onSearch,
+            interactionSource = searchInteraction,
             modifier = Modifier
                 .size(48.dp)
+                .indication(searchInteraction, LintiPressIndication.Button)
                 .testTag("home-search-button"),
         ) {
             Box(
@@ -944,7 +949,12 @@ internal fun TopBarImportPill(
         modifier = modifier
             .heightIn(min = 48.dp)
             .clip(CircleShape)
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = LintiPressIndication.Button,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -1022,7 +1032,11 @@ private fun ActiveExamDraftsCard(
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .clip(CircleShape)
-                            .clickable(role = Role.Button) { onResume(draft.bankId) },
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = LintiPressIndication.Button,
+                                role = Role.Button,
+                            ) { onResume(draft.bankId) },
                         contentAlignment = Alignment.Center,
                     ) {
                         androidx.compose.material3.Surface(
@@ -1124,6 +1138,7 @@ private fun ActiveBankHeroCard(
                 Column(
                     modifier = Modifier
                         .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
                         .clickable(onClick = onOpenBankDetail),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -1144,9 +1159,14 @@ private fun ActiveBankHeroCard(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
+                            val dismissInteraction = remember { MutableInteractionSource() }
                             IconButton(
                                 onClick = onDismissResume,
-                                modifier = Modifier.size(48.dp),
+                                interactionSource = dismissInteraction,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .indication(dismissInteraction, LintiPressIndication.Button),
                             ) {
                                 Icon(
                                     Icons.Outlined.Close,
@@ -1297,12 +1317,6 @@ private fun ActiveBankHeroCard(
 
             // 单主 CTA 按钮
             val interaction = remember { MutableInteractionSource() }
-            val pressed by interaction.collectIsPressedAsState()
-            val scale by animateFloatAsState(
-                if (pressed) LintiMotion.ButtonPressScale else 1f,
-                tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
-                label = "hero-cta-scale",
-            )
             Button(
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1312,10 +1326,7 @@ private fun ActiveBankHeroCard(
                 enabled = bank.questionCount > 0,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer {
-                        scaleX = scale
-                        scaleY = scale
-                    }
+                    .indication(interaction, LintiPressIndication.Button)
                     .heightIn(min = 50.dp),
                 shape = CircleShape,
                 elevation = ButtonDefaults.buttonElevation(0.dp, 0.dp, 0.dp, 0.dp, 0.dp),
@@ -1635,21 +1646,10 @@ private fun QuickToolDockItem(
     badge: String? = null,
 ) {
     val palette = LocalLintiPalette.current
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        if (pressed) LintiMotion.PressScale else 1f,
-        tween(LintiMotion.PressMillis, easing = LintiMotion.EaseOut),
-        label = "quick-tool-scale",
-    )
     Column(
         modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
             .clip(RoundedCornerShape(14.dp))
-            .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 6.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(5.dp),

@@ -57,4 +57,22 @@ class SecureSettingsStoreTest {
         assertEquals("", fallback.getString("ocr_api_key", ""))
         assertFalse(store.snapshot().hasApiKey)
     }
+
+    @Test
+    fun aiExplanationReasoningEffortDefaultsToHighAndPersistsAcrossSettingsChanges() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        listOf("linti_secure_settings", "linti_settings").forEach {
+            context.getSharedPreferences(it, Context.MODE_PRIVATE).edit().clear().commit()
+        }
+        val store = SecureSettingsStore(context)
+        assertEquals(AiExplanationReasoningEffort.HIGH, store.snapshot().aiExplanationReasoningEffort)
+        for (effort in AiExplanationReasoningEffort.entries) {
+            store.setAiExplanationReasoningEffort(effort)
+            assertEquals(effort, store.snapshot().aiExplanationReasoningEffort)
+            assertEquals(effort, SecureSettingsStore(context).snapshot().aiExplanationReasoningEffort)
+        }
+        store.saveAiConfiguration(AiProvider.DEEPSEEK, "fictional-key", "https://example.invalid/v1", "")
+        store.setCallAiOnlyWhenLocalFails(false)
+        assertEquals(AiExplanationReasoningEffort.HIGH, store.snapshot().aiExplanationReasoningEffort)
+    }
 }
